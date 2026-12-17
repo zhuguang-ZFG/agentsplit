@@ -40,8 +40,10 @@ import {
   formatPaneSearchResults,
   formatReplayHtml,
   sanitizeExportFilename,
+  validatePaneSearchQuery,
   xtermPaletteColor,
 } from '/src/terminal-export.js';
+import { TextEditHistory, editInputGroup } from '/src/edit-history.js';
 
 const LAYOUT_KEY = 'agentsplit.prefs.v2';
 const RECENT_KEY = 'agentsplit.recent.v1';
@@ -196,9 +198,15 @@ const state = {
   fontSize: 13,
   browserZoom: 1,
   osc52Mode: 'ask',
+  paneSearch: {
+    caseSensitive: false,
+    wholeWord: false,
+    regex: false,
+  },
   settings: {
     notificationsEnabled: true,
     notifyOnlyWhenUnfocused: true,
+    notificationSound: true,
     terminalFontSize: 13,
     magpieAutoStart: true,
     shortcuts: { ...DEFAULT_SHORTCUTS },
@@ -398,6 +406,14 @@ function loadPrefs() {
         state.projectFiles.searchExclude = typeof filters.exclude === 'string' ? filters.exclude.slice(0, 300) : '';
         state.projectFiles.searchType = typeof filters.type === 'string' ? filters.type.slice(0, 120) : '';
       }
+      const paneSearch = raw.paneSearch && typeof raw.paneSearch === 'object' ? raw.paneSearch : null;
+      if (paneSearch) {
+        state.paneSearch = {
+          caseSensitive: paneSearch.caseSensitive === true,
+          wholeWord: paneSearch.wholeWord === true,
+          regex: paneSearch.regex === true,
+        };
+      }
     }
   } catch {
     // ignore corrupted prefs
@@ -453,6 +469,11 @@ function savePrefsNow() {
           exclude: state.projectFiles.searchExclude,
           type: state.projectFiles.searchType,
         },
+        paneSearch: {
+          caseSensitive: state.paneSearch.caseSensitive === true,
+          wholeWord: state.paneSearch.wholeWord === true,
+          regex: state.paneSearch.regex === true,
+        },
       }),
     );
     localStorage.setItem(RECENT_KEY, JSON.stringify(state.recentCwds.slice(0, 8)));
@@ -486,6 +507,7 @@ function applySettings(raw) {
   const next = {
     notificationsEnabled: raw.notificationsEnabled !== false,
     notifyOnlyWhenUnfocused: raw.notifyOnlyWhenUnfocused !== false,
+    notificationSound: raw.notificationSound !== false,
     terminalFontSize: Number.isFinite(size) ? Math.max(10, Math.min(22, Math.round(size))) : 13,
     magpieAutoStart: raw.magpieAutoStart !== false,
     shortcuts: normalizeShortcutMap(raw.shortcuts),
@@ -515,14 +537,17 @@ async function saveSettings(patch) {
   return data?.settings || null;
 }
 
-function notifySystem(title, body, { force = false } = {}) {
+function notifySystem(title, body, { force = false, paneId = null, sound = undefined } = {}) {
   const settings = state.settings || {};
   if (!force && settings.notificationsEnabled === false) return;
   if (!force && settings.notifyOnlyWhenUnfocused !== false && !document.hidden && document.hasFocus()) return;
+  const soundOn = sound === undefined ? settings.notificationSound !== false : Boolean(sound);
   const desktop = window.agentsplitDesktop;
   if (desktop?.notify) {
     try {
-      Promise.resolve(desktop.notify({ title, body })).catch(() => {});
+      Promise.resolve(
+        desktop.notify({ title, body, paneId: paneId || null, silent: !soundOn }),
+      ).catch(() => {});
     } catch {
       // ignore
     }
@@ -530,7 +555,22 @@ function notifySystem(title, body, { force = false } = {}) {
   }
   try {
     if (typeof Notification === 'undefined') return;
-    if (Notification.permission === 'granted') new Notification(title, { body });
+    if (Notification.permission === 'granted') {
+      const notification = new Notification(title, { body, silent: !soundOn });
+      notification.onclick = () => {
+        try {
+          window.focus();
+        } catch {
+          // ignore
+        }
+        if (paneId) focusPaneById(paneId, { focusTerminal: true });
+        try {
+          notification.close();
+        } catch {
+          // ignore
+        }
+      };
+    }
   } catch {
     // ignore
   }
@@ -847,6 +887,9 @@ function createPaneView(paneId) {
       <div class="terminal-wrap"><div class="terminal-host" data-role="host"></div></div>
       <div class="pane-search" data-role="search" hidden>
         <input class="pane-search-input" data-role="search-input" type="text" placeholder="在终端中搜索" spellcheck="false" autocomplete="off" aria-label="在终端中搜索" />
+        <button class="pane-search-btn pane-search-toggle" type="button" data-search-toggle="caseSensitive" title="区分大小写 (Alt+C)" aria-label="区分大小写" aria-pressed="false">Aa</button>
+        <button class="pane-search-btn pane-search-toggle" type="button" data-search-toggle="wholeWord" title="全词匹配 (Alt+W)" aria-label="全词匹配" aria-pressed="false">W</button>
+        <button class="pane-search-btn pane-search-toggle" type="button" data-search-toggle="regex" title="正则表达式 (Alt+R)" aria-label="正则表达式" aria-pressed="false">.*</button>
         <span class="pane-search-count" data-role="search-count"></span>
         <button class="pane-search-btn" type="button" data-search-action="prev" title="上一个 (Shift+Enter)" aria-label="上一个">↑</button>
         <button class="pane-search-btn" type="button" data-search-action="next" title="下一个 (Enter)" aria-label="下一个">↓</button>
@@ -872,6 +915,7 @@ function createPaneView(paneId) {
     searchCount,
     searchAddon: null,
     searchResults: null,
+    searchInvalidRegex: null,
     searchResultsDisposable: null,
     webgl: null,
     term: null,
@@ -893,6 +937,7 @@ function createPaneView(paneId) {
   };
   state.terminal.set(paneId, view);
   state.paneEls.set(paneId, paneEl);
+  syncPaneSearchToggles(view);
 
   host.addEventListener(
     'keydown',
@@ -991,6 +1036,16 @@ function createPaneView(paneId) {
   });
   searchInput.addEventListener('input', () => runPaneSearch(view, { incremental: true }));
   searchInput.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.altKey && !event.ctrlKey && !event.metaKey) {
+      const toggle = { c: 'caseSensitive', w: 'wholeWord', r: 'regex' }[String(event.key || '').toLowerCase()];
+      if (toggle) {
+        event.preventDefault();
+        event.stopPropagation();
+        togglePaneSearchOption(view, toggle);
+        return;
+      }
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
@@ -1004,6 +1059,14 @@ function createPaneView(paneId) {
     }
   });
   searchEl.addEventListener('click', (event) => {
+    const toggleBtn = event.target.closest('[data-search-toggle]');
+    if (toggleBtn) {
+      event.preventDefault();
+      event.stopPropagation();
+      togglePaneSearchOption(view, toggleBtn.dataset.searchToggle);
+      searchInput.focus();
+      return;
+    }
     const button = event.target.closest('[data-search-action]');
     if (!button) return;
     event.preventDefault();
@@ -1135,15 +1198,21 @@ async function exportPaneScrollback(paneId) {
 
 async function exportPaneSearchResults(view) {
   if (!view?.term) return false;
-  const query = String(view.searchInput?.value || '').trim();
-  if (!query) {
+  const query = String(view.searchInput?.value || '');
+  if (!query.trim()) {
     showToast({ tone: 'warning', title: '没有搜索词', text: '先在窗格搜索框中输入要导出的关键词。' });
     return false;
   }
+  const options = { ...state.paneSearch };
+  const validation = validatePaneSearchQuery(query, options);
+  if (!validation.ok) {
+    showToast({ tone: 'warning', title: '正则表达式不合法', text: validation.error || '请检查正则语法' });
+    return false;
+  }
   const lines = collectPaneBufferLines(view);
-  const matches = findPaneSearchMatches(lines, query);
+  const matches = findPaneSearchMatches(lines, query, options);
   if (!matches.length) {
-    showToast({ tone: 'warning', title: '没有可导出的搜索结果', text: `未找到「${query}」。` });
+    showToast({ tone: 'warning', title: '没有可导出的搜索结果', text: `未找到「${query.trim()}」。` });
     return false;
   }
   const meta = state.panes.get(view.paneId);
@@ -1155,6 +1224,7 @@ async function exportPaneSearchResults(view) {
     title: meta?.title || view.paneId,
     projectPath,
     exportedAt,
+    options,
   });
   const defaultName = sanitizeExportFilename(
     `${projectNameOf(projectPath)}-${meta?.title || view.paneId}-search-${exportTimestamp(exportedAt)}`,
@@ -1523,22 +1593,74 @@ function disposeView(paneId) {
   view.paneEl.remove();
 }
 
+function syncPaneSearchToggles(view) {
+  if (!view?.searchEl) return;
+  for (const button of view.searchEl.querySelectorAll('[data-search-toggle]')) {
+    const active = Boolean(state.paneSearch[button.dataset.searchToggle]);
+    button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    button.classList.toggle('is-active', active);
+  }
+}
+
+function togglePaneSearchOption(view, key) {
+  if (!Object.prototype.hasOwnProperty.call(state.paneSearch, key)) return;
+  state.paneSearch[key] = !state.paneSearch[key];
+  savePrefsDebounced();
+  for (const paneView of state.terminal.values()) syncPaneSearchToggles(paneView);
+  if (view.searchInput?.value) {
+    // @xterm/addon-search skips re-highlighting when only options change for
+    // the same term; clearing decorations resets its cache so counts update.
+    try {
+      view.searchAddon?.clearDecorations();
+    } catch {
+      // ignore
+    }
+    runPaneSearch(view, { incremental: false });
+  } else {
+    updatePaneSearchCount(view);
+  }
+}
+
 function runPaneSearch(view, { previous = false, incremental = false } = {}) {
   if (!view?.searchAddon || !view.searchInput) return;
   const query = view.searchInput.value;
   if (!query) {
-    view.searchAddon.clearDecorations();
+    try {
+      view.searchAddon.clearDecorations();
+    } catch {
+      // ignore
+    }
     view.term?.clearSelection();
     view.searchResults = null;
+    view.searchInvalidRegex = null;
     updatePaneSearchCount(view);
     return;
   }
-  const options = { ...TERMINAL_SEARCH_OPTIONS, incremental: Boolean(incremental) };
-  const found = previous
-    ? view.searchAddon.findPrevious(query, options)
-    : view.searchAddon.findNext(query, options);
-  if (!found) {
-    view.searchResults = { resultIndex: -1, resultCount: 0 };
+  const validation = validatePaneSearchQuery(query, state.paneSearch);
+  if (!validation.ok) {
+    try {
+      view.searchAddon.clearDecorations();
+    } catch {
+      // ignore
+    }
+    view.searchResults = null;
+    view.searchInvalidRegex = validation.error || '正则表达式不合法';
+    updatePaneSearchCount(view);
+    return;
+  }
+  view.searchInvalidRegex = null;
+  const options = { ...TERMINAL_SEARCH_OPTIONS, ...state.paneSearch, incremental: Boolean(incremental) };
+  try {
+    const found = previous
+      ? view.searchAddon.findPrevious(query, options)
+      : view.searchAddon.findNext(query, options);
+    if (!found) {
+      view.searchResults = { resultIndex: -1, resultCount: 0 };
+      updatePaneSearchCount(view);
+    }
+  } catch (err) {
+    view.searchResults = null;
+    view.searchInvalidRegex = String(err?.message || '正则表达式不合法');
     updatePaneSearchCount(view);
   }
 }
@@ -1548,9 +1670,17 @@ function updatePaneSearchCount(view) {
   const query = view.searchInput?.value || '';
   if (!query) {
     view.searchCount.textContent = '';
+    view.searchCount.title = '';
     view.searchCount.classList.remove('is-empty');
     return;
   }
+  if (view.searchInvalidRegex) {
+    view.searchCount.textContent = '正则无效';
+    view.searchCount.title = String(view.searchInvalidRegex);
+    view.searchCount.classList.add('is-empty');
+    return;
+  }
+  view.searchCount.title = '';
   const results = view.searchResults;
   if (!results || results.resultCount === 0) {
     view.searchCount.textContent = '无结果';
@@ -1572,6 +1702,7 @@ function openPaneSearch(paneId) {
   setFocus(paneId, { focusTerminal: false });
   view.searchEl.hidden = false;
   view.paneEl.classList.add('search-open');
+  syncPaneSearchToggles(view);
   requestAnimationFrame(() => {
     view.searchInput.focus();
     view.searchInput.select();
@@ -1591,6 +1722,7 @@ function closePaneSearch(view) {
     // ignore
   }
   view.searchResults = null;
+  view.searchInvalidRegex = null;
   updatePaneSearchCount(view);
   focusTerminal(view.paneId);
 }
@@ -2434,12 +2566,15 @@ function formatFileSize(value) {
 function openFilePreviewModal(relPath, line = 1) {
   const projectPath = state.projectPath || state.defaultCwd || '';
   const targetLine = Math.max(1, Number(line) || 1);
+  let discardTimer = null;
   const html = `
     ${modalHeader(relPath, `工程：${projectNameOf(projectPath)}`)}
     <div class="modal-body" id="file-preview-body"><div class="project-empty">正在读取文件…</div></div>
     <div class="modal-foot">
       <button class="btn btn-ghost" type="button" id="file-preview-open">在编辑器中打开</button>
       <button class="btn" type="button" id="file-preview-edit" hidden>编辑</button>
+      <button class="btn btn-ghost" type="button" id="file-preview-undo" hidden>撤销</button>
+      <button class="btn btn-ghost" type="button" id="file-preview-redo" hidden>重做</button>
       <button class="btn btn-primary" type="button" id="file-preview-save" hidden>保存</button>
       <button class="btn btn-ghost" type="button" id="file-preview-cancel" hidden>取消编辑</button>
       <span class="foot-spacer"></span>
@@ -2447,24 +2582,54 @@ function openFilePreviewModal(relPath, line = 1) {
     </div>`;
   openModal({
     html,
+    onClose: () => {
+      clearTimeout(discardTimer);
+      discardTimer = null;
+    },
     onMount(modal, close) {
       const bodyEl = modal.querySelector('#file-preview-body');
       const openBtn = modal.querySelector('#file-preview-open');
       const editBtn = modal.querySelector('#file-preview-edit');
+      const undoBtn = modal.querySelector('#file-preview-undo');
+      const redoBtn = modal.querySelector('#file-preview-redo');
       const saveBtn = modal.querySelector('#file-preview-save');
       const cancelBtn = modal.querySelector('#file-preview-cancel');
       let fileData = null;
       let saving = false;
+      let discardArmed = false;
+      let editApi = null;
       const canEdit = () => Boolean(fileData && !fileData.binary && !fileData.truncated && fileData.hash);
+      const disarmCancel = () => {
+        discardArmed = false;
+        clearTimeout(discardTimer);
+        discardTimer = null;
+        if (cancelBtn) {
+          cancelBtn.textContent = '取消编辑';
+          cancelBtn.classList.remove('btn-danger');
+        }
+      };
+      const updateEditHint = (textarea, hintEl) => {
+        if (!textarea || !hintEl) return;
+        const dirty = textarea.value !== (fileData?.content || '');
+        hintEl.textContent = dirty
+          ? '已修改 · Ctrl+S 保存 · Ctrl+Z 撤销 · Ctrl+Y / Ctrl+Shift+Z 重做 · Esc 取消'
+          : 'Ctrl+S 保存 · Ctrl+Z 撤销 · Ctrl+Y / Ctrl+Shift+Z 重做 · Esc 取消编辑';
+      };
       const setMode = (editing) => {
         openBtn.hidden = editing;
         editBtn.hidden = editing || !canEdit();
+        undoBtn.hidden = !editing;
+        redoBtn.hidden = !editing;
         saveBtn.hidden = !editing;
         cancelBtn.hidden = !editing;
+        undoBtn.disabled = true;
+        redoBtn.disabled = true;
         saveBtn.disabled = false;
         saveBtn.textContent = '保存';
+        disarmCancel();
       };
       const renderPreview = () => {
+        editApi = null;
         setMode(false);
         if (!fileData) return;
         if (fileData.binary) {
@@ -2489,27 +2654,111 @@ function openFilePreviewModal(relPath, line = 1) {
         const targetEl = bodyEl.querySelector('.file-preview-line.is-target');
         if (targetEl) setTimeout(() => targetEl.scrollIntoView({ block: 'center' }), 0);
       };
+      const requestCancel = () => {
+        const textarea = bodyEl.querySelector('#file-edit-content');
+        if (!textarea) {
+          renderPreview();
+          return;
+        }
+        const dirty = textarea.value !== (fileData?.content || '');
+        if (!dirty) {
+          disarmCancel();
+          renderPreview();
+          return;
+        }
+        if (!discardArmed) {
+          discardArmed = true;
+          cancelBtn.textContent = '确认放弃修改';
+          cancelBtn.classList.add('btn-danger');
+          const hintEl = bodyEl.querySelector('#file-edit-hint');
+          if (hintEl) hintEl.textContent = '有未保存的修改：再次点击「确认放弃修改」或按 Esc 放弃';
+          clearTimeout(discardTimer);
+          discardTimer = setTimeout(() => {
+            disarmCancel();
+            const currentTextarea = bodyEl.querySelector('#file-edit-content');
+            if (currentTextarea) updateEditHint(currentTextarea, bodyEl.querySelector('#file-edit-hint'));
+          }, 4000);
+          return;
+        }
+        disarmCancel();
+        renderPreview();
+      };
       const enterEdit = () => {
         if (!canEdit()) return;
         setMode(true);
         bodyEl.innerHTML = `
           <div class="file-preview-meta">${esc(formatFileSize(fileData.size))} · 编辑模式</div>
           <textarea class="file-edit-textarea" id="file-edit-content" spellcheck="false" autocomplete="off"></textarea>
-          <div class="window-hint" id="file-edit-hint">Ctrl+S 保存 · Esc 取消编辑</div>
+          <div class="window-hint" id="file-edit-hint">Ctrl+S 保存 · Ctrl+Z 撤销 · Ctrl+Y / Ctrl+Shift+Z 重做 · Esc 取消编辑</div>
           <div class="file-edit-conflict" id="file-edit-conflict" hidden></div>
           <div class="form-error" id="file-edit-error" hidden></div>`;
         const textarea = bodyEl.querySelector('#file-edit-content');
-        textarea.value = fileData.content || '';
+        const hintEl = bodyEl.querySelector('#file-edit-hint');
+        const history = new TextEditHistory(fileData.content || '');
+        const updateButtons = () => {
+          undoBtn.disabled = !history.canUndo;
+          redoBtn.disabled = !history.canRedo;
+          undoBtn.title = history.canUndo ? '撤销 (Ctrl+Z)' : '没有可撤销的操作';
+          redoBtn.title = history.canRedo ? '重做 (Ctrl+Y / Ctrl+Shift+Z)' : '没有可重做的操作';
+          updateEditHint(textarea, hintEl);
+        };
+        const applyEntry = (entry) => {
+          if (!entry) return false;
+          textarea.value = entry.value;
+          try {
+            textarea.setSelectionRange(entry.selectionStart, entry.selectionEnd);
+          } catch {
+            // ignore selection errors
+          }
+          disarmCancel();
+          updateButtons();
+          textarea.focus();
+          return true;
+        };
+        const undo = () => applyEntry(history.undo());
+        const redo = () => applyEntry(history.redo());
+        editApi = { undo, redo, requestCancel };
+        textarea.value = history.value;
+        textarea.addEventListener('input', (event) => {
+          const previous = history.value;
+          const next = textarea.value;
+          history.record({
+            value: next,
+            selectionStart: textarea.selectionStart,
+            selectionEnd: textarea.selectionEnd,
+            group: editInputGroup(event, previous, next),
+            timestamp: Date.now(),
+          });
+          disarmCancel();
+          updateButtons();
+        });
         textarea.addEventListener('keydown', (event) => {
-          if ((event.ctrlKey || event.metaKey) && String(event.key || '').toLowerCase() === 's') {
+          if (event.isComposing) return;
+          const mod = Boolean(event.ctrlKey || event.metaKey) && !event.altKey;
+          const key = String(event.key || '').toLowerCase();
+          if (mod && key === 's') {
             event.preventDefault();
             saveFile(false);
-          } else if (event.key === 'Escape') {
+            return;
+          }
+          if (mod && key === 'z') {
+            event.preventDefault();
+            if (event.shiftKey) redo();
+            else undo();
+            return;
+          }
+          if (mod && key === 'y') {
+            event.preventDefault();
+            redo();
+            return;
+          }
+          if (event.key === 'Escape') {
             event.preventDefault();
             event.stopPropagation();
-            renderPreview();
+            requestCancel();
           }
         });
+        updateButtons();
         textarea.focus();
       };
       const fetchFile = async () => {
@@ -2609,8 +2858,13 @@ function openFilePreviewModal(relPath, line = 1) {
         openProjectFile(relPath, targetLine);
       });
       editBtn.addEventListener('click', enterEdit);
+      undoBtn.addEventListener('click', () => editApi?.undo());
+      redoBtn.addEventListener('click', () => editApi?.redo());
       saveBtn.addEventListener('click', () => saveFile(false));
-      cancelBtn.addEventListener('click', renderPreview);
+      cancelBtn.addEventListener('click', () => {
+        if (editApi) editApi.requestCancel();
+        else renderPreview();
+      });
       fetchFile()
         .then((data) => {
           if (!modal.isConnected) return;
@@ -2881,10 +3135,14 @@ function notifyTransition(prev, meta) {
       },
       timeout: 7000,
     });
-    notifySystem(`${meta.agent.name} 正在等待输入`, `${meta.title} 需要确认或回答${meta.statusMessage ? `：${meta.statusMessage}` : ''}`);
+    notifySystem(
+      `${meta.agent.name} 正在等待输入`,
+      `${meta.title} 需要确认或回答${meta.statusMessage ? `：${meta.statusMessage}` : ''}`,
+      { paneId: meta.id },
+    );
   }
   if (meta.agent && meta.status === 'idle' && (prev.status === 'working' || prev.status === 'blocked')) {
-    notifySystem(`${meta.agent.name} 已空闲`, `${meta.title} 已完成本轮任务`);
+    notifySystem(`${meta.agent.name} 已空闲`, `${meta.title} 已完成本轮任务`, { paneId: meta.id });
   }
 }
 
@@ -3587,7 +3845,7 @@ function openHelpModal() {
             <tr><td>鼠标右键</td><td>复制、粘贴、全选、重命名、最大化、指定智能体、导出回滚日志、关闭窗格</td></tr>
             <tr><td>鼠标中键</td><td>粘贴剪贴板内容</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd></td><td>全选当前终端缓冲区</td></tr>
-            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭；搜索栏可导出匹配结果）</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭；搜索栏 Aa / W / .* 按钮或 Alt+C / Alt+W / Alt+R 切换区分大小写、全词、正则，可导出当前筛选结果）</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd></td><td>打开命令面板：快速切换工程、启动窗格、打开模板 / GitHub / Magpie / 设置，或切换侧栏 / 广播 / 最大化 / 搜索（可在设置中心「快捷键」中自定义）</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>ArrowLeft/Right</kbd></td><td>直接新建 Shell 窗格 / 在窗格间循环聚焦（均可在设置中心自定义）</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd> / <kbd>M</kbd> / <kbd>E</kbd> / <kbd>X</kbd></td><td>广播输入 / 最大化 / 重启当前窗格 / 关闭当前窗格（可在设置中心自定义）</td></tr>
@@ -3598,6 +3856,7 @@ function openHelpModal() {
       <div class="help-section">
         <h3>工程与分屏</h3>
         <ul>
+          <li><strong>系统通知</strong>：等待输入 / 任务完成时发送系统通知；点击通知会显示窗口并聚焦对应窗格；可在设置中心关闭通知、仅在窗口不在前台时通知或关闭系统提示音（浏览器模式需授予通知权限）。</li>
           <li>点击顶栏的工程名（如 <code>cmd</code>）可切换工程：支持输入路径、浏览本机目录、最近工程、自动扫描主目录中的 Git 工程；桌面版还提供系统文件夹选择器。</li>
           <li>工程选择窗口的「GitHub 仓库」页：输入 <code>https://github.com/owner/repo</code>、<code>git@github.com:owner/repo.git</code> 或 <code>owner/repo</code>，克隆到指定目录（默认 <code>~/projects</code>）并切换为当前工程；已登录 GitHub CLI（<code>gh</code>）时可直接从「我的 GitHub 仓库」选择并克隆私有仓库，未登录时走 <code>git clone</code> 克隆公开仓库。</li>
           <li>顶栏工程切换器右侧的 GitHub 按钮：查看当前工程的 GitHub 概览——仓库信息、当前分支与领先/落后、未提交变更、最近提交（点击查看提交详情与 Diff，「全部历史」可查看文件级历史）、打开的 Pull Request、打开的 Issue 与最近 Actions 运行记录；Actions 详情支持重新运行全部或失败任务；PR 详情支持切换草稿状态、添加/移除标签与请求审查人。</li>
@@ -3615,6 +3874,7 @@ function openHelpModal() {
           <li>每个窗格标题栏提供：拖动把手（拖动到另一窗格可交换位置）、向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例。</li>
           <li><strong>终端导出</strong>：窗格右键菜单或命令面板可把完整回滚缓冲区导出为 <code>.log</code>、带 ANSI 颜色的独立 HTML，或把当前会话录制帧导出为可播放/拖动进度的 HTML 回放；窗格搜索栏的 <kbd>⤓</kbd> 按钮可导出当前搜索词的全部匹配行。</li>
           <li>双击窗格标题可重命名；点击智能体徽标可手动指定 agent 或恢复自动识别。</li>
+          <li><strong>文件编辑器撤销/重做</strong>：文件预览的编辑模式支持撤销 / 重做按钮与 <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>（连续输入会合并为一步），有未保存修改时按 Esc 或点取消会先要求确认放弃。</li>
           <li>顶部「广播」开启后，键盘输入与粘贴会同时发送到所有运行中的窗格；终端的自动应答（如光标位置回复）只回给原窗格。</li>
           <li>最多同时打开 6 个窗格。关闭窗格会结束其中的进程；agent 运行中关闭前会二次确认。</li>
         </ul>
@@ -7107,6 +7367,8 @@ function openSettingsModal(options = {}) {
         <h3 class="settings-title">系统通知</h3>
         <label class="settings-check"><input type="checkbox" id="settings-notifications" ${state.settings.notificationsEnabled ? 'checked' : ''} /><span>启用系统通知（等待输入 / 任务完成）</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-notify-bg" ${state.settings.notifyOnlyWhenUnfocused ? 'checked' : ''} /><span>仅在窗口不在前台时通知</span></label>
+        <label class="settings-check"><input type="checkbox" id="settings-notification-sound" ${state.settings.notificationSound ? 'checked' : ''} /><span>通知播放系统提示音</span></label>
+        <div class="window-hint">点击系统通知会显示窗口并聚焦对应窗格；系统免打扰 / 专注助手可能抑制通知或提示音。</div>
         <div class="config-actions">
           <button class="btn btn-mini" type="button" id="settings-test-notify">发送测试通知</button>
           <span class="window-hint" id="settings-notify-hint"></span>
@@ -7187,6 +7449,7 @@ function openSettingsModal(options = {}) {
       const updateDownloadBtn = modal.querySelector('#settings-update-download');
       const updateInstallBtn = modal.querySelector('#settings-update-install');
       const notifyBgEl = modal.querySelector('#settings-notify-bg');
+      const notifySoundEl = modal.querySelector('#settings-notification-sound');
       const notifyHint = modal.querySelector('#settings-notify-hint');
       const testNotifyBtn = modal.querySelector('#settings-test-notify');
       const fontSizeEl = modal.querySelector('#settings-font-size');
@@ -7220,9 +7483,10 @@ function openSettingsModal(options = {}) {
         persist({ notificationsEnabled: notificationsEl.checked });
       });
       notifyBgEl.addEventListener('change', () => persist({ notifyOnlyWhenUnfocused: notifyBgEl.checked }));
+      notifySoundEl.addEventListener('change', () => persist({ notificationSound: notifySoundEl.checked }));
       testNotifyBtn.addEventListener('click', () => {
         notifySystem('AgentSplit 测试通知', '系统通知已启用：等待输入或任务完成时会提醒你。', { force: true });
-        notifyHint.textContent = '已发送（若未显示请检查系统通知权限）';
+        notifyHint.textContent = '已发送（点击通知可聚焦窗格；若未显示请检查系统通知权限）';
       });
       fontSizeEl.addEventListener('change', () => {
         const value = Math.max(10, Math.min(22, Math.round(Number(fontSizeEl.value) || 13)));
@@ -10379,6 +10643,11 @@ function bindGlobalListeners() {
     windowModalSync?.(snapshot);
   });
   window.agentsplitDesktop?.onUpdateStatus?.((info) => applyUpdateStatus(info));
+  window.agentsplitDesktop?.onNotificationClick?.((payload = {}) => {
+    const paneId = typeof payload?.paneId === 'string' ? payload.paneId : '';
+    if (!paneId) return;
+    focusPaneById(paneId, { focusTerminal: true });
+  });
   window.agentsplitDesktop?.onTrayAction?.((action, payload = {}) => {
     if (action === 'new-pane') openLaunchModal();
     else if (action === 'command-palette') openCommandPalette();

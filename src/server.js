@@ -1863,12 +1863,91 @@ export async function startServer(options = {}) {
     }
   };
 
-  manager.on('pane', (pane) => broadcast({ type: 'pane', pane }));
-  manager.on('removed', ({ paneId }) => broadcast({ type: 'pane-removed', paneId }));
-  manager.on('reset', ({ paneId }) => broadcast({ type: 'pane-reset', paneId }));
-  manager.on('output', ({ paneId, data, seq }) => broadcast({ type: 'output', paneId, data, seq }));
-  manager.on('clipboard-write', (payload) => broadcast({ type: 'clipboard-write', ...payload }));
-  manager.on('clipboard-read', (payload) => broadcast({ type: 'clipboard-read', ...payload }));
+  // Coalesce PTY output into short frames so high-throughput programs do not
+  // produce one JSON/WebSocket frame per read. Replay buffers still store every
+  // original chunk with its seq; the merged message carries the last seq.
+  const rawBatchMs = Number(options.outputBatchMs ?? env.AGENTSPLIT_OUTPUT_BATCH_MS ?? 16);
+  const outputBatchMs = Number.isFinite(rawBatchMs) ? Math.max(0, Math.min(500, rawBatchMs)) : 16;
+  const outputBatchMaxChars = 64 * 1024;
+  const pendingOutput = new Map();
+  let outputFlushTimer = null;
+
+  const hasAttachedClients = () => {
+    for (const ws of clients) {
+      if (ws.attached && ws.readyState === WebSocket.OPEN) return true;
+    }
+    return false;
+  };
+
+  const clearPendingOutput = () => {
+    pendingOutput.clear();
+    if (outputFlushTimer) {
+      clearTimeout(outputFlushTimer);
+      outputFlushTimer = null;
+    }
+  };
+
+  const flushPendingOutput = () => {
+    if (outputFlushTimer) {
+      clearTimeout(outputFlushTimer);
+      outputFlushTimer = null;
+    }
+    if (!pendingOutput.size) return;
+    const entries = Array.from(pendingOutput.values());
+    pendingOutput.clear();
+    for (const entry of entries) {
+      broadcast({ type: 'output', paneId: entry.paneId, data: entry.parts.join(''), seq: entry.seq });
+    }
+  };
+
+  const queueOutput = ({ paneId, data, seq }) => {
+    if (typeof paneId !== 'string' || typeof data !== 'string' || !data) return;
+    if (outputBatchMs <= 0) {
+      broadcast({ type: 'output', paneId, data, seq });
+      return;
+    }
+    // Without attached clients there is nothing to stream; attach replays from
+    // the manager's ring buffer instead.
+    if (!hasAttachedClients()) return;
+    let entry = pendingOutput.get(paneId);
+    if (!entry) {
+      entry = { paneId, parts: [], chars: 0, seq };
+      pendingOutput.set(paneId, entry);
+    }
+    entry.parts.push(data);
+    entry.chars += data.length;
+    entry.seq = seq;
+    if (entry.chars >= outputBatchMaxChars) {
+      flushPendingOutput();
+      return;
+    }
+    if (!outputFlushTimer) {
+      outputFlushTimer = setTimeout(flushPendingOutput, outputBatchMs);
+      outputFlushTimer.unref?.();
+    }
+  };
+
+  manager.on('pane', (pane) => {
+    flushPendingOutput();
+    broadcast({ type: 'pane', pane });
+  });
+  manager.on('removed', ({ paneId }) => {
+    flushPendingOutput();
+    broadcast({ type: 'pane-removed', paneId });
+  });
+  manager.on('reset', ({ paneId }) => {
+    flushPendingOutput();
+    broadcast({ type: 'pane-reset', paneId });
+  });
+  manager.on('output', (event) => queueOutput(event));
+  manager.on('clipboard-write', (payload) => {
+    flushPendingOutput();
+    broadcast({ type: 'clipboard-write', ...payload });
+  });
+  manager.on('clipboard-read', (payload) => {
+    flushPendingOutput();
+    broadcast({ type: 'clipboard-read', ...payload });
+  });
 
   wss.on('connection', (ws) => {
     ws.attached = false;
@@ -1879,6 +1958,7 @@ export async function startServer(options = {}) {
     });
     ws.on('close', () => {
       clients.delete(ws);
+      if (!hasAttachedClients()) clearPendingOutput();
     });
     ws.on('error', () => {
       clients.delete(ws);
@@ -1911,6 +1991,9 @@ export async function startServer(options = {}) {
       }
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'attach') {
+        // Deliver queued batches to existing clients before this client
+        // replays, otherwise the new client would receive them twice.
+        flushPendingOutput();
         ws.attached = true;
         const seqs = msg.seqs && typeof msg.seqs === 'object' ? msg.seqs : {};
         const panes = manager.listPanes();
@@ -2035,6 +2118,7 @@ export async function startServer(options = {}) {
     if (closing) return closing;
     closing = new Promise((resolve) => {
       clearInterval(heartbeat);
+      clearPendingOutput();
       for (const ws of clients) {
         try {
           ws.terminate();

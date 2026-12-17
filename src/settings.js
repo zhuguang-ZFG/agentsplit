@@ -77,6 +77,7 @@ export function normalizeShortcuts(raw) {
 export const DEFAULT_SETTINGS = Object.freeze({
   notificationsEnabled: true,
   notifyOnlyWhenUnfocused: true,
+  notificationSound: true,
   terminalFontSize: 13,
   magpieAutoStart: true,
   shortcuts: DEFAULT_SHORTCUTS,
@@ -92,6 +93,10 @@ export function normalizeSettings(raw) {
       input.notifyOnlyWhenUnfocused === undefined
         ? DEFAULT_SETTINGS.notifyOnlyWhenUnfocused
         : Boolean(input.notifyOnlyWhenUnfocused),
+    notificationSound:
+      input.notificationSound === undefined
+        ? DEFAULT_SETTINGS.notificationSound
+        : Boolean(input.notificationSound),
     terminalFontSize: Number.isFinite(fontSize)
       ? Math.max(10, Math.min(22, Math.round(fontSize)))
       : DEFAULT_SETTINGS.terminalFontSize,

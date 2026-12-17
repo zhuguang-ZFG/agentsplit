@@ -17,7 +17,7 @@
 - **窗口与缩放**：顶栏放大镜按钮提供 50%–200% 原生缩放、全屏、始终置顶、移动到下一显示器、回到主屏居中与可选全局快捷键（Ctrl+Alt+↑/↓ 缩放、Ctrl+Alt+0 重置、Ctrl+Alt+F 全屏、Ctrl+Alt+T 置顶）；窗口状态保存到 `<AGENTSPLIT_HOME>/window-state.json`。
 - **内置 Magpie 网关**：应用内嵌 [yetone/magpie](https://github.com/yetone/magpie) CLI（MIT，Windows x64 当前 v0.1.6649），启动时自动运行 `magpie serve --web=127.0.0.1:0`：在 `127.0.0.1:3425` 提供 OpenAI / Anthropic / Gemini 兼容网关，并在本机随机端口提供 Magpie 管理界面；面板可启停/刷新网关、查看模型/路由组/供应商、配额窗口与 7 天用量、打开内嵌 Magpie 管理面板（Electron 子窗口）；启动器可直接选择 Magpie 模型并调用 `magpie <agent> <model>` 切换；检测到本机已有 Magpie 网关时直接复用，不重复启动；启用 local-key 校验时支持读取 `local-key` 并提示鉴权状态。
 - **Magpie 插件支持**：内置 Magpie CLI 本身支持社区插件（`magpie plugin`）与 14 个内置插件；AgentSplit 的窗口与缩放面板新增可折叠「Magpie 插件」区域，可查看已安装社区插件（启用/停用状态、提供的 provider、安装时间）、插件供应商与内置插件状态，支持启停单个社区插件与一键 `plugin update`；安装新插件与登录插件供应商通过 Magpie 管理界面完成。
-- **系统通知与设置中心**：等待输入/空闲切换时发送桌面通知（可仅窗口失焦时通知）；顶栏设置窗口集中管理通知、终端字号（10–22）、Magpie 自动启动与后台守护进程状态。
+- **系统通知与设置中心**：等待输入/空闲切换时发送桌面通知（可仅窗口失焦时通知、可关闭系统提示音）；点击通知会显示窗口并聚焦对应窗格；顶栏设置窗口集中管理通知与提示音、终端字号（10–22）、Magpie 自动启动与后台守护进程状态。
 - **Git 工作流**：GitHub 概览内支持工作区变更暂存/全部暂存/取消暂存/丢弃（两步确认；仅有已暂存变更时不再显示无效的丢弃按钮）、按 Hunk 暂存/取消暂存（`git apply --cached [--reverse]` 写入 stdin）、填写提交信息提交已暂存变更（Enter 提交）、Amend 上次提交（两步确认，可用新信息改写或并入已暂存改动）、Stash 全部变更并在列表查看 Diff/弹出/应用/删除、推送当前分支（无上游时自动 `git push -u origin <branch>`）、分支列表/新建/切换（带脏工作区保护）、当前分支创建 PR、PR 详情内嵌审查（正文、评论、审查结论、统一 Diff、评论与提交审查），提交历史（按分支 / 作者 / 日期筛选）与提交详情（文件统计与 unified Diff）。
 - **会话持久化守护**：服务端可作为后台守护运行（`bin/agentsplit-daemon.js`），关闭桌面窗口后窗格与 Magpie 继续存活，重新打开自动连接并回放会话；设置中心可停止守护。
 - **系统托盘与快捷切换**：桌面版创建系统托盘图标，关闭主窗口时隐藏到托盘而不是退出（托盘菜单「退出 AgentSplit」才真正退出）；托盘菜单显示当前工程与窗格 / 工作 / 等待输入数量，支持显示主窗口、新建智能体 / 窗格、打开命令面板、选择工程、快速切换最近工程、设置、Magpie 管理与退出；托盘状态由渲染进程同步，托盘操作通过 IPC 触发主窗口对应动作。
@@ -34,7 +34,9 @@
 - 自动识别：进程树（穿透 `node/npx/bun/python/sh -c` 等包装器）→ OSC 窗口标题 → 屏幕输出；带 [herdr](https://github.com/herdrdev/herdr) 的 23 份状态检测清单（152 条规则，含 Embit 适配）。
 - **Pi / Oh My Pi 深度适配**：内置 herdr 兼容扩展状态通道，并把 AgentSplit 自带状态扩展安装到已有 Pi/OMP 全局扩展目录（Shell 中手动运行、启动器启动都生效；已装 herdr 扩展走桥接模式补全权限/UI 阻塞，未安装走完整模式直接上报状态）；启动器显示配置、模型、扩展、凭据与状态通道状态；应用重启自动恢复窗格列表与 Pi/OMP 会话（Pi `--session` / OMP `--resume`）；OMP 在主目录自动追加 `--allow-home`；修正 `π >`（OMP）与 `π -` / `pi`（Pi）标题识别。
 - 零侵入：不修改任何现有 agent 配置或设置；仅在已存在的 Pi / OMP 扩展目录放置一个可删除的 `agentsplit-state-extension.ts`（`AGENTSPLIT_INSTALL_EXTENSIONS=0` 可关闭）。
-- 刷新 / 重连不丢会话：PTY 运行在本地服务端，输出按序号回放，不会重复写入。
+- 刷新 / 重连不丢会话：PTY 运行在本地服务端，输出按序号回放，不会重复写入；实时输出按约 16ms 合批发送（`AGENTSPLIT_OUTPUT_BATCH_MS` 可调，0 关闭），客户端落后超过回放缓冲时改用服务端终端屏幕的 ANSI 快照重置恢复（`snapshot: true`）。
+- **终端搜索增强**：窗格搜索支持区分大小写（Aa / `Alt+C`）、全词（W / `Alt+W`）与正则（.* / `Alt+R`），选项持久化；正则无效时在计数处提示；导出搜索结果按当前筛选条件匹配并在文件头记录选项。
+- **文件编辑器撤销/重做**：应用内轻编辑器支持撤销 / 重做按钮与 `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`（连续输入合并为一步、最多 64 步 / 4 MB 历史），有未保存修改时取消或 `Esc` 需二次确认放弃。
 
 ![AgentSplit 主界面：Shell + 自动识别的 Claude Code，等待输入状态](docs/assets/main.png)
 
@@ -126,7 +128,7 @@ npm run release -- --build --publish # 一步构建、校验并发布
 | 鼠标中键 | 粘贴剪贴板内容 |
 | 右键 | 菜单：复制 / 粘贴 / 全选 / 重命名 / 最大化 / 指定智能体 / 关闭 |
 | `Ctrl+Shift+A` | 全选当前终端缓冲区 |
-| `Ctrl+Shift+F` | 在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭） |
+| `Ctrl+Shift+F` | 在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭；Aa / W / .* 或 `Alt+C/W/R` 切换区分大小写、全词、正则） |
 | 其余按键 | 原样送入 PTY：`Ctrl+D`、`Ctrl+Z`、`Ctrl+L`、`Ctrl+R`、`Tab`、方向键、`Shift+Enter`、`Esc`、IME 组合输入等 |
 | 拖放文件到窗格 | 插入按当前 Shell 转义的本地路径（桌面版；浏览器模式提示无法获取本地路径） |
 | `Ctrl+V`（剪贴板为截图时） | 保存 PNG 到临时目录并插入文件路径（默认 `<tmp>/agentsplit-paste`，`AGENTSPLIT_PASTE_DIR` 可覆盖，上限 8 MB） |
@@ -405,9 +407,10 @@ flowchart LR
 
 ### WebSocket `/ws`
 
-- 服务端 → 客户端：`hello`、`sync`、`replay {paneId, data, seq, reset, truncated}`、`output {paneId, data, seq}`、`pane`、`pane-removed`、`pane-reset`、`clipboard-write {paneId, selection, text}`、`clipboard-read {paneId, selection}`、`error`、`input-rejected`。
+- 服务端 → 客户端：`hello`、`sync`、`replay {paneId, data, seq, reset, truncated, snapshot?}`、`output {paneId, data, seq}`、`pane`、`pane-removed`、`pane-reset`、`clipboard-write {paneId, selection, text}`、`clipboard-read {paneId, selection}`、`error`、`input-rejected`。
 - 客户端 → 服务端：`attach {seqs}`、`input {paneId, data}`、`resize {paneId, cols, rows}`、`clipboard-reply {paneId, selection?, text}`、`ping`。
-- 重连时客户端提交每个窗格的最后序号；服务端仅补发缺失输出，不重复回放；若客户端落后超过回放缓冲窗口，则 `reset: true, truncated: true` 并重置终端后重放仍保留的输出。服务实例变化（`serverId` 改变）时重建终端并全量回放。
+- 实时 `output` 帧由服务端按约 16ms（`AGENTSPLIT_OUTPUT_BATCH_MS`）合批发送到已 attach 的客户端：同一窗格按顺序拼接 `data`，`seq` 取本批最后一块；其他事件广播前会先刷新待发批次，`attach` 前先向既有客户端刷新批次，再向新客户端发送回放，避免与回放重复。
+- 重连时客户端提交每个窗格的最后序号；服务端仅补发缺失输出，不重复回放；若客户端落后超过回放缓冲窗口，则 `reset: true, truncated: true` 并优先发送 `snapshot: true` 的 ANSI 屏幕快照（来自服务端 `@xterm/headless` 缓冲区的颜色、备用屏幕与光标位置），没有可用终端时回退为重放仍保留的原始输出。服务实例变化（`serverId` 改变）时重建终端并全量回放。
 - 只有完成 `attach` 的连接才接收实时事件；`attach` 时先回放再同步窗格元数据，保证顺序一致。
 
 ## 安全
@@ -445,6 +448,7 @@ flowchart LR
 | `AGENTSPLIT_PROCESS_SCAN=0` | 禁用进程树识别，仅标题/屏幕 |
 | `AGENTSPLIT_PROCESS_INTERVAL_MS` | 进程采样间隔（默认 2500ms Windows / 1500ms POSIX） |
 | `AGENTSPLIT_IDLE_SETTLE_MS` | `working/blocked → idle` 稳定确认时间（默认 600ms） |
+| `AGENTSPLIT_OUTPUT_BATCH_MS` | WebSocket 终端输出合批间隔（毫秒，默认 16；`0` 关闭合批） |
 | `EMBIT_AGENT_CMD` | 覆盖 Embit 的 `embit-agent.cmd` 路径（默认依次检查 `D:\Users\kimi\embedded-agent\embit-agent.cmd`、`~/embedded-agent/embit-agent.cmd` 和 PATH） |
 | `EMBIT_HOME` | Embit 状态目录（默认 `<embit 安装目录>\.embit`，自动 init 检查遵循该变量） |
 | `AGENTSPLIT_SHELL` | 覆盖 Shell 可执行文件 |
@@ -455,7 +459,7 @@ flowchart LR
 ## 测试与验证
 
 ```bash
-npm test                  # 184 个测试：单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作/行内评论 + 工程文件树/搜索过滤/预览编辑 + 工程脚本/端口 + 快捷键 + 变更/Diff/Hunk/提交/推送/Amend/Stash/提交历史筛选/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
+npm test                  # 195 个测试：单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作/行内评论 + 工程文件树/搜索过滤/预览编辑 + 工程脚本/端口 + 快捷键 + 变更/Diff/Hunk/提交/推送/Amend/Stash/提交历史筛选/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
 ```
 
 - 清单引擎：23 份 herdr 清单全部编译（152 条规则），Claude/Codex/Gemini/OpenCode/Embit 状态 fixture，本地覆盖/非法覆盖回退，正则翻译。
@@ -480,6 +484,7 @@ npm test                  # 184 个测试：单元 + 真实 PTY 端到端 + 会�
 - GitHub PR 行内协作：PR 详情解析 `headRefOid`/行内评论/仓库标签；`addPullRequestLineComment` 校验与 `gh api` 参数；集成测试覆盖 PR 评论、文件保存冲突与端口 API。
 - 交互与导出：窗格拖动交换（`swapPaneIds` 保持分叉比例与树结构）、可配置快捷键（新建 Shell / 上下窗格 / 窗格搜索 / 广播 / 关闭 / 重启 / 最大化）规范化；终端日志与搜索结果导出格式（头部信息、大小写不敏感匹配、行号、非法文件名字符清理）；文件管理器 `reveal/openDir` 跨平台参数。
 - 重连与录制优化：回放缓冲落后时 `getReplay` 返回 `reset: true, truncated: true` 并重放保留窗口，避免把尾部输出追加到过期屏幕；`SocketClient` 忽略被 `reconnectNow()` 替换的旧套接字迟到的 `close` 事件，不误报断开或触发多余重连；终端录制改由 xterm 写入回调标记脏数据、每秒仅对发生输出的窗格抓取帧，达到帧数/字节上限后停止采样，销毁窗格时清理初始化定时器与终端引用；侧栏会话列表内容未变化时不重建 DOM；回环绑定拒绝非回环 `Host`，Electron 导航按完整 origin 校验。
+- 全量功能增强：WebSocket 输出 16ms 合批与顺序/attach 去重（`ws-batch` 单测）、截断回放 ANSI 屏幕快照（普通/备用屏幕、颜色、最大行数/字符数、光标位置与 `getReplay` 回退，见 `terminal-snapshot`/`pane-replay` 单测）、窗格搜索区分大小写/全词/正则及导出文件头记录选项（`terminal-export` 单测）、编辑历史合并连续输入/撤销重做/上限裁剪（`edit-history` 单测）、系统通知负载清洗与 `paneId` 校验（`notification` 单测）及设置 `notificationSound` 持久化。
 - GitHub 协作：通知全部已读与单线程已读、PR 草稿切换与标签/审查人增删、Actions 重新运行（`--failed`）及参数校验；PR 详情解析标签与请求审查人。
 - 终端输入：Shell 路径转义（PowerShell/CMD/POSIX）、拖放路径拼接、`file:line:col` 检测（绝对/相对/裸文件名、忽略 URL 与版本号）、CJK 显示列宽、Windows/POSIX 路径解析。
 - 剪贴板图片与文件打开：PNG 校验/落盘/过期清理/超限、`--goto file:line:col` 编辑器优先与系统默认打开回退（Windows 经环境变量传路径）、路径校验与行列钳制。
@@ -510,6 +515,7 @@ npm test                  # 184 个测试：单元 + 真实 PTY 端到端 + 会�
 - 外部会话发现依赖进程工作目录：以其他用户 / 管理员身份运行、无法读取 PEB 或 `/proc` 的进程会被跳过（不猜测归属）；Windows 上以 PEB 偏移读取 x64/x86 目标，未来系统结构变化可能影响读取（失败时仅退化为 `cwd` 为空）。
 - 内置状态扩展默认安装到已存在的 Pi/OMP 全局扩展目录，手动在 Shell 中运行也会生效；若设置 `AGENTSPLIT_INSTALL_EXTENSIONS=0`、启动时对应 agent 配置目录尚不存在，或用户以 `--no-extensions` 启动 agent，则回退到已有 herdr 扩展/屏幕规则（Oh My Pi 无内置屏幕清单时仅识别身份）。真实 Pi TUI 的 UI 提示阻塞态已用临时提示扩展验证（无需付费模型）；权限系统/工具审批链路由本地 socket 事件模拟与桥接单测覆盖，未使用付费模型触发完整模型工具调用。
 - 外部会话仅做发现与位置展示，不接管或镜像已有 PTY，也不嵌入外部进程；终端类型（Windows Terminal、VS Code 等）由父进程链推断，未知时显示「外部终端」，Windows Terminal 内部的具体 pane 编号无法获取。
+- 回放缓冲溢出后的屏幕快照取自服务端 `@xterm/headless` 镜像（当前保留 100 行回滚 + 当前屏幕），因此更早的客户端 8000 行回滚历史在该场景下无法恢复；快照恢复后继续接收实时输出。
 - 不做 SSH / 远程主机、git worktree 隔离、agent 间编排。
 - OSC 52 读写默认每次询问，可在帮助中设为始终允许/拒绝，单次数据上限 96 KiB base64（约 72 KiB 文本）。Kitty 图形协议仅支持常用静态图像子集：直接传输 `t=d`、PNG/RGB/RGBA、`o=z`、分块 `m=1/0`、动作 `a=t/T/p/d/q`、`c/r` 单元尺寸与 `C=1` 光标保持；不支持文件/共享内存传输、动画、源裁剪/偏移、placement id、z-index 与 Unicode 占位符，删除或覆盖操作不会擦除已渲染像素。图像由 `@xterm/addon-image` 渲染（Sixel 为 beta、iTerm2 IIP 为 alpha），限制单图 4M 像素、每窗格图像存储 24 MB、单序列 8 MB。Windows ConPTY 实测会过滤 DCS（Sixel）、APC（Kitty）与 OSC 52 查询序列，因此这些协议在 Windows 上能否到达应用取决于 ConPTY（OSC 52 写入与 iTerm2 IIP 可正常穿过）；WebGL 渲染在驱动/GPU 不可用或 WebGL 上下文丢失时会回退到 xterm 默认渲染器（性能较低但功能不受影响）。
 - 极窄窗格中若用户 PowerShell 开启了 PSReadLine 预测式 IntelliSense，PowerShell 会打印窗口过小的提示（原生终端在同样尺寸下行为一致）。

@@ -14,6 +14,7 @@ import { embitNeedsInit, embitMagpieRuntimeEnv } from './embit.js';
 import { KittyGraphicsBridge } from './kitty.js';
 import { HerdrChannel } from './herdr-channel.js';
 import { ensureAgentSplitExtension, hasAgentSplitExtension } from './omp-pi.js';
+import { serializeTerminalSnapshot } from './terminal-snapshot.js';
 import {
   MAX_PANES,
   DEFAULT_COLS,
@@ -759,8 +760,18 @@ export class PaneManager extends EventEmitter {
     const truncated = Boolean(first && after >= 0 && after + 1 < first.seq);
     if (truncated) {
       // The client missed chunks that already fell out of the ring buffer.
-      // Appending the retained tail onto its stale terminal would leave a
-      // corrupted screen, so reset and replay everything still retained.
+      // Prefer a deterministic ANSI screen snapshot of the server mirror;
+      // otherwise reset and replay everything still retained.
+      const snapshot = pane.term ? serializeTerminalSnapshot(pane.term) : '';
+      if (snapshot) {
+        return {
+          data: snapshot,
+          seq,
+          reset: true,
+          truncated: true,
+          snapshot: true,
+        };
+      }
       return {
         data: pane.replay.map((c) => c.data).join(''),
         seq,

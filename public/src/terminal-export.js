@@ -31,11 +31,64 @@ export function sanitizeExportFilename(name, ext = '.log') {
   return base;
 }
 
-export function findPaneSearchMatches(lines, query) {
-  const needle = String(query ?? '').trim();
-  if (!needle) return [];
-  const lower = needle.toLowerCase();
-  return normalizeLines(lines).filter((line) => line.text.toLowerCase().includes(lower));
+// Mirrors @xterm/addon-search's whole-word boundary character set so exported
+// results agree with the in-terminal search highlights.
+const WHOLE_WORD_BOUNDARIES = " ~!@#$%^&*()+`-=[]{}|\\;:\"',./<>?";
+
+export function normalizePaneSearchOptions(options = {}) {
+  return {
+    caseSensitive: Boolean(options?.caseSensitive),
+    wholeWord: Boolean(options?.wholeWord),
+    regex: Boolean(options?.regex),
+  };
+}
+
+export function validatePaneSearchQuery(query, options = {}) {
+  const raw = String(query ?? '');
+  if (!raw.trim()) return { ok: true };
+  const opts = normalizePaneSearchOptions(options);
+  if (!opts.regex) return { ok: true };
+  try {
+    new RegExp(raw, opts.caseSensitive ? 'g' : 'gi');
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || '正则表达式不合法') };
+  }
+}
+
+function isWholeWordMatch(text, index, length) {
+  const before = index > 0 ? text[index - 1] : '';
+  const after = index + length < text.length ? text[index + length] : '';
+  return (
+    (index === 0 || WHOLE_WORD_BOUNDARIES.includes(before)) &&
+    (index + length === text.length || WHOLE_WORD_BOUNDARIES.includes(after))
+  );
+}
+
+export function findPaneSearchMatches(lines, query, options = {}) {
+  const raw = String(query ?? '');
+  if (!raw.trim()) return [];
+  const opts = normalizePaneSearchOptions(options);
+  let pattern;
+  try {
+    const source = opts.regex ? raw : raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    pattern = new RegExp(source, opts.caseSensitive ? 'g' : 'gi');
+  } catch {
+    return [];
+  }
+  return normalizeLines(lines).filter((line) => {
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(line.text)) !== null) {
+      if (match[0].length === 0) {
+        pattern.lastIndex += 1;
+        if (pattern.lastIndex > line.text.length) return false;
+        continue;
+      }
+      if (!opts.wholeWord || isWholeWordMatch(line.text, match.index, match[0].length)) return true;
+    }
+    return false;
+  });
 }
 
 function exportHeader({ title, projectPath, exportedAt }) {
@@ -273,14 +326,23 @@ export function formatPaneSearchResults({
   title = '',
   projectPath = '',
   exportedAt = new Date(),
+  options = {},
 } = {}) {
-  const cleanQuery = String(query ?? '').trim();
-  const matches = findPaneSearchMatches(lines, cleanQuery);
+  const rawQuery = String(query ?? '');
+  const cleanQuery = rawQuery.trim();
+  const opts = normalizePaneSearchOptions(options);
+  const matches = findPaneSearchMatches(lines, rawQuery, opts);
+  const optionLabels = [
+    opts.caseSensitive ? '区分大小写' : null,
+    opts.wholeWord ? '全词' : null,
+    opts.regex ? '正则' : null,
+  ].filter(Boolean);
   const header = [
     ...exportHeader({ title, projectPath, exportedAt }),
     `# 搜索词: ${cleanQuery}`,
+    optionLabels.length ? `# 搜索选项: ${optionLabels.join(' / ')}` : null,
     `# 匹配行: ${matches.length}`,
-  ];
+  ].filter(Boolean);
   const body = matches.map((line) => `${line.number}: ${line.text}`);
   return `${header.join('\n')}\n\n${body.join('\n')}${body.length ? '\n' : ''}`;
 }

@@ -7,6 +7,7 @@ import {
   formatPaneSearchResults,
   formatReplayHtml,
   sanitizeExportFilename,
+  validatePaneSearchQuery,
   xtermPaletteColor,
 } from '../public/src/terminal-export.js';
 
@@ -48,6 +49,57 @@ test('findPaneSearchMatches and formatPaneSearchResults are case-insensitive lit
   assert.match(output, /# 匹配行: 2/);
   assert.match(output, /1: Hello Error here\n3: another ERROR and error\n$/);
   assert.deepEqual(findPaneSearchMatches(lines, '   '), []);
+});
+
+test('pane search supports case-sensitive, whole-word and regex options', () => {
+  const lines = [
+    { number: 1, text: 'Hello Error here' },
+    { number: 2, text: 'error at start' },
+    { number: 3, text: 'an error_code identifier' },
+    { number: 4, text: 'x error y' },
+    { number: 5, text: 'ERRORS uppercase' },
+    { number: 6, text: 'value=42 and value=7' },
+  ];
+  assert.deepEqual(
+    findPaneSearchMatches(lines, 'error', { caseSensitive: true }).map((line) => line.number),
+    [2, 3, 4],
+  );
+  assert.deepEqual(
+    findPaneSearchMatches(lines, 'error', { wholeWord: true }).map((line) => line.number),
+    [1, 2, 4],
+  );
+  assert.deepEqual(
+    findPaneSearchMatches(lines, '^error', { regex: true }).map((line) => line.number),
+    [2, 5],
+  );
+  assert.deepEqual(
+    findPaneSearchMatches(lines, 'value=\\d+', { regex: true }).map((line) => line.number),
+    [6],
+  );
+  assert.deepEqual(
+    findPaneSearchMatches(lines, 'error|42', { regex: true, caseSensitive: true }).map((line) => line.number),
+    [2, 3, 4, 6],
+  );
+  // Literal metacharacters stay literal unless regex mode is enabled.
+  assert.deepEqual(
+    findPaneSearchMatches(lines, 'value=\\d+', {}).map((line) => line.number),
+    [],
+  );
+  // Invalid regex returns no matches and reports an error for the UI.
+  assert.deepEqual(findPaneSearchMatches(lines, '[', { regex: true }), []);
+  assert.equal(validatePaneSearchQuery('[', { regex: true }).ok, false);
+  assert.equal(validatePaneSearchQuery('[', {}).ok, true);
+  assert.equal(validatePaneSearchQuery('value=\\d+', { regex: true }).ok, true);
+
+  const exported = formatPaneSearchResults({
+    lines,
+    query: 'error',
+    options: { caseSensitive: true, wholeWord: true },
+    exportedAt: new Date('2026-01-02T03:04:05Z'),
+  });
+  assert.match(exported, /# 搜索选项: 区分大小写 \/ 全词/);
+  assert.match(exported, /# 匹配行: 2/);
+  assert.match(exported, /2: error at start\n4: x error y\n$/);
 });
 
 test('formatPaneHtml emits colored, escaped spans and replay HTML safely embeds frames', () => {

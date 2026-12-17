@@ -35,6 +35,15 @@ contextBridge.exposeInMainWorld('agentsplitDesktop', {
     });
   },
   notify: (payload) => ipcRenderer.invoke('app:notify', payload || {}),
+  onNotificationClick: (callback) => {
+    ipcRenderer.on('notification:clicked', (_event, payload) => {
+      try {
+        callback(payload || {});
+      } catch {
+        // ignore
+      }
+    });
+  },
   updateTray: (payload) => ipcRenderer.invoke('tray:update', payload || {}),
   onTrayAction: (callback) => {
     ipcRenderer.on('tray:action', (_event, action, payload) => {

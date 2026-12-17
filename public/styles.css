@@ -3154,9 +3154,26 @@ button {
   color: var(--text);
 }
 
+.pane-search-btn.pane-search-toggle {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.pane-search-btn.pane-search-toggle.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pane-search-btn:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
 @container (max-width: 520px) {
   .pane-search-input {
-    width: 120px;
+    width: 100px;
   }
 }
 

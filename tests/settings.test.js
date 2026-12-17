@@ -10,16 +10,19 @@ test('normalizeSettings fills defaults, clamps font size and coerces booleans', 
   const normalized = normalizeSettings({
     notificationsEnabled: false,
     notifyOnlyWhenUnfocused: 0,
+    notificationSound: 0,
     terminalFontSize: 99,
     magpieAutoStart: 0,
   });
   assert.deepEqual(normalized, {
     notificationsEnabled: false,
     notifyOnlyWhenUnfocused: false,
+    notificationSound: false,
     terminalFontSize: 22,
     magpieAutoStart: false,
     shortcuts: DEFAULT_SHORTCUTS,
   });
+  assert.equal(normalizeSettings(null).notificationSound, true);
   assert.equal(normalizeSettings({ terminalFontSize: 2 }).terminalFontSize, 10);
   assert.equal(normalizeSettings({ terminalFontSize: 'bad' }).terminalFontSize, 13);
   const withShortcuts = normalizeSettings({
@@ -59,11 +62,13 @@ test('readSettings and writeSettings merge patches atomically on disk', async ()
     assert.equal(saved.notificationsEnabled, false);
     assert.equal(saved.terminalFontSize, 16);
     assert.equal(saved.magpieAutoStart, true);
+    assert.equal(saved.notificationSound, true);
     assert.deepEqual(await readSettings(file), saved);
-    const patched = await writeSettings(file, { magpieAutoStart: false });
+    const patched = await writeSettings(file, { magpieAutoStart: false, notificationSound: false });
     assert.equal(patched.notificationsEnabled, false);
     assert.equal(patched.terminalFontSize, 16);
     assert.equal(patched.magpieAutoStart, false);
+    assert.equal(patched.notificationSound, false);
     assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), patched);
     const withShortcut = await writeSettings(file, { shortcuts: { commandPalette: 'Ctrl+Alt+P' } });
     assert.equal(withShortcut.shortcuts.commandPalette, 'Ctrl+Alt+P');

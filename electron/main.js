@@ -23,6 +23,7 @@ import {
   nextDisplayBounds,
   resetBounds,
 } from '../src/window-state.js';
+import { normalizeNotificationPayload } from '../src/notification.js';
 
 const {
   app,
@@ -922,14 +923,19 @@ function registerIpc() {
   ipcMain.handle('app:notify', (_event, payload = {}) => {
     try {
       if (!Notification.isSupported()) return false;
-      const title = String(payload?.title || 'AgentSplit').slice(0, 120);
-      const body = String(payload?.body || '').slice(0, 500);
-      const notification = new Notification({ title, body });
+      const { title, body, paneId, silent } = normalizeNotificationPayload(payload);
+      const options = { title, body };
+      if (silent) options.silent = true;
+      const notification = new Notification(options);
       notification.on('click', () => {
-        if (!mainWindow || mainWindow.isDestroyed()) return;
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.show();
-        mainWindow.focus();
+        showMainWindow();
+        if (paneId && mainWindow && !mainWindow.isDestroyed()) {
+          try {
+            mainWindow.webContents.send('notification:clicked', { paneId });
+          } catch {
+            // renderer may be reloading
+          }
+        }
       });
       notification.show();
       return true;
