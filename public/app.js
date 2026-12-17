@@ -1884,10 +1884,11 @@ function isEditableShortcutTarget(target) {
 function handleAppShortcut(event) {
   if (!event || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return false;
   const target = event.target;
-  if (isEditableShortcutTarget(target) && !target.closest?.('.xterm')) return false;
+  const inEditable = isEditableShortcutTarget(target) && !target.closest?.('.xterm');
   const shortcuts = state.settings.shortcuts || DEFAULT_SHORTCUTS;
   for (const [action, shortcut] of Object.entries(shortcuts)) {
     if (!matchesShortcut(event, shortcut)) continue;
+    if (inEditable && action !== 'commandPalette') continue;
     event.preventDefault();
     if (action === 'commandPalette') openCommandPalette();
     else if (action === 'projectSearch') focusProjectSearch();
