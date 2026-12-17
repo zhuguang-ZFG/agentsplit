@@ -48,4 +48,13 @@ test('default shortcuts cover quick shell and pane navigation', () => {
   });
   assert.equal(normalized.newShell, 'Ctrl+Alt+T');
   assert.equal(normalized.nextPane, 'Ctrl+Shift+ArrowRight');
+  assert.equal(DEFAULT_SHORTCUTS.paneSearch, 'Ctrl+Shift+F');
+  assert.equal(DEFAULT_SHORTCUTS.toggleBroadcast, 'Ctrl+Shift+U');
+  assert.equal(DEFAULT_SHORTCUTS.closePane, 'Ctrl+Shift+X');
+  assert.equal(DEFAULT_SHORTCUTS.restartPane, 'Ctrl+Shift+E');
+  assert.equal(DEFAULT_SHORTCUTS.maximizePane, 'Ctrl+Shift+M');
+  assert.equal(
+    matchesShortcut({ key: 'M', ctrlKey: true, shiftKey: true }, DEFAULT_SHORTCUTS.maximizePane),
+    true,
+  );
 });

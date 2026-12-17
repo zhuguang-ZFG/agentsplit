@@ -871,6 +871,31 @@ function registerIpc() {
     if (result.canceled || !result.filePaths?.length) return null;
     return result.filePaths[0];
   });
+  ipcMain.handle('dialog:saveTextFile', async (_event, options = {}) => {
+    try {
+      const content = String(options?.content ?? '');
+      const bytes = Buffer.byteLength(content, 'utf8');
+      if (bytes > 10 * 1024 * 1024) return { ok: false, error: '导出内容超过 10 MB' };
+      const rawName = String(options?.defaultName || 'agentsplit-export.log')
+        .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '-')
+        .replace(/^[.\s-]+|[.\s-]+$/g, '')
+        .slice(0, 120) || 'agentsplit-export.log';
+      const owner = BrowserWindow.getFocusedWindow() || mainWindow;
+      const result = await dialog.showSaveDialog(owner || undefined, {
+        title: typeof options?.title === 'string' ? options.title.slice(0, 120) : '导出文本文件',
+        defaultPath: path.join(app.getPath('documents'), rawName),
+        filters: [
+          { name: '日志 / 文本', extensions: ['log', 'txt'] },
+          { name: '所有文件', extensions: ['*'] },
+        ],
+      });
+      if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+      await fs.promises.writeFile(result.filePath, content, 'utf8');
+      return { ok: true, path: result.filePath, bytes };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) };
+    }
+  });
   ipcMain.handle('window:getState', () => windowStateSnapshot());
   ipcMain.handle('window:setZoom', (_event, value) => applyZoom(value));
   ipcMain.handle('window:stepZoom', (_event, delta) => stepZoom(delta));

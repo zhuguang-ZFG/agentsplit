@@ -19,6 +19,10 @@ import {
   createIssue,
   addIssueComment,
   setIssueState,
+  markGithubNotificationsRead,
+  rerunWorkflowRun,
+  setPullRequestDraft,
+  editPullRequest,
 } from '../src/github.js';
 
 function makeTempDir() {
@@ -676,6 +680,8 @@ test('getPullRequestDetails normalizes PR metadata, comments, reviews and diff',
           comments: [{ author: { login: 'bob' }, body: 'comment', createdAt: '2026-01-03T00:00:00Z' }],
           reviews: [{ author: { login: 'carol' }, state: 'APPROVED', body: 'lgtm', submittedAt: '2026-01-04T00:00:00Z' }],
           files: [{ path: 'a.js', additions: 8, deletions: 1 }],
+          labels: [{ name: 'bug' }, { name: 'ui' }],
+          reviewRequests: [{ login: 'dave' }, { name: 'core', slug: 'core', organization: { login: 'acme' } }],
         }),
         stderr: '',
       };
@@ -695,6 +701,8 @@ test('getPullRequestDetails normalizes PR metadata, comments, reviews and diff',
     assert.equal(result.pr.comments[0].author, 'bob');
     assert.equal(result.pr.reviews[0].state, 'APPROVED');
     assert.equal(result.pr.files[0].path, 'a.js');
+    assert.deepEqual(result.pr.labels, ['bug', 'ui']);
+    assert.deepEqual(result.pr.reviewRequests, ['dave', 'acme/core']);
     assert.match(result.diff, /\+new line/);
     assert.equal(result.truncated, false);
     assert.equal(result.diffError, null);
@@ -1146,6 +1154,122 @@ test('getWorkflowRunDetails reads jobs, failed steps and --log-failed output', a
     await assert.rejects(
       getWorkflowRunDetails(repoDir, 'abc', { env: {}, run }),
       (err) => err.status === 400 && err.code === 'INVALID_RUN',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('markGithubNotificationsRead marks all or one thread as read', async () => {
+  const calls = [];
+  const run = async (command, args, options) => {
+    calls.push({ command, args, options });
+    if (args[0] === 'auth' && args[1] === 'status') return { stdout: 'ok', stderr: '' };
+    if (args[0] === 'api' && args[1] === '--method' && args[2] === 'PUT') return { stdout: '', stderr: '' };
+    throw new Error(`unexpected ${command} ${args.join(' ')}`);
+  };
+  const all = await markGithubNotificationsRead({}, { env: {}, run });
+  assert.deepEqual(all, { ok: true, all: true, id: null, output: '' });
+  assert.ok(calls.some((call) => call.args.join(' ') === 'api --method PUT notifications'));
+  const one = await markGithubNotificationsRead({ id: '12345' }, { env: {}, run });
+  assert.equal(one.all, false);
+  assert.equal(one.id, '12345');
+  assert.ok(calls.some((call) => call.args.join(' ') === 'api --method PUT notifications/threads/12345'));
+  await assert.rejects(
+    markGithubNotificationsRead({ id: '../bad' }, { env: {}, run }),
+    (err) => err.status === 400 && err.code === 'INVALID_NOTIFICATION',
+  );
+  const unauthRun = async (command, args) => {
+    if (args[0] === 'auth') throw Object.assign(new Error('not logged in'), { stderr: 'not logged in' });
+    throw new Error('unexpected');
+  };
+  await assert.rejects(
+    markGithubNotificationsRead({}, { env: {}, run: unauthRun }),
+    (err) => err.status === 400 && err.code === 'GH_AUTH_REQUIRED',
+  );
+});
+
+test('rerunWorkflowRun validates run id and forwards --failed', async () => {
+  const { root, repoDir } = makeGithubRepo();
+  const calls = [];
+  const run = async (command, args) => {
+    calls.push({ command, args });
+    if (command === 'git' && args[0] === 'remote') return { stdout: 'https://github.com/octocat/hello.git\n', stderr: '' };
+    if (command === 'gh' && args[0] === 'run' && args[1] === 'rerun') return { stdout: 'rerun requested\n', stderr: '' };
+    throw new Error(`unexpected ${command} ${args.join(' ')}`);
+  };
+  try {
+    const all = await rerunWorkflowRun(repoDir, '5001', {}, { env: {}, run });
+    assert.equal(all.ok, true);
+    assert.equal(all.failedOnly, false);
+    const failed = await rerunWorkflowRun(repoDir, '5001', { failedOnly: true }, { env: {}, run });
+    assert.equal(failed.failedOnly, true);
+    assert.ok(calls.some((call) => call.args.join(' ') === 'run rerun 5001 -R octocat/hello --failed'));
+    await assert.rejects(
+      rerunWorkflowRun(repoDir, 'abc', {}, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_RUN',
+    );
+    const failRun = async (command, args) => {
+      if (command === 'git') return { stdout: 'https://github.com/octocat/hello.git\n', stderr: '' };
+      throw Object.assign(new Error('failed'), { stderr: 'HTTP 422 cannot rerun' });
+    };
+    await assert.rejects(
+      rerunWorkflowRun(repoDir, '5001', {}, { env: {}, run: failRun }),
+      (err) => err.status === 502 && err.code === 'RUN_RERUN_FAILED',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('setPullRequestDraft and editPullRequest validate and invoke gh pr commands', async () => {
+  const { root, repoDir } = makeGithubRepo();
+  const calls = [];
+  const run = async (command, args) => {
+    calls.push({ command, args });
+    if (command === 'git' && args[0] === 'remote') return { stdout: 'https://github.com/octocat/hello.git\n', stderr: '' };
+    if (command === 'gh' && args[0] === 'pr' && args[1] === 'ready') return { stdout: 'ready\n', stderr: '' };
+    if (command === 'gh' && args[0] === 'pr' && args[1] === 'edit') return { stdout: 'edited\n', stderr: '' };
+    throw new Error(`unexpected ${command} ${args.join(' ')}`);
+  };
+  try {
+    const drafted = await setPullRequestDraft(repoDir, 7, true, { env: {}, run });
+    assert.equal(drafted.draft, true);
+    assert.ok(calls.some((call) => call.args.join(' ') === 'pr ready 7 --undo -R octocat/hello'));
+    const ready = await setPullRequestDraft(repoDir, 7, false, { env: {}, run });
+    assert.equal(ready.draft, false);
+    assert.ok(calls.some((call) => call.args.join(' ') === 'pr ready 7 -R octocat/hello'));
+    await assert.rejects(
+      setPullRequestDraft(repoDir, 7, 'yes', { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_DRAFT',
+    );
+
+    const edited = await editPullRequest(
+      repoDir,
+      7,
+      {
+        addLabels: 'bug, ui',
+        removeLabels: ['old'],
+        addReviewers: 'alice, acme/core',
+        removeReviewers: ['bob'],
+      },
+      { env: {}, run },
+    );
+    assert.deepEqual(edited.operations.addLabels, ['bug', 'ui']);
+    const editCall = calls.find((call) => call.args[0] === 'pr' && call.args[1] === 'edit');
+    assert.ok(editCall.args.includes('--add-label'));
+    assert.ok(editCall.args.includes('ui'));
+    assert.ok(editCall.args.includes('--remove-label'));
+    assert.ok(editCall.args.includes('--add-reviewer'));
+    assert.ok(editCall.args.includes('acme/core'));
+    assert.ok(editCall.args.includes('--remove-reviewer'));
+    await assert.rejects(
+      editPullRequest(repoDir, 7, {}, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_EDIT',
+    );
+    await assert.rejects(
+      editPullRequest(repoDir, 7, { addReviewers: 'bad login' }, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_REVIEWER',
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

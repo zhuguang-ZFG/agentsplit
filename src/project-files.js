@@ -136,12 +136,97 @@ async function collectTextFiles(root) {
   return { files, truncated };
 }
 
-function rgExcludeGlobs() {
-  return [...IGNORED_DIRS, '.tmp*'].flatMap((name) => ['--glob', `!**/${name}/**`]);
+function parsePatternList(value) {
+  const list = Array.isArray(value) ? value : String(value ?? '').split(/[\n,]/);
+  const result = [];
+  for (const item of list) {
+    const pattern = toPosix(String(item ?? '').trim()).replace(/^\.\/+/, '');
+    if (!pattern) continue;
+    if (pattern.length > 300) throw httpError(400, '路径过滤模式过长', 'INVALID_FILTER');
+    if (!result.includes(pattern)) result.push(pattern);
+    if (result.length > 30) throw httpError(400, '路径过滤模式最多 30 个', 'INVALID_FILTER');
+  }
+  return result;
 }
 
-function escapeRipgrepGlob(value) {
-  return String(value).replace(/[\\*?[\]{}()]/g, '\\$&');
+function parseFileTypes(value) {
+  const list = Array.isArray(value) ? value : String(value ?? '').split(/[\s,;]+/);
+  const result = [];
+  for (const item of list) {
+    const ext = String(item ?? '')
+      .trim()
+      .replace(/^\*?\.?/, '')
+      .toLowerCase();
+    if (!ext) continue;
+    if (!/^[a-z0-9][a-z0-9_-]{0,15}$/.test(ext)) {
+      throw httpError(400, `文件类型不合法：${item}`, 'INVALID_TYPE');
+    }
+    if (!result.includes(ext)) result.push(ext);
+    if (result.length > 20) throw httpError(400, '文件类型最多 20 个', 'INVALID_TYPE');
+  }
+  return result;
+}
+
+function globToRegExp(pattern) {
+  const raw = String(pattern);
+  let source = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '*') {
+      if (raw[i + 1] === '*') {
+        if (raw[i + 2] === '/') {
+          source += '(?:.*/)?';
+          i += 2;
+        } else {
+          source += '.*';
+          i += 1;
+        }
+      } else {
+        source += '[^/]*';
+      }
+    } else if (ch === '?') {
+      source += '[^/]';
+    } else {
+      source += /[\\^$.*+?()[\]{}|]/.test(ch) ? `\\${ch}` : ch;
+    }
+  }
+  const body = raw.includes('/') ? source : `(?:.*/)?${source}`;
+  try {
+    return new RegExp(`^${body}$`);
+  } catch {
+    throw httpError(400, `路径过滤模式不合法：${pattern}`, 'INVALID_FILTER');
+  }
+}
+
+function createFilterMatcher({ include, exclude, types }) {
+  const includeRes = include.map(globToRegExp);
+  const excludeRes = exclude.map(globToRegExp);
+  return (relPath) => {
+    const filePath = toPosix(relPath);
+    if (types.length) {
+      const ext = path.extname(filePath).slice(1).toLowerCase();
+      if (!types.includes(ext)) return false;
+    }
+    if (includeRes.length && !includeRes.some((re) => re.test(filePath))) return false;
+    if (excludeRes.some((re) => re.test(filePath))) return false;
+    return true;
+  };
+}
+
+function buildRgGlobs({ include = [], exclude = [], types = [] }) {
+  const args = [];
+  // Positive globs in ripgrep are OR-ed, so only use them as a prefilter when
+  // a single positive dimension exists; the JS matcher still enforces the exact
+  // include/exclude/type intersection afterwards.
+  if (include.length && !types.length) {
+    for (const pattern of include) args.push('--glob', pattern);
+  } else if (types.length && !include.length) {
+    for (const ext of types) args.push('--glob', `*.${ext}`);
+  }
+  for (const name of IGNORED_DIRS) args.push('--glob', `!**/${name}/**`);
+  args.push('--glob', '!**/.tmp*/**');
+  for (const pattern of exclude) args.push('--glob', pattern.startsWith('!') ? pattern : `!${pattern}`);
+  return args;
 }
 
 function execRg(rgPath, args, { cwd, env, timeout = 15000 } = {}) {
@@ -172,19 +257,34 @@ function execRg(rgPath, args, { cwd, env, timeout = 15000 } = {}) {
   });
 }
 
-async function searchProjectFilesWithNode(root, cleanQuery, maxResults) {
+async function searchProjectFilesWithNode(
+  root,
+  cleanQuery,
+  maxResults,
+  { caseSensitive = false, regex = false, filters = {}, matcher = null } = {},
+) {
   const needle = cleanQuery.toLowerCase();
+  const pattern = regex ? new RegExp(cleanQuery, caseSensitive ? '' : 'i') : null;
   const { files, truncated: filesTruncated } = await collectTextFiles(root);
   const results = [];
   let truncated = filesTruncated;
+  let scanned = 0;
   for (const file of files) {
     if (results.length >= maxResults) {
       truncated = true;
       break;
     }
-    const lowerPath = file.rel.toLowerCase();
-    if (lowerPath.includes(needle)) {
-      results.push({ path: file.rel, line: null, text: '', kind: 'filename' });
+    if (matcher && !matcher(file.rel)) continue;
+    scanned += 1;
+    const rel = file.rel;
+    const lowerPath = rel.toLowerCase();
+    const nameMatches = pattern
+      ? pattern.test(rel)
+      : caseSensitive
+        ? rel.includes(cleanQuery)
+        : lowerPath.includes(needle);
+    if (nameMatches) {
+      results.push({ path: rel, line: null, text: '', kind: 'filename' });
       if (results.length >= maxResults) {
         truncated = true;
         break;
@@ -201,9 +301,14 @@ async function searchProjectFilesWithNode(root, cleanQuery, maxResults) {
     const lines = text.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      if (!line.toLowerCase().includes(needle)) continue;
+      const lineMatches = pattern
+        ? pattern.test(line)
+        : caseSensitive
+          ? line.includes(cleanQuery)
+          : line.toLowerCase().includes(needle);
+      if (!lineMatches) continue;
       results.push({
-        path: file.rel,
+        path: rel,
         line: i + 1,
         text: line.trim().slice(0, 240),
         kind: 'content',
@@ -219,8 +324,9 @@ async function searchProjectFilesWithNode(root, cleanQuery, maxResults) {
     query: cleanQuery,
     results,
     truncated,
-    filesScanned: files.length,
+    filesScanned: scanned,
     engine: 'node',
+    filters,
   };
 }
 
@@ -228,55 +334,90 @@ async function searchProjectFilesWithNode(root, cleanQuery, maxResults) {
 export async function searchProjectFiles(
   projectPath,
   query,
-  { limit = 100, env = process.env, useRg = true } = {},
+  {
+    limit = 100,
+    env = process.env,
+    useRg = true,
+    caseSensitive = false,
+    regex = false,
+    include = '',
+    exclude = '',
+    type = '',
+  } = {},
 ) {
   const { root } = await resolveProjectTarget(projectPath, '');
   const cleanQuery = String(query || '').trim();
-  if (!cleanQuery || cleanQuery.length > 100) {
-    throw httpError(400, '搜索关键词不能为空且最多 100 个字符', 'INVALID_QUERY');
+  if (!cleanQuery || cleanQuery.length > 200) {
+    throw httpError(400, '搜索关键词不能为空且最多 200 个字符', 'INVALID_QUERY');
   }
+  const includeList = parsePatternList(include);
+  const excludeList = parsePatternList(exclude);
+  const typeList = parseFileTypes(type);
+  const filters = { caseSensitive: Boolean(caseSensitive), regex: Boolean(regex), include: includeList, exclude: excludeList, type: typeList };
+  if (regex) {
+    try {
+      new RegExp(cleanQuery, caseSensitive ? '' : 'i');
+    } catch (err) {
+      throw httpError(400, `正则表达式不合法：${err?.message || err}`, 'INVALID_REGEX');
+    }
+  }
+  const matcher = createFilterMatcher({ include: includeList, exclude: excludeList, types: typeList });
   const maxResults = Math.max(1, Math.min(200, Number(limit) || 100));
   const rg = useRg ? findExecutable('rg', { env }) : null;
   if (!rg) {
-    return searchProjectFilesWithNode(root, cleanQuery, maxResults);
+    return searchProjectFilesWithNode(root, cleanQuery, maxResults, {
+      caseSensitive: filters.caseSensitive,
+      regex: filters.regex,
+      filters,
+      matcher,
+    });
   }
   try {
-    const excludes = rgExcludeGlobs();
+    const globs = buildRgGlobs({ include: includeList, exclude: excludeList, types: typeList });
+    const nameArgs = [
+      '--files',
+      '--hidden',
+      '--no-messages',
+      ...globs,
+      '.',
+    ];
+    const contentArgs = [
+      '--line-number',
+      '--no-heading',
+      '--color',
+      'never',
+      '--hidden',
+      '--no-messages',
+      ...(regex ? [] : ['--fixed-strings']),
+      caseSensitive ? '--case-sensitive' : '--ignore-case',
+      '--max-filesize',
+      '2M',
+      '--max-count',
+      '20',
+      ...globs,
+      '-e',
+      cleanQuery,
+      '.',
+    ];
     const [nameRes, contentRes] = await Promise.all([
-      execRg(
-        rg,
-        ['--files', '--hidden', '--no-messages', '--iglob', `*${escapeRipgrepGlob(cleanQuery)}*`, ...excludes, '.'],
-        { cwd: root, env },
-      ),
-      execRg(
-        rg,
-        [
-          '--line-number',
-          '--no-heading',
-          '--color',
-          'never',
-          '--hidden',
-          '--no-messages',
-          '--fixed-strings',
-          '--ignore-case',
-          '--max-filesize',
-          '2M',
-          '--max-count',
-          '20',
-          ...excludes,
-          '-e',
-          cleanQuery,
-          '.',
-        ],
-        { cwd: root, env },
-      ),
+      execRg(rg, nameArgs, { cwd: root, env }),
+      execRg(rg, contentArgs, { cwd: root, env }),
     ]);
     const results = [];
     let truncated = false;
+    const namePattern = regex ? new RegExp(cleanQuery, caseSensitive ? '' : 'i') : null;
+    const needle = cleanQuery.toLowerCase();
     const filenameMatches = nameRes.stdout
       .split(/\r?\n/)
       .map((line) => toPosix(line.trim()).replace(/^\.\//, ''))
-      .filter(Boolean);
+      .filter((file) => {
+        if (!file || !matcher(file)) return false;
+        return namePattern
+          ? namePattern.test(file)
+          : caseSensitive
+            ? file.includes(cleanQuery)
+            : file.toLowerCase().includes(needle);
+      });
     for (const file of filenameMatches) {
       if (results.length >= maxResults) {
         truncated = true;
@@ -293,8 +434,10 @@ export async function searchProjectFiles(
       }
       const match = /^(.+?):(\d+):(.*)$/.exec(rawLine);
       if (!match) continue;
+      const filePath = toPosix(match[1]).replace(/^\.\//, '');
+      if (!matcher(filePath)) continue;
       results.push({
-        path: toPosix(match[1]).replace(/^\.\//, ''),
+        path: filePath,
         line: Number(match[2]) || 1,
         text: match[3].trim().slice(0, 240),
         kind: 'content',
@@ -308,8 +451,14 @@ export async function searchProjectFiles(
       truncated,
       filesScanned: filenameMatches.length,
       engine: 'rg',
+      filters,
     };
   } catch {
-    return searchProjectFilesWithNode(root, cleanQuery, maxResults);
+    return searchProjectFilesWithNode(root, cleanQuery, maxResults, {
+      caseSensitive: filters.caseSensitive,
+      regex: filters.regex,
+      filters,
+      matcher,
+    });
   }
 }

@@ -119,7 +119,19 @@
               </div>
               <div id="files-section-body" hidden>
                 <div class="project-search-box">
-                  <input class="text-input" id="project-search-input" type="text" placeholder="搜索文件名 / 内容…" autocomplete="off" spellcheck="false" />
+                  <input class="text-input" id="project-search-input" type="text" maxlength="200" placeholder="搜索文件名 / 内容…" autocomplete="off" spellcheck="false" />
+                </div>
+                <div class="project-search-options">
+                  <label class="project-filter-toggle" title="区分大小写"><input id="project-search-case" type="checkbox" /><span>Aa</span></label>
+                  <label class="project-filter-toggle" title="使用正则表达式（仅搜索内容）"><input id="project-search-regex" type="checkbox" /><span>.*</span></label>
+                  <details class="project-search-more">
+                    <summary>筛选</summary>
+                    <div class="project-search-more-body">
+                      <input class="text-input project-filter-input" id="project-search-include" type="text" placeholder="包含路径，如 src/**, **.ts" autocomplete="off" spellcheck="false" />
+                      <input class="text-input project-filter-input" id="project-search-exclude" type="text" placeholder="排除路径，如 dist/**, *_test.js" autocomplete="off" spellcheck="false" />
+                      <input class="text-input project-filter-input" id="project-search-type" type="text" placeholder="文件类型，如 js,ts,py" autocomplete="off" spellcheck="false" />
+                    </div>
+                  </details>
                 </div>
                 <div id="project-tree" class="project-tree"><div class="project-empty">展开后读取工程文件…</div></div>
               </div>

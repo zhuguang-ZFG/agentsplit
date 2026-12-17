@@ -23,6 +23,10 @@ import {
   createIssue,
   addIssueComment,
   setIssueState,
+  markGithubNotificationsRead,
+  rerunWorkflowRun,
+  setPullRequestDraft,
+  editPullRequest,
 } from './github.js';
 import {
   listProjectChanges,
@@ -35,10 +39,16 @@ import {
   discardFile,
   stageAllFiles,
   commitChanges,
+  amendCommit,
   pushChanges,
+  listCommits,
+  getCommitDetails,
+  listStashes,
+  stashChanges,
+  stashAction,
 } from './git-changes.js';
 import { saveClipboardImage } from './clipboard-image.js';
-import { openFileLocation } from './open-file.js';
+import { openFileLocation, revealFileLocation } from './open-file.js';
 import { listTemplates, saveTemplate, deleteTemplate } from './templates.js';
 import {
   createMagpieManager,
@@ -446,8 +456,14 @@ export async function startServer(options = {}) {
               url.searchParams.get('path') || manager.defaultCwd,
               manager.defaultCwd,
             );
+            const flag = (name) => ['1', 'true'].includes(String(url.searchParams.get(name) || '').toLowerCase());
             const data = await searchProjectFiles(target, url.searchParams.get('q') || '', {
               limit: url.searchParams.get('limit') || undefined,
+              caseSensitive: flag('case'),
+              regex: flag('regex'),
+              include: url.searchParams.get('include') || '',
+              exclude: url.searchParams.get('exclude') || '',
+              type: url.searchParams.get('type') || '',
             });
             sendJson(res, 200, data);
           } catch (err) {
@@ -544,6 +560,22 @@ export async function startServer(options = {}) {
           }
           return;
         }
+        if (pathname === '/api/github/notifications/read') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const data = await markGithubNotificationsRead({ id: body.id }, { env, run: options.githubRun });
+            githubNotificationsCache = null;
+            githubProjectCache.clear();
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '标记通知已读失败', code: err?.code });
+          }
+          return;
+        }
         if (pathname === '/api/github/issue') {
           if (method !== 'GET') {
             sendJson(res, 405, { error: '不支持的请求方法' });
@@ -561,6 +593,27 @@ export async function startServer(options = {}) {
             sendJson(res, 200, data);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 Issue 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/github/run/rerun') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await rerunWorkflowRun(
+              target,
+              body.id,
+              { failedOnly: body.failedOnly },
+              { env, run: options.githubRun },
+            );
+            githubProjectCache.clear();
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '重新运行 Actions 失败', code: err?.code });
           }
           return;
         }
@@ -735,6 +788,53 @@ export async function startServer(options = {}) {
           }
           return;
         }
+        if (pathname === '/api/github/pr/draft') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await setPullRequestDraft(
+              target,
+              body.number,
+              body.draft,
+              { env, run: options.githubRun },
+            );
+            githubProjectCache.clear();
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '切换 PR 草稿状态失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/github/pr/edit') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await editPullRequest(
+              target,
+              body.number,
+              {
+                addLabels: body.addLabels,
+                removeLabels: body.removeLabels,
+                addReviewers: body.addReviewers,
+                removeReviewers: body.removeReviewers,
+              },
+              { env, run: options.githubRun },
+            );
+            githubProjectCache.clear();
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '更新 PR 失败', code: err?.code });
+          }
+          return;
+        }
         if (pathname === '/api/git/changes') {
           if (method !== 'GET') {
             sendJson(res, 405, { error: '不支持的请求方法' });
@@ -868,6 +968,90 @@ export async function startServer(options = {}) {
           }
           return;
         }
+        if (pathname === '/api/git/amend' && method === 'POST') {
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await amendCommit(target, body.message, { env, run: options.gitRun || options.githubRun });
+            githubProjectCache.clear();
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Amend 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/git/commits' && method === 'GET') {
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const data = await listCommits(target, {
+              file: url.searchParams.get('file') || '',
+              limit: url.searchParams.get('limit') || 20,
+              env,
+              run: options.gitRun || options.githubRun,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取提交历史失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/git/commit' && method === 'GET') {
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const data = await getCommitDetails(target, url.searchParams.get('hash') || '', {
+              env,
+              run: options.gitRun || options.githubRun,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取提交详情失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/git/stashes' && method === 'GET') {
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const data = await listStashes(target, { env, run: options.gitRun || options.githubRun });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 Stash 列表失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/git/stash' && method === 'POST') {
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const action = String(body.action || 'push').trim();
+            const run = options.gitRun || options.githubRun;
+            const data =
+              action === 'push'
+                ? await stashChanges(
+                    target,
+                    {
+                      message: body.message,
+                      includeUntracked: body.includeUntracked !== false,
+                      keepIndex: Boolean(body.keepIndex),
+                    },
+                    { env, run },
+                  )
+                : await stashAction(target, action, body.index, { env, run });
+            githubProjectCache.clear();
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Stash 操作失败', code: err?.code });
+          }
+          return;
+        }
         if (pathname === '/api/templates') {
           if (method === 'GET') {
             const templates = await listTemplates(templateFile);
@@ -913,6 +1097,23 @@ export async function startServer(options = {}) {
             { env, spawn: options.fileSpawn },
           );
           sendJson(res, 200, result);
+          return;
+        }
+        if (pathname === '/api/files/reveal') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const result = await revealFileLocation(
+              { path: body.path, mode: body.mode },
+              { platform: options.platform || process.platform, spawn: options.revealSpawn },
+            );
+            sendJson(res, 200, result);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '无法打开文件所在位置', code: err?.code });
+          }
           return;
         }
         if (pathname === '/api/clipboard/image') {

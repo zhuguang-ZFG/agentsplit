@@ -12,6 +12,7 @@ import {
   buildDefaultLayout,
   reconcileLayout,
   clampRatio,
+  swapPaneIds,
 } from '../public/src/layout.js';
 
 test('buildDefaultLayout balances 1..6 panes with 2-3 columns', () => {
@@ -84,4 +85,15 @@ test('clampRatio bounds draggable sizes', () => {
   assert.equal(clampRatio(2), 0.88);
   assert.equal(clampRatio(0.5), 0.5);
   assert.equal(clampRatio(Number.NaN), 0.5);
+});
+
+test('swapPaneIds exchanges two leaves while keeping tree structure and ratios', () => {
+  const root = split('row', leaf('a'), split('col', leaf('b'), leaf('c'), 0.4), 0.6);
+  const swapped = swapPaneIds(root, 'a', 'c');
+  assert.deepEqual(collectPaneIds(swapped), ['c', 'b', 'a']);
+  assert.equal(swapped.ratio, 0.6);
+  assert.equal(swapped.b.ratio, 0.4);
+  assert.deepEqual(collectPaneIds(root), ['a', 'b', 'c']);
+  assert.equal(swapPaneIds(root, 'a', 'missing'), root);
+  assert.equal(swapPaneIds(root, 'a', 'a'), root);
 });

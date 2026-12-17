@@ -515,26 +515,364 @@ export async function commitChanges(rawPath, message, { env = process.env, run =
   };
 }
 
+function normalizeCommitHash(value) {
+  const hash = String(value ?? '').trim();
+  if (!/^[0-9a-fA-F]{4,40}$/.test(hash)) throw httpError(400, '提交哈希不合法', 'INVALID_COMMIT');
+  return hash.toLowerCase();
+}
+
+function parseCommitRecords(stdout, { withBody = false } = {}) {
+  return String(stdout || '')
+    .split('\x1e')
+    .map((record) => record.replace(/^\r?\n/, '').trimEnd())
+    .filter(Boolean)
+    .map((record) => {
+      const parts = record.split('\x00');
+      if (parts.length < 6 || !parts[0]) return null;
+      if (withBody) {
+        const [hash, shortHash, author, authorEmail, date, committer, committerEmail, committedAt, refs, subject, body] = parts;
+        return {
+          hash: hash.trim(),
+          shortHash: (shortHash || hash.slice(0, 7)).trim(),
+          author: author || '',
+          authorEmail: authorEmail || '',
+          date: date || null,
+          committer: committer || '',
+          committerEmail: committerEmail || '',
+          committedAt: committedAt || null,
+          refs: String(refs || '')
+            .split(',')
+            .map((item) => item.trim())
+            .filter(Boolean),
+          subject: subject || '',
+          body: body || '',
+        };
+      }
+      const [hash, shortHash, author, date, refs, subject] = parts;
+      return {
+        hash: hash.trim(),
+        shortHash: (shortHash || hash.slice(0, 7)).trim(),
+        author: author || '',
+        date: date || null,
+        refs: String(refs || '')
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean),
+        subject: subject || '',
+      };
+    })
+    .filter(Boolean);
+}
+
+async function currentBranchName(rawPath, { env = process.env, run = defaultRun } = {}) {
+  const projectPath = await requireDirectory(rawPath);
+  const gitRoot = findGitRootUp(projectPath);
+  if (!gitRoot) return null;
+  try {
+    const res = await run(gitCommand(env), ['branch', '--show-current'], { env, cwd: gitRoot, timeout: 10000 });
+    return res.stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function amendCommit(rawPath, message, { env = process.env, run = defaultRun } = {}) {
+  const cleanMessage = message === undefined || message === null ? '' : String(message).replace(/\r\n/g, '\n').trim();
+  if (cleanMessage.length > 5000 || cleanMessage.includes('\u0000')) {
+    throw httpError(400, '提交信息最多 5000 个字符', 'INVALID_MESSAGE');
+  }
+  const { projectPath, gitRoot } = await requireGitRoot(rawPath);
+  const args = ['commit', '--amend'];
+  if (cleanMessage) args.push('-m', cleanMessage);
+  else args.push('--no-edit');
+  let stdout = '';
+  try {
+    const res = await run(gitCommand(env), args, {
+      env: nonInteractiveEnv(env),
+      cwd: gitRoot,
+      timeout: 30000,
+    });
+    stdout = res.stdout || '';
+  } catch (err) {
+    const detail = commandFailure(err);
+    if (/no commit|does not have any commits yet|bad revision/i.test(detail)) {
+      throw httpError(400, '当前仓库还没有可修改的提交', 'NO_COMMITS');
+    }
+    if (/nothing to commit|no changes added to commit/i.test(detail)) {
+      throw httpError(409, '没有可 amend 的变更或提交信息', 'NOTHING_TO_AMEND');
+    }
+    throw httpError(502, `Amend 失败：${detail}`, 'GIT_AMEND_FAILED');
+  }
+  const hash = /^\[[^\]]+\s+([0-9a-f]{4,40})\]/m.exec(stdout)?.[1] || null;
+  return {
+    ok: true,
+    hash,
+    output: stdout.trim().slice(0, 2000),
+    changes: await listProjectChanges(projectPath, { env, run }),
+  };
+}
+
+export async function listCommits(
+  rawPath,
+  { file = '', limit = 20, env = process.env, run = defaultRun } = {},
+) {
+  const projectPath = await requireDirectory(rawPath);
+  const gitRoot = findGitRootUp(projectPath);
+  const max = Math.max(1, Math.min(100, Number(limit) || 20));
+  if (!gitRoot) {
+    return { projectPath, gitRoot: null, isGit: false, file: null, commits: [] };
+  }
+  const rel = String(file || '').trim() ? normalizeRelativeFile(gitRoot, file).rel : null;
+  const args = ['log', '-n', String(max), '--format=%H%x00%h%x00%an%x00%aI%x00%D%x00%s%x1e'];
+  if (rel) args.push('--', rel);
+  let stdout;
+  try {
+    const res = await run(gitCommand(env), args, { env, cwd: gitRoot, timeout: 15000 });
+    stdout = res.stdout || '';
+  } catch (err) {
+    const detail = commandFailure(err);
+    if (/does not have any commits yet|unknown revision|bad default revision|bad revision/i.test(detail)) {
+      return { projectPath, gitRoot, isGit: true, file: rel, commits: [], empty: true };
+    }
+    throw httpError(502, `读取提交历史失败：${detail}`, 'GIT_LOG_FAILED');
+  }
+  return {
+    projectPath,
+    gitRoot,
+    isGit: true,
+    file: rel,
+    commits: parseCommitRecords(stdout).slice(0, max),
+  };
+}
+
+export async function getCommitDetails(
+  rawPath,
+  hash,
+  { env = process.env, run = defaultRun, maxBytes = MAX_DIFF_BYTES } = {},
+) {
+  const { projectPath, gitRoot } = await requireGitRoot(rawPath);
+  const cleanHash = normalizeCommitHash(hash);
+  const format = '%H%x00%h%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%D%x00%s%x00%b';
+  let metaStdout;
+  try {
+    const res = await run(gitCommand(env), ['show', '-s', `--format=${format}`, cleanHash], {
+      env,
+      cwd: gitRoot,
+      timeout: 15000,
+    });
+    metaStdout = res.stdout || '';
+  } catch (err) {
+    const detail = commandFailure(err);
+    if (/bad object|unknown revision|invalid object name|ambiguous argument/i.test(detail)) {
+      throw httpError(404, `提交不存在：${cleanHash}`, 'COMMIT_NOT_FOUND');
+    }
+    throw httpError(502, `读取提交失败：${detail}`, 'GIT_SHOW_FAILED');
+  }
+  const commit = parseCommitRecords(`${metaStdout}\x1e`, { withBody: true })[0];
+  if (!commit) throw httpError(404, `提交不存在：${cleanHash}`, 'COMMIT_NOT_FOUND');
+
+  const files = [];
+  try {
+    const res = await run(gitCommand(env), ['show', '--numstat', '--format=', cleanHash], {
+      env,
+      cwd: gitRoot,
+      timeout: 15000,
+    });
+    for (const line of String(res.stdout || '').split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const [addedRaw, deletedRaw, ...rest] = line.split('\t');
+      const filePath = rest.join('\t').trim();
+      if (!filePath) continue;
+      const binary = addedRaw === '-' || deletedRaw === '-';
+      files.push({
+        path: filePath,
+        additions: binary ? null : Number(addedRaw) || 0,
+        deletions: binary ? null : Number(deletedRaw) || 0,
+        binary,
+      });
+      if (files.length >= 200) break;
+    }
+  } catch {
+    // File stats are best-effort; keep the diff.
+  }
+
+  let diff = '';
+  let truncated = false;
+  let diffError = null;
+  try {
+    const res = await run(
+      gitCommand(env),
+      ['show', '--no-color', '--no-ext-diff', '--no-textconv', '--format=', '--patch', cleanHash],
+      { env, cwd: gitRoot, timeout: 20000 },
+    );
+    const cut = truncateUtf8(res.stdout || '', Math.max(64, maxBytes));
+    diff = cut.text;
+    truncated = cut.truncated;
+  } catch (err) {
+    diffError = commandFailure(err);
+  }
+  return { projectPath, gitRoot, commit, files, diff, truncated, diffError };
+}
+
+function normalizeStashIndex(value) {
+  const raw = String(value ?? '0').trim();
+  const match = /^(?:stash@\{(\d+)\}|(\d+))$/.exec(raw);
+  const index = Number(match?.[1] ?? match?.[2]);
+  if (!Number.isInteger(index) || index < 0 || index > 999) {
+    throw httpError(400, 'Stash 索引不合法', 'INVALID_STASH');
+  }
+  return index;
+}
+
+export async function listStashes(rawPath, { limit = 20, env = process.env, run = defaultRun } = {}) {
+  const projectPath = await requireDirectory(rawPath);
+  const gitRoot = findGitRootUp(projectPath);
+  if (!gitRoot) return { projectPath, gitRoot: null, isGit: false, stashes: [] };
+  let stdout = '';
+  try {
+    const res = await run(gitCommand(env), ['stash', 'list', '--format=%gd%x00%H%x00%aI%x00%gs%x1e'], {
+      env,
+      cwd: gitRoot,
+      timeout: 15000,
+    });
+    stdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(502, `读取 Stash 列表失败：${commandFailure(err)}`, 'STASH_LIST_FAILED');
+  }
+  const max = Math.max(1, Math.min(100, Number(limit) || 20));
+  const stashes = String(stdout || '')
+    .split('\x1e')
+    .map((record) => record.replace(/^\r?\n/, '').trimEnd())
+    .filter(Boolean)
+    .map((record) => {
+      const [ref, hash, date, message] = record.split('\x00');
+      const indexMatch = /stash@\{(\d+)\}/.exec(ref || '');
+      if (!indexMatch) return null;
+      return {
+        ref: ref.trim(),
+        index: Number(indexMatch[1]),
+        hash: (hash || '').trim(),
+        date: date || null,
+        message: (message || '').trim(),
+      };
+    })
+    .filter(Boolean)
+    .slice(0, max);
+  return { projectPath, gitRoot, isGit: true, stashes };
+}
+
+export async function stashChanges(
+  rawPath,
+  { message = '', includeUntracked = true, keepIndex = false } = {},
+  { env = process.env, run = defaultRun } = {},
+) {
+  const cleanMessage = String(message ?? '').replace(/\r\n/g, '\n').trim();
+  if (cleanMessage.length > 200 || cleanMessage.includes('\u0000')) {
+    throw httpError(400, 'Stash 说明最多 200 个字符', 'INVALID_STASH_MESSAGE');
+  }
+  const { projectPath, gitRoot } = await requireGitRoot(rawPath);
+  const args = ['stash', 'push'];
+  if (includeUntracked) args.push('--include-untracked');
+  if (keepIndex) args.push('--keep-index');
+  args.push('-m', cleanMessage || `AgentSplit stash ${new Date().toISOString()}`);
+  let stdout = '';
+  try {
+    const res = await run(gitCommand(env), args, {
+      env: nonInteractiveEnv(env),
+      cwd: gitRoot,
+      timeout: 30000,
+    });
+    stdout = `${res.stdout || ''}${res.stderr || ''}`;
+  } catch (err) {
+    const detail = commandFailure(err);
+    if (/no local changes to save/i.test(detail)) {
+      throw httpError(409, '没有可 Stash 的本地变更', 'NOTHING_TO_STASH');
+    }
+    throw httpError(502, `Stash 失败：${detail}`, 'STASH_FAILED');
+  }
+  if (/no local changes to save/i.test(stdout)) {
+    throw httpError(409, '没有可 Stash 的本地变更', 'NOTHING_TO_STASH');
+  }
+  return {
+    ok: true,
+    output: stdout.trim().slice(0, 2000),
+    changes: await listProjectChanges(projectPath, { env, run }),
+    stashes: (await listStashes(projectPath, { env, run })).stashes,
+  };
+}
+
+export async function stashAction(
+  rawPath,
+  action,
+  index = 0,
+  { env = process.env, run = defaultRun } = {},
+) {
+  const cleanAction = String(action || '').trim();
+  if (!['pop', 'apply', 'drop'].includes(cleanAction)) {
+    throw httpError(400, '不支持的 Stash 操作', 'INVALID_STASH_ACTION');
+  }
+  const stashIndex = normalizeStashIndex(index);
+  const { projectPath, gitRoot } = await requireGitRoot(rawPath);
+  let stdout = '';
+  try {
+    const res = await run(gitCommand(env), ['stash', cleanAction, `stash@{${stashIndex}}`], {
+      env: nonInteractiveEnv(env),
+      cwd: gitRoot,
+      timeout: 30000,
+    });
+    stdout = `${res.stdout || ''}${res.stderr || ''}`;
+  } catch (err) {
+    const detail = commandFailure(err);
+    if (cleanAction !== 'drop' && /conflict|would be overwritten|needs merge/i.test(detail)) {
+      throw httpError(409, `Stash 应用冲突：${detail}`, 'STASH_CONFLICT');
+    }
+    throw httpError(502, `Stash ${cleanAction} 失败：${detail}`, 'STASH_FAILED');
+  }
+  return {
+    ok: true,
+    action: cleanAction,
+    index: stashIndex,
+    output: stdout.trim().slice(0, 2000),
+    changes: await listProjectChanges(projectPath, { env, run }),
+    stashes: (await listStashes(projectPath, { env, run })).stashes,
+  };
+}
+
 export async function pushChanges(rawPath, { env = process.env, run = defaultRun } = {}) {
   const { gitRoot } = await requireGitRoot(rawPath);
+  const branch = await currentBranchName(rawPath, { env, run });
+  const gitEnv = nonInteractiveEnv(env);
   let stdout = '';
   let stderr = '';
   try {
-    const res = await run(gitCommand(env), ['push'], {
-      env: nonInteractiveEnv(env),
-      cwd: gitRoot,
-      timeout: 60000,
-    });
+    const res = await run(gitCommand(env), ['push'], { env: gitEnv, cwd: gitRoot, timeout: 60000 });
     stdout = res.stdout || '';
     stderr = res.stderr || '';
+    return { ok: true, branch: branch || null, upstreamSet: false, output: `${stdout}${stderr}`.trim().slice(0, 2000) };
   } catch (err) {
     const detail = commandFailure(err);
     if (/has no upstream branch|no configured push destination|set-upstream/i.test(detail)) {
-      throw httpError(400, '当前分支没有上游分支，请先执行 git push -u origin <branch>', 'NO_UPSTREAM');
+      if (!branch) {
+        throw httpError(400, '当前处于游离 HEAD，无法自动设置上游分支', 'DETACHED_HEAD');
+      }
+      try {
+        const res = await run(gitCommand(env), ['push', '-u', 'origin', branch], {
+          env: gitEnv,
+          cwd: gitRoot,
+          timeout: 60000,
+        });
+        return {
+          ok: true,
+          branch,
+          upstreamSet: true,
+          output: `${res.stdout || ''}${res.stderr || ''}`.trim().slice(0, 2000),
+        };
+      } catch (retryErr) {
+        throw httpError(502, `推送失败（自动设置上游 ${branch}）：${commandFailure(retryErr)}`, 'GIT_PUSH_FAILED');
+      }
     }
     throw httpError(502, `推送失败：${detail}`, 'GIT_PUSH_FAILED');
   }
-  return { ok: true, output: `${stdout}${stderr}`.trim().slice(0, 2000) };
 }
 
 export async function discardFile(rawPath, file, { env = process.env, run = defaultRun } = {}) {

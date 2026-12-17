@@ -8,6 +8,7 @@ import {
   firstLeaf,
   rightmostLeaf,
   clampRatio,
+  swapPaneIds,
 } from '/src/layout.js';
 import {
   initToken,
@@ -32,6 +33,12 @@ import {
   normalizeShortcut,
   normalizeShortcutMap,
 } from '/src/shortcuts.js';
+import {
+  findPaneSearchMatches,
+  formatPaneLog,
+  formatPaneSearchResults,
+  sanitizeExportFilename,
+} from '/src/terminal-export.js';
 
 const LAYOUT_KEY = 'agentsplit.prefs.v2';
 const RECENT_KEY = 'agentsplit.recent.v1';
@@ -203,10 +210,18 @@ const state = {
     searchLoading: false,
     searchTruncated: false,
     searchError: '',
+    searchEngine: '',
+    searchCaseSensitive: false,
+    searchRegex: false,
+    searchInclude: '',
+    searchExclude: '',
+    searchType: '',
     searchSeq: 0,
   },
   pendingSpawn: null,
+  dragPaneId: null,
   contextMenuPaneId: null,
+  contextMenuFileTarget: null,
   hadOpen: false,
   githubNotifications: {
     available: true,
@@ -808,6 +823,7 @@ function createPaneView(paneId) {
         <span class="pane-search-count" data-role="search-count"></span>
         <button class="pane-search-btn" type="button" data-search-action="prev" title="上一个 (Shift+Enter)" aria-label="上一个">↑</button>
         <button class="pane-search-btn" type="button" data-search-action="next" title="下一个 (Enter)" aria-label="下一个">↓</button>
+        <button class="pane-search-btn" type="button" data-search-action="export" title="导出搜索结果" aria-label="导出搜索结果">⤓</button>
         <button class="pane-search-btn" type="button" data-search-action="close" title="关闭 (Esc)" aria-label="关闭搜索">✕</button>
       </div>
       <div class="pane-exit" data-role="exit" hidden></div>
@@ -885,10 +901,52 @@ function createPaneView(paneId) {
     }
     paneEl.classList.add('is-dragover');
   });
+  paneEl.addEventListener('dragstart', (event) => {
+    const handle = event.target.closest?.('[data-role="drag-handle"]');
+    if (!handle) return;
+    state.dragPaneId = paneId;
+    paneEl.classList.add('is-dragging');
+    try {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('application/x-agentsplit-pane', paneId);
+      event.dataTransfer.setData('text/plain', paneId);
+    } catch {
+      // ignore DataTransfer limitations
+    }
+    closeContextMenu();
+  });
+  paneEl.addEventListener('dragend', () => {
+    paneEl.classList.remove('is-dragging');
+    clearPaneDragState();
+  });
   paneEl.addEventListener('dragleave', (event) => {
-    if (!paneEl.contains(event.relatedTarget)) paneEl.classList.remove('is-dragover');
+    if (!paneEl.contains(event.relatedTarget)) {
+      paneEl.classList.remove('is-dragover');
+      paneEl.classList.remove('is-pane-drop-target');
+    }
+  });
+  paneEl.addEventListener('dragover', (event) => {
+    if (!state.dragPaneId || state.dragPaneId === paneId) return;
+    const types = Array.from(event.dataTransfer?.types || []);
+    if (!types.includes('application/x-agentsplit-pane')) return;
+    event.preventDefault();
+    try {
+      event.dataTransfer.dropEffect = 'move';
+    } catch {
+      // ignore
+    }
+    paneEl.classList.add('is-pane-drop-target');
   });
   paneEl.addEventListener('drop', (event) => {
+    const types = Array.from(event.dataTransfer?.types || []);
+    if (state.dragPaneId && state.dragPaneId !== paneId && types.includes('application/x-agentsplit-pane')) {
+      event.preventDefault();
+      event.stopPropagation();
+      const sourceId = state.dragPaneId;
+      clearPaneDragState();
+      swapPanePositions(sourceId, paneId);
+      return;
+    }
     if (!eventHasFiles(event)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -917,6 +975,11 @@ function createPaneView(paneId) {
     const action = button.dataset.searchAction;
     if (action === 'close') {
       closePaneSearch(view);
+      return;
+    }
+    if (action === 'export') {
+      exportPaneSearchResults(view);
+      searchInput.focus();
       return;
     }
     runPaneSearch(view, { previous: action === 'prev' });
@@ -955,6 +1018,126 @@ function createPaneView(paneId) {
     if (event.target.closest('[data-role="title"]')) openRenameModal(paneId);
   });
   return view;
+}
+
+function collectPaneBufferLines(view) {
+  const buffer = view?.term?.buffer?.active;
+  if (!buffer) return [];
+  const lines = [];
+  for (let i = 0; i < buffer.length; i++) {
+    const line = buffer.getLine(i);
+    if (!line) continue;
+    lines.push({ number: i + 1, text: line.translateToString(true) });
+  }
+  while (lines.length && !lines[lines.length - 1].text.trim()) lines.pop();
+  return lines;
+}
+
+async function saveTextFile({ title = '导出文本文件', defaultName = 'agentsplit-export.log', content = '' } = {}) {
+  const desktop = window.agentsplitDesktop;
+  if (desktop?.saveTextFile) {
+    const result = await desktop.saveTextFile({ title, defaultName, content });
+    if (result?.canceled) return { ok: false, canceled: true };
+    if (!result?.ok) throw new Error(result?.error || '保存文件失败');
+    return { ok: true, path: result.path || defaultName, bytes: result.bytes };
+  }
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = defaultName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  return { ok: true, path: defaultName, downloaded: true };
+}
+
+function exportTimestamp(date = new Date()) {
+  return date.toISOString().replace(/[:.]/g, '-').slice(0, 19);
+}
+
+async function exportPaneScrollback(paneId) {
+  const view = state.terminal.get(paneId);
+  const meta = state.panes.get(paneId);
+  if (!view?.term) {
+    showToast({ tone: 'warning', title: '无法导出', text: '窗格不存在或终端尚未初始化。' });
+    return false;
+  }
+  const lines = collectPaneBufferLines(view);
+  if (!lines.length) {
+    showToast({ tone: 'warning', title: '没有可导出的内容', text: '当前窗格回滚缓冲区为空。' });
+    return false;
+  }
+  const projectPath = state.projectPath || state.defaultCwd || meta?.cwd || '';
+  const exportedAt = new Date();
+  const content = formatPaneLog({
+    lines,
+    title: meta?.title || paneId,
+    projectPath,
+    exportedAt,
+  });
+  const defaultName = sanitizeExportFilename(
+    `${projectNameOf(projectPath)}-${meta?.title || paneId}-${exportTimestamp(exportedAt)}`,
+    '.log',
+  );
+  try {
+    const result = await saveTextFile({ title: '导出终端回滚日志', defaultName, content });
+    if (result?.canceled) return false;
+    showToast({
+      tone: 'success',
+      title: '已导出终端回滚日志',
+      text: result?.downloaded ? `${result.path}（已下载）` : result?.path || defaultName,
+      timeout: 3800,
+    });
+    return true;
+  } catch (err) {
+    showToast({ tone: 'error', title: '导出失败', text: err?.message || '未知错误' });
+    return false;
+  }
+}
+
+async function exportPaneSearchResults(view) {
+  if (!view?.term) return false;
+  const query = String(view.searchInput?.value || '').trim();
+  if (!query) {
+    showToast({ tone: 'warning', title: '没有搜索词', text: '先在窗格搜索框中输入要导出的关键词。' });
+    return false;
+  }
+  const lines = collectPaneBufferLines(view);
+  const matches = findPaneSearchMatches(lines, query);
+  if (!matches.length) {
+    showToast({ tone: 'warning', title: '没有可导出的搜索结果', text: `未找到「${query}」。` });
+    return false;
+  }
+  const meta = state.panes.get(view.paneId);
+  const projectPath = state.projectPath || state.defaultCwd || meta?.cwd || '';
+  const exportedAt = new Date();
+  const content = formatPaneSearchResults({
+    lines,
+    query,
+    title: meta?.title || view.paneId,
+    projectPath,
+    exportedAt,
+  });
+  const defaultName = sanitizeExportFilename(
+    `${projectNameOf(projectPath)}-${meta?.title || view.paneId}-search-${exportTimestamp(exportedAt)}`,
+    '.log',
+  );
+  try {
+    const result = await saveTextFile({ title: '导出窗格搜索结果', defaultName, content });
+    if (result?.canceled) return false;
+    showToast({
+      tone: 'success',
+      title: `已导出 ${matches.length} 条搜索结果`,
+      text: result?.downloaded ? `${result.path}（已下载）` : result?.path || defaultName,
+      timeout: 3800,
+    });
+    return true;
+  } catch (err) {
+    showToast({ tone: 'error', title: '导出失败', text: err?.message || '未知错误' });
+    return false;
+  }
 }
 
 function openTerminalForView(view) {
@@ -1218,11 +1401,6 @@ function handleTerminalKey(view, event) {
   const key = String(event.key || '').toLowerCase();
   const ctrl = event.ctrlKey && !event.altKey && !event.metaKey;
 
-  if (ctrl && event.shiftKey && key === 'f') {
-    event.preventDefault();
-    openPaneSearch(view.paneId);
-    return false;
-  }
   // Ctrl+C: copy when there is a selection, otherwise let xterm send SIGINT.
   if (ctrl && !event.shiftKey && key === 'c') {
     if (view.term.hasSelection()) {
@@ -1620,6 +1798,32 @@ function renderWorkspace() {
   savePrefsDebounced();
 }
 
+function clearPaneDragState() {
+  state.dragPaneId = null;
+  for (const view of state.terminal.values()) {
+    view.paneEl.classList.remove('is-pane-drop-target');
+  }
+}
+
+function swapPanePositions(sourceId, targetId) {
+  if (!sourceId || !targetId || sourceId === targetId) return false;
+  if (!state.panes.has(sourceId) || !state.panes.has(targetId)) return false;
+  const next = swapPaneIds(state.layout, sourceId, targetId);
+  if (!next || next === state.layout) return false;
+  state.layout = next;
+  if (state.maximizedPaneId && state.maximizedPaneId !== state.focusedPaneId) state.maximizedPaneId = null;
+  renderWorkspace();
+  const source = state.panes.get(sourceId);
+  const target = state.panes.get(targetId);
+  showToast({
+    tone: 'info',
+    title: '已交换窗格位置',
+    text: `${source?.title || sourceId} ↔ ${target?.title || targetId}`,
+    timeout: 2200,
+  });
+  return true;
+}
+
 function renderLayoutNode(node) {
   if (!node) return document.createElement('div');
   if (node.type === 'leaf') {
@@ -1715,6 +1919,7 @@ function updatePaneUI(paneId) {
 
   view.headerEl.innerHTML = `
     <div class="pane-heading">
+      <span class="pane-drag-handle" draggable="true" data-role="drag-handle" title="拖动到其他窗格交换位置" aria-label="拖动交换窗格位置">⋮⋮</span>
       <span class="pane-glyph" style="--agent-color:${esc(meta.agent ? visual.color : '#94a3b8')}">${esc(visual.glyph)}</span>
       <span class="pane-title" data-role="title" title="双击重命名 · ${esc(meta.cwd)}">${esc(meta.title)}</span>
       ${badge}
@@ -1909,13 +2114,23 @@ function handleAppShortcut(event) {
     if (!matchesShortcut(event, shortcut)) continue;
     if (inEditable && action !== 'commandPalette') continue;
     event.preventDefault();
+    const focusedPaneId = state.focusedPaneId && state.panes.has(state.focusedPaneId) ? state.focusedPaneId : null;
     if (action === 'commandPalette') openCommandPalette();
     else if (action === 'projectSearch') focusProjectSearch();
     else if (action === 'newPane') openLaunchModal();
     else if (action === 'newShell') spawnSplit('row');
     else if (action === 'nextPane') cyclePaneFocus(1);
     else if (action === 'prevPane') cyclePaneFocus(-1);
-    else if (action === 'toggleSidebar') toggleSidebar();
+    else if (action === 'paneSearch') {
+      if (focusedPaneId) openPaneSearch(focusedPaneId);
+    } else if (action === 'toggleBroadcast') toggleBroadcast();
+    else if (action === 'closePane') {
+      if (focusedPaneId) requestClosePane(focusedPaneId);
+    } else if (action === 'restartPane') {
+      if (focusedPaneId) restartPane(focusedPaneId);
+    } else if (action === 'maximizePane') {
+      if (focusedPaneId) toggleMaximize(focusedPaneId);
+    } else if (action === 'toggleSidebar') toggleSidebar();
     return true;
   }
   return false;
@@ -1979,14 +2194,19 @@ async function openProjectFile(relPath, line = 1) {
   }
 }
 
-function insertProjectFileIntoTerminal(relPath, line = null) {
+function insertProjectFileIntoTerminal(relPath, line = null, { relative = false } = {}) {
   const paneId = state.focusedPaneId || firstLeaf(state.layout)?.paneId || null;
   if (!paneId || !state.panes.has(paneId)) {
     showToast({ tone: 'warning', title: '当前没有窗格', text: '先启动一个终端窗格，再点击文件插入路径。' });
     return;
   }
-  const absolute = projectAbsolutePath(relPath);
-  insertPathsIntoPane(paneId, [line ? `${absolute}:${line}` : absolute]);
+  const target = relative
+    ? String(relPath || '')
+        .replace(/^[\\/]+/, '')
+        .split('/')
+        .join(state.platform === 'win32' ? '\\' : '/')
+    : projectAbsolutePath(relPath);
+  insertPathsIntoPane(paneId, [line ? `${target}:${line}` : target]);
 }
 
 function renderTreeEntries(entries, depth, pf) {
@@ -2042,7 +2262,11 @@ function renderProjectFiles() {
       treeEl.innerHTML = '<div class="project-empty">没有匹配结果</div>';
       return;
     }
+    const metaParts = [`${pf.searchResults.length} 条结果`];
+    if (pf.searchEngine) metaParts.push(pf.searchEngine === 'rg' ? 'ripgrep' : 'Node');
+    if (pf.searchRegex) metaParts.push('正则 · 仅内容');
     treeEl.innerHTML =
+      `<div class="project-search-meta">${esc(metaParts.join(' · '))}</div>` +
       pf.searchResults
         .map(
           (item) => `
@@ -2123,6 +2347,7 @@ function resetProjectFiles({ reload = true } = {}) {
   pf.searchTruncated = false;
   pf.searchError = '';
   pf.searchLoading = false;
+  pf.searchEngine = '';
   pf.searchSeq++;
   clearTimeout(projectSearchTimer);
   if (els.projectSearchInput) els.projectSearchInput.value = '';
@@ -2134,13 +2359,18 @@ async function runProjectSearch(query, seq) {
   const pf = state.projectFiles;
   const projectPath = state.projectPath;
   if (!projectPath) return;
+  const params = new URLSearchParams({ path: projectPath, q: query });
+  if (pf.searchCaseSensitive) params.set('case', '1');
+  if (pf.searchRegex) params.set('regex', '1');
+  if (pf.searchInclude.trim()) params.set('include', pf.searchInclude.trim());
+  if (pf.searchExclude.trim()) params.set('exclude', pf.searchExclude.trim());
+  if (pf.searchType.trim()) params.set('type', pf.searchType.trim());
   try {
-    const data = await apiFetch(
-      `/api/project/search?path=${encodeURIComponent(projectPath)}&q=${encodeURIComponent(query)}`,
-    );
+    const data = await apiFetch(`/api/project/search?${params.toString()}`);
     if (seq !== pf.searchSeq || state.projectFiles !== pf) return;
     pf.searchResults = Array.isArray(data?.results) ? data.results : [];
     pf.searchTruncated = Boolean(data?.truncated);
+    pf.searchEngine = String(data?.engine || '');
     pf.searchError = '';
   } catch (err) {
     if (seq !== pf.searchSeq || state.projectFiles !== pf) return;
@@ -2165,6 +2395,7 @@ function scheduleProjectSearch() {
     pf.searchLoading = false;
     pf.searchError = '';
     pf.searchTruncated = false;
+    pf.searchEngine = '';
     renderProjectFiles();
     return;
   }
@@ -2498,10 +2729,20 @@ async function saveRename(paneId, title) {
 
 // ------------------------------------------------------------------ context menu
 
+function showContextMenuAt(x, y) {
+  els.contextMenu.hidden = false;
+  const rect = els.contextMenu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+  els.contextMenu.style.left = `${left}px`;
+  els.contextMenu.style.top = `${top}px`;
+}
+
 function openContextMenu(paneId, x, y) {
   const view = state.terminal.get(paneId);
   if (!view) return;
   state.contextMenuPaneId = paneId;
+  state.contextMenuFileTarget = null;
   const hasSelection = Boolean(view.term?.hasSelection());
   const isMax = state.maximizedPaneId === paneId;
   els.contextMenu.innerHTML = `
@@ -2512,19 +2753,91 @@ function openContextMenu(paneId, x, y) {
     <button class="menu-item" type="button" data-menu-action="rename">重命名窗格</button>
     <button class="menu-item" type="button" data-menu-action="maximize">${isMax ? '还原窗格' : '最大化窗格'}</button>
     <button class="menu-item" type="button" data-menu-action="override">指定智能体…</button>
+    <button class="menu-item" type="button" data-menu-action="export-log">导出回滚日志…</button>
     <div class="menu-sep"></div>
     <button class="menu-item" type="button" data-menu-action="close">关闭窗格</button>`;
-  els.contextMenu.hidden = false;
-  const rect = els.contextMenu.getBoundingClientRect();
-  const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
-  const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
-  els.contextMenu.style.left = `${left}px`;
-  els.contextMenu.style.top = `${top}px`;
+  showContextMenuAt(x, y);
+}
+
+function openFileTreeContextMenu(target, x, y) {
+  if (!target?.path) return;
+  state.contextMenuPaneId = null;
+  state.contextMenuFileTarget = { ...target };
+  const items = [];
+  if (!target.isDir) {
+    items.push('<button class="menu-item" type="button" data-file-menu-action="open">打开编辑器</button>');
+    items.push('<div class="menu-sep"></div>');
+  }
+  items.push('<button class="menu-item" type="button" data-file-menu-action="insert-abs">插入绝对路径到终端</button>');
+  items.push('<button class="menu-item" type="button" data-file-menu-action="insert-rel">插入相对路径到终端</button>');
+  items.push('<div class="menu-sep"></div>');
+  items.push('<button class="menu-item" type="button" data-file-menu-action="copy-abs">复制绝对路径</button>');
+  items.push('<button class="menu-item" type="button" data-file-menu-action="copy-rel">复制相对路径</button>');
+  items.push('<div class="menu-sep"></div>');
+  items.push('<button class="menu-item" type="button" data-file-menu-action="reveal">在资源管理器中显示</button>');
+  if (!target.isDir) {
+    items.push('<button class="menu-item" type="button" data-file-menu-action="open-dir">打开所在目录</button>');
+  }
+  els.contextMenu.innerHTML = items.join('');
+  showContextMenuAt(x, y);
 }
 
 function closeContextMenu() {
   if (els.contextMenu && !els.contextMenu.hidden) els.contextMenu.hidden = true;
   state.contextMenuPaneId = null;
+  state.contextMenuFileTarget = null;
+}
+
+async function copyPathWithToast(value, label) {
+  const ok = await writeClipboard(value);
+  showToast({
+    tone: ok === false ? 'warning' : 'success',
+    title: ok === false ? `复制${label}失败` : `已复制${label}`,
+    text: value,
+    timeout: 2400,
+  });
+}
+
+async function handleFileMenuAction(action, target) {
+  if (!target?.path) return;
+  const relPath = target.path;
+  const absolute = projectAbsolutePath(relPath);
+  if (action === 'open') {
+    openProjectFile(relPath, target.line || 1);
+    return;
+  }
+  if (action === 'insert-abs') {
+    insertProjectFileIntoTerminal(relPath, target.line || null);
+    return;
+  }
+  if (action === 'insert-rel') {
+    insertProjectFileIntoTerminal(relPath, target.line || null, { relative: true });
+    return;
+  }
+  if (action === 'copy-abs') {
+    await copyPathWithToast(absolute, '绝对路径');
+    return;
+  }
+  if (action === 'copy-rel') {
+    await copyPathWithToast(relPath, '相对路径');
+    return;
+  }
+  if (action === 'reveal' || action === 'open-dir') {
+    try {
+      await apiFetch('/api/files/reveal', {
+        method: 'POST',
+        body: { path: absolute, mode: action === 'reveal' ? 'reveal' : 'openDir' },
+      });
+      showToast({
+        tone: 'success',
+        title: action === 'reveal' ? '已在资源管理器中显示' : '已打开所在目录',
+        text: relPath,
+        timeout: 2400,
+      });
+    } catch (err) {
+      showToast({ tone: 'error', title: '无法打开文件管理器', text: err?.message || '未知错误' });
+    }
+  }
 }
 
 function handleContextMenuAction(action) {
@@ -2552,6 +2865,9 @@ function handleContextMenuAction(action) {
       break;
     case 'override':
       openOverrideModal(paneId);
+      break;
+    case 'export-log':
+      exportPaneScrollback(paneId);
       break;
     case 'close':
       requestClosePane(paneId);
@@ -2791,11 +3107,13 @@ function openHelpModal() {
             <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd></td><td>有选区时复制；无选区时照常发送 SIGINT（中断进程）</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>Insert</kbd></td><td>复制选中文本到系统剪贴板</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>V</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> / <kbd>Shift</kbd>+<kbd>Insert</kbd></td><td>粘贴（支持 bracketed paste、多行与中文）</td></tr>
-            <tr><td>鼠标右键</td><td>复制、粘贴、全选、重命名、最大化、指定智能体、关闭窗格</td></tr>
+            <tr><td>鼠标右键</td><td>复制、粘贴、全选、重命名、最大化、指定智能体、导出回滚日志、关闭窗格</td></tr>
             <tr><td>鼠标中键</td><td>粘贴剪贴板内容</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd></td><td>全选当前终端缓冲区</td></tr>
-            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭）</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭；搜索栏可导出匹配结果）</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd></td><td>打开命令面板：快速切换工程、启动窗格、打开模板 / GitHub / Magpie / 设置，或切换侧栏 / 广播 / 最大化 / 搜索（可在设置中心「快捷键」中自定义）</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>ArrowLeft/Right</kbd></td><td>直接新建 Shell 窗格 / 在窗格间循环聚焦（均可在设置中心自定义）</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd> / <kbd>M</kbd> / <kbd>E</kbd> / <kbd>X</kbd></td><td>广播输入 / 最大化 / 重启当前窗格 / 关闭当前窗格（可在设置中心自定义）</td></tr>
             <tr><td>其余按键</td><td>原样送入 PTY：<kbd>Ctrl</kbd>+<kbd>D</kbd>、<kbd>Ctrl</kbd>+<kbd>Z</kbd>、<kbd>Tab</kbd>、方向键、<kbd>Shift</kbd>+<kbd>Enter</kbd>、<kbd>Esc</kbd>、IME 组合输入等均不被应用劫持</td></tr>
           </tbody>
         </table>
@@ -2805,18 +3123,19 @@ function openHelpModal() {
         <ul>
           <li>点击顶栏的工程名（如 <code>cmd</code>）可切换工程：支持输入路径、浏览本机目录、最近工程、自动扫描主目录中的 Git 工程；桌面版还提供系统文件夹选择器。</li>
           <li>工程选择窗口的「GitHub 仓库」页：输入 <code>https://github.com/owner/repo</code>、<code>git@github.com:owner/repo.git</code> 或 <code>owner/repo</code>，克隆到指定目录（默认 <code>~/projects</code>）并切换为当前工程；已登录 GitHub CLI（<code>gh</code>）时可直接从「我的 GitHub 仓库」选择并克隆私有仓库，未登录时走 <code>git clone</code> 克隆公开仓库。</li>
-          <li>顶栏工程切换器右侧的 GitHub 按钮：查看当前工程的 GitHub 概览——仓库信息、当前分支与领先/落后、未提交变更、最近提交、打开的 Pull Request、打开的 Issue 与最近 Actions 运行记录；点击 PR / Issue / Actions 行用系统浏览器打开对应页面，Issue 标题栏的「新建 Issue」直接打开 GitHub 新建 Issue 页面。</li>
-          <li><strong>工作区变更与 Diff</strong>：概览弹窗顶部列出当前工程未提交变更（修改 / 新增 / 删除 / 未跟踪 / 重命名 / 冲突）；点击文件行查看 unified diff（新增/删除行着色），同时存在暂存与未暂存变更时可切换查看。</li>
+          <li>顶栏工程切换器右侧的 GitHub 按钮：查看当前工程的 GitHub 概览——仓库信息、当前分支与领先/落后、未提交变更、最近提交（点击查看提交详情与 Diff，「全部历史」可查看文件级历史）、打开的 Pull Request、打开的 Issue 与最近 Actions 运行记录；Actions 详情支持重新运行全部或失败任务；PR 详情支持切换草稿状态、添加/移除标签与请求审查人。</li>
+          <li><strong>工作区变更与 Diff</strong>：概览弹窗顶部列出当前工程未提交变更（修改 / 新增 / 删除 / 未跟踪 / 重命名 / 冲突）；点击文件行查看 unified diff（新增/删除行着色），同时存在暂存与未暂存变更时可切换查看；支持全部暂存、填写提交信息提交、Amend 上次提交、Stash 全部变更并在列表弹出/应用/删除、推送当前分支（没有上游时自动执行 <code>git push -u origin &lt;branch&gt;</code>），Diff 面板可查看该文件的提交历史。</li>
           <li><strong>文件拖放 / 截图粘贴 / 文件链接</strong>：把文件拖进窗格会插入按当前 Shell 转义的本地路径（桌面版；浏览器模式无法读取本地路径）；剪贴板里的截图在 Ctrl+V / 粘贴时保存为临时 PNG 并插入路径；终端里的 <code>file:line:col</code> 可点击，优先用 VS Code/Cursor 定位行打开（<code>AGENTSPLIT_EDITOR</code> 可覆盖），否则用系统默认程序打开。</li>
           <li><strong>布局模板</strong>：顶栏「模板」把当前分屏布局、各窗格智能体与目录保存为模板（存储在 <code>&lt;AGENTSPLIT_HOME&gt;/templates.json</code>）；应用模板会确认后关闭当前窗格，并按保存的布局与智能体一键重建多 Agent 工作区。</li>
           <li><strong>窗口与缩放 / 内置 Magpie 网关</strong>：顶栏放大镜按钮打开窗口面板——界面/终端原生缩放（50%–200%）、全屏、始终置顶、移动到下一显示器、回到主屏居中、可选全局快捷键（Ctrl+Alt+↑/↓ 缩放、Ctrl+Alt+0 重置、Ctrl+Alt+F 全屏、Ctrl+Alt+T 置顶）；窗口状态保存到 <code>&lt;AGENTSPLIT_HOME&gt;/window-state.json</code>。面板同时管理内置 yetone/magpie 网关：自动/手动启动与停止、查看网关地址与模型列表、打开 Magpie 管理界面；检测到已有外部 Magpie 网关时直接复用，不重复启动。</li>
           <li><strong>命令面板与系统托盘</strong>：顶栏终端图标或 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 打开命令面板（↑↓ 选择、Enter 执行、Esc 关闭），可快速切换最近工程、启动智能体、打开模板 / GitHub / Magpie 管理 / 设置等。桌面版关闭主窗口会隐藏到系统托盘（不结束守护与窗格）；托盘菜单可显示主窗口、新建窗格、打开命令面板、选择工程、快速切换最近工程、打开设置 / Magpie 管理，或退出应用。</li>
           <li><strong>自动更新</strong>：安装版启动约 6 秒后自动检查 GitHub Releases，发现新版本会发送系统通知并在设置中心「自动更新」区提示，可手动检查更新、下载并「重启并安装」（命令面板 / 托盘菜单「检查更新…」可直接打开设置并检查）；可用 <code>AGENTSPLIT_DISABLE_UPDATE_CHECK=1</code> 关闭启动检查，或用 <code>AGENTSPLIT_UPDATE_FEED_URL</code> 指定自定义 generic 更新源。</li>
           <li>选中的工程会设为「当前工程」并带入启动窗口，新建的智能体与终端默认在该工程目录中启动；启动成功后也会自动记住该工程。</li>
-          <li><strong>工程文件与搜索</strong>：侧栏「工程文件」默认折叠，点击标题展开并按层加载目录；文件行点击在编辑器中打开，右侧 <kbd>＋</kbd> 把绝对路径插入当前终端；上方搜索框可搜索文件名与内容（优先使用 ripgrep），点击结果定位文件行号，<kbd>＋</kbd> 插入路径。</li>
+          <li><strong>工程文件与搜索</strong>：侧栏「工程文件」默认折叠，点击标题展开并按层加载目录；文件行点击在编辑器中打开，右侧 <kbd>＋</kbd> 把绝对路径插入当前终端；右键文件/目录可复制绝对/相对路径、插入相对/绝对路径、在资源管理器中显示或打开所在目录；上方搜索框可搜索文件名与内容（优先使用 ripgrep），支持区分大小写、正则（仅内容）、包含/排除路径与文件类型过滤，点击结果定位文件行号，<kbd>＋</kbd> 插入带行号路径。</li>
           <li><strong>GitHub 写操作</strong>：GitHub 概览内可直接新建 Issue；Issue 详情可发表评论、关闭 / 重新打开；PR 详情可选择 Merge / Squash / Rebase 合并（可选删除分支）或 Checkout 到本地。</li>
           <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 3 秒自动扫描该工程内正在运行的 agent。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID、工作目录、终端类型与命令行。仅展示位置，不嵌入、不接管外部进程。</li>
-          <li>每个窗格标题栏提供：向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例。</li>
+          <li>每个窗格标题栏提供：拖动把手（拖动到另一窗格可交换位置）、向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例。</li>
+          <li><strong>终端导出</strong>：窗格右键菜单或命令面板「导出当前窗格回滚日志」可把完整回滚缓冲区导出为 <code>.log</code> 文件；窗格搜索栏的 <kbd>⤓</kbd> 按钮可导出当前搜索词的全部匹配行。</li>
           <li>双击窗格标题可重命名；点击智能体徽标可手动指定 agent 或恢复自动识别。</li>
           <li>顶部「广播」开启后，键盘输入与粘贴会同时发送到所有运行中的窗格；终端的自动应答（如光标位置回复）只回给原窗格。</li>
           <li>最多同时打开 6 个窗格。关闭窗格会结束其中的进程；agent 运行中关闭前会二次确认。</li>
@@ -3062,12 +3381,25 @@ function githubRunLabel(run) {
   return RUN_CONCLUSION_TEXT[run.conclusion] || run.conclusion || '未知';
 }
 
-function renderGithubProjectData(data) {
+function renderGithubProjectData(data, { commits = [], commitsError = '' } = {}) {
   if (!data?.isGit) {
     return `<div class="gh-empty-card"><div class="gh-empty-title">不是 Git 仓库</div><div class="gh-empty-text">${esc(data?.reason || '当前工程不是 Git 仓库，无法读取 GitHub 信息。')}</div></div>`;
   }
+  const commitList = Array.isArray(commits) ? commits : [];
+  const commitRows = commitList.length
+    ? commitRowsHtml(commitList)
+    : `<div class="project-empty">${commitsError ? esc(commitsError) : '暂无提交'}</div>`;
+  const commitsSection = `
+    <div class="gh-section">
+      <div class="gh-section-head">
+        <span>最近提交</span>
+        <span class="gh-section-actions"><button class="link-btn" type="button" data-git-history>全部历史</button><span class="gh-count">${commitList.length}</span></span>
+      </div>
+      ${commitsError && commitList.length ? `<div class="gh-notice is-error">${esc(commitsError)}</div>` : ''}
+      <div class="gh-list">${commitRows}</div>
+    </div>`;
   if (!data.github) {
-    return `<div class="gh-empty-card"><div class="gh-empty-title">未关联 GitHub 仓库</div><div class="gh-empty-text">${esc(data.reason || '当前工程没有 GitHub 远程仓库。')}</div>${data.remoteUrl ? `<div class="gh-empty-remote" title="${esc(data.remoteUrl)}">${esc(data.remoteUrl)}</div>` : ''}</div>`;
+    return `<div class="gh-empty-card"><div class="gh-empty-title">未关联 GitHub 仓库</div><div class="gh-empty-text">${esc(data.reason || '当前工程没有 GitHub 远程仓库。')}</div>${data.remoteUrl ? `<div class="gh-empty-remote" title="${esc(data.remoteUrl)}">${esc(data.remoteUrl)}</div>` : ''}</div>${commitsSection}`;
   }
   const repo = data.repo || {};
   const branch = data.branch;
@@ -3147,6 +3479,7 @@ function renderGithubProjectData(data) {
       ${data.authReason ? `<div class="gh-notice">${esc(data.authReason)}</div>` : ''}
       ${data.error ? `<div class="gh-notice is-error">${esc(data.error)}</div>` : ''}
     </div>
+    ${commitsSection}
     <div class="gh-section">
       <div class="gh-section-head"><span>打开的 Pull Request</span><span class="gh-section-actions">${data.authenticated ? '<button class="link-btn" type="button" data-pr-create>新建 PR</button>' : ''}<span class="gh-count">${prs.length}</span></span></div>
       <div class="gh-list">${prHtml}</div>
@@ -3186,9 +3519,10 @@ const GIT_CHANGE_LETTER = {
   typechange: 'T',
 };
 
-function renderGitChangesSection(data, { commitDraft = '', branch = null } = {}) {
+function renderGitChangesSection(data, { commitDraft = '', branch = null, stashes = [] } = {}) {
   if (!data?.isGit) return '';
   const changes = Array.isArray(data.changes) ? data.changes : [];
+  const stashList = Array.isArray(stashes) ? stashes : [];
   const stagedCount = changes.filter((change) => change.staged).length;
   const unstagedCount = changes.filter((change) => change.unstaged || change.untracked).length;
   const branchText = branch?.name
@@ -3197,6 +3531,23 @@ function renderGitChangesSection(data, { commitDraft = '', branch = null } = {})
       ? '当前处于游离 HEAD'
       : '';
   const canPush = !branch || Boolean(branch.name);
+  const stashRows = stashList
+    .map(
+      (stash) => `
+      <div class="git-stash-row">
+        <span class="git-stash-main">
+          <span class="git-stash-ref">${esc(stash.ref || `stash@{${stash.index}}`)}</span>
+          <span class="git-stash-msg" title="${esc(stash.message || '')}">${esc(stash.message || '（无说明）')}</span>
+          <span class="gh-meta-sub">${esc(stash.date ? formatRelativeTime(stash.date) : '')}</span>
+        </span>
+        <span class="git-stash-actions">
+          <button class="link-btn" type="button" data-stash-action="pop" data-stash-index="${esc(stash.index)}">弹出</button>
+          <button class="link-btn" type="button" data-stash-action="apply" data-stash-index="${esc(stash.index)}">应用</button>
+          <button class="link-btn is-danger" type="button" data-stash-action="drop" data-stash-index="${esc(stash.index)}">删除</button>
+        </span>
+      </div>`,
+    )
+    .join('');
   const rows = changes
     .map((change) => {
       const status = change.status || 'modified';
@@ -3220,6 +3571,7 @@ function renderGitChangesSection(data, { commitDraft = '', branch = null } = {})
       <div class="gh-section-head">
         <span>工作区变更</span>
         <span class="git-changes-head-actions">
+          <button class="link-btn" type="button" data-git-history>提交历史</button>
           ${unstagedCount ? '<button class="link-btn" type="button" data-git-stage-all>全部暂存</button>' : ''}
           <span class="gh-count">${data.counts?.total ?? changes.length}</span>
         </span>
@@ -3231,9 +3583,15 @@ function renderGitChangesSection(data, { commitDraft = '', branch = null } = {})
         <input class="text-input" id="git-commit-message" type="text" maxlength="5000" value="${esc(commitDraft)}" placeholder="提交信息（提交已暂存的 ${stagedCount} 项）" spellcheck="false" autocomplete="off" />
         <div class="git-commit-actions">
           <button class="btn btn-primary btn-mini" type="button" id="git-commit-btn" ${stagedCount ? '' : 'disabled'}>提交已暂存（${stagedCount}）</button>
+          <button class="btn btn-mini" type="button" id="git-amend-btn" title="修改上一次提交：有暂存变更时并入，或使用上方提交信息改写提交说明">Amend 上次提交</button>
           <button class="btn btn-mini" type="button" id="git-push-btn" ${canPush ? '' : 'disabled'}>推送${branch?.ahead ? `（领先 ${branch.ahead}）` : ''}</button>
+          <button class="btn btn-mini" type="button" id="git-stash-btn" ${changes.length ? '' : 'disabled'} title="暂存全部本地变更（包含未跟踪文件）">Stash 变更</button>
           <span class="window-hint" id="git-commit-hint">${esc(branchText || (stagedCount ? '填写提交信息后提交已暂存变更' : '在文件 Diff 中暂存文件后可提交'))}</span>
         </div>
+      </div>
+      <div class="git-stash-box">
+        <div class="git-stash-head"><span>Stash</span><span class="gh-count">${stashList.length}</span></div>
+        ${stashRows || '<div class="project-empty">暂无 Stash。可先把改动收进 Stash，稍后弹出或应用。</div>'}
       </div>
       <div class="gh-diff-panel" id="git-diff-panel" hidden></div>
     </div>`;
@@ -3312,8 +3670,14 @@ function openNotificationsModal() {
         <div class="gh-project-path" id="notifications-summary">正在读取 GitHub 通知…</div>
         <div class="gh-diff-actions">
           <button class="btn btn-mini" type="button" id="notifications-refresh">刷新</button>
+          <button class="btn btn-mini" type="button" id="notifications-mark-read">全部标为已读</button>
           <button class="btn btn-mini" type="button" id="notifications-open-all">在 GitHub 打开</button>
         </div>
+      </div>
+      <div class="notify-filters">
+        <input class="text-input" id="notifications-filter" type="text" placeholder="过滤标题 / 仓库 / 原因…" autocomplete="off" spellcheck="false" />
+        <select class="text-input" id="notifications-repo" aria-label="按仓库过滤"><option value="">全部仓库</option></select>
+        <select class="text-input" id="notifications-reason" aria-label="按原因过滤"><option value="">全部原因</option></select>
       </div>
       <div id="notifications-list"><div class="project-empty">正在读取 GitHub 通知…</div></div>
     </div>
@@ -3327,12 +3691,55 @@ function openNotificationsModal() {
       const summaryEl = modal.querySelector('#notifications-summary');
       const listEl = modal.querySelector('#notifications-list');
       const refreshBtn = modal.querySelector('#notifications-refresh');
+      const markReadBtn = modal.querySelector('#notifications-mark-read');
       const openAllBtn = modal.querySelector('#notifications-open-all');
+      const filterInput = modal.querySelector('#notifications-filter');
+      const repoSelect = modal.querySelector('#notifications-repo');
+      const reasonSelect = modal.querySelector('#notifications-reason');
       let seq = 0;
       let data = state.githubNotifications;
+      let queryText = '';
+      let repoFilter = '';
+      let reasonFilter = '';
+      const syncFilterOptions = () => {
+        const items = Array.isArray(data?.notifications) ? data.notifications : [];
+        const repos = [...new Set(items.map((item) => item.repository).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+        const reasons = [...new Set(items.map((item) => item.reason).filter(Boolean))];
+        repoSelect.innerHTML =
+          '<option value="">全部仓库</option>' +
+          repos.map((repo) => `<option value="${esc(repo)}">${esc(repo)}</option>`).join('');
+        reasonSelect.innerHTML =
+          '<option value="">全部原因</option>' +
+          reasons
+            .map(
+              (reason) =>
+                `<option value="${esc(reason)}">${esc(NOTIFICATION_REASON_TEXT[reason] || reason)}</option>`,
+            )
+            .join('');
+        if (!repos.includes(repoFilter)) repoFilter = '';
+        if (!reasons.includes(reasonFilter)) reasonFilter = '';
+        repoSelect.value = repoFilter;
+        reasonSelect.value = reasonFilter;
+      };
+      const filteredItems = () => {
+        const items = Array.isArray(data?.notifications) ? data.notifications : [];
+        const needle = queryText.trim().toLowerCase();
+        return items.filter((item) => {
+          if (repoFilter && item.repository !== repoFilter) return false;
+          if (reasonFilter && item.reason !== reasonFilter) return false;
+          if (!needle) return true;
+          const haystack = `${item.title} ${item.repository} ${item.reason} ${
+            NOTIFICATION_REASON_TEXT[item.reason] || ''
+          } ${item.type}`.toLowerCase();
+          return haystack.includes(needle);
+        });
+      };
       const render = () => {
         if (!modal.isConnected) return;
         const info = data || {};
+        const items = Array.isArray(info.notifications) ? info.notifications : [];
+        const unread = Number(info.unreadCount) || 0;
+        markReadBtn.disabled = !items.length || unread <= 0;
         if (info.error) {
           summaryEl.textContent = '读取通知出错';
           listEl.innerHTML = `<div class="gh-notice is-error">${esc(info.error)}</div>`;
@@ -3343,14 +3750,20 @@ function openNotificationsModal() {
           listEl.innerHTML = `<div class="gh-notice">${esc(info.reason || '登录 GitHub CLI（gh auth login）后可查看通知')}</div>`;
           return;
         }
-        const items = Array.isArray(info.notifications) ? info.notifications : [];
-        const unread = Number(info.unreadCount) || 0;
-        summaryEl.textContent = `${unread} 条未读 · 共 ${items.length} 条`;
+        const visible = filteredItems();
+        const filtering = Boolean(queryText.trim() || repoFilter || reasonFilter);
+        summaryEl.textContent = filtering
+          ? `${unread} 条未读 · 显示 ${visible.length} / ${items.length} 条`
+          : `${unread} 条未读 · 共 ${items.length} 条`;
         if (!items.length) {
           listEl.innerHTML = '<div class="project-empty">暂无未读通知</div>';
           return;
         }
-        listEl.innerHTML = `<div class="gh-list">${items
+        if (!visible.length) {
+          listEl.innerHTML = '<div class="project-empty">没有符合过滤条件的通知</div>';
+          return;
+        }
+        listEl.innerHTML = `<div class="gh-list">${visible
           .map(
             (item) => `
           <button class="gh-row gh-notify-row" type="button" data-notify-url="${esc(item.url)}" title="${esc(item.url)}">
@@ -3374,6 +3787,7 @@ function openNotificationsModal() {
           data = result || {};
           state.githubNotifications = data;
           updateNotificationsBadge();
+          syncFilterOptions();
           render();
         } catch (err) {
           if (current !== seq || !modal.isConnected) return;
@@ -3384,6 +3798,29 @@ function openNotificationsModal() {
         }
       };
       refreshBtn.addEventListener('click', () => load(true));
+      markReadBtn.addEventListener('click', async () => {
+        markReadBtn.disabled = true;
+        try {
+          await apiFetch('/api/github/notifications/read', { method: 'POST', body: {} });
+          showToast({ tone: 'success', title: '已全部标为已读', timeout: 2600 });
+          await load(true);
+        } catch (err) {
+          markReadBtn.disabled = false;
+          showToast({ tone: 'error', title: '标记已读失败', text: err?.message || '未知错误' });
+        }
+      });
+      filterInput.addEventListener('input', () => {
+        queryText = filterInput.value;
+        render();
+      });
+      repoSelect.addEventListener('change', () => {
+        repoFilter = repoSelect.value;
+        render();
+      });
+      reasonSelect.addEventListener('change', () => {
+        reasonFilter = reasonSelect.value;
+        render();
+      });
       openAllBtn.addEventListener('click', () => openExternal('https://github.com/notifications'));
       listEl.addEventListener('click', (event) => {
         const row = event.target.closest('[data-notify-url]');
@@ -3391,6 +3828,7 @@ function openNotificationsModal() {
         const target = row.dataset.notifyUrl;
         if (target && /^https:\/\//i.test(target)) openExternal(target);
       });
+      syncFilterOptions();
       render();
       load(true);
     },
@@ -3529,6 +3967,19 @@ function buildPaletteCommands() {
       },
     },
     {
+      id: 'git-history',
+      title: 'Git 提交历史',
+      hint: '查看最近提交、文件变更与提交 Diff',
+      keywords: 'git commit history log 提交 历史',
+      run: () => {
+        if (!state.projectPath) {
+          showToast({ tone: 'warning', title: '未选择工程', text: '请先选择工程。' });
+          return;
+        }
+        openCommitHistoryModal(state.projectPath);
+      },
+    },
+    {
       id: 'github-notifications',
       title: 'GitHub 通知',
       hint: '查看最近未读通知',
@@ -3612,9 +4063,35 @@ function buildPaletteCommands() {
       },
     },
     {
+      id: 'close-pane',
+      title: '关闭当前窗格',
+      hint: paneId ? '关闭聚焦窗格（运行中的智能体会确认）' : '当前没有窗格',
+      keywords: 'close pane kill 关闭 窗格',
+      run: () => {
+        if (!paneId) {
+          showToast({ tone: 'warning', title: '当前没有窗格', text: '先启动一个终端窗格。' });
+          return;
+        }
+        requestClosePane(paneId);
+      },
+    },
+    {
+      id: 'restart-pane',
+      title: '重启当前窗格',
+      hint: paneId ? '重启聚焦窗格的进程' : '当前没有窗格',
+      keywords: 'restart pane reload 重启 窗格',
+      run: () => {
+        if (!paneId) {
+          showToast({ tone: 'warning', title: '当前没有窗格', text: '先启动一个终端窗格。' });
+          return;
+        }
+        restartPane(paneId);
+      },
+    },
+    {
       id: 'search-pane',
       title: '搜索当前窗格',
-      hint: '在终端回滚缓冲区中搜索（Ctrl+Shift+F）',
+      hint: '在终端回滚缓冲区中搜索（默认 Ctrl+Shift+F）',
       keywords: 'search find terminal 搜索',
       run: () => {
         if (!paneId) {
@@ -3622,6 +4099,19 @@ function buildPaletteCommands() {
           return;
         }
         openPaneSearch(paneId);
+      },
+    },
+    {
+      id: 'export-pane-log',
+      title: '导出当前窗格回滚日志',
+      hint: paneId ? '把终端回滚缓冲区导出为 .log 文件' : '当前没有窗格',
+      keywords: 'export save log terminal scrollback 导出 日志',
+      run: () => {
+        if (!paneId) {
+          showToast({ tone: 'warning', title: '当前没有窗格', text: '先启动一个终端窗格。' });
+          return;
+        }
+        return exportPaneScrollback(paneId);
       },
     },
   ];
@@ -3750,11 +4240,20 @@ function openGithubProjectModal() {
       let seq = 0;
       let lastData = null;
       let lastChanges = null;
+      let lastStashes = [];
+      let lastCommits = [];
+      let commitsError = '';
       let activeChange = null;
       let diffSeq = 0;
       let commitDraft = '';
       const renderChangesHtml = () =>
-        lastChanges?.isGit ? renderGitChangesSection(lastChanges, { commitDraft, branch: lastData?.branch || null }) : '';
+        lastChanges?.isGit
+          ? renderGitChangesSection(lastChanges, {
+              commitDraft,
+              branch: lastData?.branch || null,
+              stashes: lastStashes,
+            })
+          : '';
       const setError = (message = '') => {
         errorEl.textContent = message;
         errorEl.hidden = !message;
@@ -3788,6 +4287,7 @@ function openGithubProjectModal() {
                     }</button>`
                   : ''
               }
+              <button class="link-btn" type="button" data-diff-history>历史</button>
               <button class="link-btn" type="button" data-diff-close>收起</button>
             </div>
           </div>
@@ -3821,6 +4321,132 @@ function openGithubProjectModal() {
         changesEl.querySelector('#git-commit-btn:not([disabled])')?.click();
       });
       changesEl.addEventListener('click', async (event) => {
+        if (event.target.closest('[data-git-history]')) {
+          openCommitHistoryModal(projectPath);
+          return;
+        }
+        if (event.target.closest('[data-diff-history]')) {
+          if (activeChange?.path) openCommitHistoryModal(projectPath, { file: activeChange.path });
+          return;
+        }
+        const stashActionBtn = event.target.closest('[data-stash-action]');
+        if (stashActionBtn) {
+          const action = stashActionBtn.dataset.stashAction;
+          if (action === 'drop' && stashActionBtn.dataset.armed !== '1') {
+            stashActionBtn.dataset.armed = '1';
+            stashActionBtn.textContent = '确认删除';
+            stashActionBtn.classList.add('is-armed');
+            return;
+          }
+          stashActionBtn.disabled = true;
+          try {
+            const result = await apiFetch('/api/git/stash', {
+              method: 'POST',
+              body: { path: projectPath, action, index: Number(stashActionBtn.dataset.stashIndex) || 0 },
+            });
+            if (result?.changes) lastChanges = result.changes;
+            if (Array.isArray(result?.stashes)) lastStashes = result.stashes;
+            diffSeq++;
+            activeChange = null;
+            changesEl.innerHTML = renderChangesHtml();
+            showToast({
+              tone: 'success',
+              title: action === 'pop' ? '已弹出 Stash' : action === 'apply' ? '已应用 Stash' : '已删除 Stash',
+              text: `stash@{${stashActionBtn.dataset.stashIndex}}`,
+              timeout: 2600,
+            });
+            await load(true);
+          } catch (err) {
+            stashActionBtn.disabled = false;
+            stashActionBtn.dataset.armed = '';
+            showToast({ tone: 'error', title: 'Stash 操作失败', text: err?.message || '未知错误', timeout: 4800 });
+          }
+          return;
+        }
+        const amendBtn = event.target.closest('#git-amend-btn');
+        if (amendBtn) {
+          if (amendBtn.dataset.armed !== '1') {
+            amendBtn.dataset.armed = '1';
+            amendBtn.textContent = '确认 Amend 上次提交';
+            amendBtn.classList.add('btn-danger', 'is-armed');
+            return;
+          }
+          const message = commitDraft.trim();
+          const stagedCount = Array.isArray(lastChanges?.changes)
+            ? lastChanges.changes.filter((change) => change.staged).length
+            : 0;
+          const inputEl = changesEl.querySelector('#git-commit-message');
+          if (!message && !stagedCount) {
+            showToast({
+              tone: 'warning',
+              title: '没有可 Amend 的内容',
+              text: '请先暂存变更，或填写新的提交信息后重试。',
+              timeout: 3000,
+            });
+            inputEl?.focus();
+            return;
+          }
+          amendBtn.disabled = true;
+          try {
+            const result = await apiFetch('/api/git/amend', {
+              method: 'POST',
+              body: { path: projectPath, message },
+            });
+            commitDraft = '';
+            showToast({
+              tone: 'success',
+              title: '已 Amend 上次提交',
+              text: [result?.hash, message || '保留原提交信息'].filter(Boolean).join(' · ').slice(0, 140),
+              timeout: 3000,
+            });
+            scheduleSessionsRefresh(300);
+            await load(true);
+          } catch (err) {
+            amendBtn.disabled = false;
+            amendBtn.dataset.armed = '';
+            amendBtn.classList.remove('btn-danger', 'is-armed');
+            amendBtn.textContent = 'Amend 上次提交';
+            showToast({ tone: 'error', title: 'Amend 失败', text: err?.message || '未知错误' });
+          }
+          return;
+        }
+        const stashBtn = event.target.closest('#git-stash-btn');
+        if (stashBtn) {
+          if (stashBtn.dataset.armed !== '1') {
+            stashBtn.dataset.armed = '1';
+            stashBtn.textContent = '确认 Stash 全部变更';
+            stashBtn.classList.add('is-armed');
+            return;
+          }
+          stashBtn.disabled = true;
+          try {
+            const result = await apiFetch('/api/git/stash', {
+              method: 'POST',
+              body: {
+                path: projectPath,
+                action: 'push',
+                message: commitDraft.trim(),
+                includeUntracked: true,
+              },
+            });
+            if (result?.changes) lastChanges = result.changes;
+            if (Array.isArray(result?.stashes)) lastStashes = result.stashes;
+            commitDraft = '';
+            diffSeq++;
+            activeChange = null;
+            changesEl.innerHTML = renderChangesHtml();
+            showToast({ tone: 'success', title: '已收进 Stash', text: lastStashes[0]?.ref || '', timeout: 2800 });
+            scheduleSessionsRefresh(300);
+            await load(true);
+          } catch (err) {
+            stashBtn.disabled = false;
+            stashBtn.dataset.armed = '';
+            stashBtn.textContent = 'Stash 变更';
+            stashBtn.classList.remove('is-armed');
+            showToast({ tone: 'error', title: 'Stash 失败', text: err?.message || '未知错误' });
+          }
+          return;
+        }
         const stageAllBtn = event.target.closest('[data-git-stage-all]');
         if (stageAllBtn) {
           stageAllBtn.disabled = true;
@@ -3876,11 +4502,18 @@ function openGithubProjectModal() {
         if (pushBtn) {
           pushBtn.disabled = true;
           try {
-            await apiFetch('/api/git/push', {
+            const result = await apiFetch('/api/git/push', {
               method: 'POST',
               body: { path: projectPath },
             });
-            showToast({ tone: 'success', title: '推送成功', text: lastData?.branch?.name || '', timeout: 2800 });
+            showToast({
+              tone: 'success',
+              title: '推送成功',
+              text: result?.upstreamSet
+                ? `${result.branch || '当前分支'} · 已自动设置上游 origin/${result.branch || ''}`
+                : lastData?.branch?.name || '',
+              timeout: 3200,
+            });
             scheduleSessionsRefresh(300);
             await load(true);
           } catch (err) {
@@ -3958,16 +4591,32 @@ function openGithubProjectModal() {
         refreshBtn.disabled = true;
         setError('');
         if (!lastData) bodyEl.innerHTML = '<div class="project-empty">正在读取 GitHub 工程信息…</div>';
-        const [projectResult, changesResult] = await Promise.allSettled([
+        const [projectResult, changesResult, commitsResult, stashesResult] = await Promise.allSettled([
           apiFetch(`/api/github/project?path=${encodeURIComponent(projectPath)}${refresh ? '&refresh=1' : ''}`),
           apiFetch(`/api/git/changes?path=${encodeURIComponent(projectPath)}`),
+          apiFetch(`/api/git/commits?path=${encodeURIComponent(projectPath)}&limit=8`),
+          apiFetch(`/api/git/stashes?path=${encodeURIComponent(projectPath)}`),
         ]);
         if (current !== seq || !modal.isConnected) return;
         try {
+          if (commitsResult.status === 'fulfilled') {
+            lastCommits = Array.isArray(commitsResult.value?.commits) ? commitsResult.value.commits : [];
+            commitsError = '';
+          } else {
+            lastCommits = [];
+            commitsError = commitsResult.reason?.message || '读取提交历史失败';
+          }
+          lastStashes =
+            stashesResult.status === 'fulfilled' && Array.isArray(stashesResult.value?.stashes)
+              ? stashesResult.value.stashes
+              : [];
           if (projectResult.status === 'fulfilled') {
             lastData = projectResult.value;
             openBtn.hidden = !(lastData?.github && lastData?.repo?.url);
-            bodyEl.innerHTML = renderGithubProjectData(lastData);
+            bodyEl.innerHTML = renderGithubProjectData(lastData, {
+              commits: lastCommits,
+              commitsError,
+            });
           } else {
             lastData = null;
             openBtn.hidden = true;
@@ -3995,6 +4644,15 @@ function openGithubProjectModal() {
         if (repoUrl && /^https:\/\//i.test(repoUrl)) openExternal(repoUrl);
       });
       bodyEl.addEventListener('click', (event) => {
+        if (event.target.closest('[data-git-history]')) {
+          openCommitHistoryModal(projectPath);
+          return;
+        }
+        const commitRow = event.target.closest('[data-commit-hash]');
+        if (commitRow) {
+          openCommitDetailModal(projectPath, commitRow.dataset.commitHash);
+          return;
+        }
         if (event.target.closest('[data-branch-manage]')) {
           closeModal({ restoreFocus: false, silent: true });
           openBranchesModal(projectPath);
@@ -4030,6 +4688,153 @@ function openGithubProjectModal() {
         if (target && /^https:\/\//i.test(target)) openExternal(target);
       });
       load(false);
+    },
+  });
+}
+
+function commitRowsHtml(commits) {
+  return (Array.isArray(commits) ? commits : [])
+    .map(
+      (commit) => `
+      <button class="gh-row" type="button" data-commit-hash="${esc(commit.hash)}" title="${esc(commit.hash)}">
+        <span class="gh-row-dot is-commit">●</span>
+        <span class="gh-row-main">
+          <span class="gh-row-title">${esc(commit.subject || '(无提交说明)')}${(commit.refs || []).slice(0, 3).map((ref) => `<span class="gh-label">${esc(ref)}</span>`).join('')}</span>
+          <span class="gh-row-sub">${esc(commit.shortHash || String(commit.hash || '').slice(0, 7))}${commit.author ? ` · ${esc(commit.author)}` : ''}${commit.date ? ` · ${esc(formatRelativeTime(commit.date))}` : ''}</span>
+        </span>
+        <span class="gh-row-arrow">›</span>
+      </button>`,
+    )
+    .join('');
+}
+
+function openCommitHistoryModal(projectPath, { file = '' } = {}) {
+  const subtitle = file ? `文件：${file}` : `工程：${projectNameOf(projectPath)}`;
+  const pathLabel = file ? `${projectPath} · ${file}` : projectPath;
+  const html = `
+    ${modalHeader('提交历史', subtitle)}
+    <div class="modal-body">
+      <div class="gh-project-toolbar">
+        <div class="gh-project-path" title="${esc(pathLabel)}">${esc(pathLabel)}</div>
+        <div class="gh-project-toolbar-actions">
+          ${file ? '<button class="btn btn-ghost btn-mini" type="button" id="commit-history-all">全部提交</button>' : ''}
+          <button class="btn btn-ghost btn-mini" type="button" id="commit-history-refresh">刷新</button>
+        </div>
+      </div>
+      <div id="commit-history-list"><div class="project-empty">正在读取提交历史…</div></div>
+    </div>
+    <div class="modal-foot">
+      <span class="foot-spacer"></span>
+      <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
+    </div>`;
+  openModal({
+    html,
+    onMount(modal) {
+      const listEl = modal.querySelector('#commit-history-list');
+      const refreshBtn = modal.querySelector('#commit-history-refresh');
+      let seq = 0;
+      const load = async () => {
+        const current = ++seq;
+        refreshBtn.disabled = true;
+        listEl.innerHTML = '<div class="project-empty">正在读取提交历史…</div>';
+        try {
+          const params = new URLSearchParams({ path: projectPath, limit: '30' });
+          if (file) params.set('file', file);
+          const data = await apiFetch(`/api/git/commits?${params.toString()}`);
+          if (current !== seq || !modal.isConnected) return;
+          if (!data?.isGit) {
+            listEl.innerHTML = '<div class="project-empty">当前工程不是 Git 仓库</div>';
+            return;
+          }
+          const commits = Array.isArray(data.commits) ? data.commits : [];
+          listEl.innerHTML = commits.length
+            ? `<div class="gh-list">${commitRowsHtml(commits)}</div>`
+            : `<div class="project-empty">${data.empty ? '仓库还没有提交' : '没有提交记录'}</div>`;
+        } catch (err) {
+          if (current === seq && modal.isConnected) {
+            listEl.innerHTML = `<div class="form-error">${esc(err?.message || '读取提交历史失败')}</div>`;
+          }
+        } finally {
+          if (current === seq && modal.isConnected) refreshBtn.disabled = false;
+        }
+      };
+      listEl.addEventListener('click', (event) => {
+        const row = event.target.closest('[data-commit-hash]');
+        if (row) openCommitDetailModal(projectPath, row.dataset.commitHash);
+      });
+      refreshBtn.addEventListener('click', load);
+      modal.querySelector('#commit-history-all')?.addEventListener('click', () => openCommitHistoryModal(projectPath));
+      load();
+    },
+  });
+}
+
+function openCommitDetailModal(projectPath, hash) {
+  const html = `
+    ${modalHeader('提交详情', String(hash || '').slice(0, 12))}
+    <div class="modal-body" id="commit-detail-body"><div class="project-empty">正在读取提交详情…</div></div>
+    <div class="modal-foot">
+      <span class="foot-spacer"></span>
+      <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
+    </div>`;
+  openModal({
+    html,
+    onMount(modal) {
+      const bodyEl = modal.querySelector('#commit-detail-body');
+      const load = async () => {
+        bodyEl.innerHTML = '<div class="project-empty">正在读取提交详情…</div>';
+        try {
+          const data = await apiFetch(
+            `/api/git/commit?path=${encodeURIComponent(projectPath)}&hash=${encodeURIComponent(hash)}`,
+          );
+          if (!modal.isConnected) return;
+          const commit = data.commit || {};
+          const files = Array.isArray(data.files) ? data.files : [];
+          const filesHtml = files.length
+            ? `<details class="pr-files" open><summary>变更文件（${files.length}）</summary><ul>${files
+                .map(
+                  (file) =>
+                    `<li><code>${esc(file.path)}</code> <span class="gh-meta-sub">${
+                      file.binary ? '二进制' : `+${file.additions ?? 0} -${file.deletions ?? 0}`
+                    }</span></li>`,
+                )
+                .join('')}</ul></details>`
+            : '';
+          const refsHtml = (commit.refs || [])
+            .map((ref) => `<span class="magpie-badge">${esc(ref)}</span>`)
+            .join('');
+          bodyEl.innerHTML = `
+            <div class="pr-detail-head">
+              <div class="pr-detail-title">${esc(commit.subject || '(无提交说明)')}</div>
+              <div class="pr-badges">
+                ${refsHtml}
+                <span class="gh-meta-sub">${esc(commit.shortHash || String(commit.hash || hash).slice(0, 7))}</span>
+              </div>
+            </div>
+            <div class="commit-meta">
+              提交人：${esc(commit.author || '未知')}${commit.authorEmail ? ` <${esc(commit.authorEmail)}>` : ''}
+              ${commit.date ? ` · ${esc(formatRelativeTime(commit.date))}` : ''}
+              ${commit.committer && commit.committer !== commit.author ? ` · 提交者：${esc(commit.committer)}` : ''}
+            </div>
+            ${commit.body ? `<pre class="pr-body">${esc(String(commit.body).trim())}</pre>` : ''}
+            ${filesHtml}
+            <div class="gh-section">
+              <div class="gh-section-head"><span>Diff</span>${data.truncated ? '<span class="gh-meta-sub">已截断</span>' : ''}</div>
+              ${
+                data.diffError
+                  ? `<div class="gh-notice is-error">读取 Diff 失败：${esc(data.diffError)}</div>`
+                  : data.diff
+                    ? `<pre class="gh-diff pr-diff">${renderDiffLines(data.diff)}</pre>`
+                    : '<div class="project-empty">没有可显示的 Diff</div>'
+              }
+            </div>`;
+        } catch (err) {
+          if (modal.isConnected) {
+            bodyEl.innerHTML = `<div class="form-error">${esc(err?.message || '读取提交详情失败')}</div>`;
+          }
+        }
+      };
+      load();
     },
   });
 }
@@ -4267,10 +5072,92 @@ function openPullRequestModal(projectPath, number) {
       openExternalBtn.addEventListener('click', () => {
         if (data?.pr?.url && /^https:\/\//i.test(data.pr.url)) openExternal(data.pr.url);
       });
+      bodyEl.addEventListener('click', async (event) => {
+        const pr = data?.pr;
+        if (!pr) return;
+        const metaHint = bodyEl.querySelector('#pr-meta-hint');
+        const metaError = bodyEl.querySelector('#pr-meta-error');
+        const setMetaError = (message = '') => {
+          if (!metaError) return;
+          metaError.textContent = message;
+          metaError.hidden = !message;
+        };
+        const draftBtn = event.target.closest('#pr-draft-toggle');
+        if (draftBtn) {
+          const nextDraft = draftBtn.dataset.nextDraft === '1';
+          draftBtn.disabled = true;
+          if (metaHint) metaHint.textContent = '正在切换草稿状态…';
+          setMetaError('');
+          try {
+            await apiFetch('/api/github/pr/draft', {
+              method: 'POST',
+              body: { path: projectPath, number, draft: nextDraft },
+            });
+            showToast({
+              tone: 'success',
+              title: nextDraft ? '已转为草稿' : '已标记为可审查',
+              text: `#${number}`,
+              timeout: 2600,
+            });
+            await load();
+          } catch (err) {
+            draftBtn.disabled = false;
+            if (metaHint) metaHint.textContent = '';
+            setMetaError(err?.message || '切换草稿状态失败');
+          }
+          return;
+        }
+        const labelBtn = event.target.closest('#pr-add-label-btn');
+        const reviewerBtn = event.target.closest('#pr-add-reviewer-btn');
+        const removeLabelBtn = event.target.closest('[data-pr-remove-label]');
+        const removeReviewerBtn = event.target.closest('[data-pr-remove-reviewer]');
+        if (!labelBtn && !reviewerBtn && !removeLabelBtn && !removeReviewerBtn) return;
+        const payload = { path: projectPath, number };
+        let successText = '';
+        if (labelBtn) {
+          const input = bodyEl.querySelector('#pr-add-label');
+          const text = String(input?.value || '').trim();
+          if (!text) {
+            setMetaError('请输入标签名称');
+            input?.focus();
+            return;
+          }
+          payload.addLabels = text;
+          successText = `已添加标签：${text}`;
+        } else if (reviewerBtn) {
+          const input = bodyEl.querySelector('#pr-add-reviewer');
+          const text = String(input?.value || '').trim();
+          if (!text) {
+            setMetaError('请输入审查人 GitHub 登录名');
+            input?.focus();
+            return;
+          }
+          payload.addReviewers = text;
+          successText = `已请求审查：${text}`;
+        } else if (removeLabelBtn) {
+          payload.removeLabels = [removeLabelBtn.dataset.prRemoveLabel];
+          successText = `已移除标签：${removeLabelBtn.dataset.prRemoveLabel}`;
+        } else if (removeReviewerBtn) {
+          payload.removeReviewers = [removeReviewerBtn.dataset.prRemoveReviewer];
+          successText = `已移除审查请求：${removeReviewerBtn.dataset.prRemoveReviewer}`;
+        }
+        setMetaError('');
+        if (metaHint) metaHint.textContent = '正在更新 PR…';
+        try {
+          await apiFetch('/api/github/pr/edit', { method: 'POST', body: payload });
+          showToast({ tone: 'success', title: 'Pull Request 已更新', text: successText, timeout: 2800 });
+          await load();
+        } catch (err) {
+          if (metaHint) metaHint.textContent = '';
+          setMetaError(err?.message || '更新标签 / 审查人失败');
+        }
+      });
       const render = () => {
         const pr = data.pr || {};
         openExternalBtn.hidden = !pr.url;
         const badges = [pr.state, pr.draft ? '草稿' : '', pr.reviewDecision].filter(Boolean);
+        const labels = Array.isArray(pr.labels) ? pr.labels : [];
+        const reviewRequests = Array.isArray(pr.reviewRequests) ? pr.reviewRequests : [];
         const discussion = [
           ...(Array.isArray(pr.reviews) ? pr.reviews.map((item) => ({ ...item, kind: 'review' })) : []),
           ...(Array.isArray(pr.comments) ? pr.comments.map((item) => ({ ...item, kind: 'comment' })) : []),
@@ -4289,6 +5176,48 @@ function openPullRequestModal(projectPath, number) {
           </div>
           ${pr.body ? `<pre class="pr-body">${esc(pr.body)}</pre>` : ''}
           ${filesHtml}
+          <div class="gh-section pr-manage-section">
+            <div class="gh-section-head">
+              <span>标签、审查人与草稿状态</span>
+              <button class="link-btn" type="button" id="pr-draft-toggle" data-next-draft="${pr.draft ? '0' : '1'}" ${String(pr.state || '').toUpperCase() !== 'OPEN' ? 'disabled' : ''}>${pr.draft ? '标记为可审查' : '转为草稿'}</button>
+            </div>
+            <div class="pr-meta-line">
+              <span class="pr-meta-label">标签</span>
+              <span class="pr-meta-chips">${
+                labels.length
+                  ? labels
+                      .map(
+                        (label) =>
+                          `<span class="gh-label pr-meta-chip">${esc(label)}<button class="pr-chip-remove" type="button" data-pr-remove-label="${esc(label)}" title="移除标签" aria-label="移除标签 ${esc(label)}">×</button></span>`,
+                      )
+                      .join('')
+                  : '<span class="gh-meta-sub">暂无标签</span>'
+              }</span>
+            </div>
+            <div class="cwd-row pr-meta-add-row">
+              <input class="text-input" id="pr-add-label" type="text" placeholder="添加标签（逗号分隔，例如 bug, ui）" autocomplete="off" />
+              <button class="btn btn-mini" type="button" id="pr-add-label-btn">添加标签</button>
+            </div>
+            <div class="pr-meta-line">
+              <span class="pr-meta-label">请求审查人</span>
+              <span class="pr-meta-chips">${
+                reviewRequests.length
+                  ? reviewRequests
+                      .map(
+                        (reviewer) =>
+                          `<span class="gh-label pr-meta-chip">${esc(reviewer)}<button class="pr-chip-remove" type="button" data-pr-remove-reviewer="${esc(reviewer)}" title="移除审查请求" aria-label="移除审查请求 ${esc(reviewer)}">×</button></span>`,
+                      )
+                      .join('')
+                  : '<span class="gh-meta-sub">暂无审查请求</span>'
+              }</span>
+            </div>
+            <div class="cwd-row pr-meta-add-row">
+              <input class="text-input" id="pr-add-reviewer" type="text" placeholder="添加审查人 GitHub 登录名（逗号分隔）" autocomplete="off" />
+              <button class="btn btn-mini" type="button" id="pr-add-reviewer-btn">请求审查</button>
+            </div>
+            <div class="window-hint" id="pr-meta-hint"></div>
+            <div class="form-error" id="pr-meta-error" hidden></div>
+          </div>
           <div class="gh-section">
             <div class="gh-section-head"><span>Diff</span>${data.truncated ? '<span class="gh-meta-sub">已截断</span>' : ''}</div>
             ${
@@ -4730,16 +5659,70 @@ function openWorkflowRunModal(projectPath, runId) {
               : run.conclusion && ['failure', 'timed_out', 'startup_failure', 'action_required'].includes(run.conclusion)
                 ? '<div class="gh-notice">没有可显示的失败步骤日志。</div>'
                 : '';
+          const failedRun =
+            ['failure', 'timed_out', 'startup_failure', 'action_required'].includes(run.conclusion) ||
+            jobs.some((job) => ['failure', 'timed_out', 'cancelled'].includes(job.conclusion));
           bodyEl.innerHTML = `
             <div class="pr-detail-head">
               <div class="pr-detail-title">${esc(run.title || run.workflow || `运行 #${runId}`)}</div>
               <div class="pr-badges"><span class="magpie-badge">${esc(githubRunLabel(run))}</span><span class="gh-meta-sub">${esc(run.workflow || '')}${run.branch ? ` · ${esc(run.branch)}` : ''}${run.sha ? ` · ${esc(String(run.sha).slice(0, 10))}` : ''}${run.event ? ` · ${esc(run.event)}` : ''}${run.createdAt ? ` · ${esc(formatRelativeTime(run.createdAt))}` : ''}</span></div>
             </div>
             <div class="gh-section">
+              <div class="gh-section-head"><span>重新运行</span></div>
+              <div class="config-actions">
+                <button class="btn btn-primary btn-mini" type="button" id="run-rerun-btn">重新运行</button>
+                ${failedRun ? '<label class="settings-check"><input type="checkbox" id="run-rerun-failed" checked /><span>仅重新运行失败任务</span></label>' : ''}
+                <span class="window-hint" id="run-rerun-hint"></span>
+              </div>
+              <div class="form-error" id="run-rerun-error" hidden></div>
+            </div>
+            <div class="gh-section">
               <div class="gh-section-head"><span>Jobs</span><span class="gh-count">${jobs.length}</span></div>
               <div class="run-jobs">${jobsHtml}</div>
             </div>
             ${logSection}`;
+          const rerunBtn = bodyEl.querySelector('#run-rerun-btn');
+          const rerunFailedEl = bodyEl.querySelector('#run-rerun-failed');
+          const rerunHintEl = bodyEl.querySelector('#run-rerun-hint');
+          const rerunErrorEl = bodyEl.querySelector('#run-rerun-error');
+          let rerunArmed = false;
+          const setRerunError = (message = '') => {
+            rerunErrorEl.textContent = message;
+            rerunErrorEl.hidden = !message;
+          };
+          rerunBtn.addEventListener('click', async () => {
+            setRerunError('');
+            if (!rerunArmed) {
+              rerunArmed = true;
+              rerunBtn.textContent = '确认重新运行';
+              rerunBtn.classList.add('btn-danger', 'is-armed');
+              rerunHintEl.textContent = '再次点击确认重新运行';
+              return;
+            }
+            rerunBtn.disabled = true;
+            rerunHintEl.textContent = '正在提交重新运行请求…';
+            try {
+              const failedOnly = Boolean(rerunFailedEl?.checked);
+              await apiFetch('/api/github/run/rerun', {
+                method: 'POST',
+                body: { path: projectPath, id: runId, failedOnly },
+              });
+              rerunHintEl.textContent = failedOnly ? '已提交：仅重新运行失败任务' : '已提交：重新运行全部任务';
+              rerunBtn.classList.remove('btn-danger', 'is-armed');
+              rerunBtn.textContent = '重新运行';
+              showToast({ tone: 'success', title: '已请求重新运行 Actions', text: `#${runId}`, timeout: 3000 });
+              setTimeout(() => {
+                if (modal.isConnected) load();
+              }, 1200);
+            } catch (err) {
+              rerunBtn.disabled = false;
+              rerunArmed = false;
+              rerunBtn.classList.remove('btn-danger', 'is-armed');
+              rerunBtn.textContent = '重新运行';
+              rerunHintEl.textContent = '';
+              setRerunError(err?.message || '重新运行失败');
+            }
+          });
         } catch (err) {
           if (modal.isConnected) {
             bodyEl.innerHTML = `<div class="form-error">${esc(err?.message || '读取 Actions 运行失败')}</div>`;
@@ -8056,6 +9039,20 @@ function bindGlobalListeners() {
     resetProjectFiles();
   });
   els.projectSearchInput?.addEventListener('input', scheduleProjectSearch);
+  const updateProjectSearchFilters = () => {
+    const pf = state.projectFiles;
+    pf.searchCaseSensitive = Boolean(els.projectSearchCase?.checked);
+    pf.searchRegex = Boolean(els.projectSearchRegex?.checked);
+    pf.searchInclude = String(els.projectSearchInclude?.value || '');
+    pf.searchExclude = String(els.projectSearchExclude?.value || '');
+    pf.searchType = String(els.projectSearchType?.value || '');
+    scheduleProjectSearch();
+  };
+  els.projectSearchCase?.addEventListener('change', updateProjectSearchFilters);
+  els.projectSearchRegex?.addEventListener('change', updateProjectSearchFilters);
+  els.projectSearchInclude?.addEventListener('input', updateProjectSearchFilters);
+  els.projectSearchExclude?.addEventListener('input', updateProjectSearchFilters);
+  els.projectSearchType?.addEventListener('input', updateProjectSearchFilters);
   els.projectSearchInput?.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -8073,6 +9070,22 @@ function bindGlobalListeners() {
         renderProjectFiles();
         runProjectSearch(query, seq);
       }
+    }
+  });
+  els.projectTree?.addEventListener('contextmenu', (event) => {
+    const row = event.target.closest('[data-tree-dir], [data-tree-file], [data-file-open]');
+    if (!row) return;
+    event.preventDefault();
+    if (row.dataset.treeDir !== undefined) {
+      openFileTreeContextMenu({ path: row.dataset.treeDir, isDir: true, line: null }, event.clientX, event.clientY);
+    } else if (row.dataset.treeFile !== undefined) {
+      openFileTreeContextMenu({ path: row.dataset.treeFile, isDir: false, line: null }, event.clientX, event.clientY);
+    } else {
+      openFileTreeContextMenu(
+        { path: row.dataset.fileOpen, isDir: false, line: Number(row.dataset.fileLine) || null },
+        event.clientX,
+        event.clientY,
+      );
     }
   });
   els.projectTree?.addEventListener('click', (event) => {
@@ -8153,6 +9166,15 @@ function bindGlobalListeners() {
   });
 
   els.contextMenu.addEventListener('click', (event) => {
+    const fileItem = event.target.closest('[data-file-menu-action]');
+    if (fileItem && !fileItem.disabled) {
+      const target = state.contextMenuFileTarget;
+      closeContextMenu();
+      Promise.resolve(handleFileMenuAction(fileItem.dataset.fileMenuAction, target)).catch((err) => {
+        showToast({ tone: 'error', title: '文件操作失败', text: err?.message || '未知错误' });
+      });
+      return;
+    }
     const item = event.target.closest('[data-menu-action]');
     if (!item || item.disabled) return;
     handleContextMenuAction(item.dataset.menuAction);
@@ -8237,6 +9259,11 @@ function cacheElements() {
     'sidebar-tools',
     'tool-count',
     'project-search-input',
+    'project-search-case',
+    'project-search-regex',
+    'project-search-include',
+    'project-search-exclude',
+    'project-search-type',
     'project-tree',
     'files-refresh-btn',
     'files-toggle',

@@ -49,6 +49,22 @@ export function firstLeaf(node) {
   return firstLeaf(node.a) || firstLeaf(node.b);
 }
 
+export function swapPaneIds(root, firstId, secondId) {
+  if (!root || !firstId || !secondId || firstId === secondId) return root;
+  if (!findLeaf(root, firstId) || !findLeaf(root, secondId)) return root;
+  const visit = (node) => {
+    if (node.type === 'leaf') {
+      if (node.paneId === firstId) return { ...node, paneId: secondId };
+      if (node.paneId === secondId) return { ...node, paneId: firstId };
+      return node;
+    }
+    const a = visit(node.a);
+    const b = visit(node.b);
+    return a === node.a && b === node.b ? node : { ...node, a, b };
+  };
+  return visit(root);
+}
+
 export function rightmostLeaf(node) {
   if (!node) return null;
   if (node.type === 'leaf') return node;

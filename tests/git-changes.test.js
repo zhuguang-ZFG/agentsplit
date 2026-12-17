@@ -14,7 +14,13 @@ import {
   discardFile,
   stageAllFiles,
   commitChanges,
+  amendCommit,
   pushChanges,
+  listCommits,
+  getCommitDetails,
+  listStashes,
+  stashChanges,
+  stashAction,
 } from '../src/git-changes.js';
 
 function makeTempDir() {
@@ -456,15 +462,242 @@ test('stageAllFiles, commitChanges and pushChanges validate input and run git no
       (err) => err.status === 409 && err.code === 'NOTHING_TO_COMMIT',
     );
 
-    const noUpstreamRun = async (command, args) => {
+    const pushCalls = [];
+    const noUpstreamRun = async (command, args, opts = {}) => {
+      pushCalls.push({ args, opts });
+      if (args[0] === 'branch' && args[1] === '--show-current') return { stdout: 'feature/x\n', stderr: '' };
+      if (args[0] === 'push' && args.length === 1) {
+        throw Object.assign(new Error('push'), { stderr: 'fatal: The current branch feature/x has no upstream branch.' });
+      }
+      if (args[0] === 'push' && args.join(' ') === 'push -u origin feature/x') {
+        return { stdout: 'branch set up\n', stderr: '' };
+      }
+      throw new Error(`unexpected ${args.join(' ')}`);
+    };
+    const autoUpstream = await pushChanges(repo, { env: {}, run: noUpstreamRun });
+    assert.equal(autoUpstream.upstreamSet, true);
+    assert.equal(autoUpstream.branch, 'feature/x');
+    assert.ok(pushCalls.some((call) => call.args.join(' ') === 'push -u origin feature/x'));
+    const upstreamCall = pushCalls.find((call) => call.args.join(' ') === 'push -u origin feature/x');
+    assert.equal(upstreamCall.opts.env.GIT_TERMINAL_PROMPT, '0');
+
+    const detachedRun = async (command, args) => {
+      if (args[0] === 'branch') return { stdout: '\n', stderr: '' };
       if (args[0] === 'push') {
-        throw Object.assign(new Error('push'), { stderr: 'fatal: The current branch feature has no upstream branch.' });
+        throw Object.assign(new Error('push'), { stderr: 'fatal: The current branch has no upstream branch.' });
+      }
+      throw new Error(`unexpected ${args.join(' ')}`);
+    };
+    await assert.rejects(
+      pushChanges(repo, { env: {}, run: detachedRun }),
+      (err) => err.status === 400 && err.code === 'DETACHED_HEAD',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('listCommits and getCommitDetails parse history, file filters, stats and diffs', async () => {
+  const root = makeTempDir();
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  const calls = [];
+  const logOutput =
+    ['1111111111111111111111111111111111111111', 'abc1234', 'Alice', '2026-01-02T03:04:05Z', 'HEAD -> main, tag: v1', 'Add feature'].join('\x00') +
+    '\x1e' +
+    ['2222222222222222222222222222222222222222', 'def5678', 'Bob', '2026-01-01T00:00:00Z', '', 'Initial'].join('\x00') +
+    '\x1e';
+  const run = async (command, args) => {
+    calls.push(args);
+    if (args[0] === 'log') return { stdout: logOutput, stderr: '' };
+    if (args[0] === 'show' && args.includes('-s')) {
+      return {
+        stdout: [
+          '1111111111111111111111111111111111111111',
+          'abc1234',
+          'Alice',
+          'alice@example.com',
+          '2026-01-02T03:04:05Z',
+          'Bob',
+          'bob@example.com',
+          '2026-01-02T04:05:06Z',
+          'HEAD -> main',
+          'Add feature',
+          'Body line 1\nBody line 2\n',
+        ].join('\x00'),
+        stderr: '',
+      };
+    }
+    if (args[0] === 'show' && args.includes('--numstat')) {
+      return { stdout: '3\t1\tsrc/a.js\n-\t-\timage.png\n', stderr: '' };
+    }
+    if (args[0] === 'show') {
+      return { stdout: `diff --git a/src/a.js b/src/a.js\n+hello\n+${'x'.repeat(120)}\n`, stderr: '' };
+    }
+    throw new Error(`unexpected ${args.join(' ')}`);
+  };
+  try {
+    const commits = await listCommits(repo, { limit: 5, file: 'src/a.js', env: {}, run });
+    assert.equal(commits.isGit, true);
+    assert.equal(commits.file, 'src/a.js');
+    assert.equal(commits.commits.length, 2);
+    assert.equal(commits.commits[0].shortHash, 'abc1234');
+    assert.deepEqual(commits.commits[0].refs, ['HEAD -> main', 'tag: v1']);
+    const logCall = calls.find((args) => args[0] === 'log');
+    assert.ok(logCall.includes('--'));
+    assert.equal(logCall[logCall.length - 1], 'src/a.js');
+
+    const details = await getCommitDetails(repo, 'abc1234', { env: {}, run });
+    assert.equal(details.commit.author, 'Alice');
+    assert.equal(details.commit.authorEmail, 'alice@example.com');
+    assert.equal(details.commit.subject, 'Add feature');
+    assert.match(details.commit.body, /Body line 1/);
+    assert.deepEqual(details.files, [
+      { path: 'src/a.js', additions: 3, deletions: 1, binary: false },
+      { path: 'image.png', additions: null, deletions: null, binary: true },
+    ]);
+    assert.match(details.diff, /\+hello/);
+    assert.equal(details.truncated, false);
+
+    const truncated = await getCommitDetails(repo, 'abc1234', { env: {}, run, maxBytes: 64 });
+    assert.equal(truncated.truncated, true);
+
+    await assert.rejects(
+      getCommitDetails(repo, 'not-a-hash', { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_COMMIT',
+    );
+    const missingRun = async (command, args) => {
+      if (args[0] === 'show') throw Object.assign(new Error('missing'), { stderr: 'fatal: bad object deadbeef' });
+      throw new Error('unexpected');
+    };
+    await assert.rejects(
+      getCommitDetails(repo, 'deadbeef', { env: {}, run: missingRun }),
+      (err) => err.status === 404 && err.code === 'COMMIT_NOT_FOUND',
+    );
+
+    const emptyRun = async () => {
+      throw Object.assign(new Error('empty'), { stderr: "fatal: your current branch 'main' does not have any commits yet" });
+    };
+    const empty = await listCommits(repo, { env: {}, run: emptyRun });
+    assert.equal(empty.commits.length, 0);
+    assert.equal(empty.empty, true);
+
+    const plain = path.join(root, 'plain');
+    fs.mkdirSync(plain, { recursive: true });
+    const nonGit = await listCommits(plain, { env: {}, run });
+    assert.equal(nonGit.isGit, false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('amendCommit validates messages and supports --no-edit and failure codes', async () => {
+  const root = makeTempDir();
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  const calls = [];
+  const run = async (command, args, opts = {}) => {
+    calls.push({ args, opts });
+    if (args[0] === 'status') return { stdout: 'M  a.txt\0', stderr: '' };
+    if (args[0] === 'commit') return { stdout: '[main deadbeef] amended message\n', stderr: '' };
+    throw new Error(`unexpected ${args.join(' ')}`);
+  };
+  try {
+    const amended = await amendCommit(repo, '  amended message  ', { env: {}, run });
+    assert.equal(amended.hash, 'deadbeef');
+    assert.equal(amended.ok, true);
+    const commitCall = calls.find((call) => call.args[0] === 'commit');
+    assert.deepEqual(commitCall.args, ['commit', '--amend', '-m', 'amended message']);
+    assert.equal(commitCall.opts.env.GIT_TERMINAL_PROMPT, '0');
+
+    await amendCommit(repo, '', { env: {}, run });
+    const noEditCall = calls.filter((call) => call.args[0] === 'commit').at(-1);
+    assert.deepEqual(noEditCall.args, ['commit', '--amend', '--no-edit']);
+
+    await assert.rejects(
+      amendCommit(repo, 'x'.repeat(5001), { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_MESSAGE',
+    );
+    const nothingRun = async (command, args) => {
+      if (args[0] === 'commit') throw Object.assign(new Error('nothing'), { stderr: 'nothing to commit, working tree clean' });
+      throw new Error('unexpected');
+    };
+    await assert.rejects(
+      amendCommit(repo, 'msg', { env: {}, run: nothingRun }),
+      (err) => err.status === 409 && err.code === 'NOTHING_TO_AMEND',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('listStashes, stashChanges and stashAction parse and run stash operations', async () => {
+  const root = makeTempDir();
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  const calls = [];
+  const stashLine = ['stash@{0}', 'abc1234', '2026-01-02T00:00:00Z', 'On main: wip'].join('\x00') + '\x1e';
+  const run = async (command, args, opts = {}) => {
+    calls.push({ args, opts });
+    if (args[0] === 'status') return { stdout: ' M a.txt\0', stderr: '' };
+    if (args[0] === 'stash' && args[1] === 'list') return { stdout: stashLine, stderr: '' };
+    if (args[0] === 'stash' && args[1] === 'push') return { stdout: 'Saved working directory and index state\n', stderr: '' };
+    if (args[0] === 'stash' && ['pop', 'apply', 'drop'].includes(args[1])) {
+      return { stdout: `Dropped stash@\\{${args[2].slice(7, -1)}}\n`, stderr: '' };
+    }
+    throw new Error(`unexpected ${args.join(' ')}`);
+  };
+  try {
+    const listed = await listStashes(repo, { env: {}, run });
+    assert.equal(listed.isGit, true);
+    assert.equal(listed.stashes.length, 1);
+    assert.equal(listed.stashes[0].index, 0);
+    assert.equal(listed.stashes[0].message, 'On main: wip');
+
+    const pushed = await stashChanges(
+      repo,
+      { message: 'wip', includeUntracked: true, keepIndex: true },
+      { env: {}, run },
+    );
+    assert.equal(pushed.ok, true);
+    const pushCall = calls.find((call) => call.args[0] === 'stash' && call.args[1] === 'push');
+    assert.ok(pushCall.args.includes('--include-untracked'));
+    assert.ok(pushCall.args.includes('--keep-index'));
+    assert.equal(pushCall.args[pushCall.args.length - 1], 'wip');
+    assert.equal(pushed.stashes.length, 1);
+
+    const popped = await stashAction(repo, 'pop', 0, { env: {}, run });
+    assert.equal(popped.action, 'pop');
+    assert.ok(calls.some((call) => call.args.join(' ') === 'stash pop stash@{0}'));
+
+    await assert.rejects(
+      stashAction(repo, 'bad', 0, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_STASH_ACTION',
+    );
+    await assert.rejects(
+      stashAction(repo, 'drop', -1, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_STASH',
+    );
+
+    const conflictRun = async (command, args) => {
+      if (args[0] === 'stash' && args[1] === 'apply') {
+        throw Object.assign(new Error('conflict'), { stderr: 'CONFLICT (content): Merge conflict in a.txt' });
       }
       throw new Error('unexpected');
     };
     await assert.rejects(
-      pushChanges(repo, { env: {}, run: noUpstreamRun }),
-      (err) => err.status === 400 && err.code === 'NO_UPSTREAM',
+      stashAction(repo, 'apply', 0, { env: {}, run: conflictRun }),
+      (err) => err.status === 409 && err.code === 'STASH_CONFLICT',
+    );
+    const nothingRun = async (command, args) => {
+      if (args[0] === 'stash' && args[1] === 'push') {
+        throw Object.assign(new Error('nothing'), { stdout: 'No local changes to save\n' });
+      }
+      throw new Error('unexpected');
+    };
+    await assert.rejects(
+      stashChanges(repo, { message: 'x' }, { env: {}, run: nothingRun }),
+      (err) => err.status === 409 && err.code === 'NOTHING_TO_STASH',
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

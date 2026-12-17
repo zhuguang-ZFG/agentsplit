@@ -5,6 +5,11 @@ export const DEFAULT_SHORTCUTS = Object.freeze({
   newShell: 'Ctrl+Shift+T',
   nextPane: 'Ctrl+Shift+ArrowRight',
   prevPane: 'Ctrl+Shift+ArrowLeft',
+  paneSearch: 'Ctrl+Shift+F',
+  toggleBroadcast: 'Ctrl+Shift+U',
+  closePane: 'Ctrl+Shift+X',
+  restartPane: 'Ctrl+Shift+E',
+  maximizePane: 'Ctrl+Shift+M',
   toggleSidebar: 'Ctrl+Shift+B',
 });
 
@@ -15,6 +20,11 @@ export const SHORTCUT_DEFS = [
   { id: 'newShell', label: '新建 Shell', hint: '直接分屏打开系统 Shell' },
   { id: 'nextPane', label: '下一个窗格', hint: '聚焦下一个窗格' },
   { id: 'prevPane', label: '上一个窗格', hint: '聚焦上一个窗格' },
+  { id: 'paneSearch', label: '窗格搜索', hint: '搜索当前终端回滚缓冲区' },
+  { id: 'toggleBroadcast', label: '广播输入', hint: '开启 / 关闭广播输入' },
+  { id: 'closePane', label: '关闭窗格', hint: '关闭当前聚焦窗格' },
+  { id: 'restartPane', label: '重启窗格', hint: '重启当前聚焦窗格' },
+  { id: 'maximizePane', label: '最大化窗格', hint: '最大化 / 还原当前窗格' },
   { id: 'toggleSidebar', label: '切换侧栏', hint: '显示 / 隐藏侧栏' },
 ];
 

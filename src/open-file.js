@@ -128,3 +128,57 @@ export async function openFileLocation(
   if (!launch(command, args, extraEnv)) throw httpError(500, '无法启动编辑器或系统默认打开方式', 'OPEN_FAILED');
   return { ok: true, opener: 'default', command, file: filePath, line, column };
 }
+
+/**
+ * Reveal a file in the system file manager or open its containing directory.
+ * `mode: 'reveal'` selects the file where supported; `openDir` opens the folder.
+ */
+export async function revealFileLocation(
+  input = {},
+  { platform = process.platform, spawn = nodeSpawn } = {},
+) {
+  const rawPath = String(input.path || '').trim();
+  if (!rawPath) throw httpError(400, '缺少文件路径', 'INVALID_PATH');
+  const targetPath = path.resolve(rawPath);
+  let stat;
+  try {
+    stat = fs.statSync(targetPath);
+  } catch {
+    throw httpError(404, `路径不存在：${targetPath}`, 'FILE_NOT_FOUND');
+  }
+  const isDirectory = stat.isDirectory();
+  const mode = input.mode === 'openDir' ? 'openDir' : 'reveal';
+  const targetDir = isDirectory ? targetPath : path.dirname(targetPath);
+  let command;
+  let args;
+  if (platform === 'win32') {
+    command = 'explorer.exe';
+    if (mode === 'reveal' && !isDirectory) args = ['/select,', targetPath];
+    else args = [targetDir];
+  } else if (platform === 'darwin') {
+    command = 'open';
+    args = mode === 'reveal' && !isDirectory ? ['-R', targetPath] : [targetDir];
+  } else {
+    command = 'xdg-open';
+    args = [targetDir];
+  }
+  try {
+    const child = spawn(command, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+    });
+    child?.on?.('error', () => {});
+    child?.unref?.();
+  } catch {
+    throw httpError(500, '无法打开系统文件管理器', 'REVEAL_FAILED');
+  }
+  return {
+    ok: true,
+    mode,
+    isDirectory,
+    path: targetPath,
+    directory: targetDir,
+    command,
+  };
+}

@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('agentsplitDesktop', {
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   getInfo: () => ipcRenderer.invoke('app:info'),
   pickDirectory: (options) => ipcRenderer.invoke('dialog:pickDirectory', options || {}),
+  saveTextFile: (options) => ipcRenderer.invoke('dialog:saveTextFile', options || {}),
   getPathForFile: (file) => {
     try {
       return webUtils.getPathForFile(file) || '';

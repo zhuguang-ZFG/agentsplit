@@ -29,11 +29,25 @@ test('normalizeSettings fills defaults, clamps font size and coerces booleans', 
   assert.equal(withShortcuts.shortcuts.projectSearch, DEFAULT_SHORTCUTS.projectSearch);
   assert.equal(withShortcuts.shortcuts.extra, undefined);
   const withPaneShortcuts = normalizeSettings({
-    shortcuts: { newShell: 'ctrl+alt+t', nextPane: 'Ctrl+Shift+ArrowRight', prevPane: 'bad' },
+    shortcuts: {
+      newShell: 'ctrl+alt+t',
+      nextPane: 'Ctrl+Shift+ArrowRight',
+      prevPane: 'bad',
+      paneSearch: 'ctrl+shift+f',
+      toggleBroadcast: 'Ctrl+Shift+U',
+      closePane: 'Ctrl+Shift+X',
+      restartPane: 'Ctrl+Shift+E',
+      maximizePane: 'Ctrl+Shift+M',
+    },
   });
   assert.equal(withPaneShortcuts.shortcuts.newShell, 'Ctrl+Alt+T');
   assert.equal(withPaneShortcuts.shortcuts.nextPane, 'Ctrl+Shift+ArrowRight');
   assert.equal(withPaneShortcuts.shortcuts.prevPane, DEFAULT_SHORTCUTS.prevPane);
+  assert.equal(withPaneShortcuts.shortcuts.paneSearch, 'Ctrl+Shift+F');
+  assert.equal(withPaneShortcuts.shortcuts.toggleBroadcast, 'Ctrl+Shift+U');
+  assert.equal(withPaneShortcuts.shortcuts.closePane, 'Ctrl+Shift+X');
+  assert.equal(withPaneShortcuts.shortcuts.restartPane, 'Ctrl+Shift+E');
+  assert.equal(withPaneShortcuts.shortcuts.maximizePane, 'Ctrl+Shift+M');
 });
 
 test('readSettings and writeSettings merge patches atomically on disk', async () => {

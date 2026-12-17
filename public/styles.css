@@ -4284,6 +4284,237 @@ kbd {
   }
 }
 
+/* Pane drag reorder */
+.pane-drag-handle {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 22px;
+  color: var(--text-faint);
+  font-size: 11px;
+  letter-spacing: -2px;
+  line-height: 1;
+  cursor: grab;
+  user-select: none;
+  border-radius: 5px;
+}
+.pane-drag-handle:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.06);
+}
+.pane-drag-handle:active {
+  cursor: grabbing;
+}
+.pane.is-dragging {
+  opacity: 0.55;
+}
+.pane.is-pane-drop-target {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}
+.pane.is-pane-drop-target .terminal-wrap {
+  background: rgba(56, 189, 248, 0.08);
+}
+
+/* Project search filters */
+.project-search-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.project-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--text-dim);
+  font-size: 10px;
+  cursor: pointer;
+  user-select: none;
+}
+.project-filter-toggle:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.project-filter-toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.project-search-more {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.project-search-more summary {
+  list-style: none;
+  cursor: pointer;
+  text-align: right;
+  color: var(--text-faint);
+  font-size: 10px;
+  user-select: none;
+}
+.project-search-more summary::-webkit-details-marker {
+  display: none;
+}
+.project-search-more summary:hover {
+  color: var(--text);
+}
+.project-search-more[open] {
+  flex-basis: 100%;
+}
+.project-search-more-body {
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+}
+.project-filter-input {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+.project-search-meta {
+  padding: 4px 2px;
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+/* Git history / stash */
+.git-stash-box {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(7, 10, 15, 0.35);
+}
+.git-stash-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+}
+.git-stash-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  border-top: 1px solid var(--border);
+}
+.git-stash-row:first-of-type {
+  border-top: none;
+}
+.git-stash-main {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+.git-stash-ref {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-family: var(--font-mono);
+}
+.git-stash-msg {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.git-stash-actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.gh-row-dot.is-commit {
+  background: rgba(56, 189, 248, 0.15);
+  color: #7dd3fc;
+  font-size: 9px;
+}
+.commit-meta {
+  margin: 6px 0 10px;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+/* Notification filters */
+.notify-filters {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(130px, 0.8fr) minmax(120px, 0.7fr);
+  gap: 6px;
+  margin: 8px 0;
+}
+.notify-filters .text-input {
+  height: 30px;
+  font-size: 11px;
+}
+
+/* PR metadata management */
+.pr-meta-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 11px;
+}
+.pr-meta-label {
+  flex: 0 0 74px;
+  padding-top: 2px;
+  color: var(--text-dim);
+}
+.pr-meta-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.pr-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-right: 2px;
+}
+.pr-chip-remove {
+  width: 14px;
+  height: 14px;
+  display: inline-grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-dim);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+.pr-chip-remove:hover {
+  background: rgba(248, 113, 113, 0.25);
+  color: #fca5a5;
+}
+.pr-meta-add-row {
+  margin: 4px 0 10px;
+  gap: 6px;
+}
+.pr-meta-add-row .text-input {
+  height: 30px;
+  font-size: 11px;
+}
+
+@media (max-width: 760px) {
+  .notify-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

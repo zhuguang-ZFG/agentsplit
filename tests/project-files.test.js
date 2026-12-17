@@ -50,6 +50,73 @@ test('listProjectTree lists sorted entries and skips ignored directories', async
   }
 });
 
+test('searchProjectFiles supports case, regex, path include/exclude and file types', async () => {
+  const root = makeProject();
+  fs.writeFileSync(path.join(root, 'README.md'), '# Demo\nCaseNeedle\ncaseNeedle\nCaseNeedle\n');
+  fs.writeFileSync(path.join(root, 'src', 'alpha.js'), 'export const x = "CaseNeedle";\n');
+  fs.writeFileSync(path.join(root, 'src', 'alpha.test.js'), 'test("CaseNeedle", () => {});\n');
+  fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'docs', 'guide.md'), 'Document CaseNeedle\n');
+  fs.writeFileSync(path.join(root, 'src', 'data.json'), '{"CaseNeedle": true}\n');
+  try {
+    for (const useRg of [true, false]) {
+      const caseSensitive = await searchProjectFiles(root, 'CaseNeedle', {
+        env: process.env,
+        useRg,
+        caseSensitive: true,
+        type: 'md',
+      });
+      assert.ok(caseSensitive.results.length >= 2, `useRg=${useRg}`);
+      assert.equal(caseSensitive.results.some((item) => item.text?.includes('caseNeedle')), false);
+      assert.ok(caseSensitive.results.every((item) => item.path.endsWith('.md')));
+
+      const caseInsensitive = await searchProjectFiles(root, 'caseneedle', {
+        env: process.env,
+        useRg,
+        type: 'md',
+      });
+      assert.ok(caseInsensitive.results.some((item) => item.text?.includes('caseNeedle')), `useRg=${useRg}`);
+
+      const regex = await searchProjectFiles(root, 'Case(Needle|Other)', {
+        env: process.env,
+        useRg,
+        regex: true,
+        type: 'js',
+      });
+      assert.ok(regex.results.some((item) => item.path === 'src/alpha.js'), `useRg=${useRg}`);
+      assert.equal(regex.results.some((item) => item.path.endsWith('.json')), false);
+
+      const scoped = await searchProjectFiles(root, 'CaseNeedle', {
+        env: process.env,
+        useRg,
+        include: 'src/**',
+        exclude: '*.test.js',
+        type: 'js',
+      });
+      assert.deepEqual(
+        [...new Set(scoped.results.map((item) => item.path))],
+        ['src/alpha.js'],
+        `useRg=${useRg}`,
+      );
+    }
+
+    await assert.rejects(
+      searchProjectFiles(root, '([', { regex: true, env: process.env }),
+      (err) => err.status === 400 && err.code === 'INVALID_REGEX',
+    );
+    await assert.rejects(
+      searchProjectFiles(root, 'x', { type: 'bad/type', env: process.env }),
+      (err) => err.status === 400 && err.code === 'INVALID_TYPE',
+    );
+    await assert.rejects(
+      searchProjectFiles(root, 'x', { include: 'x'.repeat(301), env: process.env }),
+      (err) => err.status === 400 && err.code === 'INVALID_FILTER',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('searchProjectFiles finds file names and content, skips binary and ignored dirs', async () => {
   const root = makeProject();
   try {

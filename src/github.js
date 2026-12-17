@@ -729,7 +729,7 @@ export async function getPullRequestDetails(rawPath, number, { env = process.env
         'view',
         String(prNumber),
         '--json',
-        'number,title,body,url,state,isDraft,author,baseRefName,headRefName,additions,deletions,changedFiles,mergeable,reviewDecision,createdAt,updatedAt,comments,reviews,files',
+        'number,title,body,url,state,isDraft,author,baseRefName,headRefName,additions,deletions,changedFiles,mergeable,reviewDecision,createdAt,updatedAt,comments,reviews,files,labels,reviewRequests',
       ],
       { env, cwd: gitRoot, timeout: 30000 },
     );
@@ -767,6 +767,25 @@ export async function getPullRequestDetails(rawPath, number, { env = process.env
     changedFiles: Number(info.changedFiles) || 0,
     mergeable: info.mergeable || null,
     reviewDecision: info.reviewDecision || null,
+    labels: Array.isArray(info.labels)
+      ? info.labels
+          .map((label) => (typeof label === 'string' ? label : label?.name))
+          .filter(Boolean)
+          .slice(0, 30)
+      : [],
+    reviewRequests: Array.isArray(info.reviewRequests)
+      ? info.reviewRequests
+          .map((item) => {
+            if (typeof item === 'string') return item;
+            if (item?.login) return item.login;
+            if (item?.organization?.login && (item.slug || item.name)) {
+              return `${item.organization.login}/${item.slug || item.name}`;
+            }
+            return item?.slug || item?.name || null;
+          })
+          .filter(Boolean)
+          .slice(0, 30)
+      : [],
     createdAt: info.createdAt || null,
     updatedAt: info.updatedAt || null,
     comments: (Array.isArray(info.comments) ? info.comments : []).map(normalizeComment).filter(Boolean).slice(0, 50),
@@ -917,6 +936,34 @@ export async function listGithubNotifications(
   };
 }
 
+/** Mark all GitHub notifications (or one thread with `id`) as read. */
+export async function markGithubNotificationsRead(
+  { id = null } = {},
+  { env = process.env, run = defaultRun } = {},
+) {
+  const gh = ghCommand(env);
+  const threadId = id === null || id === undefined || id === '' ? '' : String(id).trim();
+  if (threadId && !/^[A-Za-z0-9_-]{1,100}$/.test(threadId)) {
+    throw httpError(400, '通知线程 ID 不合法', 'INVALID_NOTIFICATION');
+  }
+  const auth = await checkGhAuth({ env, run, gh });
+  if (!auth.authenticated) {
+    throw httpError(400, auth.reason || '未登录 GitHub CLI', 'GH_AUTH_REQUIRED');
+  }
+  const endpoint = threadId ? `notifications/threads/${threadId}` : 'notifications';
+  let stdout = '';
+  try {
+    const res = await run(gh, ['api', '--method', 'PUT', endpoint], {
+      env: { ...env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' },
+      timeout: 20000,
+    });
+    stdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(502, `标记通知已读失败：${commandFailure(err)}`, 'NOTIFICATIONS_READ_FAILED');
+  }
+  return { ok: true, all: !threadId, id: threadId || null, output: stdout.trim().slice(0, 1000) };
+}
+
 function normalizeWorkflowJob(job) {
   if (!job || typeof job !== 'object') return null;
   const steps = Array.isArray(job.steps)
@@ -1019,6 +1066,34 @@ export async function getWorkflowRunDetails(
   };
 }
 
+/** Re-run an Actions run (optionally only failed jobs). */
+export async function rerunWorkflowRun(
+  rawPath,
+  runId,
+  { failedOnly = false } = {},
+  { env = process.env, run = defaultRun, timeoutMs = 30000 } = {},
+) {
+  const idText = String(runId ?? '').trim();
+  if (!/^\d{1,20}$/.test(idText)) throw httpError(400, 'Actions 运行 ID 不合法', 'INVALID_RUN');
+  const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
+  const args = ['run', 'rerun', idText, '-R', repo.fullName];
+  if (failedOnly) args.push('--failed');
+  let stdout = '';
+  try {
+    const res = await run(ghCommand(env), args, ghOptions(env, gitRoot, timeoutMs));
+    stdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(502, `重新运行 Actions 失败：${commandFailure(err)}`, 'RUN_RERUN_FAILED');
+  }
+  return {
+    ok: true,
+    id: idText,
+    failedOnly: Boolean(failedOnly),
+    repo: repo.fullName,
+    output: stdout.trim().slice(0, 2000),
+  };
+}
+
 function ghOptions(env, cwd, timeout = 30000) {
   return { env: { ...env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }, cwd, timeout };
 }
@@ -1102,6 +1177,101 @@ export async function submitPullRequestReview(
     number: prNumber,
     action,
     repo: repo.fullName,
+    output: stdout.trim().slice(0, 2000),
+  };
+}
+
+/** Convert a Pull Request between draft and ready-for-review. */
+export async function setPullRequestDraft(
+  rawPath,
+  number,
+  draft,
+  { env = process.env, run = defaultRun, timeoutMs = 30000 } = {},
+) {
+  const prNumber = validatePrNumber(number);
+  if (typeof draft !== 'boolean') throw httpError(400, 'draft 必须为布尔值', 'INVALID_DRAFT');
+  const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
+  const args = ['pr', 'ready', String(prNumber)];
+  if (draft) args.push('--undo');
+  args.push('-R', repo.fullName);
+  let stdout = '';
+  try {
+    const res = await run(ghCommand(env), args, ghOptions(env, gitRoot, timeoutMs));
+    stdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(502, `切换 PR 草稿状态失败：${commandFailure(err)}`, 'PR_DRAFT_FAILED');
+  }
+  return { ok: true, number: prNumber, draft, repo: repo.fullName, output: stdout.trim().slice(0, 2000) };
+}
+
+function cleanLabelList(value, label) {
+  const raw = Array.isArray(value) ? value : String(value ?? '').split(',');
+  const result = [];
+  for (const item of raw) {
+    const text = String(item ?? '').trim();
+    if (!text) continue;
+    if (text.length > 100 || /[\x00-\x1f\x7f]/.test(text)) {
+      throw httpError(400, `${label}不合法`, 'INVALID_LABEL');
+    }
+    if (!result.includes(text)) result.push(text);
+    if (result.length > 20) throw httpError(400, `${label}最多 20 个`, 'INVALID_LABEL');
+  }
+  return result;
+}
+
+function cleanReviewerList(value) {
+  const raw = Array.isArray(value) ? value : String(value ?? '').split(',');
+  const result = [];
+  for (const item of raw) {
+    const text = String(item ?? '').trim();
+    if (!text) continue;
+    if (!/^(?:@copilot|[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/.test(text)) {
+      throw httpError(400, `审查人不合法：${text}`, 'INVALID_REVIEWER');
+    }
+    if (!result.includes(text)) result.push(text);
+    if (result.length > 20) throw httpError(400, '审查人最多 20 个', 'INVALID_REVIEWER');
+  }
+  return result;
+}
+
+/** Add/remove labels and choose/remove requested reviewers with gh pr edit. */
+export async function editPullRequest(
+  rawPath,
+  number,
+  { addLabels, removeLabels, addReviewers, removeReviewers } = {},
+  { env = process.env, run = defaultRun, timeoutMs = 30000 } = {},
+) {
+  const prNumber = validatePrNumber(number);
+  const cleanAddLabels = cleanLabelList(addLabels, '标签');
+  const cleanRemoveLabels = cleanLabelList(removeLabels, '标签');
+  const cleanAddReviewers = cleanReviewerList(addReviewers);
+  const cleanRemoveReviewers = cleanReviewerList(removeReviewers);
+  if (!cleanAddLabels.length && !cleanRemoveLabels.length && !cleanAddReviewers.length && !cleanRemoveReviewers.length) {
+    throw httpError(400, '没有指定要修改的标签或审查人', 'INVALID_EDIT');
+  }
+  const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
+  const args = ['pr', 'edit', String(prNumber), '-R', repo.fullName];
+  for (const label of cleanAddLabels) args.push('--add-label', label);
+  for (const label of cleanRemoveLabels) args.push('--remove-label', label);
+  for (const reviewer of cleanAddReviewers) args.push('--add-reviewer', reviewer);
+  for (const reviewer of cleanRemoveReviewers) args.push('--remove-reviewer', reviewer);
+  let stdout = '';
+  try {
+    const res = await run(ghCommand(env), args, ghOptions(env, gitRoot, timeoutMs));
+    stdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(502, `更新 PR 标签/审查人失败：${commandFailure(err)}`, 'PR_EDIT_FAILED');
+  }
+  return {
+    ok: true,
+    number: prNumber,
+    repo: repo.fullName,
+    operations: {
+      addLabels: cleanAddLabels,
+      removeLabels: cleanRemoveLabels,
+      addReviewers: cleanAddReviewers,
+      removeReviewers: cleanRemoveReviewers,
+    },
     output: stdout.trim().slice(0, 2000),
   };
 }

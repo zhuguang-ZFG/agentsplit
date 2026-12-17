@@ -414,7 +414,13 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
       ['POST', '/api/git/unstage'],
       ['POST', '/api/git/discard'],
       ['POST', '/api/git/commit'],
+      ['GET', '/api/git/commit'],
+      ['GET', '/api/git/commits'],
+      ['POST', '/api/git/amend'],
       ['POST', '/api/git/push'],
+      ['GET', '/api/git/stashes'],
+      ['POST', '/api/git/stash'],
+      ['POST', '/api/files/reveal'],
       ['GET', '/api/github/pr?number=1'],
       ['GET', '/api/github/issue?number=1'],
       ['GET', '/api/github/run?id=1'],
@@ -426,6 +432,10 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
       ['POST', '/api/github/issue/create'],
       ['POST', '/api/github/issue/comment'],
       ['POST', '/api/github/issue/state'],
+      ['POST', '/api/github/notifications/read'],
+      ['POST', '/api/github/run/rerun'],
+      ['POST', '/api/github/pr/draft'],
+      ['POST', '/api/github/pr/edit'],
       ['GET', '/api/project/tree'],
       ['GET', '/api/project/search'],
       ['GET', '/api/magpie/quota'],
@@ -1095,7 +1105,51 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     }
     if (args[0] === 'check-ref-format') return { stdout: '', stderr: '' };
     if (['switch', 'add', 'restore', 'push'].includes(args[0])) return { stdout: 'ok\n', stderr: '' };
-    if (args[0] === 'commit') return { stdout: '[main abc1234] test commit\n', stderr: '' };
+    if (args[0] === 'commit') {
+      return { stdout: args.includes('--amend') ? '[main dead1234] amended commit\n' : '[main abc1234] test commit\n', stderr: '' };
+    }
+    if (args[0] === 'log') {
+      return {
+        stdout: [
+          '1111111111111111111111111111111111111111',
+          'abc1234',
+          'Alice',
+          '2026-01-02T03:04:05Z',
+          'HEAD -> main',
+          'test commit',
+        ].join('\x00') + '\x1e',
+        stderr: '',
+      };
+    }
+    if (args[0] === 'show' && args.includes('-s')) {
+      return {
+        stdout: [
+          '1111111111111111111111111111111111111111',
+          'abc1234',
+          'Alice',
+          'alice@example.com',
+          '2026-01-02T03:04:05Z',
+          'Alice',
+          'alice@example.com',
+          '2026-01-02T03:04:05Z',
+          'HEAD -> main',
+          'test commit',
+          'commit body\n',
+        ].join('\x00'),
+        stderr: '',
+      };
+    }
+    if (args[0] === 'show' && args.includes('--numstat')) return { stdout: '1\t0\tapp.js\n', stderr: '' };
+    if (args[0] === 'show') return { stdout: 'diff --git a/app.js b/app.js\n+new\n', stderr: '' };
+    if (args[0] === 'stash' && args[1] === 'list') {
+      return {
+        stdout: ['stash@{0}', 'abc1234', '2026-01-02T00:00:00Z', 'On main: wip'].join('\x00') + '\x1e',
+        stderr: '',
+      };
+    }
+    if (args[0] === 'stash' && ['push', 'pop', 'apply', 'drop'].includes(args[1])) {
+      return { stdout: 'stash ok\n', stderr: '' };
+    }
     throw new Error(`unexpected git ${args.join(' ')}`);
   };
   const githubRun = async (command, args) => {
@@ -1141,6 +1195,15 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     }
     if (command === 'gh' && args[0] === 'pr' && args[1] === 'checkout') {
       return { stdout: 'Switched to branch fix\n', stderr: '' };
+    }
+    if (command === 'gh' && args[0] === 'pr' && ['ready', 'edit'].includes(args[1])) {
+      return { stdout: 'pr updated\n', stderr: '' };
+    }
+    if (command === 'gh' && args[0] === 'run' && args[1] === 'rerun') {
+      return { stdout: 'rerun requested\n', stderr: '' };
+    }
+    if (command === 'gh' && args[0] === 'api' && args[1] === '--method' && args[2] === 'PUT') {
+      return { stdout: '', stderr: '' };
     }
     if (command === 'gh' && args[0] === 'issue' && args[1] === 'create') {
       return { stdout: 'https://github.com/octocat/hello/issues/21\n', stderr: '' };
@@ -1247,6 +1310,7 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
       gitRun,
       githubRun,
       magpieCliRun,
+      revealSpawn: () => ({ on() {}, unref() {} }),
       ccsProbePort: async () => false,
     });
     const headers = { 'Content-Type': 'application/json' };
@@ -1324,6 +1388,42 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     });
     assert.equal(pushRes.status, 200);
     assert.equal((await pushRes.json()).ok, true);
+    const amendRes = await fetch(`${handle.baseUrl}/api/git/amend`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, message: 'amend message' }),
+    });
+    assert.equal(amendRes.status, 200);
+    assert.equal((await amendRes.json()).hash, 'dead1234');
+    const commitsRes = await fetch(`${handle.baseUrl}/api/git/commits?path=${encodeURIComponent(repoDir)}&file=app.js`);
+    assert.equal(commitsRes.status, 200);
+    const commitsBody = await commitsRes.json();
+    assert.equal(commitsBody.commits[0].shortHash, 'abc1234');
+    const commitDetailRes = await fetch(
+      `${handle.baseUrl}/api/git/commit?path=${encodeURIComponent(repoDir)}&hash=abc1234`,
+    );
+    assert.equal(commitDetailRes.status, 200);
+    const commitDetail = await commitDetailRes.json();
+    assert.equal(commitDetail.commit.subject, 'test commit');
+    assert.equal(commitDetail.files[0].path, 'app.js');
+    assert.match(commitDetail.diff, /\+new/);
+    const stashPushRes = await fetch(`${handle.baseUrl}/api/git/stash`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, action: 'push', message: 'wip' }),
+    });
+    assert.equal(stashPushRes.status, 200);
+    assert.equal((await stashPushRes.json()).stashes[0].index, 0);
+    const stashesRes = await fetch(`${handle.baseUrl}/api/git/stashes?path=${encodeURIComponent(repoDir)}`);
+    assert.equal(stashesRes.status, 200);
+    assert.equal((await stashesRes.json()).stashes.length, 1);
+    const stashPopRes = await fetch(`${handle.baseUrl}/api/git/stash`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, action: 'pop', index: 0 }),
+    });
+    assert.equal(stashPopRes.status, 200);
+    assert.equal((await stashPopRes.json()).action, 'pop');
 
     const prRes = await fetch(`${handle.baseUrl}/api/github/pr?path=${encodeURIComponent(repoDir)}&number=7`);
     assert.equal(prRes.status, 200);
@@ -1392,6 +1492,19 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     const searchBody = await searchRes.json();
     assert.equal(searchBody.results[0].path, 'notes.txt');
     assert.equal(searchBody.results[0].line, 1);
+    const filteredSearchRes = await fetch(
+      `${handle.baseUrl}/api/project/search?path=${encodeURIComponent(repoDir)}&q=ProjectSearchNeedle&case=1&type=txt&include=*.txt`,
+    );
+    assert.equal(filteredSearchRes.status, 200);
+    const filteredSearch = await filteredSearchRes.json();
+    assert.ok(filteredSearch.results.some((item) => item.path === 'notes.txt' && item.line === 1));
+    const revealRes = await fetch(`${handle.baseUrl}/api/files/reveal`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: path.join(repoDir, 'notes.txt'), mode: 'reveal' }),
+    });
+    assert.equal(revealRes.status, 200);
+    assert.equal((await revealRes.json()).ok, true);
     const badTreeRes = await fetch(
       `${handle.baseUrl}/api/project/tree?path=${encodeURIComponent(repoDir)}&dir=${encodeURIComponent('../')}`,
     );
@@ -1404,6 +1517,13 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     assert.equal(notificationsBody.notifications[0].url, 'https://github.com/octocat/hello/issues/9');
     const notificationsMethod = await fetch(`${handle.baseUrl}/api/github/notifications`, { method: 'POST', headers });
     assert.equal(notificationsMethod.status, 405);
+    const markReadRes = await fetch(`${handle.baseUrl}/api/github/notifications/read`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(markReadRes.status, 200);
+    assert.equal((await markReadRes.json()).all, true);
     const issueRes = await fetch(`${handle.baseUrl}/api/github/issue?path=${encodeURIComponent(repoDir)}&number=5`);
     assert.equal(issueRes.status, 200);
     const issueBody = await issueRes.json();
@@ -1416,6 +1536,27 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     assert.match(runBody.failedLog, /FAILED/);
     const runMethod = await fetch(`${handle.baseUrl}/api/github/run`, { method: 'POST', headers });
     assert.equal(runMethod.status, 405);
+    const rerunRes = await fetch(`${handle.baseUrl}/api/github/run/rerun`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, id: '5001', failedOnly: true }),
+    });
+    assert.equal(rerunRes.status, 200);
+    assert.equal((await rerunRes.json()).failedOnly, true);
+    const draftRes = await fetch(`${handle.baseUrl}/api/github/pr/draft`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, number: 7, draft: true }),
+    });
+    assert.equal(draftRes.status, 200);
+    assert.equal((await draftRes.json()).draft, true);
+    const editPrRes = await fetch(`${handle.baseUrl}/api/github/pr/edit`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, number: 7, addLabels: ['bug'], addReviewers: ['alice'] }),
+    });
+    assert.equal(editPrRes.status, 200);
+    assert.equal((await editPrRes.json()).ok, true);
 
     const quotaRes = await fetch(`${handle.baseUrl}/api/magpie/quota`);
     assert.equal(quotaRes.status, 200);

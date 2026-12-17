@@ -9,6 +9,11 @@ export const DEFAULT_SHORTCUTS = Object.freeze({
   newShell: 'Ctrl+Shift+T',
   nextPane: 'Ctrl+Shift+ArrowRight',
   prevPane: 'Ctrl+Shift+ArrowLeft',
+  paneSearch: 'Ctrl+Shift+F',
+  toggleBroadcast: 'Ctrl+Shift+U',
+  closePane: 'Ctrl+Shift+X',
+  restartPane: 'Ctrl+Shift+E',
+  maximizePane: 'Ctrl+Shift+M',
   toggleSidebar: 'Ctrl+Shift+B',
 });
 
@@ -19,6 +24,11 @@ const SHORTCUT_ACTIONS = [
   'newShell',
   'nextPane',
   'prevPane',
+  'paneSearch',
+  'toggleBroadcast',
+  'closePane',
+  'restartPane',
+  'maximizePane',
   'toggleSidebar',
 ];
 const SHORTCUT_RE =

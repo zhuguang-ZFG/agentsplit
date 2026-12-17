@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { saveClipboardImage, clipboardImageDir } from '../src/clipboard-image.js';
-import { openFileLocation, resolveFileEditor } from '../src/open-file.js';
+import { openFileLocation, revealFileLocation, resolveFileEditor } from '../src/open-file.js';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00]);
 
@@ -146,6 +146,43 @@ test('openFileLocation honours AGENTSPLIT_EDITOR and falls back to the default o
     );
     assert.equal(invalidOverride.opener, 'default');
     assert.equal(calls[3].command, 'xdg-open');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('revealFileLocation selects files or opens containing directories per platform', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-reveal-'));
+  const file = path.join(root, 'note.txt');
+  const sub = path.join(root, 'sub');
+  fs.writeFileSync(file, 'x');
+  fs.mkdirSync(sub);
+  const calls = [];
+  const spawn = (command, args) => {
+    calls.push({ command, args });
+    return { on() {}, unref() {} };
+  };
+  try {
+    const win = await revealFileLocation({ path: file, mode: 'reveal' }, { platform: 'win32', spawn });
+    assert.equal(win.command, 'explorer.exe');
+    assert.deepEqual(calls[0].args, ['/select,', file]);
+    assert.equal(win.directory, root);
+    const mac = await revealFileLocation({ path: file }, { platform: 'darwin', spawn });
+    assert.equal(mac.command, 'open');
+    assert.deepEqual(calls[1].args, ['-R', file]);
+    const linuxDir = await revealFileLocation({ path: file, mode: 'openDir' }, { platform: 'linux', spawn });
+    assert.equal(linuxDir.command, 'xdg-open');
+    assert.deepEqual(calls[2].args, [root]);
+    await revealFileLocation({ path: sub }, { platform: 'win32', spawn });
+    assert.deepEqual(calls[3].args, [sub]);
+    await assert.rejects(
+      revealFileLocation({ path: path.join(root, 'missing') }, { platform: 'linux', spawn }),
+      (err) => err.status === 404 && err.code === 'FILE_NOT_FOUND',
+    );
+    await assert.rejects(
+      revealFileLocation({ path: '' }, { platform: 'linux', spawn }),
+      (err) => err.status === 400 && err.code === 'INVALID_PATH',
+    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
