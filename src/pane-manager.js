@@ -183,6 +183,7 @@ export class PaneManager extends EventEmitter {
   }
 
   async discoverProjectSessions(projectPath, { refresh = false } = {}) {
+    const startedAt = Date.now();
     let resolved;
     try {
       resolved = resolveWorkingDirectory(projectPath, this.defaultCwd);
@@ -191,11 +192,14 @@ export class PaneManager extends EventEmitter {
     }
     let snapshot = new Map();
     let cwdOverrides = new Map();
+    let missingCwdChecked = 0;
+    let scanRefreshed = false;
     const panes = this._sessionPaneViews();
     if (this.sampler.enabled) {
       const age = Date.now() - this.sampler.updatedAt;
       const staleAfter = Math.min(1500, Math.max(400, this.sampler.intervalMs * 0.6));
       if (refresh || !this.sampler.updatedAt || age > staleAfter) {
+        scanRefreshed = true;
         try {
           await this.sampler.refreshNow();
         } catch {
@@ -210,6 +214,7 @@ export class PaneManager extends EventEmitter {
           missingCwd.push(proc.pid);
         }
       }
+      missingCwdChecked = missingCwd.length;
       if (missingCwd.length) {
         try {
           cwdOverrides = await this.sampler.resolveCwds(missingCwd);
@@ -231,11 +236,22 @@ export class PaneManager extends EventEmitter {
       cwdOverrides,
       excludePids: this.recentPanePids,
     });
+    const scannedAt = Date.now();
     return {
       ...result,
       projectPath: resolved,
-      scannedAt: Date.now(),
+      scannedAt,
       processScan: this.sampler.enabled,
+      processScanStatus: this.sampler.getStatus?.() || null,
+      diagnostics: {
+        durationMs: scannedAt - startedAt,
+        scanRefreshed,
+        snapshotProcesses: snapshot.size,
+        sessionPanes: panes.length,
+        missingCwdChecked,
+        missingCwdResolved: cwdOverrides.size,
+        recentExcludedPids: this.recentPanePids.size,
+      },
     };
   }
 

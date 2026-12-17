@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_SETTINGS, DEFAULT_SHORTCUTS, normalizeSettings, readSettings, writeSettings } from '../src/settings.js';
+import {
+  DEFAULT_EMBIT_DEFAULT,
+  DEFAULT_SETTINGS,
+  DEFAULT_SHORTCUTS,
+  normalizeSettings,
+  readSettings,
+  writeSettings,
+} from '../src/settings.js';
 
 test('normalizeSettings fills defaults, clamps font size and coerces booleans', () => {
   assert.deepEqual(normalizeSettings(null), DEFAULT_SETTINGS);
@@ -21,6 +28,39 @@ test('normalizeSettings fills defaults, clamps font size and coerces booleans', 
     terminalFontSize: 22,
     magpieAutoStart: false,
     shortcuts: DEFAULT_SHORTCUTS,
+    embitDefault: DEFAULT_EMBIT_DEFAULT,
+  });
+  const withEmbit = normalizeSettings({
+    embitDefault: {
+      model: ' deepseek-v4.1-flash ',
+      baseUrl: 'http://127.0.0.1:3002/v1',
+      providerType: 'anthropic',
+      apiKeyEnv: 'CUSTOM_KEY',
+      sourceProject: 'D:/Users/kimi',
+    },
+  });
+  assert.deepEqual(withEmbit.embitDefault, {
+    model: 'deepseek-v4.1-flash',
+    baseUrl: 'http://127.0.0.1:3002/v1',
+    providerType: 'anthropic',
+    apiKeyEnv: 'CUSTOM_KEY',
+    sourceProject: 'D:/Users/kimi',
+  });
+  const badEmbit = normalizeSettings({
+    embitDefault: {
+      model: 'bad model',
+      baseUrl: 'ftp://user:pass@example.com',
+      providerType: 'bogus',
+      apiKeyEnv: 'bad-key',
+      sourceProject: 123,
+    },
+  });
+  assert.deepEqual(badEmbit.embitDefault, {
+    model: '',
+    baseUrl: '',
+    providerType: 'openai',
+    apiKeyEnv: 'EMBIT_API_KEY',
+    sourceProject: '',
   });
   assert.equal(normalizeSettings(null).notificationSound, true);
   assert.equal(normalizeSettings({ terminalFontSize: 2 }).terminalFontSize, 10);
@@ -74,9 +114,24 @@ test('readSettings and writeSettings merge patches atomically on disk', async ()
     assert.equal(withShortcut.shortcuts.commandPalette, 'Ctrl+Alt+P');
     assert.equal(withShortcut.shortcuts.projectSearch, DEFAULT_SHORTCUTS.projectSearch);
     assert.equal(withShortcut.terminalFontSize, 16);
+    const withEmbit = await writeSettings(file, {
+      embitDefault: {
+        model: 'deepseek-v4.1-flash',
+        baseUrl: 'http://127.0.0.1:3002/v1',
+        providerType: 'openai',
+        apiKeyEnv: 'EMBIT_API_KEY',
+        sourceProject: 'D:/Users/kimi',
+      },
+    });
+    assert.equal(withEmbit.embitDefault.model, 'deepseek-v4.1-flash');
+    const patchedEmbit = await writeSettings(file, { embitDefault: { apiKeyEnv: 'CUSTOM_KEY' } });
+    assert.equal(patchedEmbit.embitDefault.model, 'deepseek-v4.1-flash');
+    assert.equal(patchedEmbit.embitDefault.apiKeyEnv, 'CUSTOM_KEY');
+    assert.equal(patchedEmbit.embitDefault.sourceProject, 'D:/Users/kimi');
 
     fs.writeFileSync(file, 'not json');
     assert.deepEqual(await readSettings(file), DEFAULT_SETTINGS);
+    assert.deepEqual((await readSettings(file)).embitDefault, DEFAULT_EMBIT_DEFAULT);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

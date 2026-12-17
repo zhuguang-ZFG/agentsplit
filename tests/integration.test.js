@@ -478,6 +478,7 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
       ['GET', '/api/magpie/plugins'],
       ['POST', '/api/magpie/plugin'],
       ['POST', '/api/embit/configure'],
+      ['POST', '/api/embit/credential'],
       ['GET', '/api/ccs/status'],
       ['POST', '/api/ccs/backup'],
       ['GET', '/api/ccs/providers'],

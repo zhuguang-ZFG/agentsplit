@@ -9,6 +9,8 @@ import {
   rightmostLeaf,
   clampRatio,
   swapPaneIds,
+  movePane,
+  buildDefaultLayout,
 } from '/src/layout.js';
 import {
   initToken,
@@ -52,6 +54,9 @@ const OSC52_KEY = 'agentsplit.osc52.v1';
 const BROWSER_ZOOM_KEY = 'agentsplit.zoom.v1';
 const RECENT_SCRIPTS_KEY = 'agentsplit.scripts.recent.v1';
 const NOTIFY_MUTE_KEY = 'agentsplit.notify-mute.v1';
+const ONBOARDING_KEY = 'agentsplit.onboarding.v1';
+const RECENT_AGENTS_KEY = 'agentsplit.agents.recent.v1';
+const FAVORITE_AGENTS_KEY = 'agentsplit.agents.fav.v1';
 const OSC52_QUEUE_LIMIT = 8;
 
 const STATUS_TEXT = {
@@ -185,8 +190,10 @@ const state = {
   focusedPaneId: null,
   maximizedPaneId: null,
   sidebarOpen: true,
+  sidebarWidth: 278,
   projectFilesOpen: false,
   broadcast: false,
+  broadcastTargets: [],
   wsState: 'idle',
   terminal: new Map(),
   paneEls: new Map(),
@@ -195,6 +202,8 @@ const state = {
   pendingReplay: new Map(),
   prevStatus: new Map(),
   recentCwds: [],
+  recentAgents: [],
+  favoriteAgents: [],
   fontSize: 13,
   browserZoom: 1,
   osc52Mode: 'ask',
@@ -210,6 +219,13 @@ const state = {
     terminalFontSize: 13,
     magpieAutoStart: true,
     shortcuts: { ...DEFAULT_SHORTCUTS },
+    embitDefault: {
+      model: '',
+      baseUrl: '',
+      providerType: 'openai',
+      apiKeyEnv: 'EMBIT_API_KEY',
+      sourceProject: '',
+    },
   },
   projectFiles: {
     generation: 0,
@@ -396,6 +412,10 @@ function loadPrefs() {
       state.focusedPaneId = typeof raw.focusedPaneId === 'string' ? raw.focusedPaneId : null;
       state.maximizedPaneId = typeof raw.maximizedPaneId === 'string' ? raw.maximizedPaneId : null;
       state.sidebarOpen = raw.sidebarOpen !== false;
+      const sidebarWidth = Number(raw.sidebarWidth);
+      if (Number.isFinite(sidebarWidth) && sidebarWidth >= 220 && sidebarWidth <= 480) {
+        state.sidebarWidth = Math.round(sidebarWidth);
+      }
       state.projectFilesOpen = raw.projectFilesOpen === true;
       state.projectPath = typeof raw.projectPath === 'string' ? raw.projectPath : '';
       const filters = raw.searchFilters && typeof raw.searchFilters === 'object' ? raw.searchFilters : null;
@@ -425,6 +445,22 @@ function loadPrefs() {
     // ignore
   }
   try {
+    const recentAgents = JSON.parse(localStorage.getItem(RECENT_AGENTS_KEY) || '[]');
+    if (Array.isArray(recentAgents)) {
+      state.recentAgents = recentAgents.filter((x) => typeof x === 'string').slice(0, 8);
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    const favoriteAgents = JSON.parse(localStorage.getItem(FAVORITE_AGENTS_KEY) || '[]');
+    if (Array.isArray(favoriteAgents)) {
+      state.favoriteAgents = favoriteAgents.filter((x) => typeof x === 'string').slice(0, 12);
+    }
+  } catch {
+    // ignore
+  }
+  try {
     const font = Number(localStorage.getItem(FONT_KEY));
     if (Number.isFinite(font) && font >= 10 && font <= 22) state.fontSize = font;
   } catch {
@@ -448,6 +484,7 @@ function loadPrefs() {
     }
   }
   applyProjectSearchFilterInputs();
+  applySidebarWidth();
 }
 
 function savePrefsNow() {
@@ -460,6 +497,7 @@ function savePrefsNow() {
         focusedPaneId: state.focusedPaneId,
         maximizedPaneId: state.maximizedPaneId,
         sidebarOpen: state.sidebarOpen,
+        sidebarWidth: state.sidebarWidth,
         projectFilesOpen: state.projectFilesOpen,
         projectPath: state.projectPath,
         searchFilters: {
@@ -501,6 +539,28 @@ function applyTerminalFontSize() {
   setTimeout(() => fitAll(), 50);
 }
 
+function normalizeEmbitDefaultClient(raw) {
+  const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const rawModel = typeof input.model === 'string' ? input.model.trim() : '';
+  const model = /^[A-Za-z0-9_.@+:/[\]-]{1,200}$/.test(rawModel) ? rawModel : '';
+  let baseUrl = typeof input.baseUrl === 'string' ? input.baseUrl.trim() : '';
+  if (baseUrl) {
+    try {
+      const parsed = new URL(baseUrl);
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) baseUrl = '';
+    } catch {
+      baseUrl = '';
+    }
+  }
+  const providerType = ['openai', 'openai_responses', 'kimi', 'anthropic'].includes(input.providerType)
+    ? input.providerType
+    : 'openai';
+  const rawKeyEnv = typeof input.apiKeyEnv === 'string' ? input.apiKeyEnv.trim() : '';
+  const apiKeyEnv = /^[A-Z_][A-Z0-9_]{1,60}$/.test(rawKeyEnv) ? rawKeyEnv : 'EMBIT_API_KEY';
+  const sourceProject = typeof input.sourceProject === 'string' ? input.sourceProject.trim().slice(0, 1024) : '';
+  return { model, baseUrl, providerType, apiKeyEnv, sourceProject };
+}
+
 function applySettings(raw) {
   if (!raw || typeof raw !== 'object') return;
   const size = Number(raw.terminalFontSize);
@@ -511,6 +571,7 @@ function applySettings(raw) {
     terminalFontSize: Number.isFinite(size) ? Math.max(10, Math.min(22, Math.round(size))) : 13,
     magpieAutoStart: raw.magpieAutoStart !== false,
     shortcuts: normalizeShortcutMap(raw.shortcuts),
+    embitDefault: normalizeEmbitDefaultClient(raw.embitDefault),
   };
   const fontChanged = Number(state.fontSize) !== next.terminalFontSize;
   state.settings = next;
@@ -672,7 +733,7 @@ function updateProjectChip() {
   const current = state.projectPath || state.defaultCwd || '';
   els.projectChipName.textContent = projectNameOf(current);
   els.projectChipPath.textContent = current;
-  els.projectChip.title = `当前工程：${current}\n点击切换工程或选择文件夹`;
+  els.projectChip.title = `当前工程：${current}\n点击切换工程或选择文件夹（聚焦其他目录的窗格时会自动跟随）`;
   syncTrayState();
 }
 
@@ -716,6 +777,8 @@ async function refreshProjectSessions({ force = false } = {}) {
       projectPath: data.projectPath,
       scannedAt: data.scannedAt,
       processScan: data.processScan,
+      processScanStatus: data.processScanStatus || null,
+      diagnostics: data.diagnostics || null,
     };
     state.projectSessionsError = '';
   } catch (err) {
@@ -768,6 +831,16 @@ function focusPaneById(paneId, { focusTerminal: shouldFocus = true } = {}) {
   return true;
 }
 
+function sessionScanProblem(meta = state.projectSessionsMeta) {
+  const scanStatus = meta?.processScanStatus || null;
+  if (!scanStatus?.enabled) return '';
+  if (scanStatus.lastError && (!scanStatus.lastSuccessAt || scanStatus.lastErrorAt > scanStatus.lastSuccessAt)) {
+    return `进程扫描异常：${scanStatus.lastError}`;
+  }
+  if (scanStatus.stale) return '进程快照较旧，等待后台扫描更新';
+  return '';
+}
+
 function renderProjectSessions() {
   if (!els.projectSessions) return;
   const sessions = visibleProjectSessions();
@@ -775,15 +848,18 @@ function renderProjectSessions() {
   if (els.sessionCount) els.sessionCount.textContent = String(count);
 
   let sessionsHtml = '';
+  const scanProblem = sessionScanProblem();
   if (state.projectSessionsLoading && count === 0) {
     sessionsHtml = '<div class="sidebar-empty">正在扫描当前工程中正在运行的 agent…</div>';
   } else if (count === 0) {
     const scanOff = state.projectSessionsMeta && state.projectSessionsMeta.processScan === false;
     const message = state.projectSessionsError
       ? `扫描失败：${esc(state.projectSessionsError)}`
-      : scanOff
-        ? '进程树识别已关闭，当前仅能发现本应用窗格中的 agent。'
-        : '当前工程未发现运行中的 agent。在任意终端里进入该工程并运行 claude / codex 等，会自动出现在这里。';
+      : scanProblem
+        ? `${esc(scanProblem)}。已回退到窗格 / 标题识别，可点击 ↻ 重试或查看「诊断」。`
+        : scanOff
+          ? '进程树识别已关闭，当前仅能发现本应用窗格中的 agent。'
+          : '当前工程未发现运行中的 agent。在任意终端里进入该工程并运行 claude / codex 等，会自动出现在这里。';
     sessionsHtml = `<div class="sidebar-empty">${message}</div>`;
   } else {
     sessionsHtml = sessions
@@ -817,10 +893,30 @@ function renderProjectSessions() {
           </button>`;
       })
       .join('');
+    if (scanProblem) {
+      sessionsHtml += `<div class="session-scan-warning">${esc(scanProblem)} · 已回退到窗格识别</div>`;
+    }
   }
   if (state.projectSessionsHtml !== sessionsHtml) {
     state.projectSessionsHtml = sessionsHtml;
     els.projectSessions.innerHTML = sessionsHtml;
+  }
+
+  if (els.sessionsRefreshBtn) {
+    els.sessionsRefreshBtn.disabled = Boolean(state.sessionsInFlight || state.projectSessionsLoading);
+    els.sessionsRefreshBtn.classList.toggle('is-busy', Boolean(state.sessionsInFlight));
+    const meta = state.projectSessionsMeta;
+    if (meta?.scannedAt) {
+      let when = '';
+      try {
+        when = new Date(meta.scannedAt).toLocaleTimeString('zh-CN', { hour12: false });
+      } catch {
+        when = '';
+      }
+      els.sessionsRefreshBtn.title = `立即刷新当前工程 Agent 扫描${when ? `（上次：${when}）` : ''}`;
+    } else {
+      els.sessionsRefreshBtn.title = '立即刷新当前工程 Agent 扫描';
+    }
   }
 
   const badge = els.projectRunningBadge;
@@ -840,8 +936,49 @@ function renderProjectSessions() {
   }
 }
 
+function formatLocalTimestamp(value) {
+  const ms = Number(value);
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  try {
+    return new Date(ms).toLocaleString('zh-CN', { hour12: false });
+  } catch {
+    return '';
+  }
+}
+
+function identitySourceLabel(via, matched) {
+  const labels = {
+    executable: '可执行文件',
+    wrapper: '包装器参数',
+    package: '包路径',
+    title: '窗口标题',
+    screen: '屏幕输出',
+    manual: '手动指定',
+  };
+  if (!via) return '';
+  return [labels[via] || via, matched].filter(Boolean).join(' · ');
+}
+
 function openExternalSessionModal(session) {
-  const chain = (session.parentChain || []).join(' → ') || '—';
+  const parentProcesses = Array.isArray(session.parentProcesses) ? session.parentProcesses : null;
+  const chain =
+    (parentProcesses?.length
+      ? parentProcesses.map((item) => `${item.name} (PID ${item.pid})`).join(' → ')
+      : (session.parentChain || []).join(' → ')) || '—';
+  const startedText = formatLocalTimestamp(session.startedAt);
+  const identityText = identitySourceLabel(session.identitySource, session.identityMatched);
+  const diagnosticText = [
+    'AgentSplit 会话诊断',
+    `智能体: ${session.agent.name} (${session.agent.id})`,
+    `位置: 外部 · PID ${session.pid}`,
+    `工作目录: ${session.cwd || '—'}`,
+    `所在终端: ${session.terminalHint || '外部终端（未识别）'}`,
+    `识别依据: ${identityText || '—'}`,
+    `启动时间: ${startedText || '—'}`,
+    `PID: ${session.pid} · PPID: ${session.ppid || '—'}`,
+    `父进程链: ${chain}`,
+    `命令行: ${session.commandLine || '—'}`,
+  ].join('\n');
   const note =
     'AgentSplit 通过进程树与工作目录发现了它，但外部终端的 PTY 由其他应用托管，无法直接接管或镜像已有窗格。可在本应用中打开同一工程的新窗格。';
   const html = `
@@ -850,25 +987,198 @@ function openExternalSessionModal(session) {
       <div class="manual-note">${esc(note)}</div>
       <div class="detail-list">
         <div class="detail-key">智能体</div><div class="detail-val">${esc(session.agent.glyph)} ${esc(session.agent.name)}</div>
-        <div class="detail-key">进程 PID</div><div class="detail-val">${esc(session.pid)}</div>
+        <div class="detail-key">位置</div><div class="detail-val">外部 · PID ${esc(session.pid)}${session.ppid ? `（PPID ${esc(session.ppid)}）` : ''}</div>
         <div class="detail-key">工作目录</div><div class="detail-val">${esc(session.cwd)}</div>
         <div class="detail-key">所在终端</div><div class="detail-val">${esc(session.terminalHint || '外部终端（未识别具体终端类型）')}</div>
+        <div class="detail-key">启动时间</div><div class="detail-val">${esc(startedText || '—')}</div>
+        ${identityText ? `<div class="detail-key">识别依据</div><div class="detail-val">${esc(identityText)}</div>` : ''}
         <div class="detail-key">父进程链</div><div class="detail-val">${esc(chain)}</div>
       </div>
       <div class="form-label"><span>命令行</span></div>
       <pre class="cmd-block">${esc(session.commandLine || '—')}</pre>
     </div>
     <div class="modal-foot">
+      <button class="btn btn-ghost btn-mini" type="button" id="external-copy-pid">复制 PID</button>
+      <button class="btn btn-ghost btn-mini" type="button" id="external-copy-diagnostics">复制诊断信息</button>
+      <span class="foot-spacer"></span>
       <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
       <button class="btn btn-primary" type="button" id="external-launch">在工程中启动新窗格…</button>
     </div>`;
   openModal({
     html,
     onMount(modal, close) {
+      const copy = async (text, successTitle) => {
+        const ok = await writeClipboard(text);
+        showToast({
+          tone: ok === false ? 'warning' : 'success',
+          title: ok === false ? '复制失败' : successTitle,
+          text: ok === false ? '无法写入系统剪贴板' : text.slice(0, 120),
+          timeout: 2400,
+        });
+      };
+      modal.querySelector('#external-copy-pid')?.addEventListener('click', () => copy(String(session.pid), '已复制 PID'));
+      modal.querySelector('#external-copy-diagnostics')?.addEventListener('click', () => copy(diagnosticText, '已复制会话诊断信息'));
       modal.querySelector('#external-launch').addEventListener('click', () => {
         close({ restoreFocus: false, silent: true });
         openLaunchModal(session.agent.id, { cwd: session.cwd || state.projectPath });
       });
+    },
+  });
+}
+
+function openSessionsDiagnosticsModal() {
+  const html = `
+    ${modalHeader('Agent 分析定位诊断', '查看进程扫描健康度、候选过滤统计与当前会话；用于定位“为什么没有发现某个 Agent”。')}
+    <div class="modal-body">
+      <div id="sessions-diagnostics-body"><div class="window-hint">正在刷新并读取诊断信息…</div></div>
+      <div class="form-error" id="sessions-diagnostics-error" hidden></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost btn-mini" type="button" id="sessions-diag-copy" disabled>复制诊断信息</button>
+      <button class="btn btn-mini" type="button" id="sessions-diag-refresh">重新扫描</button>
+      <span class="foot-spacer"></span>
+      <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
+    </div>`;
+  openModal({
+    html,
+    onMount(modal, close) {
+      const bodyEl = modal.querySelector('#sessions-diagnostics-body');
+      const errorEl = modal.querySelector('#sessions-diagnostics-error');
+      const copyBtn = modal.querySelector('#sessions-diag-copy');
+      const refreshBtn = modal.querySelector('#sessions-diag-refresh');
+      let diagnosticText = '';
+      const renderDiagnostics = () => {
+        const meta = state.projectSessionsMeta || {};
+        const scanStatus = meta.processScanStatus || null;
+        const diagnostics = meta.diagnostics || null;
+        const sessions = visibleProjectSessions();
+        const scanProblem = sessionScanProblem(meta);
+        const project = state.projectPath || state.defaultCwd || '';
+        const scannedAtText = formatLocalTimestamp(meta.scannedAt);
+        const scanState =
+          meta.processScan === false
+            ? '已关闭（仅窗格识别）'
+            : meta.processScan !== true
+              ? '尚未扫描'
+              : scanStatus
+                ? scanStatus.healthy
+                  ? '正常'
+                  : scanProblem || '等待首次快照'
+                : '扫描状态未知';
+        const lastSnapshotText = scanStatus?.lastSnapshotAt
+          ? `${formatLocalTimestamp(scanStatus.lastSnapshotAt)} · ${scanStatus.snapshotProcesses ?? '—'} 个进程 · 耗时 ${scanStatus.lastDurationMs ?? '—'}ms`
+          : '—';
+        const scannerText = scanStatus
+          ? `${scanStatus.enabled ? '已启用' : '未启用'} · ${scanStatus.mode || '—'} · 间隔 ${scanStatus.intervalMs || '—'}ms`
+          : '—';
+        const scanDetailText = diagnostics
+          ? `耗时 ${diagnostics.durationMs}ms · ${diagnostics.scanRefreshed ? '本次已刷新快照' : '复用最近快照'} · 快照 ${diagnostics.snapshotProcesses} 进程`
+          : '—';
+        const candidateText = diagnostics
+          ? `窗格 ${diagnostics.sessionPanes} · 缺 cwd 候选 ${diagnostics.missingCwdChecked} · 补全 ${diagnostics.missingCwdResolved} · 排除近期窗格 PID ${diagnostics.recentExcludedPids}`
+          : '—';
+        const hints = [];
+        if (state.projectSessionsError) {
+          hints.push(`请求失败：${state.projectSessionsError}。可在顶栏重新选择工程后重试。`);
+        }
+        if (meta.processScan === false) hints.push('进程树识别已关闭：只能发现本应用窗格，无法发现外部终端里的 Agent。');
+        if (scanStatus?.enabled && scanProblem) hints.push(scanProblem);
+        if (diagnostics && diagnostics.missingCwdChecked > diagnostics.missingCwdResolved) {
+          hints.push(
+            `有 ${diagnostics.missingCwdChecked - diagnostics.missingCwdResolved} 个 Agent 候选进程未能读取工作目录，无法判断是否位于当前工程（权限不足、进程已退出或系统结构/架构不支持）。`,
+          );
+        }
+        if (diagnostics && diagnostics.recentExcludedPids > 0) {
+          hints.push(`近期关闭窗格的 ${diagnostics.recentExcludedPids} 个 PID 正在临时排除，避免把退出中的进程误报为外部会话。`);
+        }
+        const sessionRows = sessions.length
+          ? sessions
+              .map((session) => {
+                const isPane = session.source === 'pane';
+                const location = isPane ? `窗格 ${session.paneId}` : `外部 PID ${session.pid}`;
+                const status = isPane ? STATUS_TEXT[session.status] || '已识别' : '外部会话';
+                const where = session.terminalHint || (isPane ? '本应用' : '外部终端');
+                return `
+                  <button class="diag-session-row" type="button" data-diag-session="${esc(sessionKey(session))}">
+                    <span class="row-glyph" style="--agent-color:${esc(session.agent?.color || '#94a3b8')}">${esc(session.agent?.glyph || '•')}</span>
+                    <span class="diag-session-main">
+                      <strong>${esc(session.agent?.name || 'Agent')} · ${esc(location)}</strong>
+                      <span>${esc(status)} · ${esc(where)} · ${esc(session.cwd || '—')}</span>
+                    </span>
+                    <span class="diag-session-go">${isPane ? '聚焦' : '详情'} →</span>
+                  </button>`;
+              })
+              .join('')
+          : '<div class="project-empty">当前工程没有发现会话。</div>';
+        bodyEl.innerHTML = `
+          <div class="detail-list diag-detail-list">
+            <div class="detail-key">当前工程</div><div class="detail-val">${esc(project)}</div>
+            <div class="detail-key">上次扫描</div><div class="detail-val">${esc(scannedAtText || '尚未扫描')}</div>
+            <div class="detail-key">进程扫描</div><div class="detail-val">${esc(scanState)}</div>
+            <div class="detail-key">扫描器</div><div class="detail-val">${esc(scannerText)}</div>
+            <div class="detail-key">最近快照</div><div class="detail-val">${esc(lastSnapshotText)}</div>
+            <div class="detail-key">本次扫描</div><div class="detail-val">${esc(scanDetailText)}</div>
+            <div class="detail-key">候选处理</div><div class="detail-val">${esc(candidateText)}</div>
+          </div>
+          ${hints.length ? `<div class="diag-hints">${hints.map((hint) => `<div class="diag-hint">${esc(hint)}</div>`).join('')}</div>` : ''}
+          <div class="form-label"><span>当前会话（${sessions.length}）</span><span class="hint">点击行可聚焦窗格或查看外部进程详情</span></div>
+          <div class="diag-session-list">${sessionRows}</div>`;
+        diagnosticText = [
+          'AgentSplit 分析定位诊断',
+          `工程: ${project}`,
+          `扫描时间: ${scannedAtText || '—'}`,
+          `进程扫描: ${scanState}`,
+          `扫描器: ${scannerText}`,
+          `最近快照: ${lastSnapshotText}`,
+          `本次扫描: ${scanDetailText}`,
+          `候选处理: ${candidateText}`,
+          ...hints.map((hint) => `提示: ${hint}`),
+          `会话 (${sessions.length}):`,
+          ...sessions.map((session) => {
+            const isPane = session.source === 'pane';
+            return `- ${session.agent?.name || 'Agent'} · ${isPane ? `窗格 ${session.paneId}` : `外部 PID ${session.pid}`} · ${session.cwd || '—'}${session.terminalHint ? ` · ${session.terminalHint}` : ''}`;
+          }),
+        ].join('\n');
+      };
+      const load = async (force = true) => {
+        refreshBtn.disabled = true;
+        copyBtn.disabled = true;
+        errorEl.hidden = true;
+        if (!state.projectSessionsMeta) bodyEl.innerHTML = '<div class="window-hint">正在刷新并读取诊断信息…</div>';
+        try {
+          await refreshProjectSessions({ force });
+        } catch (err) {
+          errorEl.textContent = err?.message || '刷新失败';
+          errorEl.hidden = false;
+        }
+        if (!modal.isConnected) return;
+        refreshBtn.disabled = false;
+        copyBtn.disabled = false;
+        renderDiagnostics();
+      };
+      bodyEl.addEventListener('click', (event) => {
+        const row = event.target.closest('[data-diag-session]');
+        if (!row) return;
+        const session = visibleProjectSessions().find((item) => sessionKey(item) === row.dataset.diagSession);
+        if (!session) return;
+        if (session.source === 'pane') {
+          close({ restoreFocus: false, silent: true });
+          focusPaneById(session.paneId, { focusTerminal: true });
+        } else {
+          close({ restoreFocus: false, silent: true });
+          openExternalSessionModal(session);
+        }
+      });
+      refreshBtn.addEventListener('click', () => load(true));
+      copyBtn.addEventListener('click', async () => {
+        const ok = await writeClipboard(diagnosticText);
+        showToast({
+          tone: ok === false ? 'warning' : 'success',
+          title: ok === false ? '复制诊断信息失败' : '已复制分析定位诊断',
+          timeout: 2400,
+        });
+      });
+      load(true);
     },
   });
 }
@@ -1003,7 +1313,7 @@ function createPaneView(paneId) {
   paneEl.addEventListener('dragleave', (event) => {
     if (!paneEl.contains(event.relatedTarget)) {
       paneEl.classList.remove('is-dragover');
-      paneEl.classList.remove('is-pane-drop-target');
+      setPaneDropZone(paneEl, '');
     }
   });
   paneEl.addEventListener('dragover', (event) => {
@@ -1016,7 +1326,7 @@ function createPaneView(paneId) {
     } catch {
       // ignore
     }
-    paneEl.classList.add('is-pane-drop-target');
+    setPaneDropZone(paneEl, paneDropZone(paneEl, event));
   });
   paneEl.addEventListener('drop', (event) => {
     const types = Array.from(event.dataTransfer?.types || []);
@@ -1024,8 +1334,9 @@ function createPaneView(paneId) {
       event.preventDefault();
       event.stopPropagation();
       const sourceId = state.dragPaneId;
+      const zone = paneDropZone(paneEl, event);
       clearPaneDragState();
-      swapPanePositions(sourceId, paneId);
+      movePaneRelative(sourceId, paneId, zone);
       return;
     }
     if (!eventHasFiles(event)) return;
@@ -2005,13 +2316,19 @@ function onTerminalData(paneId, data) {
   const view = state.terminal.get(paneId);
   const userInitiated = Boolean(view && Date.now() - view.lastUserInputAt < 250);
   if (state.broadcast && userInitiated) {
-    const targets = [];
-    for (const pane of state.panes.values()) {
-      if (pane.running) targets.push(pane.id);
+    const targets = state.broadcastTargets.filter((id) => {
+      const meta = state.panes.get(id);
+      return Boolean(meta && meta.running);
+    });
+    state.broadcastTargets = targets;
+    if (!targets.length) {
+      state.broadcast = false;
+      updateBroadcastUI();
+    } else if (targets.includes(paneId)) {
+      for (const id of targets) socket?.send({ type: 'input', paneId: id, data });
+      flashPanes(targets);
+      return;
     }
-    for (const id of targets) socket?.send({ type: 'input', paneId: id, data });
-    flashPanes(targets);
-    return;
   }
   socket?.send({ type: 'input', paneId, data });
 }
@@ -2092,6 +2409,11 @@ function setFocus(paneId, { focusTerminal: shouldFocus = true } = {}) {
     state.focusedPaneId = paneId;
     changed = true;
   }
+  const paneCwd = state.panes.get(paneId)?.cwd;
+  const currentProject = state.projectPath || state.defaultCwd || '';
+  if (paneCwd && normalizeProjectKey(paneCwd) !== normalizeProjectKey(currentProject)) {
+    setProjectPath(paneCwd, { silent: true });
+  }
   if (state.maximizedPaneId && state.maximizedPaneId !== paneId) {
     state.maximizedPaneId = null;
     applyMaximizedClasses();
@@ -2169,27 +2491,73 @@ function renderWorkspace() {
   savePrefsDebounced();
 }
 
+function setPaneDropZone(paneEl, zone) {
+  const active = ['left', 'right', 'top', 'bottom', 'center'].includes(zone);
+  paneEl.classList.toggle('is-pane-drop-target', active);
+  if (active) paneEl.dataset.dropZone = zone;
+  else delete paneEl.dataset.dropZone;
+}
+
+function paneDropZone(paneEl, event) {
+  const rect = paneEl.getBoundingClientRect();
+  if (!rect.width || !rect.height) return 'center';
+  const x = (Number(event.clientX) - rect.left) / rect.width;
+  const y = (Number(event.clientY) - rect.top) / rect.height;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return 'center';
+  const distances = [
+    ['left', x],
+    ['right', 1 - x],
+    ['top', y],
+    ['bottom', 1 - y],
+  ].sort((a, b) => a[1] - b[1]);
+  return distances[0][1] <= 0.22 ? distances[0][0] : 'center';
+}
+
 function clearPaneDragState() {
   state.dragPaneId = null;
   for (const view of state.terminal.values()) {
-    view.paneEl.classList.remove('is-pane-drop-target');
+    view.paneEl.classList.remove('is-dragging');
+    setPaneDropZone(view.paneEl, '');
   }
 }
 
-function swapPanePositions(sourceId, targetId) {
+function movePaneRelative(sourceId, targetId, zone = 'center') {
   if (!sourceId || !targetId || sourceId === targetId) return false;
   if (!state.panes.has(sourceId) || !state.panes.has(targetId)) return false;
-  const next = swapPaneIds(state.layout, sourceId, targetId);
+  const position = ['left', 'right', 'top', 'bottom'].includes(zone) ? zone : 'center';
+  const next =
+    position === 'center'
+      ? swapPaneIds(state.layout, sourceId, targetId)
+      : movePane(state.layout, sourceId, targetId, position);
   if (!next || next === state.layout) return false;
   state.layout = next;
   if (state.maximizedPaneId && state.maximizedPaneId !== state.focusedPaneId) state.maximizedPaneId = null;
   renderWorkspace();
-  const source = state.panes.get(sourceId);
-  const target = state.panes.get(targetId);
+  const sourceName = state.panes.get(sourceId)?.title || sourceId;
+  const targetName = state.panes.get(targetId)?.title || targetId;
+  const side = { left: '左侧', right: '右侧', top: '上方', bottom: '下方' }[position];
   showToast({
     tone: 'info',
-    title: '已交换窗格位置',
-    text: `${source?.title || sourceId} ↔ ${target?.title || targetId}`,
+    title: position === 'center' ? '已交换窗格位置' : '已移动窗格',
+    text: position === 'center' ? `${sourceName} ↔ ${targetName}` : `${sourceName} → 「${targetName}」${side}`,
+    timeout: 2400,
+  });
+  return true;
+}
+
+function resetSplitLayout() {
+  const ids = collectPaneIds(state.layout).filter((id) => state.panes.has(id));
+  if (ids.length < 2) {
+    showToast({ tone: 'info', title: '至少需要两个窗格才能重置分屏布局', timeout: 2400 });
+    return false;
+  }
+  state.layout = buildDefaultLayout(ids);
+  state.maximizedPaneId = null;
+  renderWorkspace();
+  showToast({
+    tone: 'success',
+    title: '已重置为等分分屏',
+    text: `${ids.length} 个窗格已按均衡网格排列`,
     timeout: 2200,
   });
   return true;
@@ -2201,19 +2569,26 @@ function renderLayoutNode(node) {
     const view = createPaneView(node.paneId);
     return view ? view.paneEl : document.createElement('div');
   }
+  const ratio = clampRatio(node.ratio);
+  node.ratio = ratio;
   const container = document.createElement('div');
-  container.className = `split dir-${node.dir}`;
+  container.className = `split split-${node.dir}`;
   const slotA = document.createElement('div');
   slotA.className = 'split-slot';
-  slotA.style.flex = `${node.ratio} 1 0`;
+  slotA.style.flex = `${ratio} 1 0`;
   const slotB = document.createElement('div');
   slotB.className = 'split-slot';
-  slotB.style.flex = `${1 - node.ratio} 1 0`;
+  slotB.style.flex = `${1 - ratio} 1 0`;
   const sash = document.createElement('div');
   sash.className = 'sash';
+  sash.tabIndex = 0;
   sash.setAttribute('role', 'separator');
   sash.setAttribute('aria-orientation', node.dir === 'row' ? 'vertical' : 'horizontal');
-  sash.title = '拖动调整窗格大小';
+  sash.setAttribute('aria-valuemin', '12');
+  sash.setAttribute('aria-valuemax', '88');
+  sash.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+  sash.setAttribute('aria-label', '调整窗格大小，方向键微调，双击等分');
+  sash.title = '拖动调整窗格大小 · 双击等分 · 方向键微调';
   slotA.appendChild(renderLayoutNode(node.a));
   slotB.appendChild(renderLayoutNode(node.b));
   container.append(slotA, sash, slotB);
@@ -2222,14 +2597,35 @@ function renderLayoutNode(node) {
 }
 
 function attachSashDrag(sash, container, slotA, slotB, node) {
+  const horizontal = node.dir === 'row';
+  const ratioBounds = () => {
+    const rect = container.getBoundingClientRect();
+    const usable = (horizontal ? rect.width : rect.height) - 6;
+    if (usable <= 24) return { min: 0.12, max: 0.88, usable: 0 };
+    const minPixels = horizontal ? 180 : 110;
+    const min = Math.min(0.45, Math.max(0.12, minPixels / usable));
+    return { min, max: 1 - min, usable };
+  };
+  const applyRatio = (value) => {
+    const ratio = clampRatio(value);
+    node.ratio = ratio;
+    slotA.style.flex = `${ratio} 1 0`;
+    slotB.style.flex = `${1 - ratio} 1 0`;
+    sash.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+    scheduleFitAll();
+  };
   sash.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
     event.preventDefault();
     closeContextMenu();
-    const horizontal = node.dir === 'row';
     const rect = container.getBoundingClientRect();
     const usable = (horizontal ? rect.width : rect.height) - 6;
     if (usable <= 24) return;
+    const bounds = ratioBounds();
+    const ratioAt = (clientX, clientY) => {
+      const position = (horizontal ? clientX - rect.left : clientY - rect.top) - 3;
+      return Math.max(bounds.min, Math.min(bounds.max, position / usable));
+    };
     sash.classList.add('is-dragging');
     document.body.classList.add('is-resizing');
     document.body.style.cursor = horizontal ? 'col-resize' : 'row-resize';
@@ -2239,12 +2635,7 @@ function attachSashDrag(sash, container, slotA, slotB, node) {
       // ignore
     }
     const onMove = (ev) => {
-      const position = (horizontal ? ev.clientX - rect.left : ev.clientY - rect.top) - 3;
-      const ratio = clampRatio(position / usable);
-      node.ratio = ratio;
-      slotA.style.flex = `${ratio} 1 0`;
-      slotB.style.flex = `${1 - ratio} 1 0`;
-      scheduleFitAll();
+      applyRatio(ratioAt(ev.clientX, ev.clientY));
     };
     const finish = () => {
       try {
@@ -2264,6 +2655,28 @@ function attachSashDrag(sash, container, slotA, slotB, node) {
     sash.addEventListener('pointermove', onMove);
     sash.addEventListener('pointerup', finish);
     sash.addEventListener('pointercancel', finish);
+  });
+  sash.addEventListener('dblclick', () => {
+    applyRatio(0.5);
+    savePrefsDebounced();
+    setTimeout(() => fitAll(), 80);
+  });
+  sash.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    const decreaseKey = horizontal ? 'ArrowLeft' : 'ArrowUp';
+    const increaseKey = horizontal ? 'ArrowRight' : 'ArrowDown';
+    if (event.key !== decreaseKey && event.key !== increaseKey && event.key !== 'Home') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Home') {
+      applyRatio(0.5);
+    } else {
+      const bounds = ratioBounds();
+      const step = event.shiftKey ? 0.1 : 0.02;
+      const next = Number(node.ratio || 0.5) + (event.key === increaseKey ? step : -step);
+      applyRatio(Math.max(bounds.min, Math.min(bounds.max, next)));
+    }
+    savePrefsDebounced();
   });
 }
 
@@ -2349,10 +2762,11 @@ function renderSidebar() {
         const stateCls = meta.agent ? `st-${meta.status}` : meta.running ? 'st-idle' : 'st-exited';
         const source = meta.agent ? `${SOURCE_TEXT[meta.agent.source] || '自动'}识别` : meta.shell?.label || 'Shell';
         const active = meta.id === state.focusedPaneId;
+        const isMax = state.maximizedPaneId === meta.id;
         const sessionRef = meta.agentSession?.id || meta.agentSession?.path || '';
-        const rowTitle = [meta.cwd, status.hint, sessionRef ? `会话：${sessionRef}` : ''].filter(Boolean).join('\n');
+        const rowTitle = [meta.cwd, status.hint, sessionRef ? `会话：${sessionRef}` : '', '点击切换窗格'].filter(Boolean).join('\n');
         return `
-          <button class="agent-row ${meta.agent ? `st-${meta.status}` : ''} ${active ? 'is-active' : ''}" type="button" data-pane-id="${esc(meta.id)}" title="${esc(rowTitle)}">
+          <div class="agent-row ${meta.agent ? `st-${meta.status}` : ''} ${active ? 'is-active' : ''} ${isMax ? 'is-maximized' : ''}" role="button" tabindex="0" data-pane-id="${esc(meta.id)}" title="${esc(rowTitle)}">
             <span class="row-glyph" style="--agent-color:${esc(visual.color)}">${esc(visual.glyph)}</span>
             <span class="row-main">
               <span class="row-top">
@@ -2365,7 +2779,8 @@ function renderSidebar() {
               </span>
             </span>
             <span class="row-dot"></span>
-          </button>`;
+            <button class="row-pane-max" type="button" data-pane-maximize="${esc(meta.id)}" title="${isMax ? '还原窗格' : '放大窗格'}" aria-label="${isMax ? '还原窗格' : '放大窗格'}">${isMax ? ICON.restore : ICON.maximize}</button>
+          </div>`;
       })
       .join('');
   }
@@ -2414,7 +2829,6 @@ function updateTopbar() {
   els.emptyNewBtn.disabled = full;
   els.emptyNewBtn.title = full ? `已达 ${state.maxPanes} 个窗格上限，请先关闭一个窗格` : '启动智能体或终端';
 
-  if (state.broadcast && runningPaneCount() === 0) state.broadcast = false;
   updateBroadcastUI();
 
   updateProjectChip();
@@ -2422,11 +2836,23 @@ function updateTopbar() {
 }
 
 function updateBroadcastUI() {
-  const count = runningPaneCount();
-  els.broadcastToggle.classList.toggle('is-active', state.broadcast);
-  els.broadcastToggle.setAttribute('aria-pressed', state.broadcast ? 'true' : 'false');
-  els.broadcastBanner.hidden = !state.broadcast;
-  els.broadcastText.textContent = `广播输入已开启：键入内容会发送到 ${count} 个运行中的窗格（自动终端应答不会广播）`;
+  state.broadcastTargets = state.broadcastTargets.filter((id) => {
+    const meta = state.panes.get(id);
+    return Boolean(meta && meta.running);
+  });
+  if (state.broadcast && state.broadcastTargets.length === 0) state.broadcast = false;
+  const active = Boolean(state.broadcast && state.broadcastTargets.length > 0);
+  els.broadcastBanner.hidden = !active;
+  if (els.broadcastText) {
+    if (active) {
+      const names = state.broadcastTargets.map((id) => state.panes.get(id)?.title || id);
+      els.broadcastText.textContent = `广播输入已开启：仅发送到选中的 ${state.broadcastTargets.length} 个窗格（${names.join('、')}）；从其他窗格输入仍只发给当前窗格。`;
+    } else {
+      els.broadcastText.textContent = '广播输入：仅发送到选中的窗格';
+    }
+  }
+  els.broadcastScopeBtn?.setAttribute('aria-expanded', active ? 'true' : 'false');
+  els.paneMenuBtn?.classList.toggle('is-broadcasting', active);
 }
 
 function updateConnPill() {
@@ -2436,14 +2862,111 @@ function updateConnPill() {
 }
 
 function toggleBroadcast(force) {
-  const next = typeof force === 'boolean' ? force : !state.broadcast;
-  if (next && runningPaneCount() === 0) {
-    showToast({ tone: 'warning', title: '没有运行中的窗格', text: '先启动至少一个终端，再开启广播输入。' });
+  if (force === false || (state.broadcast && force !== true)) {
+    state.broadcast = false;
+    updateBroadcastUI();
     return;
   }
-  state.broadcast = next;
-  updateBroadcastUI();
-  if (state.broadcast && state.focusedPaneId) focusTerminal(state.focusedPaneId);
+  openBroadcastModal();
+}
+
+function openBroadcastModal() {
+  const running = Array.from(state.panes.values()).filter((pane) => pane.running);
+  if (!running.length) {
+    showToast({ tone: 'warning', title: '没有运行中的窗格', text: '先启动至少一个终端，再配置广播范围。' });
+    return;
+  }
+  const selected = new Set(state.broadcast ? state.broadcastTargets : []);
+  if (!selected.size) {
+    const focused = running.find((pane) => pane.id === state.focusedPaneId);
+    if (focused) selected.add(focused.id);
+  }
+  const rows = running
+    .map((meta) => {
+      const visual = paneVisual(meta);
+      const name = meta.agent ? meta.agent.name : meta.shell?.label || 'Shell';
+      return `
+        <label class="broadcast-pane-row">
+          <input type="checkbox" data-broadcast-pane="${esc(meta.id)}" ${selected.has(meta.id) ? 'checked' : ''} />
+          <span class="row-glyph" style="--agent-color:${esc(visual.color)}">${esc(visual.glyph)}</span>
+          <span class="broadcast-pane-main">
+            <span class="broadcast-pane-name">${esc(meta.title)} <span class="broadcast-pane-agent">· ${esc(name)}</span></span>
+            <span class="broadcast-pane-cwd">${esc(meta.cwd || '')}</span>
+          </span>
+        </label>`;
+    })
+    .join('');
+  const html = `
+    ${modalHeader('广播输入范围', '先选择接收窗格；只有从已选中的窗格输入时才会广播到这些目标。')}
+    <div class="modal-body">
+      <div class="broadcast-modal-toolbar">
+        <span class="window-hint">已选 <strong id="broadcast-selected-count">${selected.size}</strong> / ${running.length} 个运行中的窗格</span>
+        <span class="foot-spacer"></span>
+        <button class="link-btn" type="button" id="broadcast-select-all">全选</button>
+        <button class="link-btn" type="button" id="broadcast-select-none">清空</button>
+      </div>
+      <div class="broadcast-pane-list">${rows}</div>
+      <div class="manual-note">开启后，键盘输入与粘贴会发送到选中的窗格；在未选中的窗格中输入仍只发送到当前窗格；终端的自动应答不会广播。</div>
+      <div class="form-error" id="broadcast-error" hidden></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" type="button" data-modal-close>取消</button>
+      <button class="btn btn-primary" type="button" id="broadcast-apply">${state.broadcast ? '更新广播范围' : '开启广播'}</button>
+    </div>`;
+  openModal({
+    html,
+    small: true,
+    onMount(modal, close) {
+      const countEl = modal.querySelector('#broadcast-selected-count');
+      const applyBtn = modal.querySelector('#broadcast-apply');
+      const errorEl = modal.querySelector('#broadcast-error');
+      const boxes = () => Array.from(modal.querySelectorAll('[data-broadcast-pane]'));
+      const sync = () => {
+        const checked = boxes().filter((box) => box.checked).length;
+        countEl.textContent = String(checked);
+        applyBtn.disabled = checked === 0;
+        errorEl.hidden = checked > 0;
+        if (checked > 0) errorEl.textContent = '';
+      };
+      modal.querySelector('#broadcast-select-all').addEventListener('click', () => {
+        for (const box of boxes()) box.checked = true;
+        sync();
+      });
+      modal.querySelector('#broadcast-select-none').addEventListener('click', () => {
+        for (const box of boxes()) box.checked = false;
+        sync();
+      });
+      modal.querySelector('.broadcast-pane-list').addEventListener('change', sync);
+      applyBtn.addEventListener('click', () => {
+        const ids = boxes()
+          .filter((box) => box.checked)
+          .map((box) => box.dataset.broadcastPane);
+        if (!ids.length) {
+          errorEl.textContent = '至少选择一个接收窗格。';
+          errorEl.hidden = false;
+          return;
+        }
+        state.broadcastTargets = ids;
+        state.broadcast = true;
+        updateBroadcastUI();
+        close({ restoreFocus: false, silent: true });
+        showToast({
+          tone: 'success',
+          title: '已开启广播输入',
+          text: `仅发送到 ${ids.length} 个选中窗格`,
+          timeout: 2600,
+        });
+        if (state.focusedPaneId) focusTerminal(state.focusedPaneId);
+      });
+      sync();
+    },
+  });
+}
+
+function applySidebarWidth() {
+  const width = Math.max(220, Math.min(480, Math.round(Number(state.sidebarWidth) || 278)));
+  state.sidebarWidth = width;
+  els.app?.style.setProperty('--sidebar-width', `${width}px`);
 }
 
 function toggleSidebar() {
@@ -3452,6 +3975,7 @@ function showContextMenuAt(x, y) {
 function openContextMenu(paneId, x, y) {
   const view = state.terminal.get(paneId);
   if (!view) return;
+  closeAppMenu();
   state.contextMenuPaneId = paneId;
   state.contextMenuFileTarget = null;
   const hasSelection = Boolean(view.term?.hasSelection());
@@ -3464,6 +3988,7 @@ function openContextMenu(paneId, x, y) {
     <div class="menu-sep"></div>
     <button class="menu-item" type="button" data-menu-action="rename">重命名窗格</button>
     <button class="menu-item" type="button" data-menu-action="maximize">${isMax ? '还原窗格' : '最大化窗格'}</button>
+    ${state.panes.size > 1 ? '<button class="menu-item" type="button" data-menu-action="equalize-layout">等分全部窗格</button>' : ''}
     <button class="menu-item" type="button" data-menu-action="override">指定智能体…</button>
     <button class="menu-item" type="button" data-menu-action="ports">查看监听端口…</button>
     ${isScriptPane ? '<button class="menu-item" type="button" data-menu-action="stop-script">停止脚本 (Ctrl+C)</button>' : ''}
@@ -3477,6 +4002,7 @@ function openContextMenu(paneId, x, y) {
 
 function openFileTreeContextMenu(target, x, y) {
   if (!target?.path) return;
+  closeAppMenu();
   state.contextMenuPaneId = null;
   state.contextMenuFileTarget = { ...target };
   const items = [];
@@ -3505,6 +4031,135 @@ function closeContextMenu() {
   if (els.contextMenu && !els.contextMenu.hidden) els.contextMenu.hidden = true;
   state.contextMenuPaneId = null;
   state.contextMenuFileTarget = null;
+}
+
+function closeAppMenu() {
+  if (!els.appMenu) return;
+  els.appMenu.hidden = true;
+  delete els.appMenu.dataset.menu;
+  els.paneMenuBtn?.setAttribute('aria-expanded', 'false');
+  els.appMenuBtn?.setAttribute('aria-expanded', 'false');
+}
+
+function showAppMenuAt(anchor, kind) {
+  if (!els.appMenu || !anchor) return;
+  closeContextMenu();
+  els.appMenu.hidden = false;
+  els.appMenu.dataset.menu = kind;
+  const rect = els.appMenu.getBoundingClientRect();
+  const anchorRect = anchor.getBoundingClientRect();
+  const left = Math.max(8, Math.min(anchorRect.right - rect.width, window.innerWidth - rect.width - 8));
+  let top = anchorRect.bottom + 6;
+  if (top + rect.height > window.innerHeight - 8) top = Math.max(8, anchorRect.top - rect.height - 6);
+  els.appMenu.style.left = `${left}px`;
+  els.appMenu.style.top = `${top}px`;
+  anchor.setAttribute('aria-expanded', 'true');
+}
+
+function openPaneMenu(anchor) {
+  const paneId = state.focusedPaneId && state.panes.has(state.focusedPaneId) ? state.focusedPaneId : null;
+  const running = runningPaneCount();
+  const broadcasting = Boolean(state.broadcast && state.broadcastTargets.length);
+  els.appMenu.innerHTML = `
+    <div class="menu-label">窗格管理</div>
+    <button class="menu-item" type="button" data-app-action="new-shell">新建 Shell 分屏<span class="shortcut">Ctrl+Shift+T</span></button>
+    <button class="menu-item" type="button" data-app-action="next-pane" ${state.panes.size > 1 ? '' : 'disabled'}>聚焦下一个窗格<span class="shortcut">Ctrl+Shift+→</span></button>
+    <button class="menu-item" type="button" data-app-action="maximize-pane" ${paneId ? '' : 'disabled'}>${state.maximizedPaneId ? '还原当前窗格' : '最大化当前窗格'}</button>
+    <button class="menu-item" type="button" data-app-action="equalize-layout" ${state.panes.size > 1 ? '' : 'disabled'}>等分全部窗格</button>
+    <button class="menu-item" type="button" data-app-action="templates">布局模板…</button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" type="button" data-app-action="broadcast">${broadcasting ? '调整广播范围…' : '广播输入…'}<span class="shortcut">${broadcasting ? `${state.broadcastTargets.length} 个接收中` : `${running} 个运行中`}</span></button>
+    ${broadcasting ? '<button class="menu-item" type="button" data-app-action="broadcast-off">关闭广播</button>' : ''}
+    ${paneId ? '<div class="menu-sep"></div><button class="menu-item" type="button" data-app-action="close-pane">关闭当前窗格</button>' : ''}`;
+  showAppMenuAt(anchor, 'pane');
+}
+
+function openMoreMenu(anchor) {
+  const { unread } = notificationStateSummary();
+  const project = state.projectPath || state.defaultCwd || '';
+  els.appMenu.innerHTML = `
+    <div class="menu-label">项目</div>
+    <button class="menu-item" type="button" data-app-action="pick-project">切换工程…</button>
+    <button class="menu-item" type="button" data-app-action="project-files">工程文件与搜索</button>
+    <button class="menu-item" type="button" data-app-action="project-scripts" ${project ? '' : 'disabled'}>运行工程脚本…</button>
+    <div class="menu-sep"></div>
+    <div class="menu-label">GitHub</div>
+    <button class="menu-item" type="button" data-app-action="github-project">工程信息（分支 / PR / Actions）</button>
+    <button class="menu-item" type="button" data-app-action="github-notifications">GitHub 通知<span class="menu-badge" ${unread > 0 ? '' : 'hidden'}>${unread > 99 ? '99+' : unread || ''}</span></button>
+    <div class="menu-sep"></div>
+    <div class="menu-label">窗口与设置</div>
+    <button class="menu-item" type="button" data-app-action="window">窗口与缩放 / Magpie…</button>
+    <button class="menu-item" type="button" data-app-action="settings">设置…</button>
+    <div class="menu-sep"></div>
+    <div class="menu-label">帮助</div>
+    <button class="menu-item" type="button" data-app-action="onboarding">新手引导</button>
+    <button class="menu-item" type="button" data-app-action="help">帮助与操作说明</button>`;
+  showAppMenuAt(anchor, 'more');
+}
+
+function handleAppMenuAction(action) {
+  const paneId = state.focusedPaneId && state.panes.has(state.focusedPaneId) ? state.focusedPaneId : null;
+  switch (action) {
+    case 'new-shell':
+      spawnSplit('row');
+      break;
+    case 'next-pane':
+      cyclePaneFocus(1);
+      break;
+    case 'maximize-pane':
+      if (paneId) toggleMaximize(paneId);
+      break;
+    case 'equalize-layout':
+      resetSplitLayout();
+      break;
+    case 'templates':
+      openTemplatesModal();
+      break;
+    case 'broadcast':
+      openBroadcastModal();
+      break;
+    case 'broadcast-off':
+      toggleBroadcast(false);
+      break;
+    case 'close-pane':
+      if (paneId) requestClosePane(paneId);
+      break;
+    case 'pick-project':
+      openProjectPickerFromTopbar();
+      break;
+    case 'project-files':
+      focusProjectSearch();
+      break;
+    case 'project-scripts': {
+      const project = state.projectPath || state.defaultCwd || '';
+      if (!project) {
+        showToast({ tone: 'warning', title: '未选择工程', text: '请先选择工程。' });
+        break;
+      }
+      openProjectScriptsModal(project);
+      break;
+    }
+    case 'github-project':
+      openGithubProjectModal();
+      break;
+    case 'github-notifications':
+      openNotificationsModal();
+      break;
+    case 'window':
+      openWindowModal();
+      break;
+    case 'settings':
+      openSettingsModal();
+      break;
+    case 'onboarding':
+      showOnboardingModal({ force: true });
+      break;
+    case 'help':
+      openHelpModal();
+      break;
+    default:
+      break;
+  }
 }
 
 async function copyPathWithToast(value, label) {
@@ -3585,6 +4240,9 @@ function handleContextMenuAction(action) {
       break;
     case 'maximize':
       toggleMaximize(paneId);
+      break;
+    case 'equalize-layout':
+      resetSplitLayout();
       break;
     case 'override':
       openOverrideModal(paneId);
@@ -3831,10 +4489,97 @@ function modalHeader(title, subtitle) {
     </div>`;
 }
 
+function hasSeenOnboarding() {
+  try {
+    return localStorage.getItem(ONBOARDING_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markOnboardingSeen() {
+  try {
+    localStorage.setItem(ONBOARDING_KEY, '1');
+  } catch {
+    // storage may be unavailable
+  }
+}
+
+function maybeShowOnboarding() {
+  if (!state.ready || modalState || hasSeenOnboarding()) return;
+  showOnboardingModal();
+}
+
+function showOnboardingModal({ force = false } = {}) {
+  if (!force && hasSeenOnboarding()) return;
+  const html = `
+    ${modalHeader('快速上手', '常用流程只有三步：选择工程 → 启动 Agent → 管理窗格。')}
+    <div class="modal-body onboarding-body">
+      <div class="onboarding-steps">
+        <button class="onboarding-step" type="button" data-onboarding-action="pick-project">
+          <span class="onboarding-step-num">1</span>
+          <span class="onboarding-step-main"><strong>选择工程</strong><span>点击顶栏工程名切换目录，或从 GitHub 克隆仓库；工程决定侧栏文件、Git 与 GitHub 上下文。</span></span>
+          <span class="onboarding-step-go">选择 →</span>
+        </button>
+        <button class="onboarding-step" type="button" data-onboarding-action="launch">
+          <span class="onboarding-step-num">2</span>
+          <span class="onboarding-step-main"><strong>启动 Agent</strong><span>点击顶栏「启动 Agent」，搜索或从收藏 / 最近使用中选择工具，直接在当前工程分屏启动。</span></span>
+          <span class="onboarding-step-go">启动 →</span>
+        </button>
+        <div class="onboarding-step is-static">
+          <span class="onboarding-step-num">3</span>
+          <span class="onboarding-step-main"><strong>管理窗格</strong><span>在窗格标题栏分屏或最大化；拖动把手到其他窗格边缘可重排，拖到中央则交换；拖动分隔条调整大小，双击分隔条等分；顶栏「窗格」菜单可等分布局、打开模板或配置广播范围。</span></span>
+        </div>
+      </div>
+      <div class="onboarding-tip">按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 打开命令面板。随时可在「帮助」中重新查看本引导。</div>
+    </div>
+    <div class="modal-foot">
+      <span class="window-hint">之后可在「更多 → 新手引导」再次打开</span>
+      <span class="foot-spacer"></span>
+      <button class="btn btn-ghost" type="button" data-modal-close>先看看界面</button>
+      <button class="btn btn-primary" type="button" data-modal-close>开始使用</button>
+    </div>`;
+  openModal({
+    html,
+    onClose: () => markOnboardingSeen(),
+    onMount(modal, close) {
+      const start = (action) => {
+        markOnboardingSeen();
+        close({ restoreFocus: false, silent: true });
+        if (action === 'pick-project') openProjectPickerFromTopbar();
+        else if (action === 'launch') openLaunchModal();
+      };
+      modal.querySelector('[data-onboarding-action="pick-project"]')?.addEventListener('click', () => start('pick-project'));
+      modal.querySelector('[data-onboarding-action="launch"]')?.addEventListener('click', () => start('launch'));
+    },
+  });
+}
+
 function openHelpModal() {
   const html = `
-    ${modalHeader('帮助与操作说明', 'AgentSplit 是桌面分屏终端：最多 6 个真实 PTY 窗格，自动识别窗格里的 agent 工具。')}
+    ${modalHeader('帮助与上手', '三步开始并行工作：选择工程 → 启动 Agent → 管理窗格。详细功能与快捷键折叠在下方，需要时再展开。')}
     <div class="modal-body">
+      <div class="help-section help-quickstart">
+        <h3>快速上手</h3>
+        <div class="help-quick-steps">
+          <button class="help-quick-step" type="button" data-help-action="pick-project">
+            <span>1</span><strong>选择工程</strong><em>点击顶栏工程名切换目录，或从 GitHub 克隆仓库</em>
+          </button>
+          <button class="help-quick-step" type="button" data-help-action="launch">
+            <span>2</span><strong>启动 Agent</strong><em>顶栏「启动 Agent」支持搜索、收藏与最近使用</em>
+          </button>
+          <div class="help-quick-step is-static">
+            <span>3</span><strong>管理窗格</strong><em>顶栏「窗格」菜单 / 标题栏按钮 / 拖动分隔条；Ctrl+Shift+P 打开命令面板</em>
+          </div>
+        </div>
+        <div class="help-links">
+          <button class="btn btn-primary btn-mini" type="button" id="help-open-onboarding">查看新手引导</button>
+          <button class="btn btn-mini" type="button" data-help-action="pick-project">选择工程…</button>
+          <button class="btn btn-mini" type="button" data-help-action="launch">启动 Agent…</button>
+        </div>
+      </div>
+      <details class="help-advanced">
+        <summary>快捷键与详细功能参考</summary>
       <div class="help-section">
         <h3>终端操作（与非嵌入式终端一致）</h3>
         <table class="shortcut-table">
@@ -3859,23 +4604,23 @@ function openHelpModal() {
           <li><strong>系统通知</strong>：等待输入 / 任务完成时发送系统通知；点击通知会显示窗口并聚焦对应窗格；可在设置中心关闭通知、仅在窗口不在前台时通知或关闭系统提示音（浏览器模式需授予通知权限）。</li>
           <li>点击顶栏的工程名（如 <code>cmd</code>）可切换工程：支持输入路径、浏览本机目录、最近工程、自动扫描主目录中的 Git 工程；桌面版还提供系统文件夹选择器。</li>
           <li>工程选择窗口的「GitHub 仓库」页：输入 <code>https://github.com/owner/repo</code>、<code>git@github.com:owner/repo.git</code> 或 <code>owner/repo</code>，克隆到指定目录（默认 <code>~/projects</code>）并切换为当前工程；已登录 GitHub CLI（<code>gh</code>）时可直接从「我的 GitHub 仓库」选择并克隆私有仓库，未登录时走 <code>git clone</code> 克隆公开仓库。</li>
-          <li>顶栏工程切换器右侧的 GitHub 按钮：查看当前工程的 GitHub 概览——仓库信息、当前分支与领先/落后、未提交变更、最近提交（点击查看提交详情与 Diff，「全部历史」可查看文件级历史）、打开的 Pull Request、打开的 Issue 与最近 Actions 运行记录；Actions 详情支持重新运行全部或失败任务；PR 详情支持切换草稿状态、添加/移除标签与请求审查人。</li>
+          <li><strong>「更多」菜单 → GitHub → 工程信息</strong>：查看当前工程的 GitHub 概览——仓库信息、当前分支与领先/落后、未提交变更、最近提交（点击查看提交详情与 Diff，「全部历史」可查看文件级历史）、打开的 Pull Request、打开的 Issue 与最近 Actions 运行记录；Actions 详情支持重新运行全部或失败任务；PR 详情支持切换草稿状态、添加/移除标签与请求审查人。聚焦到其他工程目录的窗格时，顶部工程上下文会自动跟随。</li>
           <li><strong>工作区变更与 Diff</strong>：概览弹窗顶部列出当前工程未提交变更（修改 / 新增 / 删除 / 未跟踪 / 重命名 / 冲突）；点击文件行查看 unified diff（新增/删除行着色），可按 Hunk 暂存/取消暂存（未跟踪文件需整文件暂存），同时存在暂存与未暂存变更时可切换查看；支持全部暂存、填写提交信息提交、Amend 上次提交、Stash 全部变更并在列表查看 Diff / 弹出 / 应用 / 删除、推送当前分支（没有上游时自动执行 <code>git push -u origin &lt;branch&gt;</code>），Diff 面板可查看该文件的提交历史。</li>
           <li><strong>文件拖放 / 截图粘贴 / 文件链接</strong>：把文件拖进窗格会插入按当前 Shell 转义的本地路径（桌面版；浏览器模式无法读取本地路径）；剪贴板里的截图在 Ctrl+V / 粘贴时保存为临时 PNG 并插入路径；终端里的 <code>file:line:col</code> 可点击，优先用 VS Code/Cursor 定位行打开（<code>AGENTSPLIT_EDITOR</code> 可覆盖），否则用系统默认程序打开。</li>
-          <li><strong>布局模板</strong>：顶栏「模板」把当前分屏布局、各窗格智能体与目录保存为模板（存储在 <code>&lt;AGENTSPLIT_HOME&gt;/templates.json</code>）；应用模板会确认后关闭当前窗格，并按保存的布局与智能体一键重建多 Agent 工作区。</li>
-          <li><strong>窗口与缩放 / 内置 Magpie 网关</strong>：顶栏放大镜按钮打开窗口面板——界面/终端原生缩放（50%–200%）、全屏、始终置顶、移动到下一显示器、回到主屏居中、可选全局快捷键（Ctrl+Alt+↑/↓ 缩放、Ctrl+Alt+0 重置、Ctrl+Alt+F 全屏、Ctrl+Alt+T 置顶）；窗口状态保存到 <code>&lt;AGENTSPLIT_HOME&gt;/window-state.json</code>。面板同时管理内置 yetone/magpie 网关：自动/手动启动与停止、查看网关地址与模型列表、打开 Magpie 管理界面；检测到已有外部 Magpie 网关时直接复用，不重复启动。</li>
-          <li><strong>命令面板与系统托盘</strong>：顶栏终端图标或 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 打开命令面板（↑↓ 选择、Enter 执行、Esc 关闭），可快速切换最近工程、启动智能体、打开模板 / GitHub / Magpie 管理 / 设置等。桌面版关闭主窗口会隐藏到系统托盘（不结束守护与窗格）；托盘菜单可显示主窗口、新建窗格、打开命令面板、选择工程、快速切换最近工程、打开设置 / Magpie 管理，或退出应用。</li>
+          <li><strong>布局模板</strong>：顶栏「窗格」菜单或命令面板 → 布局模板，把当前分屏布局、各窗格智能体与目录保存为模板（存储在 <code>&lt;AGENTSPLIT_HOME&gt;/templates.json</code>）；应用模板会确认后关闭当前窗格，并按保存的布局与智能体一键重建多 Agent 工作区。</li>
+          <li><strong>窗口与缩放 / 内置 Magpie 网关</strong>：「更多」菜单 → 窗口与缩放 / Magpie 打开窗口面板——界面/终端原生缩放（50%–200%）、全屏、始终置顶、移动到下一显示器、回到主屏居中、可选全局快捷键（Ctrl+Alt+↑/↓ 缩放、Ctrl+Alt+0 重置、Ctrl+Alt+F 全屏、Ctrl+Alt+T 置顶）；窗口状态保存到 <code>&lt;AGENTSPLIT_HOME&gt;/window-state.json</code>。面板同时管理内置 yetone/magpie 网关：自动/手动启动与停止、查看网关地址与模型列表、打开 Magpie 管理界面；检测到已有外部 Magpie 网关时直接复用，不重复启动。</li>
+          <li><strong>命令面板与系统托盘</strong>：顶栏命令图标或 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 打开命令面板（↑↓ 选择、Enter 执行、Esc 关闭），可快速切换最近工程、启动智能体、打开模板 / GitHub / Magpie 管理 / 设置等。桌面版关闭主窗口会隐藏到系统托盘（不结束守护与窗格）；托盘菜单可显示主窗口、新建窗格、打开命令面板、选择工程、快速切换最近工程、打开设置 / Magpie 管理，或退出应用。</li>
           <li><strong>自动更新</strong>：安装版启动约 6 秒后自动检查 GitHub Releases，发现新版本会发送系统通知并在设置中心「自动更新」区提示，可手动检查更新、下载并「重启并安装」（命令面板 / 托盘菜单「检查更新…」可直接打开设置并检查）；可用 <code>AGENTSPLIT_DISABLE_UPDATE_CHECK=1</code> 关闭启动检查，或用 <code>AGENTSPLIT_UPDATE_FEED_URL</code> 指定自定义 generic 更新源。</li>
           <li>选中的工程会设为「当前工程」并带入启动窗口，新建的智能体与终端默认在该工程目录中启动；启动成功后也会自动记住该工程。</li>
           <li><strong>工程文件与搜索</strong>：侧栏「工程文件」默认折叠，点击标题展开并按层加载目录；文件行点击在编辑器中打开，右侧 <kbd>＋</kbd> 把绝对路径插入当前终端；右键文件可先在应用内预览或直接编辑保存（带行号、冲突检测与重新加载/强制保存、可转入外部编辑器），或复制绝对/相对路径、插入相对/绝对路径、在资源管理器中显示或打开所在目录；上方搜索框可搜索文件名与内容（优先使用 ripgrep），支持区分大小写、正则（仅内容）、包含/排除路径与文件类型过滤（筛选条件随界面偏好保存），点击结果定位文件行号，<kbd>＋</kbd> 插入带行号路径。</li>
           <li><strong>工程脚本</strong>：命令面板「运行工程脚本…」读取当前工程 <code>package.json</code> 的 <code>scripts</code>，自动识别 npm / pnpm / yarn / bun（<code>packageManager</code> 字段优先，其次 lockfile），选择脚本后在新分屏 Shell 窗格中运行，并在重启/恢复窗格时保留该启动命令；脚本弹窗与命令面板保留最近运行记录，脚本窗格右键可发送 Ctrl+C 停止脚本并保留 Shell，或打开「查看监听端口」检测该窗格进程树监听的 TCP 端口并在浏览器打开。</li>
           <li><strong>GitHub 写操作</strong>：GitHub 概览内可直接新建 Issue；Issue 详情可发表评论、关闭 / 重新打开；PR 详情可切换草稿、管理标签（仓库标签自动补全）与请求审查人、按文件过滤 Diff、点击 Diff 行发表行内评论，并可选择 Merge / Squash / Rebase 合并（可选删除分支）或 Checkout 到本地；GitHub 通知支持单条标为已读、按类型/仓库/原因过滤及本地静音规则。</li>
-          <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 3 秒自动扫描该工程内正在运行的 agent。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID、工作目录、终端类型与命令行。仅展示位置，不嵌入、不接管外部进程。</li>
-          <li>每个窗格标题栏提供：拖动把手（拖动到另一窗格可交换位置）、向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例。</li>
+          <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 3 秒自动扫描该工程内正在运行的 agent。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID / PPID、工作目录、终端类型、启动时间、识别依据、父进程链（含 PID）与命令行，并复制 PID 或诊断信息。侧栏标题旁 ↻ 可立即刷新；「诊断」打开分析定位诊断（进程扫描健康度、快照进程数 / 耗时、缺 cwd 候选统计、近期排除 PID 与当前会话）。扫描异常时侧栏会提示已回退到窗格 / 标题识别。仅展示位置，不嵌入、不接管外部进程。</li>
+          <li>每个窗格标题栏提供：拖动把手（拖到另一窗格中央交换位置，拖到边缘则移动到对应方向重新分屏）、向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例（双击等分，聚焦分隔条后可用方向键微调），顶栏「窗格」菜单提供等分全部窗格。</li>
           <li><strong>终端导出</strong>：窗格右键菜单或命令面板可把完整回滚缓冲区导出为 <code>.log</code>、带 ANSI 颜色的独立 HTML，或把当前会话录制帧导出为可播放/拖动进度的 HTML 回放；窗格搜索栏的 <kbd>⤓</kbd> 按钮可导出当前搜索词的全部匹配行。</li>
           <li>双击窗格标题可重命名；点击智能体徽标可手动指定 agent 或恢复自动识别。</li>
           <li><strong>文件编辑器撤销/重做</strong>：文件预览的编辑模式支持撤销 / 重做按钮与 <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>（连续输入会合并为一步），有未保存修改时按 Esc 或点取消会先要求确认放弃。</li>
-          <li>顶部「广播」开启后，键盘输入与粘贴会同时发送到所有运行中的窗格；终端的自动应答（如光标位置回复）只回给原窗格。</li>
+          <li><strong>广播输入范围</strong>：顶栏「窗格」菜单 → 广播输入…，先勾选接收窗格再开启；只有从已选中的窗格输入时才会广播到选中的目标，从其他窗格输入仍只发送到当前窗格。开启后顶部横幅会列出接收范围的窗格名称，可随时「调整范围」或关闭；终端的自动应答（如光标位置回复）不会广播。</li>
           <li>最多同时打开 6 个窗格。关闭窗格会结束其中的进程；agent 运行中关闭前会二次确认。</li>
         </ul>
       </div>
@@ -3915,15 +4660,29 @@ function openHelpModal() {
           <button class="chip-btn" type="button" data-external="https://github.com/daveowenatl/amux">amux</button>
         </div>
       </div>
+      </details>
     </div>
     <div class="modal-foot"><span class="foot-spacer"></span><button class="btn btn-primary" type="button" data-modal-close>知道了</button></div>`;
   openModal({
     html,
-    onMount(modal) {
+    onMount(modal, close) {
       const select = modal.querySelector('#osc52-mode');
-      if (!select) return;
-      select.value = state.osc52Mode;
-      select.addEventListener('change', () => setOsc52Mode(select.value));
+      if (select) {
+        select.value = state.osc52Mode;
+        select.addEventListener('change', () => setOsc52Mode(select.value));
+      }
+      modal.querySelectorAll('[data-help-action]').forEach((button) => {
+        button.addEventListener('click', () => {
+          const action = button.dataset.helpAction;
+          close({ restoreFocus: false, silent: true });
+          if (action === 'pick-project') openProjectPickerFromTopbar();
+          else if (action === 'launch') openLaunchModal();
+        });
+      });
+      modal.querySelector('#help-open-onboarding')?.addEventListener('click', () => {
+        close({ restoreFocus: false, silent: true });
+        showOnboardingModal({ force: true });
+      });
     },
   });
 }
@@ -4522,25 +5281,35 @@ const NOTIFICATION_REASON_TEXT = {
   member_feature: '团队功能',
 };
 
-function updateNotificationsBadge() {
+function notificationStateSummary() {
   const info = state.githubNotifications || {};
   const items = Array.isArray(info.notifications) ? info.notifications : [];
   const rules = loadNotificationMuteRules();
   const mutedPresent = items.filter((item) => isNotificationMuted(item, rules)).length;
   const unread = Math.max(0, (Number(info.unreadCount) || 0) - mutedPresent);
-  const badge = els.notificationsBadge;
+  return { info, unread, mutedPresent };
+}
+
+function updateNotificationsBadge() {
+  const { info, unread, mutedPresent } = notificationStateSummary();
+  const button = els.appMenuBtn;
+  if (button) {
+    const base = '更多：项目 / GitHub / 窗口 / 设置';
+    let title = base;
+    if (unread > 0) {
+      title = `${base} · GitHub 通知 ${unread} 条未读${mutedPresent ? `（已静音 ${mutedPresent} 条）` : ''}`;
+    } else if (info.available !== false && info.authenticated === false) {
+      title = `${base} · GitHub 未登录 gh`;
+    } else if (mutedPresent) {
+      title = `${base} · GitHub 通知已静音 ${mutedPresent} 条`;
+    }
+    button.title = title;
+    button.classList.toggle('has-unread', unread > 0);
+  }
+  const badge = els.appMenu?.querySelector('[data-app-action="github-notifications"] .menu-badge');
   if (badge) {
     badge.hidden = unread <= 0;
     badge.textContent = unread > 99 ? '99+' : String(unread);
-  }
-  const button = els.notificationsBtn;
-  if (button) {
-    let title = 'GitHub 通知';
-    if (info.available !== false && info.authenticated === false) title = 'GitHub 通知（未登录 gh）';
-    else if (unread > 0) title = `GitHub 通知（${unread} 条未读${mutedPresent ? `，已静音 ${mutedPresent}` : ''}）`;
-    else if (mutedPresent) title = `GitHub 通知（已静音 ${mutedPresent} 条）`;
-    button.title = title;
-    button.classList.toggle('has-unread', unread > 0);
   }
 }
 
@@ -4927,36 +5696,19 @@ function buildPaletteCommands() {
       run: () => cyclePaneFocus(-1),
     },
     {
+      id: 'equalize-layout',
+      title: '等分布局（重置分屏）',
+      hint: '将所有窗格重置为均衡网格并等分空间',
+      keywords: 'layout equal reset grid split pane 布局 分屏 等分 均衡 重置',
+      run: () => resetSplitLayout(),
+    },
+    {
       id: 'pick-project',
       title: '切换工程…',
       hint: '本机目录 / 最近工程 / 从 GitHub 克隆仓库',
       keywords: 'project switch open github clone 工程 切换',
       run: () => openProjectPickerFromTopbar(),
     },
-    ...projects.map((cwd) => ({
-      id: `project:${cwd}`,
-      title: `切换到工程：${projectNameOf(cwd)}`,
-      hint: cwd,
-      keywords: `project switch recent ${cwd}`,
-      run: () => {
-        setProjectPath(cwd);
-        refreshProjectSessions({ force: true });
-        showToast({ tone: 'success', title: '已切换工程', text: cwd, timeout: 2400 });
-      },
-    })),
-    ...recentScripts.map((item) => ({
-      id: `script:${item.name}`,
-      title: `运行脚本：${item.name}`,
-      hint: state.projectPath,
-      keywords: `script run ${item.name} 脚本`,
-      run: async () => {
-        try {
-          await spawnProjectScript(state.projectPath, item.name);
-        } catch (err) {
-          showToast({ tone: 'error', title: '脚本启动失败', text: err?.message || '未知错误' });
-        }
-      },
-    })),
     {
       id: 'templates',
       title: '布局模板',
@@ -5047,6 +5799,13 @@ function buildPaletteCommands() {
       run: () => openSettingsModal({ checkUpdate: true }),
     },
     {
+      id: 'embit-model-settings',
+      title: 'Embit 模型配置',
+      hint: '配置当前工程模型、API Key 与默认模型预设',
+      keywords: 'embit model api key default 模型 默认 配置',
+      run: () => openSettingsModal({ section: 'settings-section-embit' }),
+    },
+    {
       id: 'settings',
       title: '设置',
       hint: '通知、终端字号、CCS 导入、Embit 配置、守护进程',
@@ -5054,9 +5813,23 @@ function buildPaletteCommands() {
       run: () => openSettingsModal(),
     },
     {
+      id: 'toggle-project-files',
+      title: '切换工程文件面板',
+      hint: '展开 / 收起侧栏工程文件树',
+      keywords: 'files tree project sidebar 工程 文件 侧栏',
+      run: () => setProjectFilesOpen(!state.projectFilesOpen),
+    },
+    {
+      id: 'onboarding',
+      title: '新手引导',
+      hint: '三步上手：选择工程 → 启动 Agent → 管理窗格',
+      keywords: 'onboarding guide start welcome 新手 引导 上手 教程',
+      run: () => showOnboardingModal({ force: true }),
+    },
+    {
       id: 'help',
       title: '帮助与操作说明',
-      hint: '快捷键、拖放、终端协议与已知限制',
+      hint: '快速上手、快捷键、拖放、终端协议与已知限制',
       keywords: 'help docs shortcuts 帮助 说明',
       run: () => openHelpModal(),
     },
@@ -5069,10 +5842,10 @@ function buildPaletteCommands() {
     },
     {
       id: 'toggle-broadcast',
-      title: state.broadcast ? '关闭广播输入' : '开启广播输入',
-      hint: '把输入发送到所有运行中的窗格',
-      keywords: 'broadcast input sync 广播',
-      run: () => toggleBroadcast(),
+      title: state.broadcast ? '调整广播范围…' : '广播输入…',
+      hint: '先选择接收窗格，再开启广播输入',
+      keywords: 'broadcast input sync 广播 范围 窗格',
+      run: () => openBroadcastModal(),
     },
     {
       id: 'maximize-pane',
@@ -5195,6 +5968,30 @@ function buildPaletteCommands() {
         stopScriptPane(paneId);
       },
     },
+    ...projects.map((cwd) => ({
+      id: `project:${cwd}`,
+      title: `切换到工程：${projectNameOf(cwd)}`,
+      hint: cwd,
+      keywords: `project switch recent ${cwd}`,
+      run: () => {
+        setProjectPath(cwd);
+        refreshProjectSessions({ force: true });
+        showToast({ tone: 'success', title: '已切换工程', text: cwd, timeout: 2400 });
+      },
+    })),
+    ...recentScripts.map((item) => ({
+      id: `script:${item.name}`,
+      title: `运行脚本：${item.name}`,
+      hint: state.projectPath,
+      keywords: `script run ${item.name} 脚本`,
+      run: async () => {
+        try {
+          await spawnProjectScript(state.projectPath, item.name);
+        } catch (err) {
+          showToast({ tone: 'error', title: '脚本启动失败', text: err?.message || '未知错误' });
+        }
+      },
+    })),
   ];
 }
 
@@ -5202,7 +5999,7 @@ function openCommandPalette() {
   const html = `
     ${modalHeader('命令面板', '输入命令或工程名进行快速跳转；↑↓ 选择，Enter 执行，Esc 关闭')}
     <div class="modal-body">
-      <input class="text-input command-input" id="command-input" type="text" placeholder="输入命令，例如：工程、模板、Magpie、设置、GitHub…" autocomplete="off" spellcheck="false" autofocus />
+      <input class="text-input command-input" id="command-input" type="text" placeholder="输入命令，例如：工程、模板、Embit、设置、GitHub…" autocomplete="off" spellcheck="false" autofocus />
       <div class="command-list" id="command-list"></div>
     </div>
     <div class="modal-foot">
@@ -5274,10 +6071,28 @@ function openCommandPalette() {
           event.preventDefault();
           selected = visible.length ? (selected - 1 + visible.length) % visible.length : 0;
           render();
+        } else if (event.key === 'Home') {
+          event.preventDefault();
+          selected = 0;
+          render();
+        } else if (event.key === 'End') {
+          event.preventDefault();
+          selected = Math.max(0, visible.length - 1);
+          render();
         } else if (event.key === 'Enter') {
           event.preventDefault();
           runCommand(visible[selected]);
         }
+      });
+      listEl.addEventListener('mousemove', (event) => {
+        const button = event.target.closest('[data-command-index]');
+        if (!button) return;
+        const index = Number(button.dataset.commandIndex);
+        if (!Number.isInteger(index) || index === selected) return;
+        selected = index;
+        listEl.querySelectorAll('.command-item').forEach((el, i) => {
+          el.classList.toggle('is-selected', i === selected);
+        });
       });
       listEl.addEventListener('click', (event) => {
         const button = event.target.closest('[data-command-index]');
@@ -7362,8 +8177,17 @@ function openSettingsModal(options = {}) {
   const projectPath = state.projectPath || state.defaultCwd || '';
   const html = `
     ${modalHeader('设置', '系统通知、自动更新、快捷键、终端字号、Magpie / Embit、CCS 迁移与后台守护')}
+    <nav class="settings-nav" aria-label="设置分区">
+      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-notify">通知</button>
+      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-update">更新</button>
+      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-shortcuts">快捷键</button>
+      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-terminal">终端</button>
+      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-embit">Embit</button>
+      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-ccs">CCS</button>
+      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-daemon">守护</button>
+    </nav>
     <div class="modal-body">
-      <section class="settings-section">
+      <section class="settings-section" id="settings-section-notify">
         <h3 class="settings-title">系统通知</h3>
         <label class="settings-check"><input type="checkbox" id="settings-notifications" ${state.settings.notificationsEnabled ? 'checked' : ''} /><span>启用系统通知（等待输入 / 任务完成）</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-notify-bg" ${state.settings.notifyOnlyWhenUnfocused ? 'checked' : ''} /><span>仅在窗口不在前台时通知</span></label>
@@ -7374,7 +8198,7 @@ function openSettingsModal(options = {}) {
           <span class="window-hint" id="settings-notify-hint"></span>
         </div>
       </section>
-      <section class="settings-section">
+      <section class="settings-section" id="settings-section-update">
         <div class="settings-title-row">
           <h3 class="settings-title">自动更新</h3>
           <span class="magpie-badge" id="settings-update-version">v${esc(state.version || '—')}</span>
@@ -7387,7 +8211,7 @@ function openSettingsModal(options = {}) {
           <span class="window-hint" id="settings-update-hint"></span>
         </div>
       </section>
-      <section class="settings-section">
+      <section class="settings-section" id="settings-section-shortcuts">
         <h3 class="settings-title">快捷键</h3>
         <div class="window-hint">至少包含一个修饰键（Ctrl / Alt / Shift / Meta），例如 Ctrl+Shift+P；修改后立即生效并保存。</div>
         <div class="settings-grid">
@@ -7404,22 +8228,22 @@ function openSettingsModal(options = {}) {
           <span class="window-hint" id="shortcuts-hint"></span>
         </div>
       </section>
-      <section class="settings-section">
+      <section class="settings-section" id="settings-section-terminal">
         <h3 class="settings-title">终端与 Magpie</h3>
         <label class="form-label" for="settings-font-size"><span>终端字号</span><span class="hint">10–22 px</span></label>
         <input class="text-input settings-input-narrow" id="settings-font-size" type="number" min="10" max="22" step="1" value="${esc(state.settings.terminalFontSize)}" />
         <label class="settings-check"><input type="checkbox" id="settings-magpie-autostart" ${state.settings.magpieAutoStart ? 'checked' : ''} /><span>启动 AgentSplit 时自动启动内置 Magpie 网关</span></label>
         <div class="window-hint">自动启动修改在下次启动 AgentSplit（含后台守护重启）时生效。</div>
       </section>
-      <section class="settings-section">
+      <section class="settings-section" id="settings-section-embit">
         <h3 class="settings-title">Embit 配置（当前工程）</h3>
         <div id="settings-embit-body"><div class="window-hint">正在读取 Embit 配置…</div></div>
       </section>
-      <section class="settings-section">
+      <section class="settings-section" id="settings-section-ccs">
         <div class="settings-title-row"><h3 class="settings-title">CCS 迁移助手</h3><button class="link-btn" type="button" id="settings-ccs-refresh">刷新</button></div>
         <div id="settings-ccs-body"><div class="window-hint">正在检测 CC Switch…</div></div>
       </section>
-      <section class="settings-section">
+      <section class="settings-section" id="settings-section-daemon">
         <h3 class="settings-title">后台会话守护</h3>
         <div class="window-hint">桌面版由后台守护进程托管窗格与内置 Magpie；关闭窗口/退出应用后终端进程继续运行，重新打开自动恢复，直到手动停止守护。</div>
         <div class="config-actions">
@@ -7438,6 +8262,42 @@ function openSettingsModal(options = {}) {
       updateStatusSync = null;
     },
     onMount(modal) {
+      const settingsBodyEl = modal.querySelector('.modal-body');
+      const settingsNavButtons = Array.from(modal.querySelectorAll('[data-settings-target]'));
+      const setActiveSettingsNav = (targetId) => {
+        for (const button of settingsNavButtons) {
+          button.classList.toggle('is-active', button.dataset.settingsTarget === targetId);
+        }
+      };
+      const jumpToSettingsSection = (targetId) => {
+        const section = targetId ? modal.querySelector(`#${targetId}`) : null;
+        if (!section) return;
+        setActiveSettingsNav(targetId);
+        section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
+      for (const button of settingsNavButtons) {
+        button.addEventListener('click', () => jumpToSettingsSection(button.dataset.settingsTarget));
+      }
+      if (settingsNavButtons[0]) setActiveSettingsNav(settingsNavButtons[0].dataset.settingsTarget);
+      if (settingsBodyEl) {
+        let navRaf = 0;
+        settingsBodyEl.addEventListener('scroll', () => {
+          if (navRaf) return;
+          navRaf = requestAnimationFrame(() => {
+            navRaf = 0;
+            const threshold = settingsBodyEl.getBoundingClientRect().top + 28;
+            let current = settingsNavButtons[0]?.dataset.settingsTarget || '';
+            for (const button of settingsNavButtons) {
+              const section = modal.querySelector(`#${button.dataset.settingsTarget}`);
+              if (section && section.getBoundingClientRect().top <= threshold) current = button.dataset.settingsTarget;
+            }
+            if (current) setActiveSettingsNav(current);
+          });
+        });
+      }
+      if (options.section) {
+        setTimeout(() => jumpToSettingsSection(options.section), 80);
+      }
       const notificationsEl = modal.querySelector('#settings-notifications');
       const shortcutInputs = Array.from(modal.querySelectorAll('[data-shortcut]'));
       const shortcutHintEl = modal.querySelector('#shortcuts-hint');
@@ -7648,6 +8508,7 @@ function openSettingsModal(options = {}) {
 
       let embitStatus = null;
       let magpieStatus = null;
+      let embitBusy = false;
       const renderEmbitSettings = () => {
         if (!modal.isConnected) return;
         const info = embitStatus;
@@ -7656,29 +8517,53 @@ function openSettingsModal(options = {}) {
             '<div class="magpie-line is-error">未检测到 Embit 可执行文件（可用 EMBIT_AGENT_CMD 覆盖路径）。</div>';
           return;
         }
-        if (!info.initialized) {
-          embitBody.innerHTML = `<div class="magpie-line">Embit 已安装（${esc(info.version || '未知版本')}），但当前工程尚未初始化。</div>
-            <div class="window-hint">首次启动 Embit 会自动初始化；也可在启动器选择 Embit 并选择 Magpie 模型，用环境变量完成首次初始化。</div>`;
-          return;
-        }
+        const preset = normalizeEmbitDefaultClient(state.settings?.embitDefault);
+        const presetConfigured = Boolean(preset.model && preset.baseUrl);
+        const initialized = Boolean(info.initialized);
+        const formSource = initialized
+          ? info
+          : {
+              model: preset.model || '',
+              baseUrl: preset.baseUrl || '',
+              providerType: preset.providerType || 'openai',
+              apiKeyEnv: preset.apiKeyEnv || 'EMBIT_API_KEY',
+            };
         const models = Array.isArray(magpieStatus?.models?.ids) ? magpieStatus.models.ids.slice(0, 500) : [];
         const listId = `embit-models-${Math.random().toString(36).slice(2, 8)}`;
+        const keyEnvName = initialized
+          ? info.apiKeyEnv || 'EMBIT_API_KEY'
+          : formSource.apiKeyEnv || 'EMBIT_API_KEY';
+        const keyStatusText = info.apiKeyPresent
+          ? info.apiKeySource === 'local-file'
+            ? `本地凭据 ${keyEnvName} 已保存（留空保持不变）`
+            : `环境变量 ${keyEnvName} 已设置（留空保持不变）`
+          : '可选：留空则使用环境变量，或稍后填写';
+        const presetSummary = presetConfigured
+          ? `${preset.model} · ${preset.baseUrl} · ${preset.providerType} · ${preset.apiKeyEnv}${preset.sourceProject ? ` · 凭据来源 ${projectNameOf(preset.sourceProject)}` : ''}`
+          : '未设置默认模型配置；新工程首次启动 Embit 时将自动使用这里保存的默认配置。';
+        const statusLine = initialized
+          ? `<div class="magpie-line">
+               <strong>${esc(info.version || 'Embit')}</strong>
+               <span class="magpie-badge">${esc(info.model || '未配置模型')}</span>
+               ${info.usesMagpie ? '<span class="magpie-badge">使用 Magpie 网关</span>' : ''}
+             </div>
+             <div class="magpie-path" title="${esc(info.configFile || '')}">${esc(info.configFile || '')}</div>`
+          : `<div class="magpie-line">
+               <strong>${esc(info.version || 'Embit')}</strong>
+               <span class="magpie-badge">当前工程尚未初始化</span>
+             </div>
+             <div class="window-hint">保存配置时会通过 <code>embit-agent init</code> 初始化当前工程并写入模型配置，首次启动无需再手动配置。</div>`;
         embitBody.innerHTML = `
-          <div class="magpie-line">
-            <strong>${esc(info.version || 'Embit')}</strong>
-            <span class="magpie-badge">${esc(info.model || '未配置模型')}</span>
-            ${info.usesMagpie ? '<span class="magpie-badge">使用 Magpie 网关</span>' : ''}
-          </div>
-          <div class="magpie-path" title="${esc(info.configFile || '')}">${esc(info.configFile || '')}</div>
+          ${statusLine}
           <div class="settings-grid">
             <div>
               <label class="form-label" for="settings-embit-model"><span>模型 ID</span></label>
-              <input class="text-input" id="settings-embit-model" type="text" list="${esc(listId)}" value="${esc(info.model || '')}" placeholder="例如 deepseek/deepseek-chat 或 group/daily" spellcheck="false" autocomplete="off" />
+              <input class="text-input" id="settings-embit-model" type="text" list="${esc(listId)}" value="${esc(formSource.model || '')}" placeholder="例如 deepseek/deepseek-chat 或 group/daily" spellcheck="false" autocomplete="off" />
               <datalist id="${esc(listId)}">${models.map((id) => `<option value="${esc(id)}"></option>`).join('')}</datalist>
             </div>
             <div>
               <label class="form-label" for="settings-embit-base-url"><span>Base URL</span><span class="hint"><button class="link-btn" type="button" id="settings-embit-fill-magpie">填入 Magpie 网关</button></span></label>
-              <input class="text-input" id="settings-embit-base-url" type="text" value="${esc(info.baseUrl || '')}" placeholder="http://127.0.0.1:3425/v1" spellcheck="false" autocomplete="off" />
+              <input class="text-input" id="settings-embit-base-url" type="text" value="${esc(formSource.baseUrl || '')}" placeholder="http://127.0.0.1:3425/v1" spellcheck="false" autocomplete="off" />
             </div>
             <div>
               <label class="form-label" for="settings-embit-provider"><span>Provider 类型</span></label>
@@ -7686,56 +8571,253 @@ function openSettingsModal(options = {}) {
                 ${['openai', 'openai_responses', 'anthropic', 'kimi']
                   .map(
                     (type) =>
-                      `<option value="${type}" ${(info.providerType || 'openai') === type ? 'selected' : ''}>${type}</option>`,
+                      `<option value="${type}" ${(formSource.providerType || 'openai') === type ? 'selected' : ''}>${type}</option>`,
                   )
                   .join('')}
               </select>
             </div>
             <div>
               <label class="form-label" for="settings-embit-key-env"><span>API Key 环境变量名</span></label>
-              <input class="text-input" id="settings-embit-key-env" type="text" value="${esc(info.apiKeyEnv || 'EMBIT_API_KEY')}" spellcheck="false" autocomplete="off" />
+              <input class="text-input" id="settings-embit-key-env" type="text" value="${esc(formSource.apiKeyEnv || 'EMBIT_API_KEY')}" spellcheck="false" autocomplete="off" />
+            </div>
+            <div>
+              <label class="form-label" for="settings-embit-api-key"><span>API Key（保存到本地凭据）</span><span class="hint">${esc(keyStatusText)}</span></label>
+              <input class="text-input" id="settings-embit-api-key" type="password" value="" placeholder="输入 API Key（不回显，不写入 config.toml）" autocomplete="new-password" spellcheck="false" />
             </div>
           </div>
           <div class="config-actions">
-            <button class="btn btn-primary btn-mini" type="button" id="settings-embit-save">保存 Embit 配置</button>
-            <span class="window-hint">${info.apiKeyPresent ? esc(info.apiKeySource === 'local-file' ? `本地凭据 ${info.apiKeyEnv || 'EMBIT_API_KEY'} 已保存` : `${info.apiKeyEnv || 'EMBIT_API_KEY'} 已在环境中设置`) : '配置指向 Magpie 时，启动 Embit 会自动补 Magpie 本机 key'}</span>
+            <button class="btn btn-primary btn-mini" type="button" id="settings-embit-save">${initialized ? '保存 Embit 配置' : '初始化并保存配置'}</button>
+            <button class="btn btn-mini" type="button" id="settings-embit-save-key">仅保存 API Key</button>
+            ${info.apiKeySource === 'local-file' ? '<button class="btn btn-danger btn-mini" type="button" id="settings-embit-clear-key">清除本地凭据</button>' : ''}
+            <span class="window-hint">${info.apiKeyPresent ? esc(info.apiKeySource === 'local-file' ? `本地凭据 ${keyEnvName} 已保存` : `${keyEnvName} 已在环境中设置`) : '配置指向 Magpie 时，启动 Embit 会自动补 Magpie 本机 key'}</span>
+          </div>
+          <div class="embit-default-block">
+            <div class="embit-default-head"><strong>默认模型配置</strong><span class="magpie-badge">${presetConfigured ? '已启用' : '未设置'}</span></div>
+            <div class="window-hint">${esc(presetSummary)}</div>
+            <div class="config-actions">
+              <button class="btn btn-mini" type="button" id="settings-embit-save-default">将当前配置设为默认</button>
+              <button class="btn btn-mini" type="button" id="settings-embit-apply-default" ${presetConfigured ? '' : 'disabled'}>应用默认到当前工程</button>
+              <button class="btn btn-mini" type="button" id="settings-embit-clear-default" ${presetConfigured ? '' : 'disabled'}>清除默认</button>
+            </div>
           </div>
           <div class="form-error" id="settings-embit-error" hidden></div>`;
         const modelInput = embitBody.querySelector('#settings-embit-model');
         const baseUrlInput = embitBody.querySelector('#settings-embit-base-url');
         const providerSelect = embitBody.querySelector('#settings-embit-provider');
         const keyEnvInput = embitBody.querySelector('#settings-embit-key-env');
+        const apiKeyInput = embitBody.querySelector('#settings-embit-api-key');
         const saveBtn = embitBody.querySelector('#settings-embit-save');
+        const saveKeyBtn = embitBody.querySelector('#settings-embit-save-key');
+        const clearKeyBtn = embitBody.querySelector('#settings-embit-clear-key');
+        const saveDefaultBtn = embitBody.querySelector('#settings-embit-save-default');
+        const applyDefaultBtn = embitBody.querySelector('#settings-embit-apply-default');
+        const clearDefaultBtn = embitBody.querySelector('#settings-embit-clear-default');
         const errorEl = embitBody.querySelector('#settings-embit-error');
+        const actionButtons = [saveBtn, saveKeyBtn, clearKeyBtn, saveDefaultBtn, applyDefaultBtn, clearDefaultBtn].filter(Boolean);
         const setErr = (message = '') => {
           errorEl.textContent = message;
           errorEl.hidden = !message;
+        };
+        const setBusy = (value) => {
+          embitBusy = Boolean(value);
+          for (const button of actionButtons) {
+            if (button === clearKeyBtn) continue;
+            if (button === applyDefaultBtn || button === clearDefaultBtn) {
+              button.disabled = embitBusy || !presetConfigured;
+            } else {
+              button.disabled = embitBusy;
+            }
+          }
+          if (clearKeyBtn) clearKeyBtn.disabled = embitBusy;
+        };
+        const formPayload = () => ({
+          path: projectPath,
+          model: modelInput.value.trim(),
+          baseUrl: baseUrlInput.value.trim(),
+          providerType: providerSelect.value,
+          apiKeyEnv: keyEnvInput.value.trim() || 'EMBIT_API_KEY',
+        });
+        const validateForm = () => {
+          if (!modelInput.value.trim()) {
+            setErr('请填写模型 ID');
+            modelInput.focus();
+            return false;
+          }
+          if (!baseUrlInput.value.trim()) {
+            setErr('请填写 Base URL');
+            baseUrlInput.focus();
+            return false;
+          }
+          if (!/^[A-Z_][A-Z0-9_]{1,60}$/.test(keyEnvInput.value.trim() || 'EMBIT_API_KEY')) {
+            setErr('API Key 环境变量名不合法');
+            keyEnvInput.focus();
+            return false;
+          }
+          return true;
+        };
+        const configureCurrent = async ({
+          apiKey = '',
+          credentialSourceProject = '',
+          successTitle = '',
+          notice = true,
+        } = {}) => {
+          if (embitBusy) return null;
+          setErr('');
+          if (!validateForm()) return null;
+          const payload = { ...formPayload(), apiKey };
+          if (credentialSourceProject) payload.credentialSourceProject = credentialSourceProject;
+          setBusy(true);
+          try {
+            const result = await apiFetch('/api/embit/configure', { method: 'POST', body: payload });
+            if (result?.info) embitStatus = result.info;
+            if (notice) {
+              const title = successTitle || (result?.initializedNow ? 'Embit 工程已初始化并保存配置' : 'Embit 配置已保存');
+              showToast({ tone: 'success', title, text: result?.configFile || '', timeout: 3200 });
+            }
+            renderEmbitSettings();
+            await offerEmbitPaneRestart(projectPath);
+            return result;
+          } catch (err) {
+            setErr(err?.message || '保存 Embit 配置失败');
+            return null;
+          } finally {
+            setBusy(false);
+          }
         };
         embitBody.querySelector('#settings-embit-fill-magpie').addEventListener('click', () => {
           baseUrlInput.value = `${magpieStatus?.url || 'http://127.0.0.1:3425'}/v1`;
           providerSelect.value = 'openai';
           modelInput.focus();
         });
-        saveBtn.addEventListener('click', async () => {
+        saveBtn.addEventListener('click', () => {
+          configureCurrent({ apiKey: apiKeyInput.value.trim() });
+        });
+        saveKeyBtn.addEventListener('click', async () => {
+          if (embitBusy) return;
           setErr('');
-          saveBtn.disabled = true;
+          const key = apiKeyInput.value.trim();
+          if (!key) {
+            setErr('请输入 API Key');
+            apiKeyInput.focus();
+            return;
+          }
+          const keyEnv = keyEnvInput.value.trim() || 'EMBIT_API_KEY';
+          if (!/^[A-Z_][A-Z0-9_]{1,60}$/.test(keyEnv)) {
+            setErr('API Key 环境变量名不合法');
+            keyEnvInput.focus();
+            return;
+          }
+          setBusy(true);
           try {
-            const result = await apiFetch('/api/embit/configure', {
+            const result = await apiFetch('/api/embit/credential', {
               method: 'POST',
-              body: {
-                path: projectPath,
-                model: modelInput.value.trim(),
-                baseUrl: baseUrlInput.value.trim(),
-                providerType: providerSelect.value,
-                apiKeyEnv: keyEnvInput.value.trim(),
+              body: { action: 'save', path: projectPath, apiKeyEnv: keyEnv, apiKey: key },
+            });
+            if (result?.info) embitStatus = result.info;
+            showToast({ tone: 'success', title: 'Embit API Key 已保存到本地凭据', text: keyEnv, timeout: 2800 });
+            renderEmbitSettings();
+            await offerEmbitPaneRestart(projectPath);
+          } catch (err) {
+            setErr(err?.message || '保存 API Key 失败');
+          } finally {
+            setBusy(false);
+          }
+        });
+        if (clearKeyBtn) {
+          let clearArmed = false;
+          clearKeyBtn.addEventListener('click', async () => {
+            if (embitBusy) return;
+            if (!clearArmed) {
+              clearArmed = true;
+              clearKeyBtn.textContent = '确认清除本地凭据';
+              clearKeyBtn.classList.add('is-armed');
+              return;
+            }
+            clearArmed = false;
+            setErr('');
+            setBusy(true);
+            try {
+              const result = await apiFetch('/api/embit/credential', {
+                method: 'POST',
+                body: {
+                  action: 'clear',
+                  path: projectPath,
+                  apiKeyEnv: keyEnvInput.value.trim() || 'EMBIT_API_KEY',
+                },
+              });
+              if (result?.info) embitStatus = result.info;
+              showToast({ tone: 'success', title: '已清除本地 Embit 凭据', timeout: 2600 });
+              renderEmbitSettings();
+              await offerEmbitPaneRestart(projectPath);
+            } catch (err) {
+              setErr(err?.message || '清除本地凭据失败');
+              clearKeyBtn.textContent = '清除本地凭据';
+              clearKeyBtn.classList.remove('is-armed');
+            } finally {
+              setBusy(false);
+            }
+          });
+        }
+        saveDefaultBtn.addEventListener('click', async () => {
+          if (embitBusy) return;
+          const presetValues = formPayload();
+          const result = await configureCurrent({
+            apiKey: apiKeyInput.value.trim(),
+            notice: false,
+          });
+          if (!result) return;
+          try {
+            await saveSettings({
+              embitDefault: {
+                model: presetValues.model,
+                baseUrl: presetValues.baseUrl,
+                providerType: presetValues.providerType,
+                apiKeyEnv: presetValues.apiKeyEnv,
+                sourceProject: projectPath,
               },
             });
-            showToast({ tone: 'success', title: 'Embit 配置已保存', text: result.configFile || '', timeout: 3200 });
-            await loadEmbitSettings();
+            showToast({
+              tone: 'success',
+              title: '已保存并设为默认 Embit 模型配置',
+              text: '新工程首次启动 Embit 时将自动套用',
+              timeout: 3200,
+            });
+            renderEmbitSettings();
           } catch (err) {
-            setErr(err?.message || '保存 Embit 配置失败');
+            showToast({ tone: 'error', title: '保存默认配置失败', text: err?.message || '未知错误' });
+          }
+        });
+        applyDefaultBtn.addEventListener('click', () => {
+          if (!presetConfigured || embitBusy) return;
+          modelInput.value = preset.model;
+          baseUrlInput.value = preset.baseUrl;
+          providerSelect.value = preset.providerType;
+          keyEnvInput.value = preset.apiKeyEnv;
+          configureCurrent({
+            credentialSourceProject: preset.sourceProject,
+            successTitle: '已应用默认 Embit 配置',
+          });
+        });
+        clearDefaultBtn.addEventListener('click', async () => {
+          if (!presetConfigured || embitBusy) return;
+          setErr('');
+          setBusy(true);
+          try {
+            await saveSettings({
+              embitDefault: {
+                model: '',
+                baseUrl: '',
+                providerType: 'openai',
+                apiKeyEnv: 'EMBIT_API_KEY',
+                sourceProject: '',
+              },
+            });
+            showToast({ tone: 'success', title: '已清除默认 Embit 模型配置', timeout: 2400 });
+            renderEmbitSettings();
+          } catch (err) {
+            setErr(err?.message || '清除默认配置失败');
           } finally {
-            saveBtn.disabled = false;
+            setBusy(false);
           }
         });
       };
@@ -10016,8 +11098,15 @@ function renderEmbitStatus(el, info) {
   if (!info.enginePresent) {
     notes.push({ tone: 'error', text: '缺少 runtime/kimi-code/dist/main.mjs，请先运行 Embit 的 scripts/bootstrap.ps1 或 scripts/prepare-runtime.mjs。' });
   }
+  const defaultPreset = normalizeEmbitDefaultClient(state.settings?.embitDefault);
+  const hasDefaultPreset = Boolean(defaultPreset.model && defaultPreset.baseUrl);
   if (info.modelEnvMismatch && !info.initialized) {
     notes.push({ tone: 'error', text: 'EMBIT_MODEL 与 EMBIT_BASE_URL 必须同时设置；当前只设置了其中一个，首次初始化会失败。' });
+  } else if (!info.initialized && hasDefaultPreset) {
+    notes.push({
+      tone: 'info',
+      text: `首次启动将按默认模型配置自动初始化：${defaultPreset.model} @ ${defaultPreset.baseUrl}`,
+    });
   } else if (!info.modelConfigured) {
     notes.push({
       tone: 'info',
@@ -10028,6 +11117,8 @@ function renderEmbitStatus(el, info) {
   }
   if (!info.initialized) {
     notes.push({ tone: 'info', text: '首次在该工程启动会自动执行 embit-agent init --project .（保留已有配置）。' });
+  } else if (info.modelConfigured && !info.apiKeyPresent) {
+    notes.push({ tone: 'info', text: `未检测到 ${keyEnvName}：可在设置中心保存本地 API Key，或设置该环境变量。` });
   }
   el.hidden = false;
   el.dataset.state =
@@ -10039,6 +11130,30 @@ function renderEmbitStatus(el, info) {
   el.innerHTML = `
     <div class="embit-status-head"><span class="embit-status-name">Embit 环境</span><span class="embit-status-chips">${chips.join('')}</span></div>
     ${notes.map((note) => `<div class="embit-status-line is-${note.tone}">${esc(note.text)}</div>`).join('')}`;
+}
+
+async function offerEmbitPaneRestart(projectPath) {
+  const targetKey = normalizeProjectKey(projectPath);
+  const panes = Array.from(state.panes.values()).filter(
+    (pane) =>
+      (pane.requestedAdapterId === 'embit' || pane.agent?.id === 'embit') &&
+      normalizeProjectKey(pane.cwd) === targetKey,
+  );
+  if (!panes.length) return false;
+  showToast({
+    tone: 'info',
+    title: 'Embit 配置已更新',
+    text: `${panes.length} 个运行中的 Embit 窗格需要重启以加载新配置`,
+    actionLabel: '重启 Embit 窗格',
+    timeout: 9000,
+    onAction: async () => {
+      for (const pane of panes) {
+        if (state.panes.has(pane.id)) await restartPane(pane.id);
+      }
+      showToast({ tone: 'success', title: 'Embit 窗格已重启', text: '新配置已加载', timeout: 2400 });
+    },
+  });
+  return true;
 }
 
 function renderOmpPiStatus(el, info) {
@@ -10104,6 +11219,29 @@ function renderOmpPiStatus(el, info) {
     ${notes.map((note) => `<div class="embit-status-line is-${note.tone}">${esc(note.text)}</div>`).join('')}`;
 }
 
+function rememberRecentAgent(agentId) {
+  if (!agentId) return;
+  state.recentAgents = [agentId, ...state.recentAgents.filter((id) => id !== agentId)].slice(0, 8);
+  try {
+    localStorage.setItem(RECENT_AGENTS_KEY, JSON.stringify(state.recentAgents));
+  } catch {
+    // ignore storage failures
+  }
+}
+
+function toggleFavoriteAgent(agentId) {
+  if (!agentId) return;
+  const favorites = new Set(state.favoriteAgents);
+  if (favorites.has(agentId)) favorites.delete(agentId);
+  else favorites.add(agentId);
+  state.favoriteAgents = Array.from(favorites).slice(0, 12);
+  try {
+    localStorage.setItem(FAVORITE_AGENTS_KEY, JSON.stringify(state.favoriteAgents));
+  } catch {
+    // ignore storage failures
+  }
+}
+
 function openLaunchModal(preselectId, options = {}) {
   if (atPaneLimit()) {
     showToast({ tone: 'warning', title: '已达到窗格上限', text: `最多同时打开 ${state.maxPanes} 个窗格，请先关闭一个窗格。` });
@@ -10133,33 +11271,38 @@ function openLaunchModal(preselectId, options = {}) {
   const renderCard = (tool) => {
     const disabled = !tool.installed;
     const cmd = tool.id === 'shell' ? tool.command : tool.command || '';
+    const favorite = state.favoriteAgents.includes(tool.id);
     return `
-      <button class="tool-card ${tool.id === selectedTool ? 'is-selected' : ''}" type="button" data-tool-id="${esc(tool.id)}" style="--agent-color:${esc(tool.color)}" ${disabled ? 'disabled' : ''} title="${esc(tool.tagline || '')}">
-        <span class="tool-card-glyph">${esc(tool.glyph)}</span>
-        <span class="tool-card-main">
-          <span class="tool-card-title"><span>${esc(tool.name)}</span><span class="tool-card-tag ${disabled ? 'is-missing' : ''}">${disabled ? '未安装' : '已安装'}</span></span>
-          <span class="tool-card-cmd">${esc(cmd)}</span>
-          ${tool.hasManifest ? '<span class="tool-card-meta"><span class="tool-card-tag is-manifest">状态规则</span></span>' : ''}
-        </span>
-      </button>`;
+      <div class="tool-card-wrap">
+        <button class="tool-card ${tool.id === selectedTool ? 'is-selected' : ''}" type="button" data-tool-id="${esc(tool.id)}" style="--agent-color:${esc(tool.color)}" ${disabled ? 'disabled' : ''} title="${esc(tool.tagline || '')}">
+          <span class="tool-card-glyph">${esc(tool.glyph)}</span>
+          <span class="tool-card-main">
+            <span class="tool-card-title"><span>${esc(tool.name)}</span><span class="tool-card-tag ${disabled ? 'is-missing' : ''}">${disabled ? '未安装' : '已安装'}</span></span>
+            <span class="tool-card-cmd">${esc(cmd)}</span>
+            ${tool.hasManifest ? '<span class="tool-card-meta"><span class="tool-card-tag is-manifest">状态规则</span></span>' : ''}
+          </span>
+        </button>
+        ${tool.installed ? `<button class="tool-fav-btn ${favorite ? 'is-active' : ''}" type="button" data-fav-tool="${esc(tool.id)}" title="${favorite ? '取消收藏' : '收藏到常用'}" aria-label="${favorite ? `取消收藏 ${esc(tool.name)}` : `收藏 ${esc(tool.name)}`}" aria-pressed="${favorite}">${favorite ? '★' : '☆'}</button>` : ''}
+      </div>`;
   };
-  const primaryCards = [shellTool, ...installedAdapters].map(renderCard).join('');
-  const secondaryCards = missingAdapters.map(renderCard).join('');
 
   const html = `
-    ${modalHeader('启动智能体 / 终端', '选择本机工具与工作目录，在分屏窗格中启动真实嵌入式终端；身份与状态会自动识别。')}
+    ${modalHeader('启动智能体 / 终端', '搜索或选择本机工具与工作目录；常用工具可收藏，启动过的工具会自动排到「最近使用」。')}
     <form class="modal-form" id="launch-form" novalidate>
       <div class="modal-body">
         <div class="form-label">
           <span>选择工具</span>
           <span class="hint">已安装 ${installedAdapters.length} 个 · 当前 ${state.panes.size}/${state.maxPanes} 窗格</span>
         </div>
-        <div class="tool-grid" id="launch-tools">${primaryCards}</div>
-        ${
-          missingAdapters.length
-            ? `<details class="more-tools"><summary>更多内置工具（${missingAdapters.length} 个未安装，仅作展示）</summary><div class="tool-grid is-secondary" id="launch-tools-more">${secondaryCards}</div></details>`
-            : ''
-        }
+        <div class="launch-tool-search">
+          <input class="text-input" id="launch-tool-search" type="text" placeholder="搜索工具名或命令，例如 claude、codex、shell…" autocomplete="off" spellcheck="false" autofocus />
+          <span class="window-hint">点击 ☆ 收藏常用工具</span>
+        </div>
+        <div id="launch-tools"></div>
+        <details class="more-tools" id="launch-more-tools" hidden>
+          <summary id="launch-more-summary">更多内置工具</summary>
+          <div class="tool-grid is-secondary" id="launch-tools-more"></div>
+        </details>
 
         <label class="form-label" for="launch-cwd"><span>工程目录</span><span class="hint">当前工程：${esc(projectNameOf(cwdDefault))}</span></label>
         <div class="cwd-row">
@@ -10203,6 +11346,10 @@ function openLaunchModal(preselectId, options = {}) {
     onMount(modal, close) {
       const form = modal.querySelector('#launch-form');
       const grid = modal.querySelector('#launch-tools');
+      const searchInput = modal.querySelector('#launch-tool-search');
+      const moreToolsEl = modal.querySelector('#launch-more-tools');
+      const moreSummaryEl = modal.querySelector('#launch-more-summary');
+      const toolsMoreEl = modal.querySelector('#launch-tools-more');
       const cwdInput = modal.querySelector('#launch-cwd');
       const errorEl = modal.querySelector('#launch-error');
       const submitBtn = modal.querySelector('#launch-submit');
@@ -10214,6 +11361,46 @@ function openLaunchModal(preselectId, options = {}) {
       const magpieHint = modal.querySelector('#launch-magpie-hint');
       let launchMagpieInfo = null;
       let launchMagpieSeq = 0;
+      const renderToolCards = () => {
+        const query = String(searchInput?.value || '').trim().toLowerCase();
+        const matches = (tool) => {
+          if (!query) return true;
+          const haystack = `${tool.name} ${tool.command || ''} ${tool.tagline || ''} ${tool.id} ${tool.hasManifest ? '状态规则' : ''}`.toLowerCase();
+          return haystack.includes(query);
+        };
+        const installedTools = [shellTool, ...installedAdapters].filter(matches);
+        const missingTools = missingAdapters.filter(matches);
+        const section = (title, list) =>
+          list.length
+            ? `<div class="tool-section-label">${esc(title)}</div><div class="tool-grid">${list.map(renderCard).join('')}</div>`
+            : '';
+        if (query) {
+          grid.innerHTML = installedTools.length
+            ? `<div class="tool-grid">${installedTools.map(renderCard).join('')}</div>`
+            : '<div class="project-empty">没有匹配的已安装工具。试试工具名或命令，例如 claude、codex、shell。</div>';
+        } else {
+          const favorites = installedTools.filter((tool) => state.favoriteAgents.includes(tool.id));
+          const favoriteIds = new Set(favorites.map((tool) => tool.id));
+          const recent = state.recentAgents
+            .map((id) => installedTools.find((tool) => tool.id === id))
+            .filter((tool) => tool && !favoriteIds.has(tool.id));
+          const shownIds = new Set([...favorites, ...recent].map((tool) => tool.id));
+          const rest = installedTools.filter((tool) => !shownIds.has(tool.id));
+          grid.innerHTML = [
+            section('收藏', favorites),
+            section('最近使用', recent),
+            section(favorites.length || recent.length ? '其他工具' : '已安装工具', rest),
+          ].join('');
+        }
+        if (missingTools.length) {
+          moreToolsEl.hidden = false;
+          moreSummaryEl.textContent = `更多内置工具（${missingTools.length} 个未安装，仅作展示）`;
+          toolsMoreEl.innerHTML = missingTools.map(renderCard).join('');
+        } else {
+          moreToolsEl.hidden = true;
+          toolsMoreEl.innerHTML = '';
+        }
+      };
       const renderLaunchMagpie = () => {
         const magpieId = MAGPIE_AGENT_IDS[selectedTool];
         const status = launchMagpieInfo;
@@ -10309,12 +11496,27 @@ function openLaunchModal(preselectId, options = {}) {
         });
       });
       modal.querySelector('#launch-form').addEventListener('click', (event) => {
+        const favoriteBtn = event.target.closest('[data-fav-tool]');
+        if (favoriteBtn) {
+          event.preventDefault();
+          event.stopPropagation();
+          toggleFavoriteAgent(favoriteBtn.dataset.favTool);
+          renderToolCards();
+          return;
+        }
         const card = event.target.closest('.tool-card');
         if (!card || card.disabled) return;
         selectedTool = card.dataset.toolId;
         modal.querySelectorAll('.tool-card').forEach((el) => el.classList.toggle('is-selected', el === card));
         refreshAgentInsight();
         renderLaunchMagpie();
+      });
+      searchInput?.addEventListener('input', renderToolCards);
+      searchInput?.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        const firstCard = grid.querySelector('.tool-card:not(:disabled)');
+        if (firstCard) firstCard.click();
       });
       cwdInput.addEventListener('input', () => {
         if (AGENT_INSIGHT_ENDPOINTS[selectedTool]) scheduleAgentInsight();
@@ -10326,6 +11528,7 @@ function openLaunchModal(preselectId, options = {}) {
         cwdInput.focus();
         if (AGENT_INSIGHT_ENDPOINTS[selectedTool]) scheduleAgentInsight();
       });
+      renderToolCards();
       refreshAgentInsight();
       loadLaunchMagpie();
       placementEl.addEventListener('click', (event) => {
@@ -10376,6 +11579,7 @@ function openLaunchModal(preselectId, options = {}) {
             body: paneBody,
           });
           setProjectPath(pane.cwd || cwd);
+          rememberRecentAgent(selectedTool);
           if (state.panes.has(pane.id)) {
             state.pendingSpawn = null;
             upsertPane(pane);
@@ -10616,6 +11820,7 @@ async function connectAndStart() {
     startSessionsPolling();
     refreshProjectSessions({ force: true });
     refreshGithubNotifications();
+    setTimeout(maybeShowOnboarding, 0);
   } catch (err) {
     if (err.status === 401 || err.code === 'UNAUTHORIZED') {
       showBootError('本地服务要求访问令牌。请粘贴启动日志或地址中的 token。', { auth: true });
@@ -10627,19 +11832,79 @@ async function connectAndStart() {
 
 function bindGlobalListeners() {
   els.sidebarToggle.addEventListener('click', toggleSidebar);
+  const resizer = els.sidebarResizer || document.getElementById('sidebar-resizer');
+  if (resizer) {
+    resizer.addEventListener('pointerdown', (event) => {
+      if (!state.sidebarOpen || event.button !== 0) return;
+      event.preventDefault();
+      const startX = event.clientX;
+      const startWidth = els.sidebar?.getBoundingClientRect().width || state.sidebarWidth;
+      try {
+        resizer.setPointerCapture(event.pointerId);
+      } catch {
+        // ignore capture failures
+      }
+      document.body.classList.add('is-resizing', 'is-resizing-sidebar');
+      const onMove = (moveEvent) => {
+        const next = Math.max(220, Math.min(480, Math.round(startWidth + moveEvent.clientX - startX)));
+        state.sidebarWidth = next;
+        applySidebarWidth();
+        scheduleFitAll();
+      };
+      const finish = () => {
+        resizer.removeEventListener('pointermove', onMove);
+        resizer.removeEventListener('pointerup', finish);
+        resizer.removeEventListener('pointercancel', finish);
+        try {
+          resizer.releasePointerCapture(event.pointerId);
+        } catch {
+          // ignore
+        }
+        document.body.classList.remove('is-resizing', 'is-resizing-sidebar');
+        savePrefsDebounced();
+        fitAll();
+      };
+      resizer.addEventListener('pointermove', onMove);
+      resizer.addEventListener('pointerup', finish);
+      resizer.addEventListener('pointercancel', finish);
+    });
+    resizer.addEventListener('dblclick', () => {
+      state.sidebarWidth = 278;
+      applySidebarWidth();
+      savePrefsDebounced();
+      scheduleFitAll();
+      setTimeout(() => fitAll(), 80);
+    });
+  }
   els.projectChip.addEventListener('click', openProjectPickerFromTopbar);
+  els.sessionsRefreshBtn?.addEventListener('click', () => refreshProjectSessions({ force: true }));
+  els.sessionsDiagnosticsBtn?.addEventListener('click', openSessionsDiagnosticsModal);
   els.newPaneBtn.addEventListener('click', () => openLaunchModal());
   els.emptyNewBtn.addEventListener('click', () => openLaunchModal());
+  els.emptyPickBtn?.addEventListener('click', openProjectPickerFromTopbar);
+  els.emptyGuideBtn?.addEventListener('click', () => showOnboardingModal({ force: true }));
   els.helpBtn.addEventListener('click', openHelpModal);
   els.commandBtn?.addEventListener('click', openCommandPalette);
-  els.templatesBtn?.addEventListener('click', openTemplatesModal);
-  els.githubProjectBtn?.addEventListener('click', openGithubProjectModal);
-  els.notificationsBtn?.addEventListener('click', openNotificationsModal);
+  els.paneMenuBtn?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (els.appMenu && !els.appMenu.hidden && els.appMenu.dataset.menu === 'pane') closeAppMenu();
+    else openPaneMenu(els.paneMenuBtn);
+  });
+  els.appMenuBtn?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (els.appMenu && !els.appMenu.hidden && els.appMenu.dataset.menu === 'more') closeAppMenu();
+    else openMoreMenu(els.appMenuBtn);
+  });
+  els.appMenu?.addEventListener('click', (event) => {
+    const item = event.target.closest('[data-app-action]');
+    if (!item || item.disabled) return;
+    const action = item.dataset.appAction;
+    closeAppMenu();
+    handleAppMenuAction(action);
+  });
   setInterval(() => {
     if (!document.hidden) refreshGithubNotifications();
   }, 90000);
-  els.windowBtn?.addEventListener('click', openWindowModal);
-  els.settingsBtn?.addEventListener('click', openSettingsModal);
   window.agentsplitDesktop?.onWindowStateChanged?.((snapshot) => {
     windowModalSync?.(snapshot);
   });
@@ -10665,8 +11930,8 @@ function bindGlobalListeners() {
   document.addEventListener('fullscreenchange', () => {
     if (!desktopWindowApi()) windowModalSync?.(browserWindowSnapshot());
   });
-  els.broadcastToggle.addEventListener('click', () => toggleBroadcast());
-  els.broadcastStop.addEventListener('click', () => toggleBroadcast(false));
+  els.broadcastScopeBtn?.addEventListener('click', openBroadcastModal);
+  els.broadcastStop?.addEventListener('click', () => toggleBroadcast(false));
 
   els.filesToggle?.addEventListener('click', () => setProjectFilesOpen(!state.projectFilesOpen));
   els.filesRefreshBtn?.addEventListener('click', () => {
@@ -10754,15 +12019,29 @@ function bindGlobalListeners() {
     if (resultBtn) openProjectFile(resultBtn.dataset.fileOpen, Number(resultBtn.dataset.fileLine) || 1);
   });
   els.sidebar.addEventListener('click', (event) => {
+    const maxBtn = event.target.closest('[data-pane-maximize]');
+    if (maxBtn && els.sidebar.contains(maxBtn)) {
+      event.preventDefault();
+      event.stopPropagation();
+      const paneId = maxBtn.dataset.paneMaximize;
+      if (paneId && state.panes.has(paneId)) toggleMaximize(paneId);
+      return;
+    }
     const paneBtn = event.target.closest('.agent-row');
     if (paneBtn) {
       const paneId = paneBtn.dataset.paneId;
       if (!paneId || !state.panes.has(paneId)) return;
       if (state.maximizedPaneId && state.maximizedPaneId !== paneId) {
-        state.maximizedPaneId = null;
+        // Switching from the sidebar keeps the maximized layout and moves it
+        // to the clicked pane instead of restoring the whole split grid.
+        state.maximizedPaneId = paneId;
+        setFocus(paneId, { focusTerminal: true });
         applyMaximizedClasses();
         updateAllPaneUI();
+        renderSidebar();
         scheduleFitAll();
+        setTimeout(() => fitAll(), 80);
+        return;
       }
       setFocus(paneId, { focusTerminal: true });
       return;
@@ -10772,6 +12051,14 @@ function bindGlobalListeners() {
       if (toolBtn.disabled) return;
       openLaunchModal(toolBtn.dataset.toolId);
     }
+  });
+  els.sidebar.addEventListener('keydown', (event) => {
+    if (event.target.closest('[data-pane-maximize], .tool-row')) return;
+    const paneBtn = event.target.closest('.agent-row');
+    if (!paneBtn || paneBtn !== event.target) return;
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    paneBtn.click();
   });
 
   els.projectSessions.addEventListener('click', (event) => {
@@ -10818,9 +12105,18 @@ function bindGlobalListeners() {
   document.addEventListener(
     'pointerdown',
     (event) => {
-      if (els.contextMenu.hidden) return;
-      if (event.target.closest('#context-menu')) return;
-      closeContextMenu();
+      if (els.contextMenu && !els.contextMenu.hidden && !event.target.closest('#context-menu')) {
+        closeContextMenu();
+      }
+      if (
+        els.appMenu &&
+        !els.appMenu.hidden &&
+        !event.target.closest('#app-menu') &&
+        !event.target.closest('#pane-menu-btn') &&
+        !event.target.closest('#app-menu-btn')
+      ) {
+        closeAppMenu();
+      }
     },
     true,
   );
@@ -10836,7 +12132,10 @@ function bindGlobalListeners() {
     if (event.defaultPrevented) return;
     if (handleAppShortcut(event)) return;
     if (event.key === 'Escape') {
-      if (!els.contextMenu.hidden) {
+      if (els.appMenu && !els.appMenu.hidden) {
+        event.preventDefault();
+        closeAppMenu();
+      } else if (!els.contextMenu.hidden) {
         event.preventDefault();
         closeContextMenu();
       } else if (modalState) {
@@ -10845,9 +12144,13 @@ function bindGlobalListeners() {
       }
     }
   });
-  window.addEventListener('blur', closeContextMenu);
+  window.addEventListener('blur', () => {
+    closeContextMenu();
+    closeAppMenu();
+  });
   window.addEventListener('resize', () => {
     closeContextMenu();
+    closeAppMenu();
     scheduleFitAll();
   });
   document.addEventListener('visibilitychange', () => {
@@ -10889,6 +12192,7 @@ function cacheElements() {
     'empty-state',
     'empty-new-btn',
     'sidebar',
+    'sidebar-resizer',
     'sidebar-toggle',
     'sidebar-panes',
     'agent-count',
@@ -10909,12 +12213,9 @@ function cacheElements() {
     'new-pane-btn',
     'help-btn',
     'command-btn',
-    'templates-btn',
-    'notifications-btn',
-    'notifications-badge',
-    'window-btn',
-    'settings-btn',
-    'broadcast-toggle',
+    'pane-menu-btn',
+    'app-menu-btn',
+    'app-menu',
     'broadcast-banner',
     'broadcast-text',
     'broadcast-stop',
@@ -10924,9 +12225,10 @@ function cacheElements() {
     'project-chip-name',
     'project-chip-path',
     'project-running-badge',
-    'github-project-btn',
     'session-count',
     'project-sessions',
+    'sessions-refresh-btn',
+    'sessions-diagnostics-btn',
     'toasts',
     'context-menu',
     'modal-root',
@@ -10942,6 +12244,9 @@ function cacheElements() {
   els.emptyState = els['emptyState'];
   els.bootCard = els.bootOverlay.querySelector('.boot-card');
   els.emptyNewBtn = document.getElementById('empty-new-btn');
+  els.emptyPickBtn = document.getElementById('empty-pick-btn');
+  els.emptyGuideBtn = document.getElementById('empty-guide-btn');
+  els.broadcastScopeBtn = document.getElementById('broadcast-scope');
   els.agentCount = document.getElementById('agent-count');
   els.toolCount = document.getElementById('tool-count');
 }

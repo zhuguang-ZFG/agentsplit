@@ -4,11 +4,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  clearEmbitProjectCredential,
   configureEmbitProject,
+  copyEmbitProjectCredential,
   describeEmbit,
   embitMagpieRuntimeEnv,
   embitProjectHome,
+  initializeAndConfigureEmbitProject,
   readEmbitConfig,
+  saveEmbitProjectCredential,
 } from '../src/embit.js';
 
 function setupProject(initialConfig = null) {
@@ -85,6 +89,166 @@ test('describeEmbit reports environment and local-file credentials for the confi
     const fromFile = describeEmbit(ctx.executable, ctx.project, ctx.env);
     assert.equal(fromFile.apiKeyPresent, true);
     assert.equal(fromFile.apiKeySource, 'local-file');
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test('Embit project credentials save, clear, copy and reject unsafe files', () => {
+  const ctx = setupProject(BASE_CONFIG);
+  const targetProject = path.join(ctx.root, 'project-target');
+  fs.mkdirSync(targetProject, { recursive: true });
+  try {
+    const saved = saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+      apiKeyEnv: 'EMBIT_API_KEY',
+      apiKey: ' secret-token ',
+    });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.apiKeyPresent, true);
+    const file = path.join(ctx.home, 'credentials.json');
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).EMBIT_API_KEY, 'secret-token');
+    assert.equal(describeEmbit(ctx.executable, ctx.project, ctx.env).apiKeySource, 'local-file');
+
+    const copied = copyEmbitProjectCredential({
+      agentExecutable: ctx.executable,
+      fromCwd: ctx.project,
+      toCwd: targetProject,
+      env: ctx.env,
+      apiKeyEnv: 'EMBIT_API_KEY',
+    });
+    assert.equal(copied, true);
+    assert.equal(describeEmbit(ctx.executable, targetProject, ctx.env).apiKeySource, 'local-file');
+    assert.equal(
+      copyEmbitProjectCredential({
+        agentExecutable: ctx.executable,
+        fromCwd: ctx.project,
+        toCwd: targetProject,
+        env: ctx.env,
+        apiKeyEnv: 'EMBIT_API_KEY',
+      }),
+      false,
+    );
+
+    const cleared = clearEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+      apiKeyEnv: 'EMBIT_API_KEY',
+    });
+    assert.equal(cleared.removed, true);
+    assert.equal(fs.existsSync(file), false);
+    assert.throws(
+      () =>
+        saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+          apiKeyEnv: 'EMBIT_API_KEY',
+          apiKey: '',
+        }),
+      (err) => err.status === 400 && err.code === 'INVALID_API_KEY',
+    );
+    assert.throws(
+      () =>
+        saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+          apiKeyEnv: 'bad-key',
+          apiKey: 'value',
+        }),
+      (err) => err.status === 400 && err.code === 'INVALID_KEY_ENV',
+    );
+    fs.mkdirSync(file);
+    assert.throws(
+      () =>
+        saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+          apiKeyEnv: 'EMBIT_API_KEY',
+          apiKey: 'value',
+        }),
+      (err) => err.status === 400 && err.code === 'INVALID_CREDENTIALS',
+    );
+    fs.rmdirSync(file);
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test('initializeAndConfigureEmbitProject initializes missing projects and validates before spawning', async () => {
+  const ctx = setupProject(null);
+  try {
+    const agentRoot = path.dirname(ctx.executable);
+    fs.mkdirSync(path.join(agentRoot, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(agentRoot, 'bin', 'embit-agent.mjs'), '');
+    const calls = [];
+    const run = async (command, args) => {
+      calls.push({ command, args });
+      const project = args[args.indexOf('--project') + 1];
+      const model = args[args.indexOf('--model') + 1];
+      const baseUrl = args[args.indexOf('--base-url') + 1];
+      const home = embitProjectHome(ctx.executable, project, ctx.env);
+      fs.mkdirSync(home, { recursive: true });
+      fs.writeFileSync(
+        path.join(home, 'config.toml'),
+        `telemetry = false
+default_model = "embit-default"
+
+[providers.embit]
+type = "openai"
+base_url = ${JSON.stringify(baseUrl)}
+api_key_env = "EMBIT_API_KEY"
+
+[models.embit-default]
+provider = "embit"
+model = ${JSON.stringify(model)}
+`,
+      );
+    };
+    const result = await initializeAndConfigureEmbitProject({
+      agentExecutable: ctx.executable,
+      cwd: ctx.project,
+      env: ctx.env,
+      model: 'deepseek-v4.1-flash',
+      baseUrl: 'http://127.0.0.1:3002/v1',
+      providerType: 'openai',
+      apiKeyEnv: 'EMBIT_API_KEY',
+      apiKey: 'local-token',
+      run,
+    });
+    assert.equal(result.initializedNow, true);
+    assert.equal(result.credentialSaved, true);
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].args.includes('init'));
+    const config = readEmbitConfig(ctx.executable, ctx.project, ctx.env);
+    assert.equal(config.initialized, true);
+    assert.equal(config.model, 'deepseek-v4.1-flash');
+    assert.equal(config.baseUrl, 'http://127.0.0.1:3002/v1');
+    assert.equal(describeEmbit(ctx.executable, ctx.project, ctx.env).apiKeySource, 'local-file');
+
+    let called = false;
+    await assert.rejects(
+      () =>
+        initializeAndConfigureEmbitProject({
+          agentExecutable: ctx.executable,
+          cwd: ctx.project,
+          env: ctx.env,
+          model: 'bad model',
+          baseUrl: 'http://127.0.0.1:3002/v1',
+          run: async () => {
+            called = true;
+          },
+        }),
+      (err) => err.status === 400 && err.code === 'INVALID_MODEL',
+    );
+    assert.equal(called, false);
+
+    const missingProject = path.join(ctx.root, 'project-fail');
+    fs.mkdirSync(missingProject, { recursive: true });
+    await assert.rejects(
+      () =>
+        initializeAndConfigureEmbitProject({
+          agentExecutable: ctx.executable,
+          cwd: missingProject,
+          env: ctx.env,
+          model: 'deepseek-v4.1-flash',
+          baseUrl: 'http://127.0.0.1:3002/v1',
+          run: async () => {
+            throw Object.assign(new Error('boom'), { stderr: 'init failed detail' });
+          },
+        }),
+      (err) => err.status === 502 && err.code === 'EMBIT_INIT_FAILED' && /init failed detail/.test(err.message),
+    );
   } finally {
     fs.rmSync(ctx.root, { recursive: true, force: true });
   }

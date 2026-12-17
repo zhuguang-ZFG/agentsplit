@@ -151,6 +151,8 @@ export function discoverProjectSessions({
       status: pane.status || 'unknown',
       statusRule: pane.statusRule || null,
       statusSource: pane.statusSource || null,
+      identitySource: match?.via || null,
+      identityMatched: match?.matched || null,
       cwd,
       pid: match?.pid ?? pane.rootPid ?? null,
       commandLine: match?.commandLine || matchedProc?.commandLine || '',
@@ -194,9 +196,12 @@ export function discoverProjectSessions({
     if (!adapter) continue;
 
     const parentChain = [];
+    const parentProcesses = [];
     let parent = procs.get(proc.ppid);
     for (let depth = 0; depth < 12 && parent; depth++) {
-      parentChain.push(baseName(parent.name || parent.commandLine || ''));
+      const parentName = baseName(parent.name || parent.commandLine || '');
+      parentChain.push(parentName);
+      parentProcesses.push({ pid: parent.pid, name: parentName });
       if (parent.ppid === parent.pid) break;
       parent = procs.get(parent.ppid);
     }
@@ -206,9 +211,12 @@ export function discoverProjectSessions({
       pid: proc.pid,
       ppid: proc.ppid,
       agent: publicAgent(adapter),
+      identitySource: match.via || null,
+      identityMatched: match.matched || null,
       cwd,
       commandLine: proc.commandLine || '',
       parentChain,
+      parentProcesses,
       terminalHint,
       startedAt: Number(proc.createdAt || 0),
       location: {

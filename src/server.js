@@ -74,7 +74,14 @@ import {
   setProjectProfileBinding,
   applyProjectProfileBinding,
 } from './magpie.js';
-import { describeEmbit, configureEmbitProject, readEmbitConfig } from './embit.js';
+import {
+  describeEmbit,
+  configureEmbitProject,
+  readEmbitConfig,
+  initializeAndConfigureEmbitProject,
+  saveEmbitProjectCredential,
+  clearEmbitProjectCredential,
+} from './embit.js';
 import { readSettings, writeSettings } from './settings.js';
 import {
   detectCcsStatus,
@@ -1669,7 +1676,11 @@ export async function startServer(options = {}) {
           return;
         }
         const agentStatusMatch = /^\/api\/(embit|omp|pi)\/status$/.exec(pathname);
-        if (agentStatusMatch && method === 'GET') {
+        if (agentStatusMatch) {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
           try {
             const target = resolveWorkingDirectory(url.searchParams.get('path') || manager.defaultCwd, manager.defaultCwd);
             const agentId = agentStatusMatch[1];
@@ -1706,7 +1717,7 @@ export async function startServer(options = {}) {
               typeof body.baseUrl === 'string' && body.baseUrl.trim()
                 ? body.baseUrl.trim()
                 : `${resolveMagpieUrl(env).replace(/\/+$/, '')}/v1`;
-            const data = configureEmbitProject({
+            const data = await initializeAndConfigureEmbitProject({
               agentExecutable: executable,
               cwd: target,
               env,
@@ -1714,10 +1725,51 @@ export async function startServer(options = {}) {
               baseUrl,
               providerType: body.providerType || 'openai',
               apiKeyEnv: body.apiKeyEnv || 'EMBIT_API_KEY',
+              apiKey: typeof body.apiKey === 'string' ? body.apiKey : '',
+              credentialSourceProject:
+                typeof body.credentialSourceProject === 'string' ? body.credentialSourceProject.trim() : '',
             });
-            sendJson(res, 200, data);
+            sendJson(res, 200, { ...data, info: describeEmbit(executable, target, env) });
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || '配置 Embit 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/embit/credential') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const adapter = runtime.catalog.byId.get('embit');
+            const executable = adapter?.executablePath;
+            if (!executable) {
+              sendJson(res, 400, { error: '未检测到 Embit 可执行文件', code: 'EMBIT_UNAVAILABLE' });
+              return;
+            }
+            const action = String(body.action || '').trim();
+            let data;
+            if (action === 'save') {
+              data = saveEmbitProjectCredential(executable, target, env, {
+                apiKeyEnv: body.apiKeyEnv || 'EMBIT_API_KEY',
+                apiKey: body.apiKey,
+              });
+            } else if (action === 'clear') {
+              data = clearEmbitProjectCredential(executable, target, env, {
+                apiKeyEnv: body.apiKeyEnv || 'EMBIT_API_KEY',
+              });
+            } else {
+              sendJson(res, 400, { error: '不支持的 Embit 凭据操作', code: 'INVALID_CREDENTIAL_ACTION' });
+              return;
+            }
+            sendJson(res, 200, { ...data, info: describeEmbit(executable, target, env) });
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, {
+              error: err?.message || '更新 Embit 凭据失败',
+              code: err?.code,
+            });
           }
           return;
         }
@@ -1725,7 +1777,7 @@ export async function startServer(options = {}) {
           const body = await readJsonBody(req);
           let envOverrides = null;
           const embitModel = typeof body.magpieModel === 'string' ? body.magpieModel.trim() : '';
-          if (body.adapterId === 'embit' && embitModel) {
+          if (body.adapterId === 'embit') {
             const adapter = runtime.catalog.byId.get('embit');
             const executable = adapter?.executablePath;
             if (!executable) {
@@ -1739,22 +1791,45 @@ export async function startServer(options = {}) {
               sendJson(res, 400, { error: err?.message || '工作目录不存在', code: 'INVALID_DIR' });
               return;
             }
-            const magpieBaseUrl = `${resolveMagpieUrl(env).replace(/\/+$/, '')}/v1`;
-            const apiKey = resolveMagpieApiKey({ env });
-            const config = readEmbitConfig(executable, cwdTarget, env);
-            if (config.initialized) {
-              configureEmbitProject({
-                agentExecutable: executable,
-                cwd: cwdTarget,
-                env,
-                model: embitModel,
-                baseUrl: magpieBaseUrl,
-                providerType: 'openai',
-                apiKeyEnv: 'EMBIT_API_KEY',
-              });
-              envOverrides = { EMBIT_API_KEY: apiKey };
+            if (embitModel) {
+              const magpieBaseUrl = `${resolveMagpieUrl(env).replace(/\/+$/, '')}/v1`;
+              const apiKey = resolveMagpieApiKey({ env });
+              const config = readEmbitConfig(executable, cwdTarget, env);
+              if (config.initialized) {
+                configureEmbitProject({
+                  agentExecutable: executable,
+                  cwd: cwdTarget,
+                  env,
+                  model: embitModel,
+                  baseUrl: magpieBaseUrl,
+                  providerType: 'openai',
+                  apiKeyEnv: 'EMBIT_API_KEY',
+                });
+                envOverrides = { EMBIT_API_KEY: apiKey };
+              } else {
+                envOverrides = { EMBIT_MODEL: embitModel, EMBIT_BASE_URL: magpieBaseUrl, EMBIT_API_KEY: apiKey };
+              }
             } else {
-              envOverrides = { EMBIT_MODEL: embitModel, EMBIT_BASE_URL: magpieBaseUrl, EMBIT_API_KEY: apiKey };
+              const config = readEmbitConfig(executable, cwdTarget, env);
+              if (!config.initialized) {
+                const preset = (await readSettings(settingsFile)).embitDefault;
+                if (preset?.model && preset?.baseUrl) {
+                  try {
+                    await initializeAndConfigureEmbitProject({
+                      agentExecutable: executable,
+                      cwd: cwdTarget,
+                      env,
+                      model: preset.model,
+                      baseUrl: preset.baseUrl,
+                      providerType: preset.providerType,
+                      apiKeyEnv: preset.apiKeyEnv,
+                      credentialSourceProject: preset.sourceProject,
+                    });
+                  } catch (err) {
+                    logger.warn?.(`[agentsplit] could not apply default Embit config: ${err.message}`);
+                  }
+                }
+              }
             }
           }
           const pane = manager.spawn({

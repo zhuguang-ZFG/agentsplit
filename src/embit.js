@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
@@ -124,17 +125,121 @@ export function readEmbitConfig(agentExecutable, cwd, env = process.env) {
   };
 }
 
+const MAX_CREDENTIAL_BYTES = 64 * 1024;
+
+function loadCredentialStore(home, { strict = false } = {}) {
+  const file = path.join(home, 'credentials.json');
+  let stat;
+  try {
+    stat = fs.lstatSync(file);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return {};
+    if (strict) throw httpError(400, 'Embit 凭据文件不可读', 'INVALID_CREDENTIALS');
+    return null;
+  }
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_CREDENTIAL_BYTES) {
+    if (strict) throw httpError(400, 'Embit 凭据文件不合法', 'INVALID_CREDENTIALS');
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
+    return parsed;
+  } catch {
+    if (strict) throw httpError(400, 'Embit 凭据文件不是合法 JSON', 'INVALID_CREDENTIALS');
+    return null;
+  }
+}
+
+function writeCredentialStore(home, store) {
+  const file = path.join(home, 'credentials.json');
+  const keys = Object.keys(store).filter((key) => typeof store[key] === 'string' && store[key]);
+  if (!keys.length) {
+    fs.rmSync(file, { force: true });
+    return;
+  }
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const payload = `${JSON.stringify(Object.fromEntries(keys.map((key) => [key, store[key]])), null, 2)}\n`;
+  try {
+    fs.writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // ignore cleanup errors
+    }
+    throw httpError(500, `写入 Embit 凭据失败：${err?.message || err}`, 'CREDENTIAL_WRITE_FAILED');
+  }
+}
+
 function hasLocalApiKey(home, apiKeyEnv) {
   if (!home || !API_KEY_ENV_RE.test(apiKeyEnv || '')) return false;
-  const file = path.join(home, 'credentials.json');
-  try {
-    const stat = fs.lstatSync(file);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 64 * 1024) return false;
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return Boolean(parsed && typeof parsed === 'object' && typeof parsed[apiKeyEnv] === 'string' && parsed[apiKeyEnv]);
-  } catch {
-    return false;
+  const store = loadCredentialStore(home);
+  return Boolean(store && typeof store[apiKeyEnv] === 'string' && store[apiKeyEnv]);
+}
+
+export function saveEmbitProjectCredential(
+  agentExecutable,
+  cwd,
+  env = process.env,
+  { apiKeyEnv = 'EMBIT_API_KEY', apiKey } = {},
+) {
+  if (!agentExecutable) throw httpError(400, '未检测到 Embit 可执行文件', 'EMBIT_UNAVAILABLE');
+  const cleanKeyEnv = String(apiKeyEnv || 'EMBIT_API_KEY').trim();
+  if (!API_KEY_ENV_RE.test(cleanKeyEnv)) throw httpError(400, 'API Key 环境变量名不合法', 'INVALID_KEY_ENV');
+  const cleanKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+  if (!cleanKey || cleanKey.length > 4096 || /[\x00-\x1f\x7f]/.test(cleanKey)) {
+    throw httpError(400, 'API Key 不能为空且不能包含控制字符', 'INVALID_API_KEY');
   }
+  const home = embitProjectHome(path.resolve(agentExecutable), path.resolve(cwd || '.'), env);
+  const store = loadCredentialStore(home, { strict: true }) || {};
+  store[cleanKeyEnv] = cleanKey;
+  writeCredentialStore(home, store);
+  return { ok: true, apiKeyEnv: cleanKeyEnv, apiKeyPresent: true };
+}
+
+export function clearEmbitProjectCredential(
+  agentExecutable,
+  cwd,
+  env = process.env,
+  { apiKeyEnv = 'EMBIT_API_KEY' } = {},
+) {
+  if (!agentExecutable) throw httpError(400, '未检测到 Embit 可执行文件', 'EMBIT_UNAVAILABLE');
+  const cleanKeyEnv = String(apiKeyEnv || 'EMBIT_API_KEY').trim();
+  if (!API_KEY_ENV_RE.test(cleanKeyEnv)) throw httpError(400, 'API Key 环境变量名不合法', 'INVALID_KEY_ENV');
+  const home = embitProjectHome(path.resolve(agentExecutable), path.resolve(cwd || '.'), env);
+  const store = loadCredentialStore(home, { strict: true }) || {};
+  const removed = Object.prototype.hasOwnProperty.call(store, cleanKeyEnv);
+  if (removed) {
+    delete store[cleanKeyEnv];
+    writeCredentialStore(home, store);
+  }
+  return { ok: true, removed, apiKeyEnv: cleanKeyEnv, apiKeyPresent: Boolean(env[cleanKeyEnv]) };
+}
+
+export function copyEmbitProjectCredential({
+  agentExecutable,
+  fromCwd,
+  toCwd,
+  env = process.env,
+  apiKeyEnv = 'EMBIT_API_KEY',
+} = {}) {
+  if (!agentExecutable || !fromCwd || !toCwd) return false;
+  const cleanKeyEnv = API_KEY_ENV_RE.test(apiKeyEnv || '') ? apiKeyEnv : 'EMBIT_API_KEY';
+  const executable = path.resolve(agentExecutable);
+  const fromHome = embitProjectHome(executable, path.resolve(fromCwd), env);
+  const toHome = embitProjectHome(executable, path.resolve(toCwd), env);
+  if (fromHome === toHome) return false;
+  const source = loadCredentialStore(fromHome);
+  const value = source && typeof source[cleanKeyEnv] === 'string' ? source[cleanKeyEnv] : '';
+  if (!value) return false;
+  const target = loadCredentialStore(toHome, { strict: true }) || {};
+  if (typeof target[cleanKeyEnv] === 'string' && target[cleanKeyEnv]) return false;
+  target[cleanKeyEnv] = value;
+  writeCredentialStore(toHome, target);
+  return true;
 }
 
 /** Read-only Embit installation/project readiness for the launch UI. */
@@ -240,6 +345,26 @@ function ensureDefaultModel(text, modelKey) {
   return lines.join('\n');
 }
 
+function validateEmbitConfigValues({ env = process.env, model, baseUrl, providerType = 'openai', apiKeyEnv = 'EMBIT_API_KEY' } = {}) {
+  const cleanModel = String(model ?? '').trim();
+  if (!MODEL_RE.test(cleanModel)) throw httpError(400, '模型 ID 不合法', 'INVALID_MODEL');
+  const cleanBaseUrl = String(baseUrl ?? `${resolveMagpieUrl(env).replace(/\/+$/, '')}/v1`).trim();
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(cleanBaseUrl);
+  } catch {
+    throw httpError(400, 'Base URL 不合法', 'INVALID_BASE_URL');
+  }
+  if (!['http:', 'https:'].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) {
+    throw httpError(400, 'Base URL 必须是 HTTP(S) 地址且不能包含凭据', 'INVALID_BASE_URL');
+  }
+  const cleanProvider = String(providerType || 'openai').trim();
+  if (!PROVIDER_TYPES.has(cleanProvider)) throw httpError(400, '不支持的 Embit provider 类型', 'INVALID_PROVIDER');
+  const cleanKeyEnv = String(apiKeyEnv || 'EMBIT_API_KEY').trim();
+  if (!API_KEY_ENV_RE.test(cleanKeyEnv)) throw httpError(400, 'API Key 环境变量名不合法', 'INVALID_KEY_ENV');
+  return { cleanModel, cleanBaseUrl, cleanProvider, cleanKeyEnv };
+}
+
 /**
  * Point an initialized Embit project at a model endpoint (e.g. the embedded Magpie
  * gateway) by updating config.toml while preserving unrelated settings and rules.
@@ -256,22 +381,13 @@ export function configureEmbitProject({
   if (!agentExecutable) throw httpError(400, '未检测到 Embit 可执行文件', 'EMBIT_UNAVAILABLE');
   const executable = path.resolve(agentExecutable);
   const projectPath = path.resolve(cwd || '.');
-  const cleanModel = String(model ?? '').trim();
-  if (!MODEL_RE.test(cleanModel)) throw httpError(400, '模型 ID 不合法', 'INVALID_MODEL');
-  const cleanBaseUrl = String(baseUrl ?? resolveMagpieUrl(env) + '/v1').trim();
-  let parsedUrl;
-  try {
-    parsedUrl = new URL(cleanBaseUrl);
-  } catch {
-    throw httpError(400, 'Base URL 不合法', 'INVALID_BASE_URL');
-  }
-  if (!['http:', 'https:'].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) {
-    throw httpError(400, 'Base URL 必须是 HTTP(S) 地址且不能包含凭据', 'INVALID_BASE_URL');
-  }
-  const cleanProvider = String(providerType || 'openai').trim();
-  if (!PROVIDER_TYPES.has(cleanProvider)) throw httpError(400, '不支持的 Embit provider 类型', 'INVALID_PROVIDER');
-  const cleanKeyEnv = String(apiKeyEnv || 'EMBIT_API_KEY').trim();
-  if (!API_KEY_ENV_RE.test(cleanKeyEnv)) throw httpError(400, 'API Key 环境变量名不合法', 'INVALID_KEY_ENV');
+  const { cleanModel, cleanBaseUrl, cleanProvider, cleanKeyEnv } = validateEmbitConfigValues({
+    env,
+    model,
+    baseUrl,
+    providerType,
+    apiKeyEnv,
+  });
 
   const current = readEmbitConfig(executable, projectPath, env);
   if (!current.initialized || !current.configFile) {
@@ -319,4 +435,152 @@ export function embitMagpieRuntimeEnv(agentExecutable, cwd, env = process.env) {
   if (!config.initialized || !config.usesMagpie) return {};
   const keyName = API_KEY_ENV_RE.test(config.apiKeyEnv || '') ? config.apiKeyEnv : 'EMBIT_API_KEY';
   return { [keyName]: resolveMagpieApiKey({ env }) };
+}
+
+function commandFailure(err) {
+  const text = String(err?.stderr || err?.stdout || err?.message || '').trim();
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return (lines.slice(-3).join(' | ') || '未知错误').slice(0, 500);
+}
+
+function defaultEmbitRun(command, args, { env = process.env, cwd, timeout = 30000 } = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      command,
+      args,
+      { env, cwd, timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' },
+      (err, stdout, stderr) => {
+        if (err) {
+          err.stdout = String(stdout || '');
+          err.stderr = String(stderr || '');
+          reject(err);
+          return;
+        }
+        resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+      },
+    );
+  });
+}
+
+function resolveEmbitInitInvocation(agentExecutable) {
+  const root = path.dirname(agentExecutable);
+  const entry = path.join(root, 'bin', 'embit-agent.mjs');
+  if (fs.existsSync(entry)) {
+    const bundledNode = path.join(root, 'tools', process.platform === 'win32' ? 'node.exe' : 'node');
+    if (fs.existsSync(bundledNode)) {
+      return { command: bundledNode, prefixArgs: [entry], env: {}, cwd: root, shellCmd: false };
+    }
+    return {
+      command: process.execPath,
+      prefixArgs: [entry],
+      env: process.versions?.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {},
+      cwd: root,
+      shellCmd: false,
+    };
+  }
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(agentExecutable)) {
+    return { command: process.env.ComSpec || 'cmd.exe', prefixArgs: [], env: {}, cwd: root, shellCmd: true };
+  }
+  return { command: agentExecutable, prefixArgs: [], env: {}, cwd: root, shellCmd: false };
+}
+
+/**
+ * Initialize an Embit project when needed, then write model configuration.
+ * Optionally stores a project-local API key or copies one from a preset's
+ * source project (without ever exposing credential values in responses).
+ */
+export async function initializeAndConfigureEmbitProject({
+  agentExecutable,
+  cwd,
+  env = process.env,
+  model,
+  baseUrl,
+  providerType = 'openai',
+  apiKeyEnv = 'EMBIT_API_KEY',
+  apiKey = '',
+  credentialSourceProject = '',
+  run = defaultEmbitRun,
+} = {}) {
+  if (!agentExecutable) throw httpError(400, '未检测到 Embit 可执行文件', 'EMBIT_UNAVAILABLE');
+  const executable = path.resolve(agentExecutable);
+  const projectPath = path.resolve(cwd || '.');
+  const { cleanModel, cleanBaseUrl, cleanProvider, cleanKeyEnv } = validateEmbitConfigValues({
+    env,
+    model,
+    baseUrl,
+    providerType,
+    apiKeyEnv,
+  });
+  const current = readEmbitConfig(executable, projectPath, env);
+  let initializedNow = false;
+  if (!current.initialized) {
+    const cli = resolveEmbitInitInvocation(executable);
+    let args;
+    if (cli.shellCmd) {
+      const quote = (value) => `"${String(value).replace(/"/g, '""')}"`;
+      const line = [
+        quote(executable),
+        'init',
+        '--project',
+        quote(projectPath),
+        '--model',
+        quote(cleanModel),
+        '--base-url',
+        quote(cleanBaseUrl),
+        '--provider',
+        quote(cleanProvider),
+      ].join(' ');
+      args = ['/d', '/s', '/c', line];
+    } else {
+      args = [
+        ...cli.prefixArgs,
+        'init',
+        '--project',
+        projectPath,
+        '--model',
+        cleanModel,
+        '--base-url',
+        cleanBaseUrl,
+        '--provider',
+        cleanProvider,
+      ];
+    }
+    try {
+      await run(cli.command, args, { cwd: cli.cwd, env: { ...env, ...cli.env }, timeout: 30000 });
+    } catch (err) {
+      throw httpError(502, `初始化 Embit 工程失败：${commandFailure(err)}`, 'EMBIT_INIT_FAILED');
+    }
+    const afterInit = readEmbitConfig(executable, projectPath, env);
+    if (!afterInit.initialized) {
+      throw httpError(502, '初始化 Embit 工程失败：未生成 config.toml', 'EMBIT_INIT_FAILED');
+    }
+    initializedNow = true;
+  }
+  const result = configureEmbitProject({
+    agentExecutable: executable,
+    cwd: projectPath,
+    env,
+    model: cleanModel,
+    baseUrl: cleanBaseUrl,
+    providerType: cleanProvider,
+    apiKeyEnv: cleanKeyEnv,
+  });
+  let credentialSaved = false;
+  let credentialCopied = false;
+  if (apiKey) {
+    saveEmbitProjectCredential(executable, projectPath, env, { apiKeyEnv: cleanKeyEnv, apiKey });
+    credentialSaved = true;
+  } else if (credentialSourceProject) {
+    credentialCopied = copyEmbitProjectCredential({
+      agentExecutable: executable,
+      fromCwd: credentialSourceProject,
+      toCwd: projectPath,
+      env,
+      apiKeyEnv: cleanKeyEnv,
+    });
+  }
+  return { ...result, initializedNow, credentialSaved, credentialCopied };
 }

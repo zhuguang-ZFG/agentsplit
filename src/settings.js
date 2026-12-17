@@ -74,6 +74,39 @@ export function normalizeShortcuts(raw) {
   return result;
 }
 
+export const DEFAULT_EMBIT_DEFAULT = Object.freeze({
+  model: '',
+  baseUrl: '',
+  providerType: 'openai',
+  apiKeyEnv: 'EMBIT_API_KEY',
+  sourceProject: '',
+});
+
+const EMBIT_MODEL_RE = /^[A-Za-z0-9_.@+:/[\]-]{1,200}$/;
+const EMBIT_PROVIDERS = new Set(['openai', 'openai_responses', 'kimi', 'anthropic']);
+const EMBIT_KEY_ENV_RE = /^[A-Z_][A-Z0-9_]{1,60}$/;
+
+export function normalizeEmbitDefault(raw) {
+  const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const rawModel = typeof input.model === 'string' ? input.model.trim() : '';
+  const model = EMBIT_MODEL_RE.test(rawModel) ? rawModel : '';
+  let baseUrl = typeof input.baseUrl === 'string' ? input.baseUrl.trim() : '';
+  if (baseUrl) {
+    try {
+      const parsed = new URL(baseUrl);
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) baseUrl = '';
+    } catch {
+      baseUrl = '';
+    }
+  }
+  const providerType = EMBIT_PROVIDERS.has(input.providerType) ? input.providerType : 'openai';
+  const rawKeyEnv = typeof input.apiKeyEnv === 'string' ? input.apiKeyEnv.trim() : '';
+  const apiKeyEnv = EMBIT_KEY_ENV_RE.test(rawKeyEnv) ? rawKeyEnv : 'EMBIT_API_KEY';
+  const sourceProject =
+    typeof input.sourceProject === 'string' ? input.sourceProject.trim().slice(0, 1024) : '';
+  return { model, baseUrl, providerType, apiKeyEnv, sourceProject };
+}
+
 export const DEFAULT_SETTINGS = Object.freeze({
   notificationsEnabled: true,
   notifyOnlyWhenUnfocused: true,
@@ -81,6 +114,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   terminalFontSize: 13,
   magpieAutoStart: true,
   shortcuts: DEFAULT_SHORTCUTS,
+  embitDefault: DEFAULT_EMBIT_DEFAULT,
 });
 
 export function normalizeSettings(raw) {
@@ -103,6 +137,7 @@ export function normalizeSettings(raw) {
     magpieAutoStart:
       input.magpieAutoStart === undefined ? DEFAULT_SETTINGS.magpieAutoStart : Boolean(input.magpieAutoStart),
     shortcuts: normalizeShortcuts(input.shortcuts),
+    embitDefault: normalizeEmbitDefault(input.embitDefault),
   };
 }
 
@@ -111,7 +146,11 @@ export async function readSettings(filePath) {
     const parsed = JSON.parse(await fsp.readFile(filePath, 'utf8'));
     return normalizeSettings(parsed);
   } catch {
-    return { ...DEFAULT_SETTINGS, shortcuts: { ...DEFAULT_SHORTCUTS } };
+    return {
+      ...DEFAULT_SETTINGS,
+      shortcuts: { ...DEFAULT_SHORTCUTS },
+      embitDefault: { ...DEFAULT_EMBIT_DEFAULT },
+    };
   }
 }
 
@@ -122,7 +161,16 @@ export async function writeSettings(filePath, patch = {}) {
     cleanPatch.shortcuts && typeof cleanPatch.shortcuts === 'object' && !Array.isArray(cleanPatch.shortcuts)
       ? { ...(current.shortcuts || DEFAULT_SHORTCUTS), ...cleanPatch.shortcuts }
       : current.shortcuts;
-  const next = normalizeSettings({ ...current, ...cleanPatch, shortcuts: mergedShortcuts });
+  const mergedEmbitDefault =
+    cleanPatch.embitDefault && typeof cleanPatch.embitDefault === 'object' && !Array.isArray(cleanPatch.embitDefault)
+      ? { ...(current.embitDefault || DEFAULT_EMBIT_DEFAULT), ...cleanPatch.embitDefault }
+      : current.embitDefault;
+  const next = normalizeSettings({
+    ...current,
+    ...cleanPatch,
+    shortcuts: mergedShortcuts,
+    embitDefault: mergedEmbitDefault,
+  });
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   await fsp.writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8');

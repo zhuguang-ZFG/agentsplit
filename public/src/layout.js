@@ -65,6 +65,37 @@ export function swapPaneIds(root, firstId, secondId) {
   return visit(root);
 }
 
+function replaceLeaf(root, targetId, replacement) {
+  if (!root) return root;
+  if (root.type === 'leaf') return root.paneId === targetId ? replacement : root;
+  const a = replaceLeaf(root.a, targetId, replacement);
+  const b = replaceLeaf(root.b, targetId, replacement);
+  return a === root.a && b === root.b ? root : { ...root, a, b };
+}
+
+/**
+ * Move a pane relative to another pane's edge:
+ * left/right split horizontally, top/bottom split vertically.
+ * Center (or any other value) swaps the two panes.
+ */
+export function movePane(root, sourceId, targetId, position = 'right') {
+  if (!root || !sourceId || !targetId || sourceId === targetId) return root;
+  if (!findLeaf(root, sourceId) || !findLeaf(root, targetId)) return root;
+  const withoutSource = removePane(root, sourceId);
+  if (!withoutSource) return root;
+  if (!findLeaf(withoutSource, targetId)) return root;
+  if (position === 'center') return swapPaneIds(root, sourceId, targetId);
+  const sourceLeaf = leaf(sourceId);
+  const targetLeaf = leaf(targetId);
+  let replacement;
+  if (position === 'left') replacement = split('row', sourceLeaf, targetLeaf, 0.5);
+  else if (position === 'right') replacement = split('row', targetLeaf, sourceLeaf, 0.5);
+  else if (position === 'top') replacement = split('col', sourceLeaf, targetLeaf, 0.5);
+  else if (position === 'bottom') replacement = split('col', targetLeaf, sourceLeaf, 0.5);
+  else return swapPaneIds(root, sourceId, targetId);
+  return replaceLeaf(withoutSource, targetId, replacement);
+}
+
 export function rightmostLeaf(node) {
   if (!node) return null;
   if (node.type === 'leaf') return node;

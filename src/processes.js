@@ -23,29 +23,53 @@ public static class AgentSplitProcCwd {
     public IntPtr InheritedFromUniqueProcessId;
   }
   [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int cls, out PBI pbi, int len, out int retLen);
+  [DllImport("ntdll.dll", EntryPoint="NtQueryInformationProcess")] static extern int NtQueryWow64(IntPtr h, int cls, out IntPtr val, int len, out int retLen);
   [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
   [DllImport("kernel32.dll", SetLastError=true)] static extern bool ReadProcessMemory(IntPtr h, IntPtr baseAddr, byte[] buf, int size, out IntPtr read);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  static string ReadUnicode(IntPtr h, long headerAddr) {
+    byte[] header = new byte[16];
+    IntPtr read;
+    if (!ReadProcessMemory(h, (IntPtr)headerAddr, header, 16, out read)) return "";
+    ushort length = BitConverter.ToUInt16(header, 0);
+    long bufferPtr = IntPtr.Size == 8 ? BitConverter.ToInt64(header, 8) : BitConverter.ToInt32(header, 4);
+    if (length == 0 || length > 32768 || bufferPtr == 0) return "";
+    byte[] strBuf = new byte[length];
+    if (!ReadProcessMemory(h, (IntPtr)bufferPtr, strBuf, length, out read)) return "";
+    return Encoding.Unicode.GetString(strBuf);
+  }
   public static string Get(int pid) {
     IntPtr h = OpenProcess(0x0410, false, pid);
     if (h == IntPtr.Zero) return "";
     try {
       PBI pbi; int ret;
       if (NtQueryInformationProcess(h, 0, out pbi, Marshal.SizeOf(typeof(PBI)), out ret) != 0) return "";
-      bool x64 = IntPtr.Size == 8;
-      int ptrSize = IntPtr.Size;
-      IntPtr read;
-      byte[] ptrBuf = new byte[ptrSize];
-      if (!ReadProcessMemory(h, (IntPtr)((long)pbi.PebBaseAddress + (x64 ? 0x20 : 0x10)), ptrBuf, ptrSize, out read)) return "";
-      long pp = x64 ? BitConverter.ToInt64(ptrBuf, 0) : BitConverter.ToInt32(ptrBuf, 0);
-      byte[] usBuf = new byte[16];
-      if (!ReadProcessMemory(h, (IntPtr)(pp + (x64 ? 0x38 : 0x24)), usBuf, 16, out read)) return "";
-      ushort length = BitConverter.ToUInt16(usBuf, 0);
-      long bufferPtr = x64 ? BitConverter.ToInt64(usBuf, 8) : BitConverter.ToInt32(usBuf, 4);
-      if (length == 0 || bufferPtr == 0) return "";
-      byte[] strBuf = new byte[length];
-      if (!ReadProcessMemory(h, (IntPtr)bufferPtr, strBuf, length, out read)) return "";
-      return Encoding.Unicode.GetString(strBuf);
+      long peb64 = pbi.PebBaseAddress.ToInt64();
+      long peb32 = 0;
+      IntPtr wow; int wowRet;
+      if (IntPtr.Size == 8 && NtQueryWow64(h, 26, out wow, IntPtr.Size, out wowRet) == 0) peb32 = wow.ToInt64();
+      if (IntPtr.Size == 4 || peb32 != 0) {
+        long peb = peb32 != 0 ? peb32 : peb64;
+        byte[] ptrBuf = new byte[4];
+        IntPtr read;
+        if (!ReadProcessMemory(h, (IntPtr)(peb + 0x10), ptrBuf, 4, out read)) return "";
+        long pp = BitConverter.ToInt32(ptrBuf, 0);
+        if (pp == 0) return "";
+        byte[] usBuf = new byte[8];
+        if (!ReadProcessMemory(h, (IntPtr)(pp + 0x24), usBuf, 8, out read)) return "";
+        ushort length = BitConverter.ToUInt16(usBuf, 0);
+        int bufferPtr = BitConverter.ToInt32(usBuf, 4);
+        if (length == 0 || length > 32768 || bufferPtr == 0) return "";
+        byte[] strBuf = new byte[length];
+        if (!ReadProcessMemory(h, (IntPtr)bufferPtr, strBuf, length, out read)) return "";
+        return Encoding.Unicode.GetString(strBuf);
+      }
+      byte[] ptr64 = new byte[8];
+      IntPtr read64;
+      if (!ReadProcessMemory(h, (IntPtr)(peb64 + 0x20), ptr64, 8, out read64)) return "";
+      long pp64 = BitConverter.ToInt64(ptr64, 0);
+      if (pp64 == 0) return "";
+      return ReadUnicode(h, pp64 + 0x38);
     } finally { CloseHandle(h); }
   }
 }
@@ -147,6 +171,11 @@ export class ProcessSampler {
     this.pendingRequest = null;
     this.lastErrorLogAt = 0;
     this.workerBlockedUntil = 0;
+    this.lastSuccessAt = 0;
+    this.lastError = null;
+    this.lastErrorAt = 0;
+    this.lastDurationMs = 0;
+    this.consecutiveFailures = 0;
   }
 
   start() {
@@ -179,6 +208,33 @@ export class ProcessSampler {
 
   get updatedAtMs() {
     return this.updatedAt;
+  }
+
+  /** Read-only scanner health for session discovery diagnostics. */
+  getStatus() {
+    const now = Date.now();
+    const enabled = Boolean(this.enabled);
+    const lastSnapshotAt = this.updatedAt || null;
+    const snapshotAgeMs = lastSnapshotAt ? Math.max(0, now - lastSnapshotAt) : null;
+    const staleAfter = Math.max(1000, this.intervalMs * 3);
+    const stale = Boolean(lastSnapshotAt && snapshotAgeMs > staleAfter);
+    const errorAfterSuccess = Boolean(this.lastError && (!this.lastSuccessAt || this.lastErrorAt > this.lastSuccessAt));
+    return {
+      enabled,
+      healthy: enabled && !errorAfterSuccess && Boolean(this.lastSuccessAt) && !stale,
+      running: !this.stopped,
+      mode: this.platform === 'win32' ? 'powershell-worker' : 'ps',
+      intervalMs: this.intervalMs,
+      lastSuccessAt: this.lastSuccessAt || null,
+      lastSnapshotAt,
+      snapshotAgeMs,
+      stale,
+      lastError: this.lastError || null,
+      lastErrorAt: this.lastErrorAt || null,
+      lastDurationMs: this.lastDurationMs || 0,
+      consecutiveFailures: this.consecutiveFailures,
+      snapshotProcesses: this.snapshot?.size || 0,
+    };
   }
 
   /**
@@ -240,23 +296,28 @@ export class ProcessSampler {
       }
       return this.snapshot;
     }
+    const startedAt = Date.now();
     this.inFlight = true;
     this.inFlightPromise = (async () => {
       const map = this.platform === 'win32' ? await this._windowsSnapshot() : await this._posixSnapshot();
       if (map) {
         this.snapshot = map;
         this.updatedAt = Date.now();
+        this.lastSuccessAt = this.updatedAt;
+        this.lastDurationMs = Math.max(0, this.updatedAt - startedAt);
+        this.lastError = null;
+        this.consecutiveFailures = 0;
         try {
           this.onSnapshot?.(map);
         } catch (err) {
-          this._logError(err);
+          this._recordError(err);
         }
       }
     })();
     try {
       await this.inFlightPromise;
     } catch (err) {
-      this._logError(err);
+      this._recordError(err);
     } finally {
       this.inFlight = false;
       this.inFlightPromise = null;
@@ -270,11 +331,21 @@ export class ProcessSampler {
     this.refreshNow().catch(() => {});
   }
 
+  _recordError(err) {
+    const now = Date.now();
+    this.lastError = String(err?.message || err || '未知错误').slice(0, 500);
+    this.lastErrorAt = now;
+    this.consecutiveFailures++;
+    this._logError(err);
+  }
+
   _logError(err) {
     const now = Date.now();
     if (now - this.lastErrorLogAt > 30000) {
       this.lastErrorLogAt = now;
-      this.logger.warn?.(`[agentsplit] process scan unavailable, using title/screen detection: ${err.message}`);
+      this.logger.warn?.(
+        `[agentsplit] process scan unavailable, using title/screen detection: ${err?.message || err}`,
+      );
     }
   }
 
