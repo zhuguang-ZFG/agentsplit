@@ -123,12 +123,16 @@ function main() {
 
   const signingLink = process.env.CSC_LINK || process.env.WIN_CSC_LINK || '';
   const signingPassword = process.env.CSC_KEY_PASSWORD || process.env.WIN_CSC_KEY_PASSWORD || '';
-  const signed = Boolean(signingLink && signingPassword);
+  const signingName = process.env.CSC_NAME || process.env.WIN_CSC_NAME || '';
+  const signed = Boolean((signingLink && signingPassword) || signingName);
   if (!signed) {
-    console.warn(
-      '警告：未检测到代码签名证书（CSC_LINK / CSC_KEY_PASSWORD）。安装包将以未签名方式构建，Windows 可能提示未知发布者；' +
-        '如需签名，请配置 Base64 PFX 或证书路径与密码后重新构建。',
-    );
+    const message =
+      '未检测到代码签名证书（CSC_LINK / CSC_KEY_PASSWORD 或 CSC_NAME）。安装包将以未签名方式构建，Windows 可能提示未知发布者；' +
+      '如需签名，请配置 Base64 PFX 或证书路径与密码后重新构建。';
+    if (flags.has('--require-signing')) {
+      throw new Error(message);
+    }
+    console.warn(`警告：${message}`);
   }
 
   if (flags.has('--build')) {

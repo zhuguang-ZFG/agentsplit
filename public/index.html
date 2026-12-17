@@ -112,13 +112,17 @@
             </section>
             <section class="side-section side-files-section">
               <div class="side-head">
-                <span>工程文件</span>
+                <button class="side-collapse-btn" type="button" id="files-toggle" aria-expanded="false" title="展开 / 收起工程文件">
+                  <span class="file-arrow" id="files-toggle-arrow">▸</span><span>工程文件</span>
+                </button>
                 <button class="link-btn" type="button" id="files-refresh-btn" title="刷新工程文件树">刷新</button>
               </div>
-              <div class="project-search-box">
-                <input class="text-input" id="project-search-input" type="text" placeholder="搜索文件名 / 内容…" autocomplete="off" spellcheck="false" />
+              <div id="files-section-body" hidden>
+                <div class="project-search-box">
+                  <input class="text-input" id="project-search-input" type="text" placeholder="搜索文件名 / 内容…" autocomplete="off" spellcheck="false" />
+                </div>
+                <div id="project-tree" class="project-tree"><div class="project-empty">展开后读取工程文件…</div></div>
               </div>
-              <div id="project-tree" class="project-tree"><div class="project-empty">正在读取工程文件…</div></div>
             </section>
             <section class="side-section">
               <div class="side-head">

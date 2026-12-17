@@ -170,6 +170,7 @@ const state = {
   focusedPaneId: null,
   maximizedPaneId: null,
   sidebarOpen: true,
+  projectFilesOpen: false,
   broadcast: false,
   wsState: 'idle',
   terminal: new Map(),
@@ -366,6 +367,7 @@ function loadPrefs() {
       state.focusedPaneId = typeof raw.focusedPaneId === 'string' ? raw.focusedPaneId : null;
       state.maximizedPaneId = typeof raw.maximizedPaneId === 'string' ? raw.maximizedPaneId : null;
       state.sidebarOpen = raw.sidebarOpen !== false;
+      state.projectFilesOpen = raw.projectFilesOpen === true;
       state.projectPath = typeof raw.projectPath === 'string' ? raw.projectPath : '';
     }
   } catch {
@@ -412,6 +414,7 @@ function savePrefsNow() {
         focusedPaneId: state.focusedPaneId,
         maximizedPaneId: state.maximizedPaneId,
         sidebarOpen: state.sidebarOpen,
+        projectFilesOpen: state.projectFilesOpen,
         projectPath: state.projectPath,
       }),
     );
@@ -1899,6 +1902,30 @@ function handleAppShortcut(event) {
   return false;
 }
 
+function applyProjectFilesOpen() {
+  const open = Boolean(state.projectFilesOpen);
+  if (els.filesSectionBody) els.filesSectionBody.hidden = !open;
+  if (els.filesToggle) {
+    els.filesToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    const arrow = els.filesToggle.querySelector('.file-arrow');
+    if (arrow) arrow.textContent = open ? '▾' : '▸';
+  }
+}
+
+function setProjectFilesOpen(open) {
+  const next = Boolean(open);
+  if (state.projectFilesOpen === next) {
+    applyProjectFilesOpen();
+    return;
+  }
+  state.projectFilesOpen = next;
+  applyProjectFilesOpen();
+  savePrefsDebounced();
+  if (next && state.projectPath && !state.projectFiles.children.has('')) {
+    fetchProjectTreeDir('', { force: true });
+  }
+}
+
 function focusProjectSearch() {
   if (!state.sidebarOpen) {
     state.sidebarOpen = true;
@@ -1907,6 +1934,7 @@ function focusProjectSearch() {
     scheduleFitAll();
     setTimeout(() => fitAll(), 200);
   }
+  setProjectFilesOpen(true);
   if (!els.projectSearchInput) return;
   els.projectSearchInput.scrollIntoView({ block: 'nearest' });
   els.projectSearchInput.focus();
@@ -1965,7 +1993,10 @@ function renderTreeEntries(entries, depth, pf) {
         }
         return html;
       }
-      return `<button class="file-row is-file" type="button" data-tree-file="${esc(entry.path)}" style="padding-left:${pad + 10}px" title="点击插入路径，双击打开编辑器：${esc(entry.path)}"><span class="file-arrow">·</span><span class="file-name">${esc(entry.name)}</span></button>`;
+      return `<div class="file-row-wrap" style="padding-left:${pad + 4}px">
+        <button class="file-row is-file" type="button" data-tree-file="${esc(entry.path)}" title="在编辑器中打开：${esc(entry.path)}"><span class="file-arrow">↗</span><span class="file-name">${esc(entry.name)}</span></button>
+        <button class="file-row-action" type="button" data-tree-insert="${esc(entry.path)}" title="插入绝对路径到当前终端">＋</button>
+      </div>`;
     })
     .join('');
 }
@@ -1995,10 +2026,13 @@ function renderProjectFiles() {
       pf.searchResults
         .map(
           (item) => `
-        <button class="file-row search-result" type="button" data-file-open="${esc(item.path)}" data-file-line="${esc(item.line || 1)}" title="${esc(`${item.path}${item.line ? `:${item.line}` : ''}`)}">
-          <span class="search-result-path">${esc(item.path)}${item.line ? `:${item.line}` : ''}</span>
-          <span class="search-result-text">${esc(item.kind === 'filename' ? '文件名匹配' : item.text || '')}</span>
-        </button>`,
+        <div class="file-row-wrap">
+          <button class="file-row search-result" type="button" data-file-open="${esc(item.path)}" data-file-line="${esc(item.line || 1)}" title="打开：${esc(`${item.path}${item.line ? `:${item.line}` : ''}`)}">
+            <span class="search-result-path">${esc(item.path)}${item.line ? `:${item.line}` : ''}</span>
+            <span class="search-result-text">${esc(item.kind === 'filename' ? '文件名匹配' : item.text || '')}</span>
+          </button>
+          <button class="file-row-action" type="button" data-file-insert="${esc(item.path)}" title="插入绝对路径到当前终端">＋</button>
+        </div>`,
         )
         .join('') +
       (pf.searchTruncated ? '<div class="window-hint">结果过多，已截断显示。</div>' : '');
@@ -2073,7 +2107,7 @@ function resetProjectFiles({ reload = true } = {}) {
   clearTimeout(projectSearchTimer);
   if (els.projectSearchInput) els.projectSearchInput.value = '';
   renderProjectFiles();
-  if (reload && state.projectPath) fetchProjectTreeDir('', { force: true });
+  if (reload && state.projectPath && state.projectFilesOpen) fetchProjectTreeDir('', { force: true });
 }
 
 async function runProjectSearch(query, seq) {
@@ -2759,7 +2793,7 @@ function openHelpModal() {
           <li><strong>命令面板与系统托盘</strong>：顶栏终端图标或 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 打开命令面板（↑↓ 选择、Enter 执行、Esc 关闭），可快速切换最近工程、启动智能体、打开模板 / GitHub / Magpie 管理 / 设置等。桌面版关闭主窗口会隐藏到系统托盘（不结束守护与窗格）；托盘菜单可显示主窗口、新建窗格、打开命令面板、选择工程、快速切换最近工程、打开设置 / Magpie 管理，或退出应用。</li>
           <li><strong>自动更新</strong>：安装版启动约 6 秒后自动检查 GitHub Releases，发现新版本会发送系统通知并在设置中心「自动更新」区提示，可手动检查更新、下载并「重启并安装」（命令面板 / 托盘菜单「检查更新…」可直接打开设置并检查）；可用 <code>AGENTSPLIT_DISABLE_UPDATE_CHECK=1</code> 关闭启动检查，或用 <code>AGENTSPLIT_UPDATE_FEED_URL</code> 指定自定义 generic 更新源。</li>
           <li>选中的工程会设为「当前工程」并带入启动窗口，新建的智能体与终端默认在该工程目录中启动；启动成功后也会自动记住该工程。</li>
-          <li><strong>工程文件与搜索</strong>：侧栏「工程文件」按层加载目录，点击文件把绝对路径插入当前终端，双击在编辑器中打开；上方搜索框可搜索文件名与内容，点击结果直接定位文件行号。</li>
+          <li><strong>工程文件与搜索</strong>：侧栏「工程文件」默认折叠，点击标题展开并按层加载目录；文件行点击在编辑器中打开，右侧 <kbd>＋</kbd> 把绝对路径插入当前终端；上方搜索框可搜索文件名与内容（优先使用 ripgrep），点击结果定位文件行号，<kbd>＋</kbd> 插入路径。</li>
           <li><strong>GitHub 写操作</strong>：GitHub 概览内可直接新建 Issue；Issue 详情可发表评论、关闭 / 重新打开；PR 详情可选择 Merge / Squash / Rebase 合并（可选删除分支）或 Checkout 到本地。</li>
           <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 3 秒自动扫描该工程内正在运行的 agent。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID、工作目录、终端类型与命令行。仅展示位置，不嵌入、不接管外部进程。</li>
           <li>每个窗格标题栏提供：向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例。</li>
@@ -7802,6 +7836,7 @@ async function connectAndStart() {
     }
     hideBootOverlay();
     state.ready = true;
+    applyProjectFilesOpen();
     savePrefsNow();
     syncTrayState();
     resetProjectFiles();
@@ -7857,7 +7892,11 @@ function bindGlobalListeners() {
   els.broadcastToggle.addEventListener('click', () => toggleBroadcast());
   els.broadcastStop.addEventListener('click', () => toggleBroadcast(false));
 
-  els.filesRefreshBtn?.addEventListener('click', () => resetProjectFiles());
+  els.filesToggle?.addEventListener('click', () => setProjectFilesOpen(!state.projectFilesOpen));
+  els.filesRefreshBtn?.addEventListener('click', () => {
+    setProjectFilesOpen(true);
+    resetProjectFiles();
+  });
   els.projectSearchInput?.addEventListener('input', scheduleProjectSearch);
   els.projectSearchInput?.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
@@ -7891,17 +7930,18 @@ function bindGlobalListeners() {
       renderProjectFiles();
       return;
     }
+    const insertBtn = event.target.closest('[data-tree-insert], [data-file-insert]');
+    if (insertBtn) {
+      insertProjectFileIntoTerminal(insertBtn.dataset.treeInsert || insertBtn.dataset.fileInsert);
+      return;
+    }
     const fileBtn = event.target.closest('[data-tree-file]');
     if (fileBtn) {
-      insertProjectFileIntoTerminal(fileBtn.dataset.treeFile);
+      openProjectFile(fileBtn.dataset.treeFile, 1);
       return;
     }
     const resultBtn = event.target.closest('[data-file-open]');
     if (resultBtn) openProjectFile(resultBtn.dataset.fileOpen, Number(resultBtn.dataset.fileLine) || 1);
-  });
-  els.projectTree?.addEventListener('dblclick', (event) => {
-    const fileBtn = event.target.closest('[data-tree-file]');
-    if (fileBtn) openProjectFile(fileBtn.dataset.treeFile, 1);
   });
   els.sidebar.addEventListener('click', (event) => {
     const paneBtn = event.target.closest('.agent-row');
@@ -8038,6 +8078,8 @@ function cacheElements() {
     'project-search-input',
     'project-tree',
     'files-refresh-btn',
+    'files-toggle',
+    'files-section-body',
     'status-summary',
     'pane-counter',
     'new-pane-btn',

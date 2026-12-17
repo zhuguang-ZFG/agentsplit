@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { findExecutable } from './catalog.js';
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'release', 'dist', '.next', '.cache', '__pycache__']);
 const MAX_ENTRIES = 200;
@@ -134,14 +136,43 @@ async function collectTextFiles(root) {
   return { files, truncated };
 }
 
-/** Search file names and text content inside a project (bounded, skips binaries). */
-export async function searchProjectFiles(projectPath, query, { limit = 100 } = {}) {
-  const { root } = await resolveProjectTarget(projectPath, '');
-  const cleanQuery = String(query || '').trim();
-  if (!cleanQuery || cleanQuery.length > 100) {
-    throw httpError(400, '搜索关键词不能为空且最多 100 个字符', 'INVALID_QUERY');
-  }
-  const maxResults = Math.max(1, Math.min(200, Number(limit) || 100));
+function rgExcludeGlobs() {
+  return [...IGNORED_DIRS, '.tmp*'].flatMap((name) => ['--glob', `!${name}/**`]);
+}
+
+function escapeRipgrepGlob(value) {
+  return String(value).replace(/[\\*?[\]{}()]/g, '\\$&');
+}
+
+function execRg(rgPath, args, { cwd, env, timeout = 15000 } = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      rgPath,
+      args,
+      {
+        cwd,
+        env: env || process.env,
+        timeout,
+        windowsHide: true,
+        maxBuffer: 4 * 1024 * 1024,
+        encoding: 'utf8',
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          if (err.code === 1 && !err.killed) {
+            resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+            return;
+          }
+          reject(err);
+          return;
+        }
+        resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+      },
+    );
+  });
+}
+
+async function searchProjectFilesWithNode(root, cleanQuery, maxResults) {
   const needle = cleanQuery.toLowerCase();
   const { files, truncated: filesTruncated } = await collectTextFiles(root);
   const results = [];
@@ -189,5 +220,96 @@ export async function searchProjectFiles(projectPath, query, { limit = 100 } = {
     results,
     truncated,
     filesScanned: files.length,
+    engine: 'node',
   };
+}
+
+/** Search file names and text content inside a project (ripgrep first, Node fallback). */
+export async function searchProjectFiles(
+  projectPath,
+  query,
+  { limit = 100, env = process.env, useRg = true } = {},
+) {
+  const { root } = await resolveProjectTarget(projectPath, '');
+  const cleanQuery = String(query || '').trim();
+  if (!cleanQuery || cleanQuery.length > 100) {
+    throw httpError(400, '搜索关键词不能为空且最多 100 个字符', 'INVALID_QUERY');
+  }
+  const maxResults = Math.max(1, Math.min(200, Number(limit) || 100));
+  const rg = useRg ? findExecutable('rg', { env }) : null;
+  if (!rg) {
+    return searchProjectFilesWithNode(root, cleanQuery, maxResults);
+  }
+  try {
+    const excludes = rgExcludeGlobs();
+    const [nameRes, contentRes] = await Promise.all([
+      execRg(
+        rg,
+        ['--files', '--hidden', '--no-messages', '--iglob', `*${escapeRipgrepGlob(cleanQuery)}*`, ...excludes, '.'],
+        { cwd: root, env },
+      ),
+      execRg(
+        rg,
+        [
+          '--line-number',
+          '--no-heading',
+          '--color',
+          'never',
+          '--hidden',
+          '--no-messages',
+          '--fixed-strings',
+          '--ignore-case',
+          '--max-filesize',
+          '2M',
+          '--max-count',
+          '20',
+          ...excludes,
+          '-e',
+          cleanQuery,
+          '.',
+        ],
+        { cwd: root, env },
+      ),
+    ]);
+    const results = [];
+    let truncated = false;
+    const filenameMatches = nameRes.stdout
+      .split(/\r?\n/)
+      .map((line) => toPosix(line.trim()).replace(/^\.\//, ''))
+      .filter(Boolean);
+    for (const file of filenameMatches) {
+      if (results.length >= maxResults) {
+        truncated = true;
+        break;
+      }
+      results.push({ path: file, line: null, text: '', kind: 'filename' });
+    }
+    if (filenameMatches.length > maxResults) truncated = true;
+    const contentLines = contentRes.stdout.split(/\r?\n/).filter(Boolean);
+    for (const rawLine of contentLines) {
+      if (results.length >= maxResults) {
+        truncated = true;
+        break;
+      }
+      const match = /^(.+?):(\d+):(.*)$/.exec(rawLine);
+      if (!match) continue;
+      results.push({
+        path: toPosix(match[1]).replace(/^\.\//, ''),
+        line: Number(match[2]) || 1,
+        text: match[3].trim().slice(0, 240),
+        kind: 'content',
+      });
+    }
+    if (results.length >= maxResults && contentLines.length > maxResults) truncated = true;
+    return {
+      projectPath: root,
+      query: cleanQuery,
+      results,
+      truncated,
+      filesScanned: filenameMatches.length,
+      engine: 'rg',
+    };
+  } catch {
+    return searchProjectFilesWithNode(root, cleanQuery, maxResults);
+  }
 }

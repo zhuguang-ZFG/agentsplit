@@ -22,8 +22,8 @@
 - **会话持久化守护**：服务端可作为后台守护运行（`bin/agentsplit-daemon.js`），关闭桌面窗口后窗格与 Magpie 继续存活，重新打开自动连接并回放会话；设置中心可停止守护。
 - **系统托盘与快捷切换**：桌面版创建系统托盘图标，关闭主窗口时隐藏到托盘而不是退出（托盘菜单「退出 AgentSplit」才真正退出）；托盘菜单显示当前工程与窗格 / 工作 / 等待输入数量，支持显示主窗口、新建智能体 / 窗格、打开命令面板、选择工程、快速切换最近工程、设置、Magpie 管理与退出；托盘状态由渲染进程同步，托盘操作通过 IPC 触发主窗口对应动作。
 - **命令面板**：顶栏终端图标或 `Ctrl+Shift+P`（终端聚焦时同样生效）打开命令面板，支持关键词过滤与 ↑↓ / Enter / Esc 键盘操作；内置命令包括新建智能体、切换工程 / 最近工程、布局模板、GitHub 工程信息 / 通知 / 新建 Issue、Magpie Provider/Profile 管理、窗口与缩放 / Magpie 网关、设置、帮助、切换侧栏、广播输入、最大化当前窗格、搜索工程文件 / 当前窗格、检查更新。
-- **工程文件树与全文搜索**：侧栏「工程文件」按层懒加载工程目录（跳过 `node_modules`、`.git`、`release`、`dist`、隐藏临时目录，不跟随符号链接），点击文件插入绝对路径到当前终端、双击打开编辑器；搜索框支持文件名与文本内容搜索（大小写不敏感，最多 5,000 文件 / 2 MB 单文件 / 100 条结果，跳过二进制），点击结果用编辑器定位行列。
-- **自定义快捷键**：设置中心「快捷键」可修改命令面板（默认 `Ctrl+Shift+P`）、项目搜索（`Ctrl+Shift+S`）、新建窗格（`Ctrl+Shift+N`）、切换侧栏（`Ctrl+Shift+B`）；支持修饰键组合校验、冲突提示与恢复默认，保存到 `settings.json`，终端聚焦时同样生效。
+- **工程文件树与全文搜索**：侧栏「工程文件」默认折叠（点击标题展开，状态持久化到本地偏好；`Ctrl+Shift+S` / 命令面板「搜索工程文件」会自动展开并聚焦），按层懒加载工程目录（跳过 `node_modules`、`.git`、`release`、`dist`、隐藏临时目录，不跟随符号链接）；文件行统一为「点击打开编辑器 + 右侧 ＋ 插入绝对路径到当前终端」；搜索框支持文件名与文本内容搜索（优先使用 `rg`，缺失或失败时回退 Node 扫描；大小写不敏感、跳过二进制、上限 100 条结果），搜索结果同样支持点击定位行号与 ＋ 插入路径。
+- **自定义快捷键**：设置中心「快捷键」可修改命令面板（默认 `Ctrl+Shift+P`）、项目搜索（`Ctrl+Shift+S`）、新建窗格（`Ctrl+Shift+N`）、切换侧栏（`Ctrl+Shift+B`）；支持修饰键组合校验、冲突提示与恢复默认，保存到 `settings.json`，终端聚焦时同样生效（命令面板快捷键在输入框聚焦时也可用）。
 - **自动更新**：集成 `electron-updater`（GitHub Releases provider，仓库 `zhuguang-ZFG/agentsplit`）；安装版启动约 6 秒后自动检查更新，发现新版本发送系统通知并在设置中心「自动更新」区显示，可手动「检查更新 / 下载更新 / 重启并安装」，命令面板或托盘菜单的「检查更新…」可直接打开设置并触发检查。下载安装前会停止后台会话守护以避免文件占用；检测到从 `release/win-unpacked` 免安装目录运行时仍可检查/下载更新，但隐藏安装按钮并提示使用 NSIS 安装版；开发模式（`electron .`）与浏览器模式不执行自动更新。支持 `AGENTSPLIT_DISABLE_UPDATE_CHECK=1` 关闭启动检查、`AGENTSPLIT_UPDATE_FEED_URL` 覆盖 generic 更新源。
 - **CC Switch 迁移检测与一键导入**：检测 `~/.cc-switch`（`AGENTSPLIT_CCS_HOME` 可覆盖）、CCS 本地代理 15721 及 Claude Code / Codex / Embit 配置中的代理占用，提示受影响 Agent 并可备份 CC Switch 数据目录；设置中心「一键导入 Provider 到 Magpie」弹窗读取 `cc-switch.db` 的 Provider，预览协议 / Host / 模型（不返回 API Key），按「协议 + Base URL + Key」标记并默认跳过重复项，默认勾选其余可导入项后逐个调用 `magpie provider add`（Claude/Anthropic → `anthropic=`、Codex/Responses → `responses=`、Gemini → `gemini=`、其余 → `url=`），OAuth / 订阅 / 缺少 Key 或 Base URL 的项跳过并提示到 Magpie 管理界面登录；导入结果可「移除本次导入」回滚该批次创建的 Magpie Provider。
 - **Magpie Provider / Profile 管理**：窗口面板 → 「Provider / Profile 管理」打开内嵌管理弹窗：列出自定义 API Provider（协议、Base URL、模型数、是否已设置 Key，不回显 Key），支持新增、编辑、测试连接与两步确认删除；Profile 区可保存当前 Agent 设置为 Profile、应用 / 删除 Profile、绑定 / 解绑当前工程，切换工程时自动 `magpie use` 该工程绑定的 Profile。
@@ -80,7 +80,7 @@ npm run release -- --build --publish # 一步构建、校验并发布
 
 也可以手工执行：更新 `package.json` 版本号 → `npm run dist` → 创建 GitHub Release `v<version>` 并上传 `release/AgentSplit-Setup-<version>.exe`、`.blockmap` 与 `latest.yml`。仓库已配置 `.github/workflows/release.yml`，推送与 `package.json` 版本一致的 `v*` 标签即可在 Windows runner 上测试、构建并发布（需要仓库 `contents: write` 权限）。
 
-代码签名：electron-builder 支持通过环境变量 `CSC_LINK`（Base64 PFX 或证书路径）与 `CSC_KEY_PASSWORD` 自动签名；GitHub Actions 使用可选 secrets `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD`。未配置证书时 `npm run release` 会明确提示安装包未签名，Windows 首次运行/更新可能显示“未知发布者”；要消除该提示需要购买并配置受信任的代码签名证书（或自签名后手动导入受信任根，仅适合内部部署）。
+代码签名：electron-builder 支持通过环境变量 `CSC_LINK`（Base64 PFX 或证书路径）+ `CSC_KEY_PASSWORD`，或 Windows 证书库证书名 `CSC_NAME` 自动签名；GitHub Actions 使用可选 secrets `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` / `WIN_CSC_NAME`。未配置证书时 `npm run release` 会明确提示安装包未签名；发布流水线可加 `--require-signing` 让未签名构建直接失败。要消除系统“未知发布者”提示必须配置受信任的代码签名证书（或自签名后手动导入受信任根，仅适合内部部署）。
 
 ## 选择工程
 

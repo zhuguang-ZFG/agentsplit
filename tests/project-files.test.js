@@ -57,6 +57,11 @@ test('searchProjectFiles finds file names and content, skips binary and ignored 
     assert.ok(paths.includes('content:src/app.js:1'));
     const nameResult = await searchProjectFiles(root, 'app.js');
     assert.ok(nameResult.results.some((item) => item.kind === 'filename' && item.path === 'src/app.js'));
+    const fallback = await searchProjectFiles(root, 'ALPHA', { useRg: false });
+    assert.equal(fallback.engine, 'node');
+    assert.ok(
+      fallback.results.some((item) => item.kind === 'content' && item.path === 'src/app.js' && item.line === 1),
+    );
     assert.ok(paths.includes('content:README.md:2'));
     assert.ok(paths.includes('content:README.md:3'));
     assert.ok(paths.includes('content:src/nested/deep.txt:1'));
