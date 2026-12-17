@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   configureEmbitProject,
+  describeEmbit,
   embitMagpieRuntimeEnv,
   embitProjectHome,
   readEmbitConfig,
@@ -61,6 +62,29 @@ test('readEmbitConfig parses model, provider and Magpie usage from config.toml',
     assert.equal(config.usesMagpie, false);
     const missing = readEmbitConfig(ctx.executable, path.join(ctx.root, 'other'), ctx.env);
     assert.equal(missing.initialized, false);
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test('describeEmbit reports environment and local-file credentials for the configured key env', () => {
+  const ctx = setupProject(BASE_CONFIG.replace('EMBIT_API_KEY', 'CUSTOM_KEY'));
+  try {
+    const missing = describeEmbit(ctx.executable, ctx.project, ctx.env);
+    assert.equal(missing.initialized, true);
+    assert.equal(missing.modelConfigured, true);
+    assert.equal(missing.apiKeyEnv, 'CUSTOM_KEY');
+    assert.equal(missing.apiKeyPresent, false);
+    assert.equal(missing.apiKeySource, 'missing');
+
+    const fromEnv = describeEmbit(ctx.executable, ctx.project, { ...ctx.env, CUSTOM_KEY: 'env-secret' });
+    assert.equal(fromEnv.apiKeyPresent, true);
+    assert.equal(fromEnv.apiKeySource, 'environment');
+
+    fs.writeFileSync(path.join(ctx.home, 'credentials.json'), JSON.stringify({ CUSTOM_KEY: 'local-secret' }));
+    const fromFile = describeEmbit(ctx.executable, ctx.project, ctx.env);
+    assert.equal(fromFile.apiKeyPresent, true);
+    assert.equal(fromFile.apiKeySource, 'local-file');
   } finally {
     fs.rmSync(ctx.root, { recursive: true, force: true });
   }

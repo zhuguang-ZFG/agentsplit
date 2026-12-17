@@ -124,6 +124,19 @@ export function readEmbitConfig(agentExecutable, cwd, env = process.env) {
   };
 }
 
+function hasLocalApiKey(home, apiKeyEnv) {
+  if (!home || !API_KEY_ENV_RE.test(apiKeyEnv || '')) return false;
+  const file = path.join(home, 'credentials.json');
+  try {
+    const stat = fs.lstatSync(file);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 64 * 1024) return false;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Boolean(parsed && typeof parsed === 'object' && typeof parsed[apiKeyEnv] === 'string' && parsed[apiKeyEnv]);
+  } catch {
+    return false;
+  }
+}
+
 /** Read-only Embit installation/project readiness for the launch UI. */
 export function describeEmbit(agentExecutable, cwd, env = process.env) {
   const projectPath = path.resolve(cwd || '.');
@@ -150,6 +163,10 @@ export function describeEmbit(agentExecutable, cwd, env = process.env) {
   const config = readEmbitConfig(executable, projectPath, env);
   const modelEnv = Boolean(env.EMBIT_MODEL);
   const baseUrlEnv = Boolean(env.EMBIT_BASE_URL);
+  const apiKeyEnv = API_KEY_ENV_RE.test(config.apiKeyEnv || '') ? config.apiKeyEnv : 'EMBIT_API_KEY';
+  const envKeyPresent = Boolean(env[apiKeyEnv]);
+  const projectHome = config.configFile ? path.dirname(config.configFile) : embitProjectHome(executable, projectPath, env);
+  const localKeyPresent = !envKeyPresent && hasLocalApiKey(projectHome, apiKeyEnv);
   return {
     installed: true,
     name: 'Embit',
@@ -166,9 +183,10 @@ export function describeEmbit(agentExecutable, cwd, env = process.env) {
     model: config.model,
     providerType: config.providerType,
     baseUrl: config.baseUrl,
-    apiKeyEnv: config.apiKeyEnv,
+    apiKeyEnv,
     usesMagpie: config.usesMagpie,
-    apiKeyPresent: Boolean(env.EMBIT_API_KEY),
+    apiKeyPresent: envKeyPresent || localKeyPresent,
+    apiKeySource: envKeyPresent ? 'environment' : localKeyPresent ? 'local-file' : 'missing',
     modelEnvConfigured: modelEnv && baseUrlEnv,
     modelEnvMismatch: modelEnv !== baseUrlEnv,
   };

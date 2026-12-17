@@ -7698,7 +7698,7 @@ function openSettingsModal(options = {}) {
           </div>
           <div class="config-actions">
             <button class="btn btn-primary btn-mini" type="button" id="settings-embit-save">保存 Embit 配置</button>
-            <span class="window-hint">${info.apiKeyPresent ? 'EMBIT_API_KEY 已在环境中设置' : '配置指向 Magpie 时，启动 Embit 会自动补 Magpie 本机 key'}</span>
+            <span class="window-hint">${info.apiKeyPresent ? esc(info.apiKeySource === 'local-file' ? `本地凭据 ${info.apiKeyEnv || 'EMBIT_API_KEY'} 已保存` : `${info.apiKeyEnv || 'EMBIT_API_KEY'} 已在环境中设置`) : '配置指向 Magpie 时，启动 Embit 会自动补 Magpie 本机 key'}</span>
           </div>
           <div class="form-error" id="settings-embit-error" hidden></div>`;
         const modelInput = embitBody.querySelector('#settings-embit-model');
@@ -10006,10 +10006,11 @@ function renderEmbitStatus(el, info) {
       : '<span class="embit-chip is-info">首次启动自动初始化</span>',
   );
   chips.push(info.modelConfigured ? '<span class="embit-chip is-ok">模型已配置</span>' : '<span class="embit-chip is-warn">模型未配置</span>');
+  const keyEnvName = info.apiKeyEnv || 'EMBIT_API_KEY';
   chips.push(
     info.apiKeyPresent
-      ? '<span class="embit-chip is-ok">EMBIT_API_KEY 已设置</span>'
-      : '<span class="embit-chip is-warn">EMBIT_API_KEY 未设置</span>',
+      ? `<span class="embit-chip is-ok">${esc(info.apiKeySource === 'local-file' ? `本地凭据 ${keyEnvName}` : `${keyEnvName} 已设置`)}</span>`
+      : `<span class="embit-chip is-warn">${esc(keyEnvName)} 未设置</span>`,
   );
   const notes = [];
   if (!info.enginePresent) {
@@ -10022,7 +10023,7 @@ function renderEmbitStatus(el, info) {
       tone: 'info',
       text: info.modelEnvConfigured
         ? '将使用环境变量 EMBIT_MODEL / EMBIT_BASE_URL 初始化模型配置。'
-        : '模型未配置：启动后进入 Embit 的 /login 或 /provider 引导，也可提前设置 EMBIT_MODEL、EMBIT_BASE_URL、EMBIT_API_KEY。',
+        : `模型未配置：启动后进入 Embit 的 /login 或 /provider 引导，也可提前设置 EMBIT_MODEL、EMBIT_BASE_URL、${keyEnvName}。`,
     });
   }
   if (!info.initialized) {
