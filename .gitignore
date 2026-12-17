@@ -10,3 +10,6 @@ Thumbs.db
 
 # Bundled Magpie CLI binary is downloaded by `npm run fetch:magpie`
 assets/magpie/win32-x64/
+
+# Test runtime artifacts
+tests/fixtures/.ext.pid
