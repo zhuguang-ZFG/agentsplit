@@ -1,0 +1,893 @@
+import electron from 'electron';
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startServer } from '../src/server.js';
+import { installGlobalStateExtensions } from '../src/omp-pi.js';
+import {
+  checkDaemonHealth,
+  clearDaemonInfo,
+  daemonPaths,
+  isProcessAlive,
+  readDaemonInfo,
+  resolveDaemonConfigDir,
+} from '../src/daemon.js';
+import {
+  clampZoom,
+  normalizeWindowState,
+  initialBounds,
+  nextDisplayBounds,
+  resetBounds,
+} from '../src/window-state.js';
+
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  clipboard,
+  shell,
+  Menu,
+  dialog,
+  nativeImage,
+  screen,
+  globalShortcut,
+  Notification,
+  Tray,
+} = electron;
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+const ICON_PATH = path.join(ROOT, 'assets', 'icon.png');
+
+let mainWindow = null;
+let serverHandle = null;
+let quitting = false;
+let serverShutdownStarted = false;
+let usedDaemon = false;
+let tray = null;
+let trayState = {
+  projectPath: '',
+  projectName: '',
+  recentProjects: [],
+  paneCount: 0,
+  blockedCount: 0,
+  workingCount: 0,
+};
+let appUrl = null;
+let appBaseUrl = null;
+let magpiePanelWindow = null;
+let windowState = normalizeWindowState(null);
+let windowStateFile = null;
+let windowStateSaveTimer = null;
+let shortcutsEnabled = false;
+
+const GLOBAL_SHORTCUTS = [
+  { accelerator: 'CommandOrControl+Alt+Up', action: () => stepZoom(0.1) },
+  { accelerator: 'CommandOrControl+Alt+Down', action: () => stepZoom(-0.1) },
+  { accelerator: 'CommandOrControl+Alt+0', action: () => applyZoom(1) },
+  { accelerator: 'CommandOrControl+Alt+F', action: () => setFullscreen(!windowState.fullscreen) },
+  { accelerator: 'CommandOrControl+Alt+T', action: () => setAlwaysOnTop(!windowState.alwaysOnTop) },
+];
+
+app.setName('AgentSplit');
+if (process.platform === 'win32') app.setAppUserModelId('com.agentsplit.app');
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
+function windowStatePath() {
+  const configDir = process.env.AGENTSPLIT_HOME
+    ? path.resolve(process.env.AGENTSPLIT_HOME)
+    : path.join(os.homedir(), '.agentsplit');
+  return path.join(configDir, 'window-state.json');
+}
+
+function loadWindowState() {
+  windowStateFile = windowStatePath();
+  try {
+    windowState = normalizeWindowState(JSON.parse(fs.readFileSync(windowStateFile, 'utf8')));
+  } catch {
+    windowState = normalizeWindowState(null);
+  }
+  return windowState;
+}
+
+function saveWindowStateNow() {
+  if (!windowStateFile) return;
+  try {
+    fs.mkdirSync(path.dirname(windowStateFile), { recursive: true });
+    fs.writeFileSync(windowStateFile, `${JSON.stringify(windowState, null, 2)}\n`, 'utf8');
+  } catch {
+    // Persisting window state is best-effort.
+  }
+}
+
+function scheduleSaveWindowState() {
+  clearTimeout(windowStateSaveTimer);
+  windowStateSaveTimer = setTimeout(saveWindowStateNow, 250);
+  windowStateSaveTimer.unref?.();
+}
+
+function displayList() {
+  const primaryId = screen.getPrimaryDisplay().id;
+  return screen.getAllDisplays().map((display) => ({
+    id: display.id,
+    label: display.label || `显示器 ${display.id}`,
+    bounds: display.bounds,
+    workArea: display.workArea,
+    scaleFactor: display.scaleFactor,
+    primary: display.id === primaryId,
+  }));
+}
+
+function windowStateSnapshot() {
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  const displays = displayList();
+  const bounds = win ? win.getNormalBounds() : windowState.bounds;
+  let currentDisplayId = null;
+  if (win && displays.length) {
+    try {
+      currentDisplayId = screen.getDisplayMatching(win.getBounds()).id;
+    } catch {
+      currentDisplayId = null;
+    }
+  }
+  return {
+    zoomFactor: windowState.zoomFactor,
+    fullscreen: win ? win.isFullScreen() : windowState.fullscreen,
+    maximized: win ? win.isMaximized() : false,
+    alwaysOnTop: win ? win.isAlwaysOnTop() : windowState.alwaysOnTop,
+    globalShortcuts: shortcutsEnabled,
+    bounds: bounds || null,
+    displays,
+    currentDisplayId,
+    configFile: windowStateFile,
+  };
+}
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function sendTrayAction(action, payload = {}) {
+  showMainWindow();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.send('tray:action', action, payload);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function rebuildTrayMenu() {
+  if (!tray) return;
+  const recent = Array.isArray(trayState.recentProjects) ? trayState.recentProjects : [];
+  const statusParts = [];
+  if (trayState.paneCount > 0) statusParts.push(`${trayState.paneCount} 个窗格`);
+  if (trayState.workingCount > 0) statusParts.push(`${trayState.workingCount} 个工作`);
+  if (trayState.blockedCount > 0) statusParts.push(`${trayState.blockedCount} 个等待输入`);
+  const template = [
+    { label: trayState.projectName ? `当前工程：${trayState.projectName}` : 'AgentSplit', enabled: false },
+    { label: statusParts.length ? statusParts.join(' · ') : '无运行窗格', enabled: false },
+    { type: 'separator' },
+    { label: '显示主窗口', click: () => showMainWindow() },
+    { label: '新建智能体 / 窗格…', click: () => sendTrayAction('new-pane') },
+    { label: '命令面板…', click: () => sendTrayAction('command-palette') },
+    { label: '选择工程…', click: () => sendTrayAction('pick-project') },
+    {
+      label: '快速切换工程',
+      enabled: recent.length > 0,
+      submenu: recent.length
+        ? recent.map((projectPath) => ({
+            label: `${path.basename(projectPath) || projectPath} — ${projectPath}`,
+            click: () => sendTrayAction('switch-project', { path: projectPath }),
+          }))
+        : [{ label: '暂无最近工程', enabled: false }],
+    },
+    { type: 'separator' },
+    { label: '设置…', click: () => sendTrayAction('settings') },
+    { label: 'Magpie 管理…', click: () => sendTrayAction('magpie-manage') },
+    { type: 'separator' },
+    {
+      label: '退出 AgentSplit',
+      click: () => {
+        quitting = true;
+        app.quit();
+      },
+    },
+  ];
+  try {
+    tray.setContextMenu(Menu.buildFromTemplate(template));
+    const tooltipParts = ['AgentSplit'];
+    if (trayState.projectName) tooltipParts.push(trayState.projectName);
+    if (trayState.blockedCount) tooltipParts.push(`${trayState.blockedCount} 个等待输入`);
+    tray.setToolTip(tooltipParts.join(' · '));
+  } catch {
+    // ignore tray menu errors
+  }
+}
+
+function updateTrayState(payload = {}) {
+  const clean = (value) => (typeof value === 'string' ? value.trim().slice(0, 600) : '');
+  const recentProjects = Array.isArray(payload.recentProjects)
+    ? payload.recentProjects.map(clean).filter(Boolean).slice(0, 10)
+    : [];
+  trayState = {
+    projectPath: clean(payload.projectPath),
+    projectName: clean(payload.projectName).slice(0, 80),
+    recentProjects,
+    paneCount: Math.max(0, Math.min(99, Number(payload.paneCount) || 0)),
+    blockedCount: Math.max(0, Math.min(99, Number(payload.blockedCount) || 0)),
+    workingCount: Math.max(0, Math.min(99, Number(payload.workingCount) || 0)),
+  };
+  rebuildTrayMenu();
+  return Boolean(tray);
+}
+
+function createTray() {
+  if (tray) return;
+  try {
+    let source = nativeImage.createEmpty();
+    if (fs.existsSync(ICON_PATH)) {
+      try {
+        source = nativeImage.createFromBuffer(fs.readFileSync(ICON_PATH));
+      } catch {
+        source = nativeImage.createFromPath(ICON_PATH);
+      }
+    }
+    const image = source.isEmpty() ? source : source.resize({ width: 16, height: 16 });
+    if (image.isEmpty()) throw new Error('托盘图标为空');
+    tray = new Tray(image);
+    tray.setToolTip('AgentSplit');
+    tray.on('click', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isVisible() && mainWindow.isFocused()) mainWindow.hide();
+        else showMainWindow();
+      } else if (appUrl) {
+        createWindow(appUrl, appBaseUrl);
+      }
+    });
+    tray.on('double-click', () => showMainWindow());
+    rebuildTrayMenu();
+  } catch (err) {
+    console.error('[agentsplit] 创建系统托盘失败：', err?.message || err);
+    tray = null;
+  }
+}
+
+function broadcastWindowState() {
+  const snapshot = windowStateSnapshot();
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('window:state-changed', snapshot);
+    }
+  } catch {
+    // ignore
+  }
+  return snapshot;
+}
+
+function applyZoom(value) {
+  const next = clampZoom(value, 1);
+  windowState.zoomFactor = next;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.setZoomFactor(next);
+    } catch {
+      // ignore
+    }
+  }
+  scheduleSaveWindowState();
+  return broadcastWindowState();
+}
+
+function stepZoom(delta) {
+  return applyZoom(Math.round((windowState.zoomFactor + Number(delta || 0)) * 100) / 100);
+}
+
+function setFullscreen(enabled) {
+  windowState.fullscreen = Boolean(enabled);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.setFullScreen(windowState.fullscreen);
+    } catch {
+      // ignore
+    }
+  }
+  scheduleSaveWindowState();
+  return broadcastWindowState();
+}
+
+function setAlwaysOnTop(enabled) {
+  windowState.alwaysOnTop = Boolean(enabled);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.setAlwaysOnTop(windowState.alwaysOnTop);
+    } catch {
+      // ignore
+    }
+  }
+  scheduleSaveWindowState();
+  return broadcastWindowState();
+}
+
+function moveToNextDisplay() {
+  if (!mainWindow || mainWindow.isDestroyed()) return windowStateSnapshot();
+  const target = nextDisplayBounds(mainWindow.getNormalBounds(), displayList());
+  if (target) {
+    try {
+      if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+      if (mainWindow.isMaximized()) mainWindow.unmaximize();
+      mainWindow.setBounds(target);
+      windowState.bounds = target;
+      windowState.fullscreen = false;
+    } catch {
+      // ignore
+    }
+  }
+  scheduleSaveWindowState();
+  return broadcastWindowState();
+}
+
+function resetWindowPosition() {
+  if (!mainWindow || mainWindow.isDestroyed()) return windowStateSnapshot();
+  const target = resetBounds(displayList());
+  try {
+    if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    mainWindow.setBounds(target);
+    windowState.bounds = target;
+    windowState.fullscreen = false;
+  } catch {
+    // ignore
+  }
+  scheduleSaveWindowState();
+  return broadcastWindowState();
+}
+
+function daemonContext() {
+  const configDir = resolveDaemonConfigDir({ env: process.env });
+  return { configDir, ...daemonPaths(configDir) };
+}
+
+async function requestDaemonShutdown(info) {
+  if (!info?.baseUrl || !info?.token) return false;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    try {
+      await fetch(`${info.baseUrl}/api/daemon/shutdown`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${info.token}` },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    const deadline = Date.now() + 3500;
+    while (Date.now() < deadline) {
+      if (!(await checkDaemonHealth(info, { timeoutMs: 400 }))) return true;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    return !(await checkDaemonHealth(info, { timeoutMs: 400 }));
+  } catch {
+    return false;
+  }
+}
+
+async function ensureDaemonServer() {
+  if (process.env.AGENTSPLIT_NO_DAEMON === '1') return null;
+  const { configDir, infoFile, logFile } = daemonContext();
+  const existing = readDaemonInfo(infoFile);
+  if (existing) {
+    if (existing.version === app.getVersion() && (await checkDaemonHealth(existing))) {
+      return existing;
+    }
+    if (isProcessAlive(existing.pid)) {
+      const stopped = await requestDaemonShutdown(existing);
+      if (!stopped && isProcessAlive(existing.pid)) {
+        try {
+          process.kill(existing.pid, 'SIGTERM');
+        } catch {
+          // ignore
+        }
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+    }
+    clearDaemonInfo(infoFile);
+  }
+  try {
+    if (fs.existsSync(logFile) && fs.statSync(logFile).size > 2 * 1024 * 1024) {
+      fs.rmSync(logFile, { force: true });
+    }
+  } catch {
+    // ignore log rotation errors
+  }
+  fs.mkdirSync(configDir, { recursive: true });
+  let logFd = null;
+  let child = null;
+  try {
+    logFd = fs.openSync(logFile, 'a');
+    const daemonScript = path.join(ROOT, 'bin', 'agentsplit-daemon.js');
+    child = spawn(process.execPath, [daemonScript], {
+      env: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: '1',
+        AGENTSPLIT_DAEMON_CHILD: '1',
+        AGENTSPLIT_DAEMON_CWD: resolveStartupCwd(),
+        AGENTSPLIT_HOME: configDir,
+      },
+      detached: true,
+      stdio: ['ignore', logFd, logFd],
+      windowsHide: true,
+    });
+    child.unref();
+  } catch {
+    return null;
+  } finally {
+    if (logFd !== null) {
+      try {
+        fs.closeSync(logFd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+  const deadline = Date.now() + 12000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const info = readDaemonInfo(infoFile);
+    if (info && info.version === app.getVersion() && (await checkDaemonHealth(info, { timeoutMs: 800 }))) {
+      return info;
+    }
+    if (child && child.exitCode !== null && child.exitCode !== undefined) break;
+  }
+  const bad = readDaemonInfo(infoFile);
+  if (bad && isProcessAlive(bad.pid) && !(await checkDaemonHealth(bad, { timeoutMs: 500 }))) {
+    try {
+      process.kill(bad.pid, 'SIGTERM');
+    } catch {
+      // ignore
+    }
+    clearDaemonInfo(infoFile);
+  }
+  return null;
+}
+
+async function stopDaemonProcess() {
+  const { infoFile } = daemonContext();
+  const info = readDaemonInfo(infoFile);
+  if (!info) return { ok: false, error: '未检测到后台守护进程' };
+  const stopped = await requestDaemonShutdown(info);
+  if (!stopped && isProcessAlive(info.pid)) {
+    try {
+      process.kill(info.pid, 'SIGTERM');
+    } catch {
+      // ignore
+    }
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      if (!(await checkDaemonHealth(info, { timeoutMs: 400 }))) break;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+  clearDaemonInfo(infoFile, info.pid);
+  if (usedDaemon) {
+    setTimeout(() => app.quit(), 350);
+  }
+  return { ok: true };
+}
+
+function applyGlobalShortcuts(enabled) {
+  const want = Boolean(enabled);
+  if (want === shortcutsEnabled) return windowStateSnapshot();
+  if (!want) {
+    globalShortcut.unregisterAll();
+    shortcutsEnabled = false;
+    windowState.globalShortcuts = false;
+    scheduleSaveWindowState();
+    return broadcastWindowState();
+  }
+  const registered = [];
+  const failed = [];
+  for (const entry of GLOBAL_SHORTCUTS) {
+    try {
+      const ok = globalShortcut.register(entry.accelerator, entry.action);
+      if (ok) registered.push(entry.accelerator);
+      else failed.push(entry.accelerator);
+    } catch {
+      failed.push(entry.accelerator);
+    }
+  }
+  if (failed.length) {
+    for (const accelerator of registered) {
+      try {
+        globalShortcut.unregister(accelerator);
+      } catch {
+        // ignore
+      }
+    }
+    shortcutsEnabled = false;
+    windowState.globalShortcuts = false;
+    const err = new Error(`无法注册全局快捷键：${failed.join('、')}`);
+    err.status = 409;
+    err.code = 'SHORTCUT_UNAVAILABLE';
+    throw err;
+  }
+  shortcutsEnabled = true;
+  windowState.globalShortcuts = true;
+  scheduleSaveWindowState();
+  return broadcastWindowState();
+}
+
+function resolveStartupCwd() {
+  const argCwd = process.argv.find((arg) => arg.startsWith('--cwd='));
+  if (argCwd) return path.resolve(argCwd.slice('--cwd='.length));
+  if (process.env.AGENTSPLIT_CWD) return path.resolve(process.env.AGENTSPLIT_CWD);
+  if (app.isPackaged) return os.homedir();
+  return process.cwd();
+}
+
+function registerIpc() {
+  ipcMain.handle('clipboard:read', () => clipboard.readText());
+  ipcMain.handle('clipboard:readImage', async () => {
+    try {
+      const items = await clipboard.read();
+      for (const item of items || []) {
+        const types = Array.isArray(item?.types) ? item.types : [];
+        const type =
+          types.find((entry) => entry === 'image/png') || types.find((entry) => /^image\//.test(entry));
+        if (!type) continue;
+        const payload = await item.getType(type);
+        if (!payload) continue;
+        let buffer;
+        if (typeof payload === 'string') buffer = Buffer.from(payload, 'base64');
+        else if (typeof payload.arrayBuffer === 'function') buffer = Buffer.from(await payload.arrayBuffer());
+        else if (Buffer.isBuffer(payload)) buffer = payload;
+        else continue;
+        if (!buffer.length) continue;
+        if (type !== 'image/png') {
+          const image = nativeImage.createFromBuffer(buffer);
+          if (!image || image.isEmpty()) continue;
+          buffer = image.toPNG();
+        }
+        if (!buffer || !buffer.length) continue;
+        if (buffer.length > 8 * 1024 * 1024) return { tooLarge: true };
+        return { pngBase64: buffer.toString('base64') };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.handle('clipboard:write', async (_event, text) => {
+    await clipboard.writeText(String(text ?? ''));
+    return true;
+  });
+  ipcMain.handle('app:openExternal', async (_event, url) => {
+    if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+      await shell.openExternal(url);
+      return true;
+    }
+    return false;
+  });
+  ipcMain.handle('app:info', () => ({
+    isDesktop: true,
+    platform: process.platform,
+    version: app.getVersion(),
+    electron: process.versions.electron,
+  }));
+  ipcMain.handle('dialog:pickDirectory', async (_event, options = {}) => {
+    const owner = BrowserWindow.getFocusedWindow() || mainWindow;
+    const result = await dialog.showOpenDialog(owner || undefined, {
+      title: typeof options.title === 'string' ? options.title : '选择工程文件夹',
+      defaultPath: typeof options.defaultPath === 'string' && options.defaultPath ? options.defaultPath : undefined,
+      buttonLabel: '选择文件夹',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || !result.filePaths?.length) return null;
+    return result.filePaths[0];
+  });
+  ipcMain.handle('window:getState', () => windowStateSnapshot());
+  ipcMain.handle('window:setZoom', (_event, value) => applyZoom(value));
+  ipcMain.handle('window:stepZoom', (_event, delta) => stepZoom(delta));
+  ipcMain.handle('window:setFullscreen', (_event, enabled) => setFullscreen(enabled));
+  ipcMain.handle('window:setAlwaysOnTop', (_event, enabled) => setAlwaysOnTop(enabled));
+  ipcMain.handle('window:moveToNextDisplay', () => moveToNextDisplay());
+  ipcMain.handle('window:resetPosition', () => resetWindowPosition());
+  ipcMain.handle('window:setGlobalShortcuts', (_event, enabled) => {
+    try {
+      return { ok: true, state: applyGlobalShortcuts(enabled) };
+    } catch (err) {
+      return { ok: false, error: err?.message || '无法注册全局快捷键', state: windowStateSnapshot() };
+    }
+  });
+  ipcMain.handle('app:notify', (_event, payload = {}) => {
+    try {
+      if (!Notification.isSupported()) return false;
+      const title = String(payload?.title || 'AgentSplit').slice(0, 120);
+      const body = String(payload?.body || '').slice(0, 500);
+      const notification = new Notification({ title, body });
+      notification.on('click', () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      });
+      notification.show();
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  ipcMain.handle('magpie:openPanel', async (_event, targetUrl) => {
+    let parsed;
+    try {
+      parsed = new URL(String(targetUrl || ''));
+    } catch {
+      return { ok: false, error: '管理页面地址不合法' };
+    }
+    if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1') {
+      return { ok: false, error: '只允许打开本机 Magpie 管理页面' };
+    }
+    if (magpiePanelWindow && !magpiePanelWindow.isDestroyed()) {
+      magpiePanelWindow.loadURL(parsed.toString());
+      if (magpiePanelWindow.isMinimized()) magpiePanelWindow.restore();
+      magpiePanelWindow.show();
+      magpiePanelWindow.focus();
+      return { ok: true };
+    }
+    magpiePanelWindow = new BrowserWindow({
+      width: 1320,
+      height: 880,
+      minWidth: 900,
+      minHeight: 600,
+      parent: mainWindow || undefined,
+      backgroundColor: '#0b0f16',
+      title: 'Magpie 管理',
+      autoHideMenuBar: true,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: false,
+      },
+    });
+    magpiePanelWindow.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+      return { action: 'deny' };
+    });
+    magpiePanelWindow.on('closed', () => {
+      magpiePanelWindow = null;
+    });
+    magpiePanelWindow.loadURL(parsed.toString());
+    return { ok: true };
+  });
+  ipcMain.handle('daemon:stop', () => stopDaemonProcess());
+  ipcMain.handle('tray:update', (_event, payload = {}) => updateTrayState(payload || {}));
+}
+
+function createWindow(url, origin) {
+  const icon = fs.existsSync(ICON_PATH) ? ICON_PATH : undefined;
+  const bounds = initialBounds(windowState.bounds, displayList());
+  windowState.bounds = bounds;
+  mainWindow = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    minWidth: 980,
+    minHeight: 640,
+    show: false,
+    alwaysOnTop: windowState.alwaysOnTop,
+    backgroundColor: '#0a0d12',
+    title: 'AgentSplit',
+    icon,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      backgroundThrottling: false,
+    },
+  });
+  const applySavedZoom = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      mainWindow.webContents.setZoomFactor(windowState.zoomFactor);
+    } catch {
+      // ignore
+    }
+  };
+  applySavedZoom();
+  mainWindow.webContents.on('did-finish-load', applySavedZoom);
+
+  mainWindow.once('ready-to-show', () => {
+    if (!mainWindow) return;
+    if (windowState.fullscreen) {
+      try {
+        mainWindow.setFullScreen(true);
+      } catch {
+        // ignore
+      }
+    }
+    mainWindow.show();
+    broadcastWindowState();
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
+    if (/^https?:\/\//i.test(target) && !target.startsWith(origin)) {
+      shell.openExternal(target).catch(() => {});
+    }
+    return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, target) => {
+    if (!target.startsWith(origin)) {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(target)) shell.openExternal(target).catch(() => {});
+    }
+  });
+
+  const rememberBounds = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      windowState.bounds = mainWindow.getNormalBounds();
+    } catch {
+      // ignore
+    }
+    scheduleSaveWindowState();
+  };
+  mainWindow.on('resize', rememberBounds);
+  mainWindow.on('move', rememberBounds);
+  mainWindow.on('maximize', () => {
+    rememberBounds();
+    broadcastWindowState();
+  });
+  mainWindow.on('unmaximize', () => {
+    rememberBounds();
+    broadcastWindowState();
+  });
+  mainWindow.on('enter-full-screen', () => {
+    windowState.fullscreen = true;
+    scheduleSaveWindowState();
+    broadcastWindowState();
+  });
+  mainWindow.on('leave-full-screen', () => {
+    windowState.fullscreen = false;
+    scheduleSaveWindowState();
+    broadcastWindowState();
+  });
+  mainWindow.on('close', (event) => {
+    if (!quitting && tray) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
+  mainWindow.on('closed', () => {
+    clearTimeout(windowStateSaveTimer);
+    saveWindowStateNow();
+    mainWindow = null;
+  });
+
+  mainWindow.loadURL(url);
+}
+
+async function shutdownServer() {
+  if (!serverHandle) return;
+  const handle = serverHandle;
+  serverHandle = null;
+  try {
+    await handle.close();
+  } catch {
+    // Best-effort cleanup on quit.
+  }
+}
+
+if (gotLock) {
+  app.whenReady().then(async () => {
+    Menu.setApplicationMenu(null);
+    loadWindowState();
+    registerIpc();
+    try {
+      try {
+        installGlobalStateExtensions(process.env, console);
+      } catch {
+        // Extension installation is best-effort.
+      }
+      const daemon = await ensureDaemonServer();
+      if (daemon) {
+        usedDaemon = true;
+        appUrl = daemon.url;
+        appBaseUrl = daemon.baseUrl;
+        createWindow(daemon.url, daemon.baseUrl);
+      } else {
+        serverHandle = await startServer({
+          host: '127.0.0.1',
+          port: 0,
+          token: crypto.randomBytes(24).toString('hex'),
+          cwd: resolveStartupCwd(),
+          initialPane: true,
+          restorePanes: true,
+          magpieAutoStart: true,
+          env: process.env,
+        });
+        appUrl = serverHandle.url;
+        appBaseUrl = serverHandle.baseUrl;
+        createWindow(serverHandle.url, serverHandle.baseUrl);
+      }
+      createTray();
+      if (windowState.globalShortcuts) {
+        try {
+          applyGlobalShortcuts(true);
+        } catch {
+          windowState.globalShortcuts = false;
+          saveWindowStateNow();
+        }
+      }
+    } catch (err) {
+      dialog.showErrorBox('AgentSplit 启动失败', String(err?.stack || err));
+      app.quit();
+    }
+  });
+
+  app.on('will-quit', () => {
+    clearTimeout(windowStateSaveTimer);
+    try {
+      globalShortcut.unregisterAll();
+    } catch {
+      // ignore
+    }
+    if (tray) {
+      try {
+        tray.destroy();
+      } catch {
+        // ignore
+      }
+      tray = null;
+    }
+    saveWindowStateNow();
+  });
+
+  app.on('window-all-closed', () => {
+    app.quit();
+  });
+
+  app.on('before-quit', (event) => {
+    quitting = true;
+    if (serverHandle && !serverShutdownStarted) {
+      event.preventDefault();
+      serverShutdownStarted = true;
+      shutdownServer().finally(() => app.quit());
+    }
+  });
+
+  app.on('activate', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      showMainWindow();
+      return;
+    }
+    if (appUrl) {
+      createWindow(appUrl, appBaseUrl);
+    }
+  });
+}

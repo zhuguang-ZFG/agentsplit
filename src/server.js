@@ -1,0 +1,1475 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer, WebSocket } from 'ws';
+import { loadRuntime } from './config.js';
+import { PaneManager } from './pane-manager.js';
+import { listDirectories, discoverProjects } from './workspace.js';
+import {
+  listGithubRepos,
+  cloneGithubRepo,
+  describeProjectGithub,
+  getPullRequestDetails,
+  createPullRequest,
+  submitPullRequestReview,
+  getIssueDetails,
+  getWorkflowRunDetails,
+  listGithubNotifications,
+} from './github.js';
+import {
+  listProjectChanges,
+  getProjectFileDiff,
+  listBranches,
+  createBranch,
+  switchBranch,
+  stageFile,
+  unstageFile,
+  discardFile,
+} from './git-changes.js';
+import { saveClipboardImage } from './clipboard-image.js';
+import { openFileLocation } from './open-file.js';
+import { listTemplates, saveTemplate, deleteTemplate } from './templates.js';
+import {
+  createMagpieManager,
+  resolveMagpieUrl,
+  resolveMagpieApiKey,
+  magpieQuota,
+  magpieUsage,
+  selectMagpieModel,
+  magpiePluginsList,
+  setMagpiePluginState,
+  updateMagpiePlugins,
+  listMagpieProviders,
+  addMagpieProvider,
+  updateMagpieProvider,
+  deleteMagpieProvider,
+  testMagpieProvider,
+  listMagpieProfiles,
+  magpieProfileAction,
+  getProjectProfileBinding,
+  setProjectProfileBinding,
+  applyProjectProfileBinding,
+} from './magpie.js';
+import { describeEmbit, configureEmbitProject, readEmbitConfig } from './embit.js';
+import { readSettings, writeSettings } from './settings.js';
+import {
+  detectCcsStatus,
+  backupCcsConfig,
+  listCcsProviders,
+  importCcsProviders,
+  rollbackCcsImport,
+} from './ccs.js';
+import { describeOmp, describePi } from './omp-pi.js';
+import { resolveWorkingDirectory } from './shell.js';
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.resolve(MODULE_DIR, '../public');
+const VERSION = JSON.parse(fs.readFileSync(path.resolve(MODULE_DIR, '../package.json'), 'utf8')).version;
+
+const VENDOR_FILES = {
+  '/vendor/xterm.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/xterm/lib/xterm.js'),
+  '/vendor/xterm.css': path.resolve(MODULE_DIR, '../node_modules/@xterm/xterm/css/xterm.css'),
+  '/vendor/addon-fit.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-fit/lib/addon-fit.js'),
+  '/vendor/addon-webgl.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-webgl/lib/addon-webgl.js'),
+  '/vendor/addon-search.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-search/lib/addon-search.js'),
+  '/vendor/addon-web-links.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-web-links/lib/addon-web-links.js'),
+  '/vendor/addon-unicode11.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js'),
+  '/vendor/addon-image.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-image/lib/addon-image.js'),
+};
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.map': 'application/json; charset=utf-8',
+};
+
+function securityHeaders(res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; font-src 'self' data:; base-uri 'none'; form-action 'none'",
+  );
+}
+
+function sendJson(res, status, body) {
+  const payload = JSON.stringify(body);
+  securityHeaders(res);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(payload),
+    'Cache-Control': 'no-store',
+  });
+  res.end(payload);
+}
+
+function sendText(res, status, text, contentType = 'text/plain; charset=utf-8') {
+  securityHeaders(res);
+  res.writeHead(status, {
+    'Content-Type': contentType,
+    'Content-Length': Buffer.byteLength(text),
+    'Cache-Control': 'no-store',
+  });
+  res.end(text);
+}
+
+function sendFile(res, filePath, method, cacheControl = 'no-store') {
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+    if (!stat.isFile()) throw new Error('not a file');
+  } catch {
+    sendText(res, 404, 'Not found');
+    return;
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  securityHeaders(res);
+  res.writeHead(200, {
+    'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Content-Length': stat.size,
+    'Cache-Control': cacheControl,
+  });
+  if (method === 'HEAD') {
+    res.end();
+    return;
+  }
+  fs.createReadStream(filePath).pipe(res);
+}
+
+function readJsonBody(req, limit = 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        const err = new Error('请求体过大');
+        err.status = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!chunks.length) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          const err = new Error('请求体必须是 JSON 对象');
+          err.status = 400;
+          reject(err);
+          return;
+        }
+        resolve(parsed);
+      } catch {
+        const err = new Error('无效的 JSON 请求体');
+        err.status = 400;
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function tokensEqual(a, b) {
+  const left = Buffer.from(String(a || ''));
+  const right = Buffer.from(String(b || ''));
+  if (left.length !== right.length) return false;
+  return crypto.timingSafeEqual(left, right);
+}
+
+function isLoopbackHost(host) {
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1';
+}
+
+export async function startServer(options = {}) {
+  const env = options.env || process.env;
+  const logger = options.logger || console;
+  const runtime =
+    options.runtime ||
+    loadRuntime({
+      env,
+      logger,
+      configDir: options.configDir,
+      customAgents: options.customAgents,
+    });
+  const host = options.host || env.AGENTSPLIT_HOST || '127.0.0.1';
+  const port = Number(options.port ?? env.AGENTSPLIT_PORT ?? 4310);
+  const token = String(options.token ?? env.AGENTSPLIT_TOKEN ?? '');
+  if (!isLoopbackHost(host) && !token) {
+    throw new Error('绑定非回环地址时必须设置 --token 或 AGENTSPLIT_TOKEN，否则会把本机终端暴露给网络');
+  }
+
+  const paneStateFile =
+    options.paneStateFile !== undefined
+      ? options.paneStateFile
+      : options.restorePanes
+        ? path.join(runtime.configDir, 'panes.json')
+        : null;
+  const manager =
+    options.paneManager ||
+    new PaneManager({
+      runtime,
+      env,
+      logger,
+      cwd: options.cwd,
+      platform: options.platform,
+      processScan: options.processScan,
+      processIntervalMs: options.processIntervalMs,
+      idleSettleMs: options.idleSettleMs,
+      maxPanes: options.maxPanes,
+      evalDebounceMs: options.evalDebounceMs,
+      paneStateFile,
+    });
+
+  if (options.restorePanes) {
+    try {
+      manager.restorePersistedPanes();
+    } catch (err) {
+      logger.warn?.(`[agentsplit] could not restore panes: ${err.message}`);
+    }
+  }
+  if (options.initialPane !== false && manager.count() === 0) {
+    try {
+      manager.spawn({ adapterId: 'shell', cwd: manager.defaultCwd, cols: options.cols, rows: options.rows });
+    } catch (err) {
+      logger.warn?.(`[agentsplit] could not open initial shell: ${err.message}`);
+    }
+  }
+  manager.start();
+
+  const serverId = crypto.randomUUID();
+  const clients = new Set();
+  let projectsCache = null;
+  let githubReposCache = null;
+  let githubNotificationsCache = null;
+  const githubProjectCache = new Map();
+  const templateFile = path.join(runtime.configDir, 'templates.json');
+  const settingsFile = path.join(runtime.configDir, 'settings.json');
+  const projectProfilesFile = path.join(runtime.configDir, 'project-profiles.json');
+  const ccsImportHistoryFile = path.join(runtime.configDir, 'ccs-imports.json');
+  const initialSettings = await readSettings(settingsFile);
+  const opener = options.openFile || openFileLocation;
+  const magpie =
+    options.magpieManager ||
+    createMagpieManager({
+      env,
+      platform: process.platform,
+      arch: process.arch,
+      logger,
+      fetchImpl: options.magpieFetch,
+      spawn: options.magpieSpawn,
+      timeoutMs: options.magpieTimeoutMs,
+    });
+
+  const getProjects = async (refresh) => {
+    if (!refresh && projectsCache && Date.now() - projectsCache.scannedAt < 30000) return projectsCache;
+    projectsCache = await discoverProjects({
+      home: os.homedir(),
+      defaultCwd: manager.defaultCwd,
+      env,
+    });
+    return projectsCache;
+  };
+
+  const authorized = (req, url) => {
+    if (!token) return true;
+    const header = req.headers.authorization || '';
+    if (header.startsWith('Bearer ') && tokensEqual(header.slice(7), token)) return true;
+    const queryToken = url.searchParams.get('token');
+    return Boolean(queryToken) && tokensEqual(queryToken, token);
+  };
+
+  const statePayload = () => ({
+    serverId,
+    version: VERSION,
+    platform: process.platform,
+    defaultCwd: manager.defaultCwd,
+    home: os.homedir(),
+    configDir: runtime.configDir,
+    shell: { label: manager.shell.label, kind: manager.shell.kind, executable: manager.shell.basename },
+    maxPanes: manager.maxPanes,
+    processScan: manager.sampler.enabled,
+    idleSettleMs: manager.idleSettleMs,
+    adapters: runtime.publicAdapters,
+    shellAdapter: runtime.shellAdapter,
+    panes: manager.listPanes(),
+    issues: runtime.errors,
+  });
+
+  const handler = async (req, res) => {
+    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    let pathname;
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch {
+      sendText(res, 400, 'Bad request');
+      return;
+    }
+    const method = req.method || 'GET';
+
+    try {
+      if (pathname === '/healthz' && method === 'GET') {
+        sendJson(res, 200, { ok: true, version: VERSION });
+        return;
+      }
+
+      if (pathname.startsWith('/api/')) {
+        if (!authorized(req, url)) {
+          sendJson(res, 401, { error: '需要访问令牌', code: 'UNAUTHORIZED' });
+          return;
+        }
+        if (pathname === '/api/state' && method === 'GET') {
+          sendJson(res, 200, statePayload());
+          return;
+        }
+        if (pathname === '/api/daemon/shutdown') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          if (typeof options.onDaemonShutdown !== 'function') {
+            sendJson(res, 404, { error: '后台守护未启用' });
+            return;
+          }
+          sendJson(res, 200, { ok: true });
+          setTimeout(() => {
+            Promise.resolve(options.onDaemonShutdown()).catch(() => {});
+          }, 80);
+          return;
+        }
+        if (pathname === '/api/settings') {
+          if (method === 'GET') {
+            sendJson(res, 200, { settings: await readSettings(settingsFile) });
+            return;
+          }
+          if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
+            const body = await readJsonBody(req);
+            const settings = await writeSettings(settingsFile, body);
+            sendJson(res, 200, { settings });
+            return;
+          }
+          sendJson(res, 405, { error: '不支持的请求方法' });
+          return;
+        }
+        if (pathname === '/api/fs/list' && method === 'GET') {
+          try {
+            const data = await listDirectories(url.searchParams.get('path') || manager.defaultCwd, {
+              home: os.homedir(),
+              defaultCwd: manager.defaultCwd,
+              platform: process.platform,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '无法读取目录' });
+          }
+          return;
+        }
+        if (pathname === '/api/projects' && method === 'GET') {
+          const data = await getProjects(url.searchParams.get('refresh') === '1');
+          sendJson(res, 200, data);
+          return;
+        }
+        if (pathname === '/api/projects/sessions' && method === 'GET') {
+          const target = url.searchParams.get('path') || manager.defaultCwd;
+          const data = await manager.discoverProjectSessions(target, {
+            refresh: url.searchParams.get('refresh') === '1',
+          });
+          sendJson(res, 200, data);
+          return;
+        }
+        if (pathname === '/api/github/repos') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          const refresh = url.searchParams.get('refresh') === '1';
+          if (!refresh && githubReposCache && Date.now() - githubReposCache.at < 60000) {
+            sendJson(res, 200, githubReposCache.data);
+            return;
+          }
+          const data = await listGithubRepos({ env, run: options.githubRun });
+          githubReposCache = { at: Date.now(), data };
+          sendJson(res, 200, data);
+          return;
+        }
+        if (pathname === '/api/github/clone') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const result = await cloneGithubRepo(
+            { repo: body.repo, dir: body.dir, name: body.name },
+            { env, run: options.githubRun, home: os.homedir() },
+          );
+          projectsCache = null;
+          githubProjectCache.clear();
+          sendJson(res, 201, {
+            project: { name: result.name, path: result.path, isGit: true },
+            repo: result.repo,
+            method: result.method,
+          });
+          return;
+        }
+        if (pathname === '/api/github/project') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const refresh = url.searchParams.get('refresh') === '1';
+            const cacheKey = process.platform === 'win32' ? target.toLowerCase() : target;
+            const cached = githubProjectCache.get(cacheKey);
+            if (!refresh && cached && Date.now() - cached.at < 30000) {
+              sendJson(res, 200, cached.data);
+              return;
+            }
+            const data = await describeProjectGithub(target, { env, run: options.githubRun });
+            if (githubProjectCache.size > 24) githubProjectCache.clear();
+            githubProjectCache.set(cacheKey, { at: Date.now(), data });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, {
+              error: err?.message || '无法读取 GitHub 工程信息',
+              code: err?.code,
+            });
+          }
+          return;
+        }
+        if (pathname === '/api/github/notifications') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const refresh = url.searchParams.get('refresh') === '1';
+            if (!refresh && githubNotificationsCache && Date.now() - githubNotificationsCache.at < 30000) {
+              sendJson(res, 200, githubNotificationsCache.data);
+              return;
+            }
+            const data = await listGithubNotifications({
+              env,
+              run: options.githubRun,
+              limit: url.searchParams.get('limit') || 20,
+            });
+            githubNotificationsCache = { at: Date.now(), data };
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, {
+              error: err?.message || '读取 GitHub 通知失败',
+              code: err?.code,
+            });
+          }
+          return;
+        }
+        if (pathname === '/api/github/issue') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const data = await getIssueDetails(target, url.searchParams.get('number'), {
+              env,
+              run: options.githubRun,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 Issue 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/github/run') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const data = await getWorkflowRunDetails(target, url.searchParams.get('id'), {
+              env,
+              run: options.githubRun,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 Actions 运行失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/github/pr') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const data = await getPullRequestDetails(target, url.searchParams.get('number'), {
+              env,
+              run: options.githubRun,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 PR 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/github/pr/create') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await createPullRequest(
+              target,
+              { title: body.title, body: body.body, base: body.base, draft: body.draft },
+              { env, run: options.githubRun },
+            );
+            sendJson(res, 201, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '创建 PR 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/github/pr/review') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await submitPullRequestReview(
+              target,
+              body.number,
+              { action: body.action, body: body.body },
+              { env, run: options.githubRun },
+            );
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '提交 PR 审查失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/git/changes') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const data = await listProjectChanges(target, { env, run: options.gitRun || options.githubRun });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, {
+              error: err?.message || '无法读取 Git 变更',
+              code: err?.code,
+            });
+          }
+          return;
+        }
+        if (pathname === '/api/git/diff') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const file = url.searchParams.get('file') || '';
+            const stagedValue = url.searchParams.get('staged');
+            const data = await getProjectFileDiff(target, file, {
+              staged: stagedValue === '1' || stagedValue === 'true',
+              env,
+              run: options.gitRun || options.githubRun,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, {
+              error: err?.message || '无法读取文件 Diff',
+              code: err?.code,
+            });
+          }
+          return;
+        }
+        if (pathname === '/api/git/branches') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const data = await listBranches(target, { env, run: options.gitRun || options.githubRun });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '无法读取分支', code: err?.code });
+          }
+          return;
+        }
+        if (
+          (pathname === '/api/git/branch' ||
+            pathname === '/api/git/switch' ||
+            pathname === '/api/git/stage' ||
+            pathname === '/api/git/unstage' ||
+            pathname === '/api/git/discard') &&
+          method === 'POST'
+        ) {
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const run = options.gitRun || options.githubRun;
+            if (pathname === '/api/git/branch') {
+              sendJson(res, 200, await createBranch(target, body.name, { env, run }));
+            } else if (pathname === '/api/git/switch') {
+              sendJson(res, 200, await switchBranch(target, body.name, { env, run }));
+            } else if (pathname === '/api/git/stage') {
+              sendJson(res, 200, { ok: true, changes: await stageFile(target, body.file, { env, run }) });
+            } else if (pathname === '/api/git/unstage') {
+              sendJson(res, 200, { ok: true, changes: await unstageFile(target, body.file, { env, run }) });
+            } else {
+              sendJson(res, 200, { ok: true, changes: await discardFile(target, body.file, { env, run }) });
+            }
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Git 操作失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/templates') {
+          if (method === 'GET') {
+            const templates = await listTemplates(templateFile);
+            sendJson(res, 200, { templates });
+            return;
+          }
+          if (method === 'POST') {
+            const body = await readJsonBody(req);
+            const allowedAdapters = new Set(['shell', ...runtime.catalog.byId.keys()]);
+            const template = await saveTemplate(
+              templateFile,
+              { name: body.name, layout: body.layout },
+              { allowedAdapters },
+            );
+            sendJson(res, 201, { template });
+            return;
+          }
+          sendJson(res, 405, { error: '不支持的请求方法' });
+          return;
+        }
+        const templateMatch = /^\/api\/templates\/([^/]+)$/.exec(pathname);
+        if (templateMatch) {
+          if (method !== 'DELETE') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          const ok = await deleteTemplate(templateFile, templateMatch[1]);
+          if (!ok) {
+            sendJson(res, 404, { error: '模板不存在' });
+            return;
+          }
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+        if (pathname === '/api/files/open') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const result = await opener(
+            { path: body.path, line: body.line, column: body.column },
+            { env, spawn: options.fileSpawn },
+          );
+          sendJson(res, 200, result);
+          return;
+        }
+        if (pathname === '/api/clipboard/image') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          const body = await readJsonBody(req, 12 * 1024 * 1024);
+          const result = await saveClipboardImage(body.dataUrl || body.base64 || body.pngBase64 || '', {
+            env,
+            dir: options.clipboardDir,
+          });
+          sendJson(res, 201, result);
+          return;
+        }
+        if (pathname === '/api/magpie/status') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          sendJson(res, 200, await magpie.status());
+          return;
+        }
+        if (pathname === '/api/magpie/start') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          sendJson(res, 200, await magpie.start());
+          return;
+        }
+        if (pathname === '/api/magpie/stop') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          sendJson(res, 200, await magpie.stop());
+          return;
+        }
+        if (pathname === '/api/magpie/quota') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          sendJson(res, 200, await magpieQuota({ env, run: options.magpieCliRun }));
+          return;
+        }
+        if (pathname === '/api/magpie/usage') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          const range = url.searchParams.get('range') || '7d';
+          sendJson(res, 200, await magpieUsage({ env, range, run: options.magpieCliRun }));
+          return;
+        }
+        if (pathname === '/api/magpie/select-model') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const data = await selectMagpieModel({
+              agent: body.agent,
+              model: body.model,
+              env,
+              run: options.magpieCliRun,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '切换模型失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/magpie/providers') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          sendJson(res, 200, listMagpieProviders({ env, home: os.homedir() }));
+          return;
+        }
+        if (pathname === '/api/magpie/provider') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const action = String(body.action || '').trim();
+            let data;
+            if (action === 'add') {
+              data = await addMagpieProvider({
+                name: body.name,
+                protocol: body.protocol,
+                baseUrl: body.baseUrl,
+                apiKey: body.apiKey,
+                models: body.models,
+                env,
+                home: os.homedir(),
+                run: options.magpieCliRun,
+              });
+            } else if (action === 'update') {
+              data = await updateMagpieProvider({
+                id: body.id,
+                name: body.name,
+                baseUrl: body.baseUrl,
+                apiKey: body.apiKey,
+                models: body.models,
+                env,
+                home: os.homedir(),
+                run: options.magpieCliRun,
+              });
+            } else if (action === 'remove') {
+              data = await deleteMagpieProvider({
+                id: body.id,
+                env,
+                home: os.homedir(),
+                run: options.magpieCliRun,
+              });
+            } else if (action === 'test') {
+              data = await testMagpieProvider({ id: body.id, env, run: options.magpieCliRun });
+            } else {
+              sendJson(res, 400, { error: '不支持的 Provider 操作', code: 'INVALID_PROVIDER_ACTION' });
+              return;
+            }
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Provider 操作失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/magpie/profiles') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          const projectPath = url.searchParams.get('path') || '';
+          const data = listMagpieProfiles({ env, home: os.homedir() });
+          const bound = projectPath
+            ? getProjectProfileBinding(projectProfilesFile, projectPath, { platform: process.platform })
+            : null;
+          sendJson(res, 200, {
+            ...data,
+            projectPath: projectPath || null,
+            boundProfile: bound?.profile || null,
+            boundAt: bound?.updatedAt || null,
+          });
+          return;
+        }
+        if (pathname === '/api/magpie/profile') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const action = String(body.action || '').trim();
+            if (action === 'bind' || action === 'unbind') {
+              if (action === 'bind') {
+                const profiles = listMagpieProfiles({ env, home: os.homedir() });
+                const target = String(body.name || '').trim();
+                if (!profiles.profiles.some((item) => item.name === target)) {
+                  sendJson(res, 404, { error: `Profile 不存在：${target || '（空）'}`, code: 'PROFILE_NOT_FOUND' });
+                  return;
+                }
+                const binding = setProjectProfileBinding(projectProfilesFile, body.path, target, {
+                  platform: process.platform,
+                });
+                sendJson(res, 200, { ok: true, action, projectPath: body.path, boundProfile: binding.profile });
+              } else {
+                setProjectProfileBinding(projectProfilesFile, body.path, null, { platform: process.platform });
+                sendJson(res, 200, { ok: true, action, projectPath: body.path, boundProfile: null });
+              }
+              return;
+            }
+            if (!['save', 'use', 'rm'].includes(action)) {
+              sendJson(res, 400, { error: '不支持的 Profile 操作', code: 'INVALID_PROFILE_ACTION' });
+              return;
+            }
+            const data = await magpieProfileAction({
+              action,
+              name: body.name,
+              env,
+              run: options.magpieCliRun,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Profile 操作失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/magpie/profile/apply') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const data = await applyProjectProfileBinding({
+              file: projectProfilesFile,
+              projectPath: body.path,
+              env,
+              run: options.magpieCliRun,
+              platform: process.platform,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '应用 Profile 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/magpie/plugins') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          sendJson(res, 200, await magpiePluginsList({ env, run: options.magpieCliRun }));
+          return;
+        }
+        if (pathname === '/api/magpie/plugin') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const action = String(body.action || '').trim();
+            if (action === 'update') {
+              sendJson(res, 200, await updateMagpiePlugins({ env, run: options.magpieCliRun }));
+            } else if (action === 'on' || action === 'off') {
+              sendJson(
+                res,
+                200,
+                await setMagpiePluginState({ action, spec: body.spec, env, run: options.magpieCliRun }),
+              );
+            } else {
+              sendJson(res, 400, { error: '不支持的插件操作', code: 'INVALID_PLUGIN_ACTION' });
+            }
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '插件操作失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/ccs/status') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          let projectEmbit = null;
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const adapter = runtime.catalog.byId.get('embit');
+            if (adapter?.executablePath) {
+              const cfg = readEmbitConfig(adapter.executablePath, target, env);
+              if (cfg.initialized) {
+                projectEmbit = { configFile: cfg.configFile, baseUrl: cfg.baseUrl, model: cfg.model };
+              }
+            }
+          } catch {
+            projectEmbit = null;
+          }
+          const data = await detectCcsStatus({
+            env,
+            home: os.homedir(),
+            projectEmbit,
+            probePort: options.ccsProbePort,
+          });
+          sendJson(res, 200, data);
+          return;
+        }
+        if (pathname === '/api/ccs/providers') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const data = await listCcsProviders({ env, home: os.homedir() });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 CCS Provider 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/ccs/import') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const data = await importCcsProviders({
+              ids: body.ids,
+              env,
+              home: os.homedir(),
+              run: options.magpieCliRun,
+              historyFile: ccsImportHistoryFile,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '导入 CCS Provider 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/ccs/rollback') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const data = await rollbackCcsImport({
+              batchId: body.batchId,
+              historyFile: ccsImportHistoryFile,
+              env,
+              run: options.magpieCliRun,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '回滚 CCS 导入失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/ccs/backup') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const data = await backupCcsConfig({
+              env,
+              home: os.homedir(),
+              backupRoot: path.join(runtime.configDir, 'backups'),
+            });
+            sendJson(res, 201, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '备份 CCS 失败', code: err?.code });
+          }
+          return;
+        }
+        const agentStatusMatch = /^\/api\/(embit|omp|pi)\/status$/.exec(pathname);
+        if (agentStatusMatch && method === 'GET') {
+          try {
+            const target = resolveWorkingDirectory(url.searchParams.get('path') || manager.defaultCwd, manager.defaultCwd);
+            const agentId = agentStatusMatch[1];
+            const adapter = runtime.catalog.byId.get(agentId);
+            const executable = adapter?.executablePath || null;
+            const env = runtime.env || process.env;
+            const info =
+              agentId === 'embit'
+                ? describeEmbit(executable, target, env)
+                : agentId === 'omp'
+                  ? describeOmp(executable, target, env)
+                  : describePi(executable, target, env);
+            sendJson(res, 200, info);
+          } catch (err) {
+            sendJson(res, 400, { error: err?.message || '无法读取工程目录' });
+          }
+          return;
+        }
+        if (pathname === '/api/embit/configure') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const adapter = runtime.catalog.byId.get('embit');
+            const executable = adapter?.executablePath;
+            if (!executable) {
+              sendJson(res, 400, { error: '未检测到 Embit 可执行文件', code: 'EMBIT_UNAVAILABLE' });
+              return;
+            }
+            const baseUrl =
+              typeof body.baseUrl === 'string' && body.baseUrl.trim()
+                ? body.baseUrl.trim()
+                : `${resolveMagpieUrl(env).replace(/\/+$/, '')}/v1`;
+            const data = configureEmbitProject({
+              agentExecutable: executable,
+              cwd: target,
+              env,
+              model: body.model,
+              baseUrl,
+              providerType: body.providerType || 'openai',
+              apiKeyEnv: body.apiKeyEnv || 'EMBIT_API_KEY',
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '配置 Embit 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/panes' && method === 'POST') {
+          const body = await readJsonBody(req);
+          let envOverrides = null;
+          const embitModel = typeof body.magpieModel === 'string' ? body.magpieModel.trim() : '';
+          if (body.adapterId === 'embit' && embitModel) {
+            const adapter = runtime.catalog.byId.get('embit');
+            const executable = adapter?.executablePath;
+            if (!executable) {
+              sendJson(res, 400, { error: '未检测到 Embit 可执行文件', code: 'EMBIT_UNAVAILABLE' });
+              return;
+            }
+            let cwdTarget;
+            try {
+              cwdTarget = resolveWorkingDirectory(body.cwd, manager.defaultCwd);
+            } catch (err) {
+              sendJson(res, 400, { error: err?.message || '工作目录不存在', code: 'INVALID_DIR' });
+              return;
+            }
+            const magpieBaseUrl = `${resolveMagpieUrl(env).replace(/\/+$/, '')}/v1`;
+            const apiKey = resolveMagpieApiKey({ env });
+            const config = readEmbitConfig(executable, cwdTarget, env);
+            if (config.initialized) {
+              configureEmbitProject({
+                agentExecutable: executable,
+                cwd: cwdTarget,
+                env,
+                model: embitModel,
+                baseUrl: magpieBaseUrl,
+                providerType: 'openai',
+                apiKeyEnv: 'EMBIT_API_KEY',
+              });
+              envOverrides = { EMBIT_API_KEY: apiKey };
+            } else {
+              envOverrides = { EMBIT_MODEL: embitModel, EMBIT_BASE_URL: magpieBaseUrl, EMBIT_API_KEY: apiKey };
+            }
+          }
+          const pane = manager.spawn({
+            adapterId: body.adapterId,
+            cwd: body.cwd,
+            cols: body.cols,
+            rows: body.rows,
+            title: body.title,
+            envOverrides,
+          });
+          sendJson(res, 201, { pane });
+          return;
+        }
+        const paneMatch = /^\/api\/panes\/([^/]+)(?:\/(restart))?$/.exec(pathname);
+        if (paneMatch) {
+          const paneId = paneMatch[1];
+          const isRestart = paneMatch[2] === 'restart';
+          if (isRestart && method === 'POST') {
+            sendJson(res, 200, { pane: manager.restart(paneId) });
+            return;
+          }
+          if (method === 'PATCH' && !isRestart) {
+            const body = await readJsonBody(req);
+            if (Object.prototype.hasOwnProperty.call(body, 'agentOverride')) {
+              manager.setAgentOverride(paneId, body.agentOverride);
+            }
+            if (Object.prototype.hasOwnProperty.call(body, 'title')) {
+              manager.rename(paneId, body.title);
+            }
+            sendJson(res, 200, { pane: manager.getMeta(paneId) });
+            return;
+          }
+          if (method === 'DELETE' && !isRestart) {
+            const ok = manager.kill(paneId);
+            if (!ok) {
+              sendJson(res, 404, { error: '窗格不存在' });
+              return;
+            }
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+          sendJson(res, 405, { error: '不支持的请求方法' });
+          return;
+        }
+        sendJson(res, 404, { error: '接口不存在' });
+        return;
+      }
+
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendText(res, 405, 'Method not allowed');
+        return;
+      }
+
+      if (pathname === '/' || pathname === '/index.html') {
+        sendFile(res, path.join(PUBLIC_DIR, 'index.html'), method);
+        return;
+      }
+      if (VENDOR_FILES[pathname]) {
+        sendFile(res, VENDOR_FILES[pathname], method, 'public, max-age=3600');
+        return;
+      }
+      if (pathname === '/app.js' || pathname === '/styles.css' || pathname === '/favicon.svg') {
+        sendFile(res, path.join(PUBLIC_DIR, pathname.slice(1)), method);
+        return;
+      }
+      if (pathname.startsWith('/src/')) {
+        const relative = pathname.slice('/src/'.length);
+        if (!/^[a-zA-Z0-9._/-]+\.js$/.test(relative) || relative.includes('..')) {
+          sendText(res, 404, 'Not found');
+          return;
+        }
+        const filePath = path.resolve(PUBLIC_DIR, 'src', relative);
+        if (!filePath.startsWith(path.join(PUBLIC_DIR, 'src') + path.sep)) {
+          sendText(res, 404, 'Not found');
+          return;
+        }
+        sendFile(res, filePath, method);
+        return;
+      }
+      sendText(res, 404, 'Not found');
+    } catch (err) {
+      const status = Number(err?.status) || 500;
+      if (status >= 500) logger.error?.('[agentsplit] request error:', err);
+      if (!res.headersSent) {
+        const details = err?.details && typeof err.details === 'object' && !Array.isArray(err.details) ? err.details : {};
+        sendJson(res, status, { error: err?.message || '服务器错误', code: err?.code, ...details });
+      } else {
+        res.end();
+      }
+    }
+  };
+
+  const httpServer = http.createServer(handler);
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
+
+  const broadcast = (message) => {
+    const payload = JSON.stringify(message);
+    for (const ws of clients) {
+      if (ws.readyState === WebSocket.OPEN && ws.attached) {
+        try {
+          ws.send(payload);
+        } catch {
+          // close handler cleans up
+        }
+      }
+    }
+  };
+
+  manager.on('pane', (pane) => broadcast({ type: 'pane', pane }));
+  manager.on('removed', ({ paneId }) => broadcast({ type: 'pane-removed', paneId }));
+  manager.on('reset', ({ paneId }) => broadcast({ type: 'pane-reset', paneId }));
+  manager.on('output', ({ paneId, data, seq }) => broadcast({ type: 'output', paneId, data, seq }));
+  manager.on('clipboard-write', (payload) => broadcast({ type: 'clipboard-write', ...payload }));
+  manager.on('clipboard-read', (payload) => broadcast({ type: 'clipboard-read', ...payload }));
+
+  wss.on('connection', (ws) => {
+    ws.attached = false;
+    ws.isAlive = true;
+    clients.add(ws);
+    ws.on('pong', () => {
+      ws.isAlive = true;
+    });
+    ws.on('close', () => {
+      clients.delete(ws);
+    });
+    ws.on('error', () => {
+      clients.delete(ws);
+    });
+
+    const send = (message) => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      try {
+        ws.send(JSON.stringify(message));
+      } catch {
+        // ignore
+      }
+    };
+
+    send({
+      type: 'hello',
+      serverId,
+      version: VERSION,
+      maxPanes: manager.maxPanes,
+      panes: manager.listPanes(),
+    });
+
+    ws.on('message', (raw) => {
+      let msg;
+      try {
+        msg = JSON.parse(raw.toString('utf8'));
+      } catch {
+        send({ type: 'error', error: '无效的消息格式' });
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'attach') {
+        ws.attached = true;
+        const seqs = msg.seqs && typeof msg.seqs === 'object' ? msg.seqs : {};
+        const panes = manager.listPanes();
+        for (const pane of panes) {
+          const replay = manager.getReplay(pane.id, seqs[pane.id]);
+          if (replay) send({ type: 'replay', paneId: pane.id, ...replay });
+        }
+        send({ type: 'sync', panes });
+        return;
+      }
+      if (msg.type === 'input') {
+        if (!ws.attached) return;
+        if (typeof msg.paneId !== 'string' || typeof msg.data !== 'string') return;
+        if (msg.data.length > 1024 * 1024) return;
+        if (!manager.write(msg.paneId, msg.data)) {
+          send({ type: 'input-rejected', paneId: msg.paneId });
+        }
+        return;
+      }
+      if (msg.type === 'clipboard-reply') {
+        if (!ws.attached) return;
+        if (typeof msg.paneId !== 'string' || typeof msg.text !== 'string') return;
+        const selection = !msg.selection || msg.selection === 'c' ? 'c' : null;
+        if (!selection) return;
+        const bytes = Buffer.from(msg.text.slice(0, 96 * 1024), 'utf8');
+        if (bytes.length > 72 * 1024) return;
+        const encoded = bytes.toString('base64');
+        manager.write(msg.paneId, `\x1b]52;${selection};${encoded}\x1b\\`);
+        return;
+      }
+      if (msg.type === 'resize') {
+        if (!ws.attached) return;
+        if (typeof msg.paneId !== 'string') return;
+        manager.resize(msg.paneId, msg.cols, msg.rows);
+        return;
+      }
+      if (msg.type === 'ping') {
+        send({ type: 'pong', t: msg.t });
+      }
+    });
+  });
+
+  httpServer.on('upgrade', (req, socket, head) => {
+    let url;
+    try {
+      url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    } catch {
+      socket.destroy();
+      return;
+    }
+    if (url.pathname !== '/ws') {
+      socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    // WebSockets are not protected by CORS: only accept the page served by
+    // this same local server (or non-browser clients that omit Origin).
+    const origin = req.headers.origin;
+    if (origin) {
+      let originHost = '';
+      try {
+        originHost = new URL(origin).host;
+      } catch {
+        originHost = '';
+      }
+      if (!originHost || originHost !== req.headers.host) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+    }
+    if (!authorized(req, url)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  });
+
+  const heartbeat = setInterval(() => {
+    for (const ws of clients) {
+      if (ws.isAlive === false) {
+        ws.terminate();
+        continue;
+      }
+      ws.isAlive = false;
+      try {
+        ws.ping();
+      } catch {
+        // ignore
+      }
+    }
+  }, 30000);
+  heartbeat.unref?.();
+
+  await new Promise((resolve, reject) => {
+    const onError = (err) => {
+      httpServer.removeListener('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      httpServer.removeListener('error', onError);
+      resolve();
+    };
+    httpServer.once('error', onError);
+    httpServer.once('listening', onListening);
+    httpServer.listen(port, host);
+  });
+
+  if (
+    options.magpieAutoStart === true &&
+    env.AGENTSPLIT_MAGPIE_AUTOSTART !== '0' &&
+    initialSettings.magpieAutoStart !== false
+  ) {
+    magpie.autoStart().catch(() => {});
+  }
+
+  const address = httpServer.address();
+  const actualPort = typeof address === 'object' && address ? address.port : port;
+  const displayHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
+  const baseUrl = `http://${displayHost.includes(':') ? `[${displayHost}]` : displayHost}:${actualPort}`;
+  const url = token ? `${baseUrl}/?token=${encodeURIComponent(token)}` : `${baseUrl}/`;
+
+  let closing = null;
+  const close = () => {
+    if (closing) return closing;
+    closing = new Promise((resolve) => {
+      clearInterval(heartbeat);
+      for (const ws of clients) {
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+      }
+      clients.clear();
+      try {
+        wss.close();
+      } catch {
+        // ignore
+      }
+      manager.close();
+      try {
+        magpie.dispose();
+      } catch {
+        // ignore
+      }
+      if (typeof httpServer.closeAllConnections === 'function') httpServer.closeAllConnections();
+      httpServer.close(() => resolve());
+    });
+    return closing;
+  };
+
+  return {
+    server: httpServer,
+    wss,
+    manager,
+    runtime,
+    url,
+    baseUrl,
+    port: actualPort,
+    host,
+    token,
+    serverId,
+    version: VERSION,
+    state: statePayload,
+    magpie,
+    close,
+  };
+}

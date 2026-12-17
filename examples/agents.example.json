@@ -1,0 +1,18 @@
+{
+  "agents": [
+    {
+      "id": "mybot",
+      "name": "My Bot",
+      "command": "mybot",
+      "aliases": ["mybot-cli"],
+      "packageHints": ["@example/mybot"],
+      "launch": "mybot --tui",
+      "glyph": "M",
+      "color": "#f97316",
+      "tagline": "公司内部 coding agent",
+      "titlePatterns": ["\\bmybot\\b"],
+      "outputPatterns": ["My Bot v\\d"],
+      "manifest": "mybot.toml"
+    }
+  ]
+}

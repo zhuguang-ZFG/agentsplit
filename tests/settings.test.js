@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DEFAULT_SETTINGS, normalizeSettings, readSettings, writeSettings } from '../src/settings.js';
+
+test('normalizeSettings fills defaults, clamps font size and coerces booleans', () => {
+  assert.deepEqual(normalizeSettings(null), DEFAULT_SETTINGS);
+  const normalized = normalizeSettings({
+    notificationsEnabled: false,
+    notifyOnlyWhenUnfocused: 0,
+    terminalFontSize: 99,
+    magpieAutoStart: 0,
+  });
+  assert.deepEqual(normalized, {
+    notificationsEnabled: false,
+    notifyOnlyWhenUnfocused: false,
+    terminalFontSize: 22,
+    magpieAutoStart: false,
+  });
+  assert.equal(normalizeSettings({ terminalFontSize: 2 }).terminalFontSize, 10);
+  assert.equal(normalizeSettings({ terminalFontSize: 'bad' }).terminalFontSize, 13);
+});
+
+test('readSettings and writeSettings merge patches atomically on disk', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-settings-'));
+  const file = path.join(root, 'home', 'settings.json');
+  try {
+    assert.deepEqual(await readSettings(file), DEFAULT_SETTINGS);
+    const saved = await writeSettings(file, { notificationsEnabled: false, terminalFontSize: 16 });
+    assert.equal(saved.notificationsEnabled, false);
+    assert.equal(saved.terminalFontSize, 16);
+    assert.equal(saved.magpieAutoStart, true);
+    assert.deepEqual(await readSettings(file), saved);
+    const patched = await writeSettings(file, { magpieAutoStart: false });
+    assert.equal(patched.notificationsEnabled, false);
+    assert.equal(patched.terminalFontSize, 16);
+    assert.equal(patched.magpieAutoStart, false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), patched);
+
+    fs.writeFileSync(file, 'not json');
+    assert.deepEqual(await readSettings(file), DEFAULT_SETTINGS);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

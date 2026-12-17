@@ -1,0 +1,145 @@
+import crypto from 'node:crypto';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+
+const MAX_TEMPLATE_PANES = 6;
+const MAX_TEMPLATE_DEPTH = 8;
+const MAX_TEMPLATES = 50;
+
+function httpError(status, message, code) {
+  const err = new Error(message);
+  err.status = status;
+  if (code) err.code = code;
+  return err;
+}
+
+function clampRatio(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0.5;
+  return Math.max(0.12, Math.min(0.88, n));
+}
+
+/**
+ * Validate and sanitize a saved layout tree. Leaves carry
+ * { type:'leaf', adapterId, cwd, title }; splits carry { type:'split', dir, ratio, a, b }.
+ */
+export function normalizeTemplateLayout(node, { allowedAdapters = null, depth = 0, state = { leaves: 0 } } = {}) {
+  if (!node || typeof node !== 'object' || Array.isArray(node) || depth > MAX_TEMPLATE_DEPTH) {
+    throw httpError(400, '模板布局不合法', 'INVALID_TEMPLATE');
+  }
+  if (node.type === 'leaf') {
+    state.leaves += 1;
+    if (state.leaves > MAX_TEMPLATE_PANES) {
+      throw httpError(400, `模板最多包含 ${MAX_TEMPLATE_PANES} 个窗格`, 'INVALID_TEMPLATE');
+    }
+    const adapterId = String(node.adapterId || 'shell').trim() || 'shell';
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(adapterId)) {
+      throw httpError(400, '模板中的智能体标识不合法', 'INVALID_TEMPLATE');
+    }
+    if (allowedAdapters && !allowedAdapters.has(adapterId)) {
+      throw httpError(400, `模板包含未知智能体：${adapterId}`, 'INVALID_TEMPLATE');
+    }
+    const cwd = typeof node.cwd === 'string' ? node.cwd.trim().slice(0, 1024) : '';
+    const title = typeof node.title === 'string' ? node.title.trim().slice(0, 120) : '';
+    return { type: 'leaf', adapterId, cwd, title };
+  }
+  if (node.type === 'split') {
+    if (node.dir !== 'row' && node.dir !== 'col') {
+      throw httpError(400, '模板分屏方向不合法', 'INVALID_TEMPLATE');
+    }
+    return {
+      type: 'split',
+      dir: node.dir,
+      ratio: clampRatio(node.ratio),
+      a: normalizeTemplateLayout(node.a, { allowedAdapters, depth: depth + 1, state }),
+      b: normalizeTemplateLayout(node.b, { allowedAdapters, depth: depth + 1, state }),
+    };
+  }
+  throw httpError(400, '模板布局节点类型不合法', 'INVALID_TEMPLATE');
+}
+
+function normalizeTemplateName(name) {
+  const value = String(name ?? '').trim().replace(/\s+/g, ' ');
+  if (!value) throw httpError(400, '模板名称不能为空', 'INVALID_TEMPLATE');
+  if (value.length > 60) throw httpError(400, '模板名称最多 60 个字符', 'INVALID_TEMPLATE');
+  if (/[\x00-\x1f\x7f]/.test(value)) throw httpError(400, '模板名称包含非法字符', 'INVALID_TEMPLATE');
+  return value;
+}
+
+function sanitizeStoredTemplate(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (typeof raw.id !== 'string' || !raw.id || typeof raw.name !== 'string' || !raw.name) return null;
+  let layout;
+  try {
+    layout = normalizeTemplateLayout(raw.layout);
+  } catch {
+    return null;
+  }
+  return {
+    id: raw.id,
+    name: raw.name.slice(0, 60),
+    layout,
+    createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : 0,
+    updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0,
+  };
+}
+
+export async function readTemplateStore(filePath) {
+  let parsed;
+  try {
+    parsed = JSON.parse(await fsp.readFile(filePath, 'utf8'));
+  } catch {
+    return { templates: [] };
+  }
+  const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.templates) ? parsed.templates : [];
+  const templates = list.map(sanitizeStoredTemplate).filter(Boolean);
+  templates.sort((a, b) => b.updatedAt - a.updatedAt);
+  return { templates };
+}
+
+async function writeTemplateStore(filePath, templates) {
+  const dir = path.dirname(filePath);
+  await fsp.mkdir(dir, { recursive: true });
+  const sorted = templates.slice().sort((a, b) => b.updatedAt - a.updatedAt);
+  const payload = `${JSON.stringify({ version: 1, templates: sorted }, null, 2)}\n`;
+  const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  await fsp.writeFile(tmp, payload, 'utf8');
+  await fsp.rename(tmp, filePath);
+}
+
+export async function listTemplates(filePath) {
+  const store = await readTemplateStore(filePath);
+  return store.templates;
+}
+
+export async function saveTemplate(
+  filePath,
+  { name, layout } = {},
+  { allowedAdapters = null, now = Date.now(), idFactory = () => crypto.randomUUID() } = {},
+) {
+  const cleanName = normalizeTemplateName(name);
+  const cleanLayout = normalizeTemplateLayout(layout, { allowedAdapters });
+  const store = await readTemplateStore(filePath);
+  const existingIndex = store.templates.findIndex((item) => item.name === cleanName);
+  let saved;
+  if (existingIndex >= 0) {
+    saved = { ...store.templates[existingIndex], layout: cleanLayout, updatedAt: now };
+    store.templates[existingIndex] = saved;
+  } else {
+    saved = { id: idFactory(), name: cleanName, layout: cleanLayout, createdAt: now, updatedAt: now };
+    store.templates.push(saved);
+  }
+  store.templates.sort((a, b) => b.updatedAt - a.updatedAt);
+  if (store.templates.length > MAX_TEMPLATES) store.templates = store.templates.slice(0, MAX_TEMPLATES);
+  await writeTemplateStore(filePath, store.templates);
+  return saved;
+}
+
+export async function deleteTemplate(filePath, id) {
+  const store = await readTemplateStore(filePath);
+  const index = store.templates.findIndex((item) => item.id === id);
+  if (index < 0) return false;
+  store.templates.splice(index, 1);
+  await writeTemplateStore(filePath, store.templates);
+  return true;
+}

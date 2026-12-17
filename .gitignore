@@ -1,0 +1,12 @@
+node_modules/
+release/
+dist/
+.tmp*/
+.dbg-home/
+*.log
+*.png.tmp
+.DS_Store
+Thumbs.db
+
+# Bundled Magpie CLI binary is downloaded by `npm run fetch:magpie`
+assets/magpie/win32-x64/

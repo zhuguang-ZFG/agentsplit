@@ -1,0 +1,128 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { findExecutable } from './catalog.js';
+
+function basenameOf(p) {
+  const parts = String(p || '').split(/[\\/]/);
+  return parts[parts.length - 1] || '';
+}
+
+function stripExe(name) {
+  return name.toLowerCase().replace(/\.(exe|cmd|bat|com)$/i, '');
+}
+
+export function shellLabelFor(executable, kind) {
+  const key = stripExe(basenameOf(executable));
+  if (key === 'pwsh') return 'PowerShell 7';
+  if (key === 'powershell') return 'Windows PowerShell';
+  if (key === 'cmd' || kind === 'cmd') return 'CMD';
+  if (key === 'zsh') return 'Zsh';
+  if (key === 'bash') return 'Bash';
+  if (key === 'fish') return 'Fish';
+  if (key === 'sh') return 'Shell';
+  return key || 'Shell';
+}
+
+/**
+ * Pick the user's shell. Honours AGENTSPLIT_SHELL, otherwise prefers pwsh on
+ * Windows and $SHELL / bash on POSIX.
+ */
+export function resolveShell({ env = process.env, platform = process.platform } = {}) {
+  const isWin = platform === 'win32';
+  let executable = '';
+  let kind = isWin ? 'powershell' : 'posix';
+
+  if (env.AGENTSPLIT_SHELL) {
+    const override = env.AGENTSPLIT_SHELL;
+    executable = findExecutable(override, { env, platform }) || override;
+  } else if (isWin) {
+    executable =
+      findExecutable('pwsh.exe', { env, platform }) ||
+      findExecutable('pwsh', { env, platform }) ||
+      findExecutable('powershell.exe', { env, platform }) ||
+      findExecutable('powershell', { env, platform }) ||
+      env.ComSpec ||
+      'cmd.exe';
+  } else {
+    executable = env.SHELL || '';
+    if (!executable) {
+      for (const candidate of ['/bin/bash', '/usr/bin/bash', '/bin/zsh', '/bin/sh']) {
+        try {
+          if (fs.existsSync(candidate)) {
+            executable = candidate;
+            break;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (!executable) executable = 'sh';
+  }
+
+  const key = stripExe(basenameOf(executable));
+  if (isWin) {
+    if (key === 'cmd') kind = 'cmd';
+    else if (key === 'powershell' || key === 'pwsh') kind = 'powershell';
+    else if (key === 'bash' || key === 'zsh' || key === 'fish' || key === 'sh') kind = 'posix';
+    else kind = 'powershell';
+  } else {
+    kind = 'posix';
+  }
+
+  return {
+    executable,
+    kind,
+    label: shellLabelFor(executable, kind),
+    basename: key,
+  };
+}
+
+function quotePosix(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Build argv for node-pty. `launchCommand` is an agent CLI invocation such as
+ * "claude" or a full custom launch string; null means an interactive shell.
+ * After an agent exits, the shell stays open so the pane is still usable.
+ */
+export function buildSpawnSpec(shell, launchCommand = null, { env = process.env } = {}) {
+  const command = launchCommand ? String(launchCommand).trim() : '';
+  if (shell.kind === 'cmd') {
+    return {
+      file: shell.executable,
+      args: command ? ['/K', command] : [],
+    };
+  }
+  if (shell.kind === 'powershell') {
+    if (!command) {
+      const args = ['-NoLogo'];
+      if (env.AGENTSPLIT_SHELL_NO_PROFILE === '1') args.push('-NoProfile');
+      return { file: shell.executable, args };
+    }
+    return {
+      file: shell.executable,
+      args: ['-NoLogo', '-NoProfile', '-NoExit', '-Command', command],
+    };
+  }
+  // POSIX-like shells (also Git Bash on Windows).
+  if (!command) return { file: shell.executable, args: ['-l'] };
+  return {
+    file: shell.executable,
+    args: ['-l', '-c', `${command}; exec ${quotePosix(shell.executable)} -l`],
+  };
+}
+
+/** Sanitize a directory argument into an absolute existing directory or throw. */
+export function resolveWorkingDirectory(input, fallback) {
+  const target = path.resolve(input || fallback || process.cwd());
+  let stat;
+  try {
+    stat = fs.statSync(target);
+  } catch {
+    throw new Error(`工作目录不存在：${target}`);
+  }
+  if (!stat.isDirectory()) throw new Error(`不是目录：${target}`);
+  return target;
+}

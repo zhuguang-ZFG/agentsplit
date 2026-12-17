@@ -1,0 +1,1220 @@
+import { execFile, spawn as nodeSpawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { findExecutable } from './catalog.js';
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(MODULE_DIR, '..');
+const DEFAULT_URL = 'http://127.0.0.1:3425';
+const LOG_LIMIT = 60;
+const PROBE_TIMEOUT_MS = 1500;
+
+function httpError(status, message, code) {
+  const err = new Error(message);
+  err.status = status;
+  if (code) err.code = code;
+  return err;
+}
+
+function isFile(target) {
+  try {
+    return fs.statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function platformFolder(platform = process.platform, arch = process.arch) {
+  return `${platform}-${arch}`;
+}
+
+function executableName(platform = process.platform) {
+  return platform === 'win32' ? 'magpie.exe' : 'magpie';
+}
+
+function bundledResourceRoots({ resourcesPath, repoRoot = REPO_ROOT }) {
+  const roots = [];
+  if (resourcesPath) roots.push(path.join(resourcesPath, 'magpie'));
+  if (repoRoot) roots.push(path.join(repoRoot, 'assets', 'magpie'));
+  return roots;
+}
+
+/** Locate Magpie: AGENTSPLIT_MAGPIE override -> bundled binary -> system PATH. */
+export function resolveMagpieExecutable({
+  env = process.env,
+  platform = process.platform,
+  arch = process.arch,
+  resourcesPath = process.resourcesPath,
+  repoRoot = REPO_ROOT,
+} = {}) {
+  const override = String(env.AGENTSPLIT_MAGPIE || '').trim().replace(/^["']|["']$/g, '');
+  if (override) {
+    const resolved = path.isAbsolute(override)
+      ? override
+      : findExecutable(override, { env, platform }) || path.resolve(override);
+    if (isFile(resolved)) return { path: resolved, bundled: false };
+  }
+  for (const root of bundledResourceRoots({ resourcesPath, repoRoot })) {
+    const candidate = path.join(root, platformFolder(platform, arch), executableName(platform));
+    if (isFile(candidate)) return { path: candidate, bundled: true };
+  }
+  const fromPath = findExecutable('magpie', { env, platform });
+  if (fromPath && isFile(fromPath)) return { path: fromPath, bundled: false };
+  return null;
+}
+
+export function readBundledVersion({
+  resourcesPath = process.resourcesPath,
+  repoRoot = REPO_ROOT,
+} = {}) {
+  for (const root of bundledResourceRoots({ resourcesPath, repoRoot })) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf8'));
+      if (parsed?.version) return String(parsed.version);
+    } catch {
+      // keep looking
+    }
+  }
+  return null;
+}
+
+/** Resolve the gateway base URL from AGENTSPLIT_MAGPIE_URL, MAGPIE_ADDR, or the default. */
+export function resolveMagpieUrl(env = process.env) {
+  const explicit = String(env.AGENTSPLIT_MAGPIE_URL || '').trim();
+  if (explicit) {
+    const normalized = /^[a-z][a-z0-9+.-]*:\/\//i.test(explicit) ? explicit : `http://${explicit}`;
+    return normalized.replace(/\/+$/, '');
+  }
+  const addr = String(env.MAGPIE_ADDR || '').trim();
+  if (addr) {
+    const normalized = addr
+      .replace(/^https?:\/\//i, '')
+      .replace(/^0\.0\.0\.0(?=:)/, '127.0.0.1')
+      .replace(/^\[::\](?=:)/, '127.0.0.1');
+    return `http://${normalized}`.replace(/\/+$/, '');
+  }
+  return DEFAULT_URL;
+}
+
+function isLocalUrl(url) {
+  try {
+    const parsed = new URL(url);
+    return ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function parseMagpieModels(payload) {
+  const list = Array.isArray(payload?.data)
+    ? payload.data
+    : Array.isArray(payload?.models)
+      ? payload.models
+      : [];
+  const ids = [];
+  for (const entry of list) {
+    const id = typeof entry === 'string' ? entry : String(entry?.id || entry?.name || '');
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  const groups = [];
+  const providers = new Set();
+  const plain = [];
+  for (const id of ids) {
+    const slash = id.indexOf('/');
+    if (slash > 0) {
+      const prefix = id.slice(0, slash);
+      if (prefix === 'group') {
+        groups.push(id);
+        continue;
+      }
+      providers.add(prefix);
+    }
+    plain.push(id);
+  }
+  return {
+    count: ids.length,
+    groups,
+    providers: Array.from(providers).sort(),
+    sample: [...groups, ...plain].slice(0, 24),
+    ids: ids.slice(0, 1000),
+  };
+}
+
+function cliRun(command, args, { env, cwd, timeout = 25000, input } = {}) {
+  if (input === undefined) {
+    return new Promise((resolve, reject) => {
+      execFile(
+        command,
+        args,
+        {
+          env: env || process.env,
+          cwd,
+          timeout,
+          windowsHide: true,
+          maxBuffer: 4 * 1024 * 1024,
+          encoding: 'utf8',
+        },
+        (err, stdout, stderr) => {
+          if (err) {
+            err.stdout = String(stdout || '');
+            err.stderr = String(stderr || '');
+            reject(err);
+            return;
+          }
+          resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+        },
+      );
+    });
+  }
+  return new Promise((resolve, reject) => {
+    const child = nodeSpawn(command, args, {
+      env: env || process.env,
+      cwd,
+      windowsHide: true,
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const maxBuffer = 4 * 1024 * 1024;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) {
+        err.stdout = stdout;
+        err.stderr = stderr;
+        reject(err);
+        return;
+      }
+      resolve({ stdout, stderr });
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      const err = new Error('CLI timeout');
+      err.code = 'ETIMEDOUT';
+      finish(err);
+    }, Math.max(100, timeout));
+    child.stdout?.on('data', (chunk) => {
+      stdout += String(chunk);
+      if (stdout.length > maxBuffer) stdout = stdout.slice(-maxBuffer);
+    });
+    child.stderr?.on('data', (chunk) => {
+      stderr += String(chunk);
+      if (stderr.length > maxBuffer) stderr = stderr.slice(-maxBuffer);
+    });
+    child.once('error', (err) => finish(err));
+    child.once('close', (code) => {
+      if (code === 0) finish();
+      else {
+        const err = new Error(`CLI exited with code ${code}`);
+        err.code = code;
+        finish(err);
+      }
+    });
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(String(input));
+  });
+}
+
+export { cliRun as runMagpieCli };
+
+function commandFailure(err) {
+  const text = String(err?.stderr || err?.stdout || err?.message || '').trim();
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return (lines.slice(-3).join(' | ') || '未知错误').slice(0, 500);
+}
+
+function resolveCliExecutable(env, executable) {
+  return executable || resolveMagpieExecutable({ env })?.path || null;
+}
+
+/** Ask Magpie for quota/balance information (`magpie quota --json`). */
+export async function magpieQuota({ env = process.env, executable, run = cliRun, timeoutMs = 25000 } = {}) {
+  const exe = resolveCliExecutable(env, executable);
+  if (!exe) return { available: false, entries: [], error: '未找到内置 Magpie 可执行文件' };
+  try {
+    const { stdout } = await run(exe, ['quota', '--json'], {
+      env: { ...env, NO_COLOR: '1' },
+      timeout: timeoutMs,
+    });
+    let parsed;
+    try {
+      parsed = JSON.parse(String(stdout || '').trim());
+    } catch {
+      return { available: true, entries: [], error: '无法解析 magpie quota --json 输出' };
+    }
+    const entries = (Array.isArray(parsed) ? parsed : []).slice(0, 50).map((entry) => ({
+      provider: String(entry?.provider || ''),
+      name: String(entry?.name || entry?.provider || ''),
+      kind: String(entry?.kind || ''),
+      user: String(entry?.user || ''),
+      error: entry?.error ? String(entry.error).slice(0, 300) : null,
+      windows: Array.isArray(entry?.windows) ? entry.windows.slice(0, 8) : [],
+      balance: entry?.balance ?? entry?.credits ?? null,
+      pin: entry?.pin ? String(entry.pin).slice(0, 120) : null,
+    }));
+    return { available: true, entries, error: null };
+  } catch (err) {
+    return { available: true, entries: [], error: `读取 Magpie 配额失败：${commandFailure(err)}` };
+  }
+}
+
+/** Read a textual Magpie usage summary (`magpie usage <range>`). */
+export async function magpieUsage({ env = process.env, executable, run = cliRun, range = '7d', timeoutMs = 25000 } = {}) {
+  const cleanRange = ['today', '7d', '30d', 'all'].includes(range) ? range : '7d';
+  const exe = resolveCliExecutable(env, executable);
+  if (!exe) return { available: false, range: cleanRange, text: '', error: '未找到内置 Magpie 可执行文件' };
+  try {
+    const { stdout } = await run(exe, ['usage', cleanRange], {
+      env: { ...env, NO_COLOR: '1' },
+      timeout: timeoutMs,
+    });
+    const text = String(stdout || '')
+      .replace(/\x1b\[[0-9;]*m/g, '')
+      .trim()
+      .slice(0, 4000);
+    return { available: true, range: cleanRange, text, error: null };
+  } catch (err) {
+    return { available: true, range: cleanRange, text: '', error: `读取 Magpie 用量失败：${commandFailure(err)}` };
+  }
+}
+
+/** Switch an agent's model through the Magpie CLI (`magpie <agent> <model>`). */
+export async function selectMagpieModel({
+  agent,
+  model,
+  env = process.env,
+  executable,
+  run = cliRun,
+  timeoutMs = 30000,
+} = {}) {
+  const cleanAgent = String(agent || '').trim();
+  const cleanModel = String(model || '').trim();
+  if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(cleanAgent)) {
+    throw httpError(400, '智能体标识不合法', 'INVALID_AGENT');
+  }
+  if (!/^[A-Za-z0-9_.@+:/[\]-]{1,200}$/.test(cleanModel)) {
+    throw httpError(400, '模型 ID 不合法', 'INVALID_MODEL');
+  }
+  const exe = resolveCliExecutable(env, executable);
+  if (!exe) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
+  try {
+    const { stdout } = await run(exe, [cleanAgent, cleanModel], {
+      env: { ...env, NO_COLOR: '1' },
+      timeout: timeoutMs,
+    });
+    return { ok: true, agent: cleanAgent, model: cleanModel, output: String(stdout || '').trim().slice(0, 1000) };
+  } catch (err) {
+    throw httpError(502, `Magpie 切换模型失败：${commandFailure(err)}`, 'MAGPIE_MODEL_FAILED');
+  }
+}
+
+function stripAnsi(text) {
+  return String(text || '').replace(/\x1b\[[0-9;]*m/g, '');
+}
+
+/** List installed community plugins, plugin providers and Magpie's built-in plugins. */
+export async function magpiePluginsList({ env = process.env, executable, run = cliRun, timeoutMs = 25000 } = {}) {
+  const exe = resolveCliExecutable(env, executable);
+  if (!exe) {
+    return { available: false, installed: [], providers: [], builtins: [], error: '未找到内置 Magpie 可执行文件' };
+  }
+  const opts = { env: { ...env, NO_COLOR: '1' }, timeout: timeoutMs };
+  try {
+    const [listRes, dumpRes, stateRes] = await Promise.allSettled([
+      run(exe, ['plugin', 'list', '--json'], opts),
+      run(exe, ['plugin', 'dump', '--json'], opts),
+      run(exe, ['plugins'], { ...opts, timeout: Math.min(timeoutMs, 12000) }),
+    ]);
+    if (listRes.status !== 'fulfilled') throw listRes.reason;
+    const list = JSON.parse(listRes.value.stdout || '{}');
+    const dump = dumpRes.status === 'fulfilled' ? JSON.parse(dumpRes.value.stdout || '{}') : null;
+    const stateMap = new Map();
+    if (stateRes.status === 'fulfilled') {
+      for (const rawLine of stripAnsi(stateRes.value.stdout).split(/\r?\n/)) {
+        const match = /^(\S+)\s+(on|off)$/.exec(rawLine.trim());
+        if (match) stateMap.set(match[1], match[2] === 'on');
+      }
+    }
+    const loaded = Array.isArray(list.loaded) ? list.loaded : [];
+    const loadedSpecs = new Set(loaded.map((item) => String(item?.spec || '')).filter(Boolean));
+    const providesMap = new Map(
+      loaded.map((item) => [String(item?.spec || ''), Array.isArray(item?.provides) ? item.provides.map(String) : []]),
+    );
+    const installed = (Array.isArray(list.plugins) ? list.plugins : [])
+      .map((plugin) => {
+        const spec = String(plugin?.spec || '').trim();
+        if (!spec) return null;
+        const isLoaded = loadedSpecs.has(spec);
+        return {
+          spec,
+          addedAt: plugin?.addedAt || null,
+          enabled: stateMap.has(spec) ? stateMap.get(spec) : isLoaded,
+          loaded: isLoaded,
+          provides: providesMap.get(spec) || [],
+        };
+      })
+      .filter(Boolean)
+      .slice(0, 100);
+    const providers = (Array.isArray(list.providers) ? list.providers : [])
+      .map((provider) => ({
+        id: String(provider?.id || ''),
+        name: String(provider?.name || provider?.id || ''),
+        spec: String(provider?.spec || ''),
+        methods: (Array.isArray(provider?.methods) ? provider.methods : [])
+          .map((method) => method?.labels?.zh || method?.label || '')
+          .filter(Boolean)
+          .slice(0, 4),
+        usage: Boolean(provider?.usage),
+      }))
+      .filter((provider) => provider.id)
+      .slice(0, 100);
+    const builtins =
+      dump && Array.isArray(dump.plugins)
+        ? dump.plugins
+            .map((plugin) => ({
+              id: String(plugin?.id || ''),
+              enabled: Boolean(plugin?.enabled),
+              state: String(plugin?.state || ''),
+              source: String(plugin?.source || ''),
+            }))
+            .filter((plugin) => plugin.id)
+        : [];
+    return {
+      available: true,
+      installed,
+      providers,
+      builtins,
+      file: dump?.file || null,
+      preset: dump?.preset || null,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      available: true,
+      installed: [],
+      providers: [],
+      builtins: [],
+      error: `读取 Magpie 插件失败：${commandFailure(err)}`,
+    };
+  }
+}
+
+/** Enable or disable an installed Magpie community plugin. */
+export async function setMagpiePluginState({
+  action,
+  spec,
+  env = process.env,
+  executable,
+  run = cliRun,
+  timeoutMs = 60000,
+} = {}) {
+  const cleanAction = String(action || '').trim();
+  if (cleanAction !== 'on' && cleanAction !== 'off') {
+    throw httpError(400, '不支持的插件操作', 'INVALID_PLUGIN_ACTION');
+  }
+  const cleanSpec = String(spec || '').trim();
+  if (!/^[A-Za-z0-9@][A-Za-z0-9@._/:+-]{0,180}$/.test(cleanSpec)) {
+    throw httpError(400, '插件名称不合法', 'INVALID_PLUGIN');
+  }
+  const exe = resolveCliExecutable(env, executable);
+  if (!exe) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
+  try {
+    const { stdout } = await run(exe, ['plugin', cleanAction, cleanSpec], {
+      env: { ...env, NO_COLOR: '1' },
+      timeout: timeoutMs,
+    });
+    return { ok: true, action: cleanAction, spec: cleanSpec, output: String(stdout || '').trim().slice(0, 1000) };
+  } catch (err) {
+    throw httpError(502, `Magpie 插件操作失败：${commandFailure(err)}`, 'MAGPIE_PLUGIN_FAILED');
+  }
+}
+
+/** Update every installed Magpie community plugin. */
+export async function updateMagpiePlugins({ env = process.env, executable, run = cliRun, timeoutMs = 120000 } = {}) {
+  const exe = resolveCliExecutable(env, executable);
+  if (!exe) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
+  try {
+    const { stdout } = await run(exe, ['plugin', 'update'], {
+      env: { ...env, NO_COLOR: '1' },
+      timeout: timeoutMs,
+    });
+    return { ok: true, output: String(stdout || '').trim().slice(0, 2000) };
+  } catch (err) {
+    throw httpError(502, `更新 Magpie 插件失败：${commandFailure(err)}`, 'MAGPIE_PLUGIN_UPDATE_FAILED');
+  }
+}
+
+const PROVIDER_PROTOCOLS = ['chat', 'anthropic', 'responses', 'gemini'];
+const PENDING_PROVIDER_KEY = '__agentsplit_pending__';
+
+export function resolveMagpieConfigDir({ env = process.env, home = env.USERPROFILE || env.HOME || os.homedir() } = {}) {
+  const xdg = String(env.XDG_CONFIG_HOME || '').trim();
+  if (xdg) return path.join(path.resolve(xdg), 'magpie');
+  return path.join(home, '.config', 'magpie');
+}
+
+function readMagpieProvidersFile(env, home) {
+  const dir = resolveMagpieConfigDir({ env, home });
+  const file = path.join(dir, 'providers.json');
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const records = Array.isArray(parsed?.providers) ? parsed.providers.filter((item) => item && typeof item === 'object') : [];
+    return { dir, file, records, error: null };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { dir, file, records: [], error: null };
+    return { dir, file, records: [], error: `无法读取 Magpie providers.json：${err?.message || err}` };
+  }
+}
+
+function cleanProviderName(value) {
+  const name = String(value ?? '').trim();
+  if (!name || name.length > 80 || /[\r\n]/.test(name)) {
+    throw httpError(400, 'Provider 名称不能为空且最多 80 个字符', 'INVALID_PROVIDER_NAME');
+  }
+  return name;
+}
+
+function cleanProviderUrl(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) throw httpError(400, '请填写 Base URL', 'INVALID_BASE_URL');
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw httpError(400, 'Base URL 不合法', 'INVALID_BASE_URL');
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+    throw httpError(400, 'Base URL 必须是 HTTP(S) 地址且不能包含凭据', 'INVALID_BASE_URL');
+  }
+  return url.toString().replace(/\/+$/, '');
+}
+
+function cleanProviderApiKey(value, { required = true } = {}) {
+  const key = String(value ?? '').trim();
+  if (!key) {
+    if (required) throw httpError(400, '请填写 API Key', 'INVALID_API_KEY');
+    return '';
+  }
+  if (key.length > 512 || /\s/.test(key)) {
+    throw httpError(400, 'API Key 格式不合法', 'INVALID_API_KEY');
+  }
+  return key;
+}
+
+function cleanProviderProtocol(value) {
+  const protocol = String(value || 'chat').trim();
+  if (!PROVIDER_PROTOCOLS.includes(protocol)) {
+    throw httpError(400, '不支持的 Provider 协议', 'INVALID_PROTOCOL');
+  }
+  return protocol;
+}
+
+function cleanProviderModels(value) {
+  const raw = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : [];
+  const models = [];
+  for (const item of raw) {
+    const id = String(item ?? '').trim();
+    if (!id) continue;
+    if (id.length > 200 || id.includes(',') || /[\r\n]/.test(id)) {
+      throw httpError(400, `模型 ID 不合法：${id.slice(0, 60)}`, 'INVALID_MODELS');
+    }
+    if (!models.includes(id)) models.push(id);
+    if (models.length > 200) break;
+  }
+  return models;
+}
+
+function providerEndpointField(protocol) {
+  return protocol === 'chat' ? 'url' : protocol;
+}
+
+function providerRecordProtocol(record) {
+  for (const protocol of PROVIDER_PROTOCOLS) {
+    const value = protocol === 'chat' ? record.chat : record[protocol];
+    if (typeof value === 'string' && value.trim()) return protocol;
+  }
+  return '';
+}
+
+function publicProviderRecord(record) {
+  const urls = {};
+  for (const protocol of PROVIDER_PROTOCOLS) {
+    const value = protocol === 'chat' ? record.chat : record[protocol];
+    if (typeof value === 'string' && value.trim()) urls[protocol] = value;
+  }
+  const protocols = Object.keys(urls);
+  const models = Array.isArray(record.models) ? record.models.map((item) => String(item)).filter(Boolean) : [];
+  return {
+    id: String(record.id || ''),
+    name: String(record.name || record.id || ''),
+    protocols,
+    protocol: protocols[0] || 'chat',
+    urls,
+    baseUrl: protocols.length ? urls[protocols[0]] : '',
+    modelCount: models.length,
+    models: models.slice(0, 100),
+    hasKey: Boolean(record.key),
+    edited: record.edited || null,
+  };
+}
+
+function scrubProviderOutput(text) {
+  return String(text || '')
+    .replace(/\b(key|api_key|apiKey)=([^\s'"<>]+)/gi, '$1=<redacted>')
+    .trim();
+}
+
+function providerFailureText(err) {
+  return scrubProviderOutput(`${err?.stderr || ''}\n${err?.stdout || ''}`.trim() || err?.message || 'Magpie 命令失败').slice(
+    0,
+    500,
+  );
+}
+
+function validateProviderId(value) {
+  const id = String(value ?? '').trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/.test(id)) {
+    throw httpError(400, 'Provider ID 不合法', 'INVALID_PROVIDER_ID');
+  }
+  return id;
+}
+
+function makeUiProviderId(name, existingIds) {
+  const slug =
+    String(name)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 24) || 'provider';
+  for (let i = 0; i < 8; i++) {
+    const candidate = `ui-${slug}-${crypto.randomBytes(2).toString('hex')}`;
+    if (!existingIds.has(candidate)) return candidate;
+  }
+  return `ui-${slug}-${Date.now().toString(36)}`;
+}
+
+/** List custom/API providers from Magpie's providers.json (never returns API keys). */
+export function listMagpieProviders({ env = process.env, home = env.USERPROFILE || env.HOME || os.homedir() } = {}) {
+  const data = readMagpieProvidersFile(env, home);
+  return {
+    available: true,
+    configFile: data.file,
+    providers: data.records.map(publicProviderRecord).filter((item) => item.id),
+    error: data.error,
+  };
+}
+
+/** Add an API provider through the Magpie CLI, sending its key via stdin. */
+export async function addMagpieProvider({
+  name,
+  protocol = 'chat',
+  baseUrl,
+  apiKey,
+  models,
+  env = process.env,
+  home = env.USERPROFILE || env.HOME || os.homedir(),
+  run = cliRun,
+  timeoutMs = 60000,
+} = {}) {
+  const exe = resolveCliExecutable(env, null);
+  if (!exe) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
+  const cleanName = cleanProviderName(name);
+  const cleanProtocol = cleanProviderProtocol(protocol);
+  const cleanUrl = cleanProviderUrl(baseUrl);
+  const cleanKey = cleanProviderApiKey(apiKey, { required: true });
+  const cleanModels = cleanProviderModels(models);
+  const data = readMagpieProvidersFile(env, home);
+  const id = makeUiProviderId(cleanName, new Set(data.records.map((item) => String(item.id || ''))));
+  const args = ['provider', 'add', id, `id=${id}`, `name=${cleanName}`, `${providerEndpointField(cleanProtocol)}=${cleanUrl}`];
+  if (cleanModels.length) args.push(`models=${cleanModels.join(',')}`);
+  args.push(`key=${PENDING_PROVIDER_KEY}`);
+  const opts = { env: { ...env, NO_COLOR: '1' }, timeout: timeoutMs };
+  try {
+    const added = await run(exe, args, opts);
+    const output = scrubProviderOutput(`${added?.stdout || ''}\n${added?.stderr || ''}`);
+    if (/already added|已经添加/i.test(output)) {
+      throw httpError(409, 'Magpie 中已存在同名 Provider，请重试', 'PROVIDER_EXISTS');
+    }
+  } catch (err) {
+    if (err?.status) throw err;
+    throw httpError(502, `添加 Provider 失败：${providerFailureText(err)}`, 'MAGPIE_PROVIDER_FAILED');
+  }
+  try {
+    await run(exe, ['provider', 'key', id, '-'], { ...opts, input: `${cleanKey}\n` });
+  } catch (err) {
+    try {
+      await run(exe, ['provider', 'rm', id], { env: { ...env, NO_COLOR: '1' }, timeout: 15000 });
+    } catch {
+      // Best-effort cleanup of the placeholder provider.
+    }
+    throw httpError(502, `Provider 已创建但设置 Key 失败（已尝试清理）：${providerFailureText(err)}`, 'MAGPIE_PROVIDER_KEY_FAILED');
+  }
+  const refreshed = readMagpieProvidersFile(env, home);
+  const record = refreshed.records.find((item) => String(item.id) === id);
+  return {
+    ok: true,
+    provider: record
+      ? publicProviderRecord(record)
+      : publicProviderRecord({
+          id,
+          name: cleanName,
+          [cleanProtocol === 'chat' ? 'chat' : cleanProtocol]: cleanUrl,
+          models: cleanModels,
+          key: cleanKey,
+        }),
+  };
+}
+
+/** Update an existing API provider (name / endpoint / models / optional new key). */
+export async function updateMagpieProvider({
+  id,
+  name,
+  baseUrl,
+  apiKey,
+  models,
+  env = process.env,
+  home = env.USERPROFILE || env.HOME || os.homedir(),
+  run = cliRun,
+  timeoutMs = 60000,
+} = {}) {
+  const exe = resolveCliExecutable(env, null);
+  if (!exe) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
+  const cleanId = validateProviderId(id);
+  const data = readMagpieProvidersFile(env, home);
+  const record = data.records.find((item) => String(item.id) === cleanId);
+  if (!record) throw httpError(404, 'Provider 不存在', 'PROVIDER_NOT_FOUND');
+  const protocol = providerRecordProtocol(record) || 'chat';
+  const cleanName = name === undefined || name === '' ? String(record.name || record.id) : cleanProviderName(name);
+  const existingUrl = protocol === 'chat' ? record.chat : record[protocol];
+  const cleanUrl = baseUrl === undefined || baseUrl === '' ? String(existingUrl || '') : cleanProviderUrl(baseUrl);
+  if (!cleanUrl) throw httpError(400, '请填写 Base URL', 'INVALID_BASE_URL');
+  const args = ['provider', 'set', cleanId, `name=${cleanName}`, `${providerEndpointField(protocol)}=${cleanUrl}`];
+  if (models !== undefined && models !== null && !(typeof models === 'string' && !models.trim())) {
+    const cleanModels = cleanProviderModels(models);
+    if (cleanModels.length) args.push(`models=${cleanModels.join(',')}`);
+  }
+  const opts = { env: { ...env, NO_COLOR: '1' }, timeout: timeoutMs };
+  try {
+    await run(exe, args, opts);
+  } catch (err) {
+    throw httpError(502, `更新 Provider 失败：${providerFailureText(err)}`, 'MAGPIE_PROVIDER_UPDATE_FAILED');
+  }
+  const cleanKey = cleanProviderApiKey(apiKey, { required: false });
+  if (cleanKey) {
+    try {
+      await run(exe, ['provider', 'key', cleanId, '-'], { ...opts, input: `${cleanKey}\n` });
+    } catch (err) {
+      throw httpError(
+        502,
+        `Provider 其他设置已保存，但更新 Key 失败：${providerFailureText(err)}`,
+        'MAGPIE_PROVIDER_KEY_FAILED',
+      );
+    }
+  }
+  const refreshed = readMagpieProvidersFile(env, home);
+  const updated = refreshed.records.find((item) => String(item.id) === cleanId);
+  return { ok: true, provider: updated ? publicProviderRecord(updated) : publicProviderRecord(record) };
+}
+
+/** Remove an API provider from Magpie. */
+export async function deleteMagpieProvider({
+  id,
+  env = process.env,
+  home = env.USERPROFILE || env.HOME || os.homedir(),
+  run = cliRun,
+  timeoutMs = 30000,
+} = {}) {
+  const exe = resolveCliExecutable(env, null);
+  if (!exe) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
+  const cleanId = validateProviderId(id);
+  const data = readMagpieProvidersFile(env, home);
+  if (!data.records.some((item) => String(item.id) === cleanId)) {
+    throw httpError(404, 'Provider 不存在', 'PROVIDER_NOT_FOUND');
+  }
+  try {
+    await run(exe, ['provider', 'rm', cleanId], { env: { ...env, NO_COLOR: '1' }, timeout: timeoutMs });
+  } catch (err) {
+    throw httpError(502, `删除 Provider 失败：${providerFailureText(err)}`, 'MAGPIE_PROVIDER_DELETE_FAILED');
+  }
+  return { ok: true, id: cleanId };
+}
+
+/** Test connectivity of an API provider (`magpie provider test <id>`). */
+export async function testMagpieProvider({
+  id,
+  env = process.env,
+  run = cliRun,
+  timeoutMs = 60000,
+} = {}) {
+  const exe = resolveCliExecutable(env, null);
+  if (!exe) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
+  const cleanId = validateProviderId(id);
+  let output = '';
+  try {
+    const result = await run(exe, ['provider', 'test', cleanId], { env: { ...env, NO_COLOR: '1' }, timeout: timeoutMs });
+    output = scrubProviderOutput(`${result?.stdout || ''}\n${result?.stderr || ''}`).slice(0, 4000);
+  } catch (err) {
+    throw httpError(502, `测试 Provider 失败：${providerFailureText(err)}`, 'MAGPIE_PROVIDER_TEST_FAILED');
+  }
+  const ok = Boolean(output) && !/[✗]|failed|error/i.test(output);
+  return { ok, id: cleanId, output };
+}
+
+function readMagpieProfilesFile(env, home) {
+  const dir = resolveMagpieConfigDir({ env, home });
+  const file = path.join(dir, 'profiles.json');
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const map = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    return { file, profiles: Object.keys(map).sort(), error: null };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { file, profiles: [], error: null };
+    return { file, profiles: [], error: `无法读取 Magpie profiles.json：${err?.message || err}` };
+  }
+}
+
+/** List saved Magpie profiles (names only). */
+export function listMagpieProfiles({ env = process.env, home = env.USERPROFILE || env.HOME || os.homedir() } = {}) {
+  const data = readMagpieProfilesFile(env, home);
+  return {
+    available: true,
+    configFile: data.file,
+    profiles: data.profiles.map((name) => ({ name })),
+    error: data.error,
+  };
+}
+
+function cleanProfileName(value) {
+  const name = String(value ?? '').trim();
+  if (!name || name.length > 60 || name.startsWith('-') || /[\r\n/\\]/.test(name)) {
+    throw httpError(400, 'Profile 名称不合法（1–60 字符，不能以 - 开头或包含斜杠）', 'INVALID_PROFILE_NAME');
+  }
+  return name;
+}
+
+/** Save, apply or remove a Magpie profile (`magpie save/use/rm`). */
+export async function magpieProfileAction({
+  action,
+  name,
+  env = process.env,
+  run = cliRun,
+  timeoutMs = 60000,
+} = {}) {
+  const cleanAction = String(action || '').trim();
+  if (!['save', 'use', 'rm'].includes(cleanAction)) {
+    throw httpError(400, '不支持的 Profile 操作', 'INVALID_PROFILE_ACTION');
+  }
+  const cleanName = cleanProfileName(name);
+  const exe = resolveCliExecutable(env, null);
+  if (!exe) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
+  try {
+    const result = await run(exe, [cleanAction, cleanName], {
+      env: { ...env, NO_COLOR: '1' },
+      timeout: timeoutMs,
+    });
+    return {
+      ok: true,
+      action: cleanAction,
+      name: cleanName,
+      output: scrubProviderOutput(`${result?.stdout || ''}\n${result?.stderr || ''}`).slice(0, 2000),
+    };
+  } catch (err) {
+    throw httpError(502, `Profile 操作失败：${providerFailureText(err)}`, 'MAGPIE_PROFILE_FAILED');
+  }
+}
+
+function normalizeProjectProfileKey(projectPath, platform = process.platform) {
+  let text = path.resolve(String(projectPath || '.').trim() || '.');
+  if (platform === 'win32') text = text.toLowerCase();
+  return text;
+}
+
+function readProjectProfileStore(file) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const bindings = parsed?.bindings && typeof parsed.bindings === 'object' && !Array.isArray(parsed.bindings) ? parsed.bindings : {};
+    return { bindings };
+  } catch {
+    return { bindings: {} };
+  }
+}
+
+function writeProjectProfileStore(file, bindings) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify({ bindings }, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmp, file);
+}
+
+/** Read the profile bound to a project path. */
+export function getProjectProfileBinding(file, projectPath, { platform = process.platform } = {}) {
+  const key = normalizeProjectProfileKey(projectPath, platform);
+  const { bindings } = readProjectProfileStore(file);
+  const entry = bindings[key];
+  return entry && typeof entry.profile === 'string' ? { profile: entry.profile, updatedAt: entry.updatedAt || null } : null;
+}
+
+/** Bind/unbind a Magpie profile to a project path (stored in AgentSplit config). */
+export function setProjectProfileBinding(file, projectPath, profile, { platform = process.platform } = {}) {
+  const key = normalizeProjectProfileKey(projectPath, platform);
+  const { bindings } = readProjectProfileStore(file);
+  if (!profile) {
+    delete bindings[key];
+    writeProjectProfileStore(file, bindings);
+    return { profile: null };
+  }
+  const cleanProfile = cleanProfileName(profile);
+  bindings[key] = { profile: cleanProfile, updatedAt: Date.now() };
+  writeProjectProfileStore(file, bindings);
+  return { profile: cleanProfile, updatedAt: bindings[key].updatedAt };
+}
+
+/** Apply the profile bound to a project path via `magpie use`. */
+export async function applyProjectProfileBinding({
+  file,
+  projectPath,
+  env = process.env,
+  run = cliRun,
+  platform = process.platform,
+} = {}) {
+  const binding = getProjectProfileBinding(file, projectPath, { platform });
+  if (!binding) return { applied: false, profile: null };
+  const result = await magpieProfileAction({ action: 'use', name: binding.profile, env, run });
+  return { applied: true, profile: binding.profile, output: result.output };
+}
+
+export function resolveMagpieApiKey({ env = process.env, home = env.USERPROFILE || env.HOME || os.homedir() } = {}) {
+  for (const name of ['AGENTSPLIT_MAGPIE_KEY', 'MAGPIE_API_KEY', 'MAGPIE_KEY']) {
+    const value = String(env[name] || '').trim();
+    if (value) return value;
+  }
+  const candidates = [];
+  if (env.MAGPIE_CONFIG_DIR) candidates.push(path.join(path.resolve(env.MAGPIE_CONFIG_DIR), 'local-key'));
+  if (env.XDG_CONFIG_HOME) candidates.push(path.join(env.XDG_CONFIG_HOME, 'magpie', 'local-key'));
+  if (home) candidates.push(path.join(home, '.config', 'magpie', 'local-key'));
+  if (env.APPDATA) candidates.push(path.join(env.APPDATA, 'magpie', 'local-key'));
+  for (const file of candidates) {
+    try {
+      const key = fs.readFileSync(file, 'utf8').trim();
+      if (key && key.length <= 512 && !/\s/.test(key)) return key;
+    } catch {
+      // key file is optional
+    }
+  }
+  return 'magpie';
+}
+
+export async function probeMagpieGateway({
+  url = DEFAULT_URL,
+  fetchImpl = globalThis.fetch,
+  apiKey = 'magpie',
+  timeoutMs = PROBE_TIMEOUT_MS,
+} = {}) {
+  if (typeof fetchImpl !== 'function') {
+    return { reachable: false, error: '当前环境不支持 fetch' };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(100, timeoutMs));
+  try {
+    const response = await fetchImpl(`${url}/v1/models`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!response || !response.ok) {
+      const status = response?.status;
+      const authRequired = status === 401 || status === 403;
+      return {
+        reachable: false,
+        status,
+        authRequired,
+        error: authRequired
+          ? '网关拒绝访问（需要 Magpie key：设置 AGENTSPLIT_MAGPIE_KEY / MAGPIE_API_KEY，或关闭 Magpie 的本机强制 key）'
+          : `HTTP ${status ?? '错误'}`,
+      };
+    }
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      return { reachable: false, error: '网关返回了非 JSON 响应' };
+    }
+    return { reachable: true, models: parseMagpieModels(payload) };
+  } catch (err) {
+    return {
+      reachable: false,
+      error: err?.name === 'AbortError' ? '连接超时' : err?.message || '无法连接',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Lifecycle manager for the embedded Magpie CLI (`magpie serve --web=...`).
+ * Detects an already-running gateway first and never kills processes it did not spawn.
+ */
+export function createMagpieManager({
+  env = process.env,
+  platform = process.platform,
+  arch = process.arch,
+  resourcesPath = process.resourcesPath,
+  repoRoot = REPO_ROOT,
+  logger = console,
+  fetchImpl = globalThis.fetch,
+  spawn = nodeSpawn,
+  timeoutMs = 12000,
+} = {}) {
+  const url = resolveMagpieUrl(env);
+  let child = null;
+  let exitCode = null;
+  let lastError = null;
+  let webUrl = null;
+  let logs = [];
+  let startingPromise = null;
+  let disposed = false;
+
+  const resolveExecutable = () => resolveMagpieExecutable({ env, platform, arch, resourcesPath, repoRoot });
+  const appendLog = (chunk) => {
+    for (const rawLine of String(chunk || '').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const match = /magpie web on (https?:\/\/\S+)/i.exec(line);
+      if (match) webUrl = match[1];
+      const safeLine = line.replace(/([?&]k=)[^&\s]+/i, '$1<redacted>');
+      logs.push(safeLine.slice(0, 400));
+      if (logs.length > LOG_LIMIT) logs = logs.slice(-LOG_LIMIT);
+    }
+  };
+
+  const probe = (timeout = PROBE_TIMEOUT_MS) =>
+    probeMagpieGateway({
+      url,
+      fetchImpl,
+      apiKey: resolveMagpieApiKey({ env }),
+      timeoutMs: timeout,
+    });
+
+  async function status({ skipProbe = false } = {}) {
+    const executable = resolveExecutable();
+    const gateway = skipProbe ? null : await probe();
+    const running = gateway ? gateway.reachable : Boolean(child);
+    if (running) lastError = null;
+    const managed = Boolean(child) && running;
+    const probeError = gateway && !gateway.reachable && gateway.status ? gateway.error : null;
+    return {
+      available: Boolean(executable),
+      bundled: Boolean(executable?.bundled),
+      executable: executable?.path || null,
+      version: executable?.bundled ? readBundledVersion({ resourcesPath, repoRoot }) : null,
+      platformSupported: true,
+      url,
+      webUrl: managed ? webUrl : null,
+      running,
+      managed,
+      pid: child?.pid ?? null,
+      starting: Boolean(startingPromise),
+      autoStart: env.AGENTSPLIT_MAGPIE_AUTOSTART !== '0',
+      authRequired: Boolean(gateway?.authRequired),
+      error: running ? null : lastError || probeError || null,
+      models: gateway?.models || { count: 0, groups: [], providers: [], sample: [] },
+      logs: logs.slice(-12),
+    };
+  }
+
+  async function doStart(waitMs) {
+    if (disposed) throw httpError(503, 'AgentSplit 正在关闭，无法启动 Magpie', 'MAGPIE_DISPOSED');
+    lastError = null;
+    const initial = await probe();
+    if (initial.reachable) return status();
+    if (initial.authRequired) {
+      lastError =
+        '检测到 Magpie 网关但访问被拒绝（401/403）：请设置 AGENTSPLIT_MAGPIE_KEY 或 MAGPIE_API_KEY，或关闭 Magpie 的「Require a key on this computer」';
+      throw httpError(403, lastError, 'MAGPIE_AUTH_REQUIRED');
+    }
+    if (disposed) throw httpError(503, 'AgentSplit 正在关闭，无法启动 Magpie', 'MAGPIE_DISPOSED');
+    const executable = resolveExecutable();
+    if (!executable) {
+      lastError = '未找到内置 Magpie：当前平台未捆绑二进制，可设置 AGENTSPLIT_MAGPIE 指向 magpie 可执行文件';
+      throw httpError(400, lastError, 'MAGPIE_UNAVAILABLE');
+    }
+    if (!isLocalUrl(url)) {
+      lastError = `Magpie 网关地址不是本机回环地址（${url}），无法启动内置进程`;
+      throw httpError(400, lastError, 'MAGPIE_REMOTE');
+    }
+    if (child) {
+      const deadline = Date.now() + Math.max(1000, waitMs);
+      while (Date.now() < deadline) {
+        if ((await probe(1000)).reachable) return status();
+        if (!child) break;
+        await delay(200);
+      }
+    } else {
+      const args = ['serve'];
+      if (String(env.AGENTSPLIT_MAGPIE_WEB ?? '1') !== '0') {
+        args.push(`--web=${env.AGENTSPLIT_MAGPIE_WEB_ADDR || '127.0.0.1:0'}`);
+      }
+      const childEnv = { ...env };
+      if (!childEnv.MAGPIE_ADDR && url !== DEFAULT_URL) {
+        try {
+          const parsed = new URL(url);
+          childEnv.MAGPIE_ADDR = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+        } catch {
+          // keep env as-is
+        }
+      }
+      logs = [];
+      webUrl = null;
+      exitCode = null;
+      let spawned;
+      try {
+        spawned = spawn(executable.path, args, {
+          env: childEnv,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+      } catch (err) {
+        lastError = `启动 Magpie 失败：${err?.message || err}`;
+        throw httpError(500, lastError, 'MAGPIE_START_FAILED');
+      }
+      child = spawned;
+      spawned.stdout?.on?.('data', (data) => appendLog(data));
+      spawned.stderr?.on?.('data', (data) => appendLog(data));
+      spawned.on?.('error', (err) => {
+        lastError = `Magpie 进程错误：${err?.message || err}`;
+        appendLog(lastError);
+      });
+      spawned.on?.('exit', (code, signal) => {
+        exitCode = code ?? null;
+        if (code !== 0 && code !== null && !lastError) {
+          lastError = `Magpie 已退出（退出码 ${code}${signal ? `，${signal}` : ''}）`;
+        }
+        if (child === spawned) child = null;
+      });
+    }
+
+    const deadline = Date.now() + Math.max(1000, waitMs);
+    while (Date.now() < deadline) {
+      const current = await probe(1000);
+      if (current.reachable) {
+        if (child && String(env.AGENTSPLIT_MAGPIE_WEB ?? '1') !== '0' && !webUrl) {
+          const webDeadline = Date.now() + 800;
+          while (Date.now() < webDeadline && !webUrl && child) await delay(50);
+        }
+        return status();
+      }
+      if (!child) break;
+      await delay(200);
+    }
+    if (child) {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      child = null;
+    }
+    if (disposed) throw httpError(503, 'AgentSplit 正在关闭，已取消 Magpie 启动', 'MAGPIE_DISPOSED');
+    lastError =
+      lastError ||
+      (exitCode !== null
+        ? `Magpie 启动后退出（退出码 ${exitCode}）`
+        : '等待 Magpie 网关启动超时');
+    throw httpError(502, lastError, 'MAGPIE_START_FAILED');
+  }
+
+  function start({ waitMs = timeoutMs } = {}) {
+    if (startingPromise) return startingPromise;
+    startingPromise = doStart(waitMs).finally(() => {
+      startingPromise = null;
+    });
+    return startingPromise;
+  }
+
+  async function stop() {
+    if (!child) {
+      const snapshot = await status();
+      if (snapshot.running) return { ...snapshot, external: true };
+      return snapshot;
+    }
+    const proc = child;
+    await new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        finish();
+      }, 3000);
+      proc.once?.('exit', finish);
+      try {
+        proc.kill();
+      } catch {
+        finish();
+      }
+    });
+    if (child === proc) child = null;
+    for (let i = 0; i < 12; i++) {
+      const current = await probe(500);
+      if (!current.reachable) break;
+      await delay(150);
+    }
+    lastError = null;
+    return status();
+  }
+
+  async function autoStart() {
+    if (env.AGENTSPLIT_MAGPIE_AUTOSTART === '0') return status();
+    try {
+      return await start({ waitMs: timeoutMs });
+    } catch (err) {
+      lastError = err?.message || String(err);
+      logger?.warn?.(`[agentsplit] Magpie 网关未启动：${lastError}`);
+      return status();
+    }
+  }
+
+  function dispose() {
+    disposed = true;
+    if (child) {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      child = null;
+    }
+  }
+
+  return {
+    url,
+    status,
+    start,
+    stop,
+    autoStart,
+    dispose,
+  };
+}

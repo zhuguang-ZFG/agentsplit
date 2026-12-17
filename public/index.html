@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>AgentSplit</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/vendor/xterm.css" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <header class="topbar">
+        <div class="brand" title="AgentSplit">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+              <path d="M12 4v16M12 12h9"></path>
+            </svg>
+          </span>
+          <span class="brand-text">
+            <span class="brand-name">AgentSplit</span>
+            <span class="brand-sub">Agent 分屏终端</span>
+          </span>
+        </div>
+
+        <button id="sidebar-toggle" class="icon-btn" type="button" title="切换侧栏" aria-label="切换侧栏">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
+            <path d="M9 4v16"></path>
+          </svg>
+        </button>
+
+        <button id="project-chip" class="project-chip" type="button" title="选择工程">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+          </svg>
+          <span class="project-chip-text">
+            <span id="project-chip-name" class="project-name">…</span>
+            <span id="project-chip-path" class="project-path">…</span>
+          </span>
+          <span id="project-running-badge" class="project-running-badge" hidden></span>
+          <svg class="project-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 9l6 6 6-6"></path>
+          </svg>
+        </button>
+
+        <button id="github-project-btn" class="icon-btn github-project-btn" type="button" title="当前工程的 GitHub 信息（分支、提交、PR、Actions）" aria-label="GitHub 工程信息">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
+        </button>
+
+        <button id="notifications-btn" class="icon-btn gh-notify-btn" type="button" title="GitHub 通知" aria-label="GitHub 通知">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.7 21a2 2 0 0 1-3.4 0"></path></svg>
+          <span id="notifications-badge" class="gh-notify-badge" hidden></span>
+        </button>
+
+        <button id="window-btn" class="icon-btn" type="button" title="窗口与缩放（缩放 / 全屏 / 置顶 / 多显示器 / Magpie）" aria-label="窗口与缩放">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M21 21l-4.3-4.3M11 8v6M8 11h6"></path></svg>
+        </button>
+
+        <div class="topbar-spacer"></div>
+        <div id="status-summary" class="status-summary" aria-label="智能体状态汇总"></div>
+        <div id="pane-counter" class="pane-counter" title="窗格数量（最多 6 个）">0 / 6</div>
+
+        <div class="topbar-actions">
+          <button id="templates-btn" class="btn btn-ghost toggle-btn" type="button" title="布局模板：保存当前分屏与智能体布局，一键启动多 Agent 工作区">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
+              <path d="M12 4v16M12 12h9"></path>
+            </svg>
+            <span>模板</span>
+          </button>
+          <button id="broadcast-toggle" class="btn btn-ghost toggle-btn" type="button" title="广播输入：把键入内容发送到所有运行中的窗格" aria-pressed="false">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16"></path>
+              <circle cx="5" cy="19" r="1.4" fill="currentColor" stroke="none"></circle>
+            </svg>
+            <span>广播</span>
+          </button>
+          <button id="new-pane-btn" class="btn btn-primary" type="button" title="启动智能体或新终端">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
+            <span>新建</span>
+          </button>
+          <button id="settings-btn" class="icon-btn" type="button" title="设置" aria-label="设置">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.5"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+          </button>
+          <button id="command-btn" class="icon-btn" type="button" title="命令面板（Ctrl+Shift+P）" aria-label="命令面板">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+          </button>
+          <button id="help-btn" class="icon-btn" type="button" title="帮助与操作说明" aria-label="帮助与操作说明">?</button>
+        </div>
+        <div id="conn-pill" class="conn-pill" title="本地服务连接状态"><span class="conn-dot"></span><span id="conn-text">连接中</span></div>
+      </header>
+
+      <div class="app-main">
+        <aside class="sidebar" id="sidebar" aria-label="智能体侧栏">
+          <div class="sidebar-scroll">
+            <section class="side-section">
+              <div class="side-head">
+                <span>当前工程 Agent</span>
+                <span class="side-count" id="session-count">0</span>
+              </div>
+              <div id="project-sessions" class="sidebar-list"></div>
+            </section>
+            <section class="side-section">
+              <div class="side-head">
+                <span>窗格列表</span>
+                <span class="side-count" id="agent-count">0</span>
+              </div>
+              <div id="sidebar-panes" class="sidebar-list"></div>
+            </section>
+            <section class="side-section">
+              <div class="side-head">
+                <span>本机已安装工具</span>
+                <span class="side-count" id="tool-count">0</span>
+              </div>
+              <div id="sidebar-tools" class="sidebar-tools"></div>
+            </section>
+          </div>
+          <div class="sidebar-foot"><span class="auto-dot"></span><span>自动识别 · 进程树 + 屏幕规则</span></div>
+        </aside>
+
+        <div class="workspace-area">
+          <div id="broadcast-banner" class="broadcast-banner" hidden>
+            <span class="broadcast-pulse"></span>
+            <span id="broadcast-text">广播输入已开启：键入内容会发送到所有运行中的窗格</span>
+            <button id="broadcast-stop" class="btn btn-mini" type="button">关闭广播</button>
+          </div>
+          <main id="workspace" class="workspace" aria-label="终端工作区"></main>
+          <div id="empty-state" class="empty-state" hidden>
+            <div class="empty-logo" aria-hidden="true">
+              <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+                <path d="M12 4v16M12 12h9"></path>
+              </svg>
+            </div>
+            <h2>没有打开的窗格</h2>
+            <p>启动一个智能体，或打开普通 Shell。最多可同时打开 6 个窗格，窗格内是真实嵌入式终端。</p>
+            <div class="empty-actions">
+              <button id="empty-new-btn" class="btn btn-primary" type="button">启动智能体 / 终端</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="toasts" class="toasts" aria-live="polite"></div>
+      <div id="context-menu" class="context-menu" role="menu" hidden></div>
+      <div id="modal-root"></div>
+
+      <div id="boot-overlay" class="boot-overlay">
+        <div class="boot-card">
+          <div class="boot-spinner" id="boot-spinner"></div>
+          <div class="boot-title" id="boot-title">正在启动 AgentSplit</div>
+          <div class="boot-message" id="boot-message">连接本地终端服务…</div>
+          <div id="boot-auth" class="boot-auth" hidden>
+            <input id="boot-token-input" type="password" placeholder="请输入访问令牌" autocomplete="off" />
+            <button id="boot-token-btn" class="btn btn-primary" type="button">连接</button>
+          </div>
+          <button id="boot-retry-btn" class="btn btn-ghost" type="button" hidden>重试连接</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="/vendor/xterm.js"></script>
+    <script src="/vendor/addon-fit.js"></script>
+    <script src="/vendor/addon-webgl.js"></script>
+    <script src="/vendor/addon-search.js"></script>
+    <script src="/vendor/addon-web-links.js"></script>
+    <script src="/vendor/addon-unicode11.js"></script>
+    <script src="/vendor/addon-image.js"></script>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

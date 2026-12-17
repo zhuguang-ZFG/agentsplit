@@ -1,0 +1,205 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startServer } from '../src/server.js';
+import { installGlobalStateExtensions } from '../src/omp-pi.js';
+
+const HELP = `AgentSplit — 分屏 AI agent 终端
+
+用法:
+  agentsplit [选项]                启动 Web 版本并打开浏览器
+  electron .                       启动桌面应用（npm start）
+
+选项:
+  -p, --port <port>       监听端口（默认 4310；0 表示随机端口）
+      --host <host>       绑定地址（默认 127.0.0.1）
+  -C, --cwd <dir>         新窗格的默认工作目录（默认当前目录）
+      --token <token>     访问令牌（绑定非回环地址时必填）
+      --no-open           不自动打开浏览器
+      --no-initial-pane   启动时不自动创建 Shell 窗格
+      --no-process-scan   禁用进程树识别，仅使用标题/屏幕识别
+  -v, --version           显示版本
+  -h, --help              显示帮助
+`;
+
+function parseArgs(argv) {
+  const opts = {
+    port: undefined,
+    host: undefined,
+    cwd: undefined,
+    token: undefined,
+    open: true,
+    initialPane: true,
+    processScan: true,
+    help: false,
+    version: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = () => {
+      const value = argv[++i];
+      if (value === undefined) throw new Error(`选项 ${arg} 需要一个值`);
+      return value;
+    };
+    switch (arg) {
+      case '-h':
+      case '--help':
+        opts.help = true;
+        break;
+      case '-v':
+      case '--version':
+        opts.version = true;
+        break;
+      case '-p':
+      case '--port':
+        opts.port = Number(next());
+        if (!Number.isInteger(opts.port) || opts.port < 0 || opts.port > 65535) {
+          throw new Error('端口必须是 0-65535 的整数');
+        }
+        break;
+      case '--host':
+        opts.host = next();
+        break;
+      case '-C':
+      case '--cwd':
+        opts.cwd = path.resolve(next());
+        break;
+      case '--token':
+        opts.token = next();
+        break;
+      case '--no-open':
+        opts.open = false;
+        break;
+      case '--no-initial-pane':
+        opts.initialPane = false;
+        break;
+      case '--no-process-scan':
+        opts.processScan = false;
+        break;
+      default:
+        throw new Error(`未知选项：${arg}`);
+    }
+  }
+  return opts;
+}
+
+function openBrowser(url, platform = process.platform) {
+  try {
+    let command;
+    let args;
+    if (platform === 'win32') {
+      command = 'cmd.exe';
+      args = ['/c', 'start', '""', url];
+    } else if (platform === 'darwin') {
+      command = 'open';
+      args = [url];
+    } else {
+      command = 'xdg-open';
+      args = [url];
+    }
+    const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true });
+    child.on('error', () => {});
+    child.unref();
+  } catch {
+    // Opening the browser is best-effort.
+  }
+}
+
+async function main() {
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`agentsplit: ${err.message}\n`);
+    console.error(HELP);
+    process.exitCode = 2;
+    return;
+  }
+  if (opts.help) {
+    console.log(HELP);
+    return;
+  }
+  const pkg = JSON.parse(
+    (await import('node:fs')).readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../package.json'), 'utf8'),
+  );
+  if (opts.version) {
+    console.log(pkg.version);
+    return;
+  }
+
+  let handle;
+  try {
+    try {
+      installGlobalStateExtensions(process.env, console);
+    } catch {
+      // Extension installation is best-effort.
+    }
+    handle = await startServer({
+      port: opts.port,
+      host: opts.host,
+      cwd: opts.cwd,
+      token: opts.token,
+      initialPane: opts.initialPane,
+      restorePanes: opts.initialPane !== false,
+      processScan: opts.processScan,
+      magpieAutoStart: true,
+      env: process.env,
+    });
+  } catch (err) {
+    if (err?.code === 'EADDRINUSE') {
+      console.error(`agentsplit: 端口 ${opts.port} 已被占用，请使用 --port 指定其他端口`);
+    } else {
+      console.error(`agentsplit: 启动失败：${err.message}`);
+    }
+    process.exitCode = 1;
+    return;
+  }
+
+  const installed = handle.runtime.publicAdapters.filter((a) => a.installed);
+  console.log(`AgentSplit ${handle.version}`);
+  console.log(`AgentSplit listening on ${handle.url}`);
+  console.log(`工作目录: ${handle.manager.defaultCwd}`);
+  console.log(`Shell: ${handle.manager.shell.label}`);
+  console.log(`窗格上限: ${handle.manager.maxPanes}`);
+  console.log(`进程树识别: ${handle.manager.sampler.enabled ? '开启' : '关闭'}  |  说明清单: ${handle.runtime.manifestStore.byFile.size} 个`);
+  if (installed.length) {
+    console.log(`已发现 ${installed.length} 个 agent CLI: ${installed.map((a) => a.name).join(', ')}`);
+  } else {
+    console.log('PATH 中未发现内置 agent CLI；仍可在窗格内手动运行任意命令。');
+  }
+  if (handle.runtime.errors.length) {
+    for (const issue of handle.runtime.errors) console.warn(`警告: ${issue}`);
+  }
+  console.log('按 Ctrl+C 退出（会结束所有窗格进程）。');
+
+  if (opts.open && process.env.AGENTSPLIT_NO_OPEN !== '1') openBrowser(handle.url);
+
+  let stopping = false;
+  const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    try {
+      await handle.close();
+    } finally {
+      process.exit(0);
+    }
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+const isDirectRun = (() => {
+  try {
+    return process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+})();
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  });
+}

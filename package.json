@@ -1,0 +1,99 @@
+{
+  "name": "agentsplit",
+  "version": "0.1.0",
+  "description": "Desktop split-pane terminal for AI coding agents with automatic agent detection",
+  "type": "module",
+  "license": "MIT",
+  "author": "AgentSplit",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zhuguang-ZFG/agentsplit.git"
+  },
+  "homepage": "https://github.com/zhuguang-ZFG/agentsplit",
+  "main": "electron/main.js",
+  "bin": {
+    "agentsplit": "bin/agentsplit.js"
+  },
+  "scripts": {
+    "start": "electron .",
+    "app": "electron .",
+    "web": "node bin/agentsplit.js",
+    "test": "node --test --test-concurrency=1 tests/*.test.js",
+    "fetch:magpie": "node scripts/fetch-magpie.mjs",
+    "pack": "electron-builder --dir --publish never",
+    "dist": "electron-builder --win nsis --publish never"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-image": "^0.9.0",
+    "@xterm/addon-search": "^0.16.0",
+    "@xterm/addon-unicode11": "^0.9.0",
+    "@xterm/addon-web-links": "^0.12.0",
+    "@xterm/addon-webgl": "^0.19.0",
+    "@xterm/headless": "^6.0.0",
+    "@xterm/xterm": "^6.0.0",
+    "node-pty": "^1.1.0",
+    "smol-toml": "^1.9.1",
+    "ws": "^8.23.3"
+  },
+  "devDependencies": {
+    "electron": "^45.8.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.agentsplit.app",
+    "productName": "AgentSplit",
+    "copyright": "Copyright © 2026 AgentSplit",
+    "npmRebuild": false,
+    "publish": null,
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "bin/**/*",
+      "public/**/*",
+      "manifests/**/*",
+      "assets/**/*",
+      "!assets/magpie/**",
+      "package.json",
+      "!**/*.map",
+      "!node_modules/node-pty/prebuilds/**/*.pdb"
+    ],
+    "extraResources": [
+      {
+        "from": "assets/magpie",
+        "to": "magpie"
+      }
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/node-pty/**/*"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "AgentSplit",
+      "artifactName": "AgentSplit-Setup-${version}.${ext}"
+    }
+  }
+}

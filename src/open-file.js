@@ -1,0 +1,130 @@
+import { spawn as nodeSpawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { findExecutable } from './catalog.js';
+
+function httpError(status, message, code) {
+  const err = new Error(message);
+  err.status = status;
+  if (code) err.code = code;
+  return err;
+}
+
+function clampInt(value, fallback, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 1) return fallback;
+  return Math.min(max, Math.trunc(n));
+}
+
+/**
+ * Detect an installed VS Code–compatible editor CLI (`--goto file:line:col`).
+ * `AGENTSPLIT_EDITOR` overrides auto-detection with an explicit executable path or command.
+ */
+export function resolveFileEditor({ env = process.env, platform = process.platform } = {}) {
+  const override = String(env.AGENTSPLIT_EDITOR || '').trim().replace(/^["']|["']$/g, '');
+  if (override) {
+    const resolved = path.isAbsolute(override)
+      ? override
+      : findExecutable(override, { env, platform }) || '';
+    if (resolved) {
+      try {
+        if (fs.statSync(resolved).isFile()) return { command: resolved, kind: 'editor' };
+      } catch {
+        // Invalid override; fall through to auto-detection.
+      }
+    }
+  }
+
+  const candidates = [];
+  if (platform === 'win32') {
+    const local = env.LOCALAPPDATA;
+    if (local) {
+      candidates.push(path.join(local, 'Programs', 'Microsoft VS Code', 'Code.exe'));
+      candidates.push(path.join(local, 'Programs', 'cursor', 'Cursor.exe'));
+    }
+    if (env.ProgramFiles) candidates.push(path.join(env.ProgramFiles, 'Microsoft VS Code', 'Code.exe'));
+    if (env['ProgramFiles(x86)']) {
+      candidates.push(path.join(env['ProgramFiles(x86)'], 'Microsoft VS Code', 'Code.exe'));
+    }
+  } else if (platform === 'darwin') {
+    candidates.push('/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code');
+    candidates.push('/Applications/Cursor.app/Contents/Resources/app/bin/cursor');
+  } else {
+    for (const name of ['code', 'cursor']) {
+      const found = findExecutable(name, { env, platform });
+      if (found) candidates.push(found);
+    }
+  }
+  for (const candidate of candidates) {
+    try {
+      if (fs.statSync(candidate).isFile()) return { command: candidate, kind: 'editor' };
+    } catch {
+      // keep looking
+    }
+  }
+  return null;
+}
+
+/**
+ * Open an existing file at a line/column. Uses VS Code–compatible `--goto` when an
+ * editor is available, otherwise falls back to the platform's default opener.
+ */
+export async function openFileLocation(
+  input = {},
+  { env = process.env, platform = process.platform, spawn = nodeSpawn } = {},
+) {
+  const rawPath = String(input.path || '').trim();
+  if (!rawPath) throw httpError(400, '缺少文件路径', 'INVALID_PATH');
+  const filePath = path.resolve(rawPath);
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    throw httpError(404, `文件不存在：${filePath}`, 'FILE_NOT_FOUND');
+  }
+  if (!stat.isFile()) throw httpError(400, `不是文件：${filePath}`, 'INVALID_PATH');
+
+  const line = clampInt(input.line, 1, 1000000);
+  const column = clampInt(input.column, 1, 100000);
+  const target = `${filePath}:${line}:${column}`;
+
+  const launch = (command, args, extraEnv) => {
+    try {
+      const child = spawn(command, args, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+        ...(extraEnv ? { env: { ...process.env, ...env, ...extraEnv } } : {}),
+      });
+      child?.on?.('error', () => {});
+      child?.unref?.();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const editor = resolveFileEditor({ env, platform });
+  if (editor && launch(editor.command, ['--goto', target])) {
+    return { ok: true, opener: 'editor', command: editor.command, file: filePath, line, column };
+  }
+
+  let command;
+  let args;
+  let extraEnv = null;
+  if (platform === 'win32') {
+    // Pass the path via the environment so cmd.exe metacharacters in file names
+    // (&, %, quotes) can never be interpreted as shell syntax.
+    command = 'powershell.exe';
+    args = ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process -FilePath $env:AGENTSPLIT_OPEN_FILE'];
+    extraEnv = { AGENTSPLIT_OPEN_FILE: filePath };
+  } else if (platform === 'darwin') {
+    command = 'open';
+    args = [filePath];
+  } else {
+    command = 'xdg-open';
+    args = [filePath];
+  }
+  if (!launch(command, args, extraEnv)) throw httpError(500, '无法启动编辑器或系统默认打开方式', 'OPEN_FAILED');
+  return { ok: true, opener: 'default', command, file: filePath, line, column };
+}
