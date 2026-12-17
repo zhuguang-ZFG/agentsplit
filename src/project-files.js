@@ -19,6 +19,25 @@ function toPosix(value) {
   return String(value || '').replace(/\\/g, '/');
 }
 
+function normalizeProjectFile(root, file) {
+  const raw = String(file ?? '').trim();
+  if (!raw || raw.includes('\u0000')) throw httpError(400, '文件路径不合法', 'INVALID_FILE');
+  if (path.isAbsolute(raw) || /^(?:[A-Za-z]:)?[\\/]/.test(raw)) {
+    throw httpError(400, '只接受工程内相对路径', 'INVALID_FILE');
+  }
+  const rel = toPosix(raw).replace(/^\.\/+/, '');
+  const segments = rel.split('/');
+  if (!segments.length || segments.some((seg) => !seg || seg === '..')) {
+    throw httpError(400, '文件路径不合法', 'INVALID_FILE');
+  }
+  const abs = path.resolve(root, ...segments);
+  const rootAbs = path.resolve(root);
+  if (!abs.startsWith(rootAbs + path.sep)) {
+    throw httpError(400, '文件路径超出工程范围', 'INVALID_FILE');
+  }
+  return { rel: segments.join('/'), abs };
+}
+
 function isIgnoredDir(name) {
   return IGNORED_DIRS.has(name) || name.startsWith('.tmp');
 }
@@ -327,6 +346,51 @@ async function searchProjectFilesWithNode(
     filesScanned: scanned,
     engine: 'node',
     filters,
+  };
+}
+
+/** Read a text preview of one project-relative file (rejects symlinks and binary content). */
+export async function readProjectFile(
+  projectPath,
+  file,
+  { maxBytes = 512 * 1024 } = {},
+) {
+  const { root } = await resolveProjectTarget(projectPath, '');
+  const { rel, abs } = normalizeProjectFile(root, file);
+  let stat;
+  try {
+    stat = await fsp.lstat(abs);
+  } catch {
+    throw httpError(404, `文件不存在：${rel}`, 'FILE_NOT_FOUND');
+  }
+  if (stat.isSymbolicLink()) throw httpError(400, '不支持预览符号链接', 'INVALID_FILE');
+  if (!stat.isFile()) throw httpError(400, '目标不是文件', 'INVALID_FILE');
+  const rootReal = await fsp.realpath(root).catch(() => path.resolve(root));
+  const fileReal = await fsp.realpath(abs).catch(() => path.resolve(abs));
+  if (fileReal !== rootReal && !fileReal.startsWith(rootReal + path.sep)) {
+    throw httpError(400, '文件路径超出工程范围', 'INVALID_FILE');
+  }
+  const limit = Math.max(1, Math.min(2 * 1024 * 1024, Number(maxBytes) || 512 * 1024));
+  const handle = await fsp.open(abs, 'r');
+  let buffer;
+  try {
+    const size = Math.min(stat.size, limit);
+    buffer = Buffer.alloc(size);
+    if (size > 0) await handle.read(buffer, 0, size, 0);
+  } finally {
+    await handle.close().catch(() => {});
+  }
+  const binary =
+    buffer.subarray(0, Math.min(buffer.length, 8192)).includes(0) ||
+    buffer.subarray(0, Math.min(buffer.length, 8192)).includes(0xff);
+  return {
+    projectPath: root,
+    file: rel,
+    size: stat.size,
+    bytesRead: buffer.length,
+    truncated: stat.size > limit,
+    binary,
+    content: binary ? '' : buffer.toString('utf8'),
   };
 }
 

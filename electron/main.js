@@ -881,14 +881,15 @@ function registerIpc() {
         .replace(/^[.\s-]+|[.\s-]+$/g, '')
         .slice(0, 120) || 'agentsplit-export.log';
       const owner = BrowserWindow.getFocusedWindow() || mainWindow;
-      const result = await dialog.showSaveDialog(owner || undefined, {
+      const saveOptions = {
         title: typeof options?.title === 'string' ? options.title.slice(0, 120) : '导出文本文件',
         defaultPath: path.join(app.getPath('documents'), rawName),
         filters: [
           { name: '日志 / 文本', extensions: ['log', 'txt'] },
           { name: '所有文件', extensions: ['*'] },
         ],
-      });
+      };
+      const result = owner ? await dialog.showSaveDialog(owner, saveOptions) : await dialog.showSaveDialog(saveOptions);
       if (result.canceled || !result.filePath) return { ok: false, canceled: true };
       await fs.promises.writeFile(result.filePath, content, 'utf8');
       return { ok: true, path: result.filePath, bytes };

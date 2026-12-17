@@ -384,6 +384,14 @@ function loadPrefs() {
       state.sidebarOpen = raw.sidebarOpen !== false;
       state.projectFilesOpen = raw.projectFilesOpen === true;
       state.projectPath = typeof raw.projectPath === 'string' ? raw.projectPath : '';
+      const filters = raw.searchFilters && typeof raw.searchFilters === 'object' ? raw.searchFilters : null;
+      if (filters) {
+        state.projectFiles.searchCaseSensitive = filters.caseSensitive === true;
+        state.projectFiles.searchRegex = filters.regex === true;
+        state.projectFiles.searchInclude = typeof filters.include === 'string' ? filters.include.slice(0, 300) : '';
+        state.projectFiles.searchExclude = typeof filters.exclude === 'string' ? filters.exclude.slice(0, 300) : '';
+        state.projectFiles.searchType = typeof filters.type === 'string' ? filters.type.slice(0, 120) : '';
+      }
     }
   } catch {
     // ignore corrupted prefs
@@ -417,6 +425,7 @@ function loadPrefs() {
       // ignore
     }
   }
+  applyProjectSearchFilterInputs();
 }
 
 function savePrefsNow() {
@@ -431,6 +440,13 @@ function savePrefsNow() {
         sidebarOpen: state.sidebarOpen,
         projectFilesOpen: state.projectFilesOpen,
         projectPath: state.projectPath,
+        searchFilters: {
+          caseSensitive: state.projectFiles.searchCaseSensitive,
+          regex: state.projectFiles.searchRegex,
+          include: state.projectFiles.searchInclude,
+          exclude: state.projectFiles.searchExclude,
+          type: state.projectFiles.searchType,
+        },
       }),
     );
     localStorage.setItem(RECENT_KEY, JSON.stringify(state.recentCwds.slice(0, 8)));
@@ -2185,6 +2201,68 @@ function projectAbsolutePath(relPath) {
   return base ? `${base}${sep}${rel}` : rel;
 }
 
+function formatFileSize(value) {
+  const bytes = Math.max(0, Number(value) || 0);
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function openFilePreviewModal(relPath, line = 1) {
+  const projectPath = state.projectPath || state.defaultCwd || '';
+  const targetLine = Math.max(1, Number(line) || 1);
+  const html = `
+    ${modalHeader(relPath, `工程：${projectNameOf(projectPath)}`)}
+    <div class="modal-body" id="file-preview-body"><div class="project-empty">正在读取文件…</div></div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" type="button" id="file-preview-open">在编辑器中打开</button>
+      <span class="foot-spacer"></span>
+      <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
+    </div>`;
+  openModal({
+    html,
+    onMount(modal, close) {
+      const bodyEl = modal.querySelector('#file-preview-body');
+      const openBtn = modal.querySelector('#file-preview-open');
+      openBtn.addEventListener('click', () => {
+        close({ restoreFocus: false, silent: true });
+        openProjectFile(relPath, targetLine);
+      });
+      apiFetch(
+        `/api/project/file?path=${encodeURIComponent(projectPath)}&file=${encodeURIComponent(relPath)}`,
+      )
+        .then((data) => {
+          if (!modal.isConnected) return;
+          if (data.binary) {
+            bodyEl.innerHTML = `<div class="project-empty">二进制文件，无法文本预览（${esc(formatFileSize(data.size))}）。</div>`;
+            return;
+          }
+          const rawLines = String(data.content || '').split(/\r?\n/);
+          if (rawLines.length && rawLines[rawLines.length - 1] === '') rawLines.pop();
+          const maxLines = 4000;
+          const shown = rawLines.slice(0, maxLines);
+          const linesHtml = shown
+            .map((text, index) => {
+              const number = index + 1;
+              return `<span class="file-preview-line ${number === targetLine ? 'is-target' : ''}" data-line="${number}"><span class="file-preview-num">${number}</span><span class="file-preview-text">${esc(text || ' ')}</span></span>`;
+            })
+            .join('');
+          bodyEl.innerHTML = `
+            <div class="file-preview-meta">${esc(formatFileSize(data.size))}${rawLines.length ? ` · ${rawLines.length} 行` : ''}${data.truncated ? ' · 已截断' : ''}</div>
+            ${data.truncated ? '<div class="gh-notice">文件较大，仅预览前 512 KB。</div>' : ''}
+            <pre class="file-preview">${linesHtml || '<span class="project-empty">（空文件）</span>'}</pre>
+            ${rawLines.length > maxLines ? `<div class="window-hint">仅显示前 ${maxLines} 行（共 ${rawLines.length} 行）。</div>` : ''}`;
+          const targetEl = bodyEl.querySelector('.file-preview-line.is-target');
+          if (targetEl) setTimeout(() => targetEl.scrollIntoView({ block: 'center' }), 0);
+        })
+        .catch((err) => {
+          if (!modal.isConnected) return;
+          bodyEl.innerHTML = `<div class="form-error">${esc(err?.message || '读取文件失败')}</div>`;
+        });
+    },
+  });
+}
+
 async function openProjectFile(relPath, line = 1) {
   const absolute = projectAbsolutePath(relPath);
   try {
@@ -2331,6 +2409,15 @@ async function fetchProjectTreeDir(dir = '', { force = false } = {}) {
       renderProjectFiles();
     }
   }
+}
+
+function applyProjectSearchFilterInputs() {
+  const pf = state.projectFiles;
+  if (els.projectSearchCase) els.projectSearchCase.checked = Boolean(pf.searchCaseSensitive);
+  if (els.projectSearchRegex) els.projectSearchRegex.checked = Boolean(pf.searchRegex);
+  if (els.projectSearchInclude) els.projectSearchInclude.value = pf.searchInclude || '';
+  if (els.projectSearchExclude) els.projectSearchExclude.value = pf.searchExclude || '';
+  if (els.projectSearchType) els.projectSearchType.value = pf.searchType || '';
 }
 
 function resetProjectFiles({ reload = true } = {}) {
@@ -2765,6 +2852,7 @@ function openFileTreeContextMenu(target, x, y) {
   state.contextMenuFileTarget = { ...target };
   const items = [];
   if (!target.isDir) {
+    items.push('<button class="menu-item" type="button" data-file-menu-action="preview">预览文件</button>');
     items.push('<button class="menu-item" type="button" data-file-menu-action="open">打开编辑器</button>');
     items.push('<div class="menu-sep"></div>');
   }
@@ -2774,7 +2862,9 @@ function openFileTreeContextMenu(target, x, y) {
   items.push('<button class="menu-item" type="button" data-file-menu-action="copy-abs">复制绝对路径</button>');
   items.push('<button class="menu-item" type="button" data-file-menu-action="copy-rel">复制相对路径</button>');
   items.push('<div class="menu-sep"></div>');
-  items.push('<button class="menu-item" type="button" data-file-menu-action="reveal">在资源管理器中显示</button>');
+  items.push(
+    `<button class="menu-item" type="button" data-file-menu-action="reveal">${target.isDir ? '在资源管理器中打开' : '在资源管理器中显示'}</button>`,
+  );
   if (!target.isDir) {
     items.push('<button class="menu-item" type="button" data-file-menu-action="open-dir">打开所在目录</button>');
   }
@@ -2802,6 +2892,10 @@ async function handleFileMenuAction(action, target) {
   if (!target?.path) return;
   const relPath = target.path;
   const absolute = projectAbsolutePath(relPath);
+  if (action === 'preview') {
+    openFilePreviewModal(relPath, target.line || 1);
+    return;
+  }
   if (action === 'open') {
     openProjectFile(relPath, target.line || 1);
     return;
@@ -3131,7 +3225,8 @@ function openHelpModal() {
           <li><strong>命令面板与系统托盘</strong>：顶栏终端图标或 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 打开命令面板（↑↓ 选择、Enter 执行、Esc 关闭），可快速切换最近工程、启动智能体、打开模板 / GitHub / Magpie 管理 / 设置等。桌面版关闭主窗口会隐藏到系统托盘（不结束守护与窗格）；托盘菜单可显示主窗口、新建窗格、打开命令面板、选择工程、快速切换最近工程、打开设置 / Magpie 管理，或退出应用。</li>
           <li><strong>自动更新</strong>：安装版启动约 6 秒后自动检查 GitHub Releases，发现新版本会发送系统通知并在设置中心「自动更新」区提示，可手动检查更新、下载并「重启并安装」（命令面板 / 托盘菜单「检查更新…」可直接打开设置并检查）；可用 <code>AGENTSPLIT_DISABLE_UPDATE_CHECK=1</code> 关闭启动检查，或用 <code>AGENTSPLIT_UPDATE_FEED_URL</code> 指定自定义 generic 更新源。</li>
           <li>选中的工程会设为「当前工程」并带入启动窗口，新建的智能体与终端默认在该工程目录中启动；启动成功后也会自动记住该工程。</li>
-          <li><strong>工程文件与搜索</strong>：侧栏「工程文件」默认折叠，点击标题展开并按层加载目录；文件行点击在编辑器中打开，右侧 <kbd>＋</kbd> 把绝对路径插入当前终端；右键文件/目录可复制绝对/相对路径、插入相对/绝对路径、在资源管理器中显示或打开所在目录；上方搜索框可搜索文件名与内容（优先使用 ripgrep），支持区分大小写、正则（仅内容）、包含/排除路径与文件类型过滤，点击结果定位文件行号，<kbd>＋</kbd> 插入带行号路径。</li>
+          <li><strong>工程文件与搜索</strong>：侧栏「工程文件」默认折叠，点击标题展开并按层加载目录；文件行点击在编辑器中打开，右侧 <kbd>＋</kbd> 把绝对路径插入当前终端；右键文件可先在应用内预览（带行号并定位搜索结果行，可转入编辑器），或复制绝对/相对路径、插入相对/绝对路径、在资源管理器中显示或打开所在目录；上方搜索框可搜索文件名与内容（优先使用 ripgrep），支持区分大小写、正则（仅内容）、包含/排除路径与文件类型过滤（筛选条件随界面偏好保存），点击结果定位文件行号，<kbd>＋</kbd> 插入带行号路径。</li>
+          <li><strong>工程脚本</strong>：命令面板「运行工程脚本…」读取当前工程 <code>package.json</code> 的 <code>scripts</code>，自动识别 npm / pnpm / yarn / bun（<code>packageManager</code> 字段优先，其次 lockfile），选择脚本后在新分屏 Shell 窗格中运行，并在重启/恢复窗格时保留该启动命令。</li>
           <li><strong>GitHub 写操作</strong>：GitHub 概览内可直接新建 Issue；Issue 详情可发表评论、关闭 / 重新打开；PR 详情可选择 Merge / Squash / Rebase 合并（可选删除分支）或 Checkout 到本地。</li>
           <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 3 秒自动扫描该工程内正在运行的 agent。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID、工作目录、终端类型与命令行。仅展示位置，不嵌入、不接管外部进程。</li>
           <li>每个窗格标题栏提供：拖动把手（拖动到另一窗格可交换位置）、向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例。</li>
@@ -3980,6 +4075,13 @@ function buildPaletteCommands() {
       },
     },
     {
+      id: 'project-scripts',
+      title: '运行工程脚本…',
+      hint: '读取 package.json scripts，在分屏 Shell 窗格中运行',
+      keywords: 'script run npm pnpm yarn bun package 脚本 运行',
+      run: () => openProjectScriptsModal(state.projectPath),
+    },
+    {
       id: 'github-notifications',
       title: 'GitHub 通知',
       hint: '查看最近未读通知',
@@ -4358,7 +4460,11 @@ function openGithubProjectModal() {
             await load(true);
           } catch (err) {
             stashActionBtn.disabled = false;
-            stashActionBtn.dataset.armed = '';
+            if (action === 'drop') {
+              stashActionBtn.dataset.armed = '';
+              stashActionBtn.textContent = '删除';
+              stashActionBtn.classList.remove('is-armed');
+            }
             showToast({ tone: 'error', title: 'Stash 操作失败', text: err?.message || '未知错误', timeout: 4800 });
           }
           return;
@@ -4835,6 +4941,119 @@ function openCommitDetailModal(projectPath, hash) {
         }
       };
       load();
+    },
+  });
+}
+
+function openProjectScriptsModal(projectPath = state.projectPath || state.defaultCwd || '') {
+  if (!projectPath) {
+    showToast({ tone: 'warning', title: '未选择工程', text: '请先选择工程。' });
+    return;
+  }
+  const html = `
+    ${modalHeader('运行工程脚本', `工程：${projectNameOf(projectPath)}`)}
+    <div class="modal-body">
+      <div class="form-error" id="project-scripts-error" hidden></div>
+      <div class="window-hint" id="project-scripts-hint">正在读取 package.json…</div>
+      <div id="project-scripts-list"><div class="project-empty">正在读取脚本…</div></div>
+    </div>
+    <div class="modal-foot">
+      <span class="foot-spacer"></span>
+      <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
+    </div>`;
+  openModal({
+    html,
+    onMount(modal, close) {
+      const listEl = modal.querySelector('#project-scripts-list');
+      const hintEl = modal.querySelector('#project-scripts-hint');
+      const errorEl = modal.querySelector('#project-scripts-error');
+      let info = null;
+      const setError = (message = '') => {
+        errorEl.textContent = message;
+        errorEl.hidden = !message;
+      };
+      const render = () => {
+        if (!modal.isConnected) return;
+        if (!info?.isNodeProject) {
+          hintEl.textContent = '';
+          listEl.innerHTML = '<div class="project-empty">当前工程没有 package.json。</div>';
+          return;
+        }
+        hintEl.textContent =
+          `${info.packageName ? `${info.packageName} · ` : ''}${info.packageManager} · ${info.scripts.length} 个脚本` +
+          (info.skipped ? ` · 已忽略 ${info.skipped} 个名称不安全的脚本` : '');
+        if (!info.scripts.length) {
+          listEl.innerHTML = '<div class="project-empty">package.json 中没有可运行的 scripts。</div>';
+          return;
+        }
+        listEl.innerHTML = `<div class="script-list">${info.scripts
+          .map(
+            (script) => `
+          <div class="script-row">
+            <div class="script-main">
+              <span class="script-name">${esc(script.name)}</span>
+              <code class="script-cmd">${esc(script.runCommand)}</code>
+              <span class="gh-meta-sub" title="${esc(script.command)}">${esc(script.command)}</span>
+            </div>
+            <button class="btn btn-primary btn-mini" type="button" data-run-script="${esc(script.name)}">运行</button>
+          </div>`,
+          )
+          .join('')}</div>`;
+      };
+      const runScript = async (name, button) => {
+        if (atPaneLimit()) {
+          showToast({
+            tone: 'warning',
+            title: '已达到窗格上限',
+            text: `最多同时打开 ${state.maxPanes} 个窗格，请先关闭一个窗格。`,
+          });
+          return;
+        }
+        setError('');
+        if (button) button.disabled = true;
+        const focused = state.panes.get(state.focusedPaneId) || null;
+        const targetId =
+          focused?.id && findLeaf(state.layout, focused.id) ? focused.id : rightmostLeaf(state.layout)?.paneId || null;
+        state.pendingSpawn = { targetId, dir: 'row', adapterId: 'shell' };
+        try {
+          const result = await apiFetch('/api/project/run-script', {
+            method: 'POST',
+            body: { path: projectPath, name },
+          });
+          state.pendingSpawn = null;
+          const pane = result.pane;
+          if (state.panes.has(pane.id)) upsertPane(pane);
+          else insertPane(pane, { targetId, dir: 'row' });
+          close({ restoreFocus: false });
+          focusTerminal(pane.id);
+          showToast({
+            tone: 'success',
+            title: '已启动工程脚本',
+            text: `${name} · ${result.packageManager || info?.packageManager || ''}`,
+            timeout: 2800,
+          });
+        } catch (err) {
+          state.pendingSpawn = null;
+          if (button) button.disabled = false;
+          setError(err?.message || '启动脚本失败');
+        }
+      };
+      listEl.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-run-script]');
+        if (button && !button.disabled) runScript(button.dataset.runScript, button);
+      });
+      apiFetch(`/api/project/scripts?path=${encodeURIComponent(projectPath)}`)
+        .then((data) => {
+          if (!modal.isConnected) return;
+          info = data;
+          render();
+        })
+        .catch((err) => {
+          if (!modal.isConnected) return;
+          hintEl.textContent = '';
+          listEl.innerHTML = '';
+          setError(err?.message || '读取工程脚本失败');
+        });
     },
   });
 }
@@ -9046,6 +9265,7 @@ function bindGlobalListeners() {
     pf.searchInclude = String(els.projectSearchInclude?.value || '');
     pf.searchExclude = String(els.projectSearchExclude?.value || '');
     pf.searchType = String(els.projectSearchType?.value || '');
+    savePrefsDebounced();
     scheduleProjectSearch();
   };
   els.projectSearchCase?.addEventListener('change', updateProjectSearchFilters);

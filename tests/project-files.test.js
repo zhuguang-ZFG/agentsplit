@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { listProjectTree, searchProjectFiles } from '../src/project-files.js';
+import { listProjectTree, readProjectFile, searchProjectFiles } from '../src/project-files.js';
 
 function makeProject() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-files-'));
@@ -113,6 +113,59 @@ test('searchProjectFiles supports case, regex, path include/exclude and file typ
       (err) => err.status === 400 && err.code === 'INVALID_FILTER',
     );
   } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('readProjectFile returns text previews, truncates and rejects binary/traversal/symlinks', async () => {
+  const root = makeProject();
+  fs.writeFileSync(path.join(root, 'text.txt'), 'line1\nline2\nline3\n');
+  fs.writeFileSync(path.join(root, 'bin.dat'), Buffer.from([1, 0, 2, 3]));
+  const outside = path.join(path.dirname(root), `outside-${Date.now()}.txt`);
+  fs.writeFileSync(outside, 'SECRET');
+  try {
+    const preview = await readProjectFile(root, 'text.txt');
+    assert.equal(preview.file, 'text.txt');
+    assert.equal(preview.binary, false);
+    assert.equal(preview.truncated, false);
+    assert.equal(preview.content, 'line1\nline2\nline3\n');
+    assert.ok(preview.size > 0);
+
+    const truncated = await readProjectFile(root, 'text.txt', { maxBytes: 6 });
+    assert.equal(truncated.truncated, true);
+    assert.equal(truncated.bytesRead, 6);
+    assert.equal(truncated.content, 'line1\n');
+
+    const binary = await readProjectFile(root, 'bin.dat');
+    assert.equal(binary.binary, true);
+    assert.equal(binary.content, '');
+
+    await assert.rejects(
+      readProjectFile(root, 'missing.txt'),
+      (err) => err.status === 404 && err.code === 'FILE_NOT_FOUND',
+    );
+    for (const bad of ['../outside.txt', 'C:\\Windows\\win.ini', '/etc/passwd', 'src/../../x', '']) {
+      await assert.rejects(
+        readProjectFile(root, bad),
+        (err) => err.status === 400 && err.code === 'INVALID_FILE',
+        bad,
+      );
+    }
+    await assert.rejects(
+      readProjectFile(root, 'src'),
+      (err) => err.status === 400 && err.code === 'INVALID_FILE',
+    );
+    try {
+      fs.symlinkSync(outside, path.join(root, 'link.txt'), 'file');
+      await assert.rejects(
+        readProjectFile(root, 'link.txt'),
+        (err) => err.status === 400 && err.code === 'INVALID_FILE',
+      );
+    } catch (err) {
+      if (!/privilege|EPERM/i.test(String(err?.message || err))) throw err;
+    }
+  } finally {
+    fs.rmSync(outside, { force: true });
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

@@ -21,8 +21,9 @@
 - **Git 工作流**：GitHub 概览内支持工作区变更暂存/全部暂存/取消暂存/丢弃（两步确认；仅有已暂存变更时不再显示无效的丢弃按钮）、填写提交信息提交已暂存变更（Enter 提交）、Amend 上次提交（两步确认，可用新信息改写或并入已暂存改动）、Stash 全部变更并在列表弹出/应用/删除、推送当前分支（无上游时自动 `git push -u origin <branch>`）、分支列表/新建/切换（带脏工作区保护）、当前分支创建 PR、PR 详情内嵌审查（正文、评论、审查结论、统一 Diff、评论与提交审查），提交历史与提交详情（文件统计与 unified Diff）。
 - **会话持久化守护**：服务端可作为后台守护运行（`bin/agentsplit-daemon.js`），关闭桌面窗口后窗格与 Magpie 继续存活，重新打开自动连接并回放会话；设置中心可停止守护。
 - **系统托盘与快捷切换**：桌面版创建系统托盘图标，关闭主窗口时隐藏到托盘而不是退出（托盘菜单「退出 AgentSplit」才真正退出）；托盘菜单显示当前工程与窗格 / 工作 / 等待输入数量，支持显示主窗口、新建智能体 / 窗格、打开命令面板、选择工程、快速切换最近工程、设置、Magpie 管理与退出；托盘状态由渲染进程同步，托盘操作通过 IPC 触发主窗口对应动作。
-- **命令面板**：顶栏终端图标或 `Ctrl+Shift+P`（终端聚焦时同样生效）打开命令面板，支持关键词过滤与 ↑↓ / Enter / Esc 键盘操作；内置命令包括新建智能体 / 直接新建 Shell 窗格、聚焦下一个 / 上一个窗格、关闭 / 重启当前窗格、导出当前窗格日志、切换工程 / 最近工程、布局模板、GitHub 工程信息 / 通知 / 新建 Issue、Git 分支管理 / 提交历史、Magpie Provider/Profile 管理、窗口与缩放 / Magpie 网关、设置、帮助、切换侧栏、广播输入、最大化当前窗格、搜索工程文件 / 当前窗格、检查更新。
-- **工程文件树与全文搜索**：侧栏「工程文件」默认折叠（点击标题展开，状态持久化到本地偏好；`Ctrl+Shift+S` / 命令面板「搜索工程文件」会自动展开并聚焦），按层懒加载工程目录（跳过任意层级的 `node_modules`、`.git`、`release`、`dist`、隐藏临时目录，不跟随符号链接）；文件行统一为「点击打开编辑器 + 右侧 ＋ 插入绝对路径到当前终端」，右键可插入相对/绝对路径、复制绝对/相对路径、在资源管理器中显示、打开所在目录；搜索框支持文件名与文本内容搜索（优先使用 `rg`，缺失或失败时回退 Node 扫描；跳过二进制、上限 100 条结果），支持区分大小写、正则（仅内容）、包含/排除路径（支持 `*`、`**`、`?`）与文件类型过滤，搜索结果同样支持点击定位行号与 ＋ 插入带行号的绝对路径（`file:line`）。
+- **命令面板**：顶栏终端图标或 `Ctrl+Shift+P`（终端聚焦时同样生效）打开命令面板，支持关键词过滤与 ↑↓ / Enter / Esc 键盘操作；内置命令包括新建智能体 / 直接新建 Shell 窗格、聚焦下一个 / 上一个窗格、关闭 / 重启当前窗格、导出当前窗格日志、切换工程 / 最近工程、运行工程脚本、布局模板、GitHub 工程信息 / 通知 / 新建 Issue、Git 分支管理 / 提交历史、Magpie Provider/Profile 管理、窗口与缩放 / Magpie 网关、设置、帮助、切换侧栏、广播输入、最大化当前窗格、搜索工程文件 / 当前窗格、检查更新。
+- **工程文件树与全文搜索**：侧栏「工程文件」默认折叠（点击标题展开，状态持久化到本地偏好；`Ctrl+Shift+S` / 命令面板「搜索工程文件」会自动展开并聚焦），按层懒加载工程目录（跳过任意层级的 `node_modules`、`.git`、`release`、`dist`、隐藏临时目录，不跟随符号链接）；文件行统一为「点击打开编辑器 + 右侧 ＋ 插入绝对路径到当前终端」，右键可先在应用内预览文件（带行号、定位搜索结果行、可转入编辑器），或插入相对/绝对路径、复制绝对/相对路径、在资源管理器中显示、打开所在目录；搜索框支持文件名与文本内容搜索（优先使用 `rg`，缺失或失败时回退 Node 扫描；跳过二进制、上限 100 条结果），支持区分大小写、正则（仅内容）、包含/排除路径（支持 `*`、`**`、`?`）与文件类型过滤（筛选条件持久化到本地偏好），搜索结果同样支持点击定位行号与 ＋ 插入带行号的绝对路径（`file:line`）。
+- **运行工程脚本**：命令面板「运行工程脚本…」读取当前工程 `package.json` 的 `scripts`，按 `packageManager` 字段或 lockfile 识别 npm / pnpm / yarn / bun；校验脚本名后在新分屏 Shell 窗格中执行 `pm run <name>`，窗格标题显示脚本名，重启与恢复窗格时保留启动命令；名称不安全的脚本会被跳过并提示。
 - **自定义快捷键**：设置中心「快捷键」可修改命令面板（默认 `Ctrl+Shift+P`）、项目搜索（`Ctrl+Shift+S`）、新建窗格（`Ctrl+Shift+N`）、新建 Shell（`Ctrl+Shift+T`）、下一个/上一个窗格（`Ctrl+Shift+ArrowRight` / `Ctrl+Shift+ArrowLeft`）、窗格搜索（`Ctrl+Shift+F`）、广播输入（`Ctrl+Shift+U`）、关闭窗格（`Ctrl+Shift+X`）、重启窗格（`Ctrl+Shift+E`）、最大化窗格（`Ctrl+Shift+M`）、切换侧栏（`Ctrl+Shift+B`）；支持修饰键组合校验、冲突提示与恢复默认，保存到 `settings.json`，终端聚焦时同样生效（命令面板快捷键在输入框聚焦时也可用）。
 - **终端导出**：窗格右键菜单或命令面板「导出当前窗格回滚日志」把完整回滚缓冲区导出为 `.log`（桌面版保存对话框，浏览器模式下载）；窗格搜索栏的 `⤓` 按钮导出当前搜索词的全部匹配行（含行号）。
 - **自动更新**：集成 `electron-updater`（GitHub Releases provider，仓库 `zhuguang-ZFG/agentsplit`）；安装版启动约 6 秒后自动检查更新，发现新版本发送系统通知并在设置中心「自动更新」区显示，可手动「检查更新 / 下载更新 / 重启并安装」，命令面板或托盘菜单的「检查更新…」可直接打开设置并触发检查。下载安装前会停止后台会话守护以避免文件占用；检测到从 `release/win-unpacked` 免安装目录运行时仍可检查/下载更新，但隐藏安装按钮并提示使用 NSIS 安装版；开发模式（`electron .`）与浏览器模式不执行自动更新。支持 `AGENTSPLIT_DISABLE_UPDATE_CHECK=1` 关闭启动检查、`AGENTSPLIT_UPDATE_FEED_URL` 覆盖 generic 更新源。
@@ -329,6 +330,9 @@ flowchart LR
 | `GET` | `/api/fs/list?path=` | 目录浏览（目录列表、Git 标记、父目录、快捷入口） |
 | `GET` | `/api/project/tree?path=&dir=&limit=` | 工程文件树单层目录（过滤忽略目录、跳过符号链接、目录优先排序） |
 | `GET` | `/api/project/search?path=&q=&limit=&case=1&regex=1&include=&exclude=&type=` | 工程文件名 / 文本内容搜索（`case=1` 区分大小写、`regex=1` 正则且仅搜内容、`include/exclude` 路径 glob、`type` 扩展名列表；跳过二进制与忽略目录、结果上限与截断标记；返回 `filters` 与 `engine`） |
+| `GET` | `/api/project/file?path=&file=&maxBytes=` | 读取工程内单文件文本预览（拒绝绝对路径/`..`/符号链接，默认最多 512 KB，检测二进制并返回 `truncated/binary/content`） |
+| `GET` | `/api/project/scripts?path=` | 读取 `package.json` scripts 与包管理器（npm/pnpm/yarn/bun），返回 `{ isNodeProject, packageManager, scripts, skipped }` |
+| `POST` | `/api/project/run-script` | `{ path, name }`：校验脚本名后在新 Shell 窗格执行 `pm run <name>`（分屏、标题 `脚本: <name>`，支持恢复） |
 | `GET` | `/api/projects?refresh=1` | 自动发现的 Git 工程（30 秒缓存） |
 | `GET` | `/api/projects/sessions?path=&refresh=1` | 当前工程运行中的 agent 会话：`{ projectPath, scannedAt, processScan, counts, sessions }`，包含 `source: "pane"`（带 `paneId`/`status`）与 `source: "external"`（带 `pid`/`terminalHint`/`parentChain`） |
 | `GET` | `/api/github/repos?refresh=1` | 当前登录 GitHub CLI 账号可见仓库列表（60 秒缓存）：`{ available, authenticated, repos, reason?, error? }`；未安装或未登录 `gh` 时返回 `available/authenticated: false` 与提示 |
@@ -446,7 +450,7 @@ flowchart LR
 ## 测试与验证
 
 ```bash
-npm test                  # 173 个测试：单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作 + 工程文件树/搜索过滤 + 快捷键 + 变更/Diff/提交/推送/Amend/Stash/提交历史/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
+npm test                  # 176 个测试：单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作 + 工程文件树/搜索过滤/预览 + 工程脚本 + 快捷键 + 变更/Diff/提交/推送/Amend/Stash/提交历史/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
 ```
 
 - 清单引擎：23 份 herdr 清单全部编译（152 条规则），Claude/Codex/Gemini/OpenCode/Embit 状态 fixture，本地覆盖/非法覆盖回退，正则翻译。
@@ -464,7 +468,8 @@ npm test                  # 173 个测试：单元 + 真实 PTY 端到端 + 会�
 - GitHub 仓库：地址解析（HTTPS / SSH / `owner/repo`、拒绝非 GitHub 与子路径）、`gh repo list` 映射与未登录/缺少 `gh` 提示、已登录优先 `gh repo clone`、否则回退 `git clone`、暂存目录与失败清理、目标已存在 409、命令缺失/超时错误、API 鉴权与端到端克隆。
 - GitHub 工程概览：非 Git 工程与缺失路径、Git 状态/领先落后/脏文件解析、最近提交、`gh repo view`/`pr list`/`issue list`/`run list` 归一化（含 Issue 标签）、非 GitHub origin 不调用 `gh`、无 origin/游离 HEAD、未登录 `gh` 保留本地信息并剥离 remote 凭据、`gh` 部分失败保留本地信息、API 鉴权/405/端到端读取。
 - 工作区变更与 Diff：`git status --porcelain=v1 -z` 解析（暂存/未暂存/未跟踪/重命名/冲突/截断/失败降级）、unified diff（staged 参数、未跟踪文本/二进制合成、二进制识别、截断、路径穿越与仓库外拒绝、未跟踪符号链接不跟随读取目标）；全部暂存、提交（校验消息/无暂存变更/输出 hash）、Amend（`--no-edit` / 新消息）、推送（无上游自动 `push -u origin <branch>`）、Stash 列表/创建/弹出/应用/删除/冲突与无变更错误、提交历史/文件历史/提交详情（文件统计与 Diff 截断）与仅暂存文件丢弃保护；仅暂存文件不显示丢弃按钮。
-- 工程搜索过滤：区分大小写、正则（校验非法正则）、包含/排除路径 glob、文件类型过滤，ripgrep 与 Node 回退路径结果一致；只匹配路径/内容过滤与非法过滤模式错误。
+- 工程搜索过滤：区分大小写、正则（校验非法正则）、包含/排除路径 glob、文件类型过滤，ripgrep 与 Node 回退路径结果一致；只匹配路径/内容过滤与非法过滤模式错误；筛选条件写入界面偏好并在刷新后恢复。
+- 工程文件预览与脚本：文本预览、512 KB 截断、二进制检测、路径穿越/符号链接拒绝；`package.json` scripts 读取、packageManager/lockfile 探测、非法脚本名跳过、脚本命令解析、API 鉴权与真实 PTY 窗格创建（标题/启动命令）。
 - 交互与导出：窗格拖动交换（`swapPaneIds` 保持分叉比例与树结构）、可配置快捷键（新建 Shell / 上下窗格 / 窗格搜索 / 广播 / 关闭 / 重启 / 最大化）规范化；终端日志与搜索结果导出格式（头部信息、大小写不敏感匹配、行号、非法文件名字符清理）；文件管理器 `reveal/openDir` 跨平台参数。
 - GitHub 协作：通知全部已读与单线程已读、PR 草稿切换与标签/审查人增删、Actions 重新运行（`--failed`）及参数校验；PR 详情解析标签与请求审查人。
 - 终端输入：Shell 路径转义（PowerShell/CMD/POSIX）、拖放路径拼接、`file:line:col` 检测（绝对/相对/裸文件名、忽略 URL 与版本号）、CJK 显示列宽、Windows/POSIX 路径解析。

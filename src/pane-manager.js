@@ -287,6 +287,10 @@ export class PaneManager extends EventEmitter {
             ),
           )
         : null;
+    const initialCommand =
+      requested === 'shell' && typeof input.initialCommand === 'string' && input.initialCommand.trim()
+        ? input.initialCommand.trim().slice(0, 2000)
+        : null;
     const pane = this._newPaneRecord({
       id,
       title,
@@ -296,6 +300,7 @@ export class PaneManager extends EventEmitter {
       requestedAdapterId: requested,
       resumeSession,
       envOverrides: envOverrides && Object.keys(envOverrides).length ? envOverrides : null,
+      initialCommand,
     });
     this.panes.set(id, pane);
     try {
@@ -358,6 +363,8 @@ export class PaneManager extends EventEmitter {
             cwd,
             title: typeof entry.title === 'string' ? entry.title : '',
             resumeSession: resumeAgent && requested === resumeAgent ? resume : null,
+            initialCommand:
+              requested === 'shell' && typeof entry.initialCommand === 'string' ? entry.initialCommand : null,
           },
           { id: entry.id },
         );
@@ -403,6 +410,7 @@ export class PaneManager extends EventEmitter {
           cwd: pane.cwd,
           requestedAdapterId: pane.requestedAdapterId,
           resumeSession,
+          initialCommand: pane.initialCommand || null,
         };
       });
   }
@@ -444,6 +452,7 @@ export class PaneManager extends EventEmitter {
     restarts = 0,
     resumeSession = null,
     envOverrides = null,
+    initialCommand = null,
   }) {
     const now = Date.now();
     return {
@@ -454,6 +463,7 @@ export class PaneManager extends EventEmitter {
       rows,
       requestedAdapterId,
       launchCommand: null,
+      initialCommand: initialCommand && typeof initialCommand === 'string' ? initialCommand.slice(0, 2000) : null,
       createdAt: now,
       restarts,
       stateChangedAt: now,
@@ -573,7 +583,8 @@ export class PaneManager extends EventEmitter {
   }
 
   _startPaneProcess(pane, adapter) {
-    const launchCommand = this._launchCommandFor(adapter, pane.cwd, pane);
+    let launchCommand = this._launchCommandFor(adapter, pane.cwd, pane);
+    if (!launchCommand && !adapter && pane.initialCommand) launchCommand = pane.initialCommand;
     pane.launchCommand = launchCommand || null;
     const spec = buildSpawnSpec(this.shell, launchCommand, { env: this.env });
     const term = new HeadlessTerminal({

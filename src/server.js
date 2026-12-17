@@ -82,7 +82,8 @@ import {
 } from './ccs.js';
 import { describeOmp, describePi } from './omp-pi.js';
 import { resolveWorkingDirectory } from './shell.js';
-import { listProjectTree, searchProjectFiles } from './project-files.js';
+import { listProjectTree, readProjectFile, searchProjectFiles } from './project-files.js';
+import { readProjectScripts, resolveProjectScript } from './project-scripts.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(MODULE_DIR, '../public');
@@ -443,6 +444,77 @@ export async function startServer(options = {}) {
             sendJson(res, 200, data);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || '无法读取工程目录', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/project/file') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const data = await readProjectFile(target, url.searchParams.get('file') || '', {
+              maxBytes: url.searchParams.get('maxBytes') || undefined,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, {
+              error: err?.message || '读取工程文件失败',
+              code: err?.code,
+            });
+          }
+          return;
+        }
+        if (pathname === '/api/project/scripts') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            sendJson(res, 200, await readProjectScripts(target));
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, {
+              error: err?.message || '读取工程脚本失败',
+              code: err?.code,
+            });
+          }
+          return;
+        }
+        if (pathname === '/api/project/run-script') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const resolved = await resolveProjectScript(target, body.name);
+            const pane = manager.spawn({
+              adapterId: 'shell',
+              cwd: target,
+              cols: body.cols,
+              rows: body.rows,
+              title: `脚本: ${resolved.script.name}`.slice(0, 80),
+              initialCommand: resolved.command,
+            });
+            sendJson(res, 201, {
+              pane,
+              packageManager: resolved.packageManager,
+              script: resolved.script,
+            });
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, {
+              error: err?.message || '启动工程脚本失败',
+              code: err?.code,
+            });
           }
           return;
         }

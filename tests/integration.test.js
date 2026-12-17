@@ -438,6 +438,9 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
       ['POST', '/api/github/pr/edit'],
       ['GET', '/api/project/tree'],
       ['GET', '/api/project/search'],
+      ['GET', '/api/project/file'],
+      ['GET', '/api/project/scripts'],
+      ['POST', '/api/project/run-script'],
       ['GET', '/api/magpie/quota'],
       ['GET', '/api/magpie/usage'],
       ['POST', '/api/magpie/select-model'],
@@ -1046,6 +1049,14 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
   fs.mkdirSync(path.join(repoDir, '.git'), { recursive: true });
   fs.writeFileSync(path.join(repoDir, 'app.js'), 'x\n');
   fs.writeFileSync(path.join(repoDir, 'notes.txt'), 'ProjectSearchNeedle\nsecond line\n');
+  fs.writeFileSync(
+    path.join(repoDir, 'package.json'),
+    JSON.stringify({
+      name: 'integration-demo',
+      packageManager: 'npm@10.0.0',
+      scripts: { hello: 'echo SCRIPT_OK', 'bad name': 'echo bad' },
+    }),
+  );
   fs.mkdirSync(ccsHome, { recursive: true });
   {
     const { DatabaseSync } = await import('node:sqlite');
@@ -1505,6 +1516,31 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     });
     assert.equal(revealRes.status, 200);
     assert.equal((await revealRes.json()).ok, true);
+    const previewRes = await fetch(
+      `${handle.baseUrl}/api/project/file?path=${encodeURIComponent(repoDir)}&file=app.js`,
+    );
+    assert.equal(previewRes.status, 200);
+    const preview = await previewRes.json();
+    assert.equal(preview.file, 'app.js');
+    assert.equal(preview.content, 'x\n');
+    assert.equal(preview.binary, false);
+    const scriptsRes = await fetch(`${handle.baseUrl}/api/project/scripts?path=${encodeURIComponent(repoDir)}`);
+    assert.equal(scriptsRes.status, 200);
+    const scriptsBody = await scriptsRes.json();
+    assert.equal(scriptsBody.packageManager, 'npm');
+    assert.equal(scriptsBody.scripts[0].name, 'hello');
+    assert.equal(scriptsBody.skipped, 1);
+    const runScriptRes = await fetch(`${handle.baseUrl}/api/project/run-script`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, name: 'hello' }),
+    });
+    assert.equal(runScriptRes.status, 201);
+    const runScriptBody = await runScriptRes.json();
+    assert.equal(runScriptBody.pane.title, '脚本: hello');
+    assert.equal(runScriptBody.pane.command, 'npm run hello');
+    const deletePaneRes = await fetch(`${handle.baseUrl}/api/panes/${runScriptBody.pane.id}`, { method: 'DELETE' });
+    assert.equal(deletePaneRes.status, 200);
     const badTreeRes = await fetch(
       `${handle.baseUrl}/api/project/tree?path=${encodeURIComponent(repoDir)}&dir=${encodeURIComponent('../')}`,
     );
