@@ -2487,7 +2487,7 @@ function openHelpModal() {
           <li><strong>布局模板</strong>：顶栏「模板」把当前分屏布局、各窗格智能体与目录保存为模板（存储在 <code>&lt;AGENTSPLIT_HOME&gt;/templates.json</code>）；应用模板会确认后关闭当前窗格，并按保存的布局与智能体一键重建多 Agent 工作区。</li>
           <li><strong>窗口与缩放 / 内置 Magpie 网关</strong>：顶栏放大镜按钮打开窗口面板——界面/终端原生缩放（50%–200%）、全屏、始终置顶、移动到下一显示器、回到主屏居中、可选全局快捷键（Ctrl+Alt+↑/↓ 缩放、Ctrl+Alt+0 重置、Ctrl+Alt+F 全屏、Ctrl+Alt+T 置顶）；窗口状态保存到 <code>&lt;AGENTSPLIT_HOME&gt;/window-state.json</code>。面板同时管理内置 yetone/magpie 网关：自动/手动启动与停止、查看网关地址与模型列表、打开 Magpie 管理界面；检测到已有外部 Magpie 网关时直接复用，不重复启动。</li>
           <li><strong>命令面板与系统托盘</strong>：顶栏终端图标或 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 打开命令面板（↑↓ 选择、Enter 执行、Esc 关闭），可快速切换最近工程、启动智能体、打开模板 / GitHub / Magpie 管理 / 设置等。桌面版关闭主窗口会隐藏到系统托盘（不结束守护与窗格）；托盘菜单可显示主窗口、新建窗格、打开命令面板、选择工程、快速切换最近工程、打开设置 / Magpie 管理，或退出应用。</li>
-          <li><strong>自动更新</strong>：安装版启动约 6 秒后自动检查 GitHub Releases，发现新版本会发送系统通知并在设置中心「自动更新」区提示，可手动检查更新、下载并「重启并安装」；可用 <code>AGENTSPLIT_DISABLE_UPDATE_CHECK=1</code> 关闭启动检查，或用 <code>AGENTSPLIT_UPDATE_FEED_URL</code> 指定自定义 generic 更新源。</li>
+          <li><strong>自动更新</strong>：安装版启动约 6 秒后自动检查 GitHub Releases，发现新版本会发送系统通知并在设置中心「自动更新」区提示，可手动检查更新、下载并「重启并安装」（命令面板 / 托盘菜单「检查更新…」可直接打开设置并检查）；可用 <code>AGENTSPLIT_DISABLE_UPDATE_CHECK=1</code> 关闭启动检查，或用 <code>AGENTSPLIT_UPDATE_FEED_URL</code> 指定自定义 generic 更新源。</li>
           <li>选中的工程会设为「当前工程」并带入启动窗口，新建的智能体与终端默认在该工程目录中启动；启动成功后也会自动记住该工程。</li>
           <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 3 秒自动扫描该工程内正在运行的 agent。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID、工作目录、终端类型与命令行。仅展示位置，不嵌入、不接管外部进程。</li>
           <li>每个窗格标题栏提供：向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例。</li>
@@ -3170,6 +3170,13 @@ function buildPaletteCommands() {
       hint: '缩放、全屏、置顶、多显示器、插件与网关状态',
       keywords: 'window zoom magpie gateway plugin 窗口 缩放',
       run: () => openWindowModal(),
+    },
+    {
+      id: 'check-updates',
+      title: '检查更新',
+      hint: '打开设置并检查 AgentSplit 新版本',
+      keywords: 'update upgrade version 更新 升级',
+      run: () => openSettingsModal({ checkUpdate: true }),
     },
     {
       id: 'settings',
@@ -4045,7 +4052,7 @@ function openWorkflowRunModal(projectPath, runId) {
   });
 }
 
-function openSettingsModal() {
+function openSettingsModal(options = {}) {
   const projectPath = state.projectPath || state.defaultCwd || '';
   const html = `
     ${modalHeader('设置', '系统通知、终端字号、内置 Magpie 与 Embit 配置、CCS 迁移助手与后台会话守护')}
@@ -4171,6 +4178,7 @@ function openSettingsModal() {
         updateInstallBtn.hidden = true;
         updateCheckBtn.disabled = !desktop;
         updateBodyEl.className = 'window-hint';
+        setHint('');
         if (!desktop || info.supported === false) {
           updateCheckBtn.hidden = true;
           updateBodyEl.textContent = info.message || '当前模式不支持自动更新（仅桌面安装版支持）';
@@ -4222,7 +4230,6 @@ function openSettingsModal() {
           updateCheckBtn.disabled = false;
           updateBodyEl.textContent = `当前版本 v${info.currentVersion || state.version || '—'} · 尚未检查更新`;
         }
-        setHint('');
       };
       updateStatusSync = renderUpdateStatus;
       updateCheckBtn.addEventListener('click', async () => {
@@ -4265,7 +4272,14 @@ function openSettingsModal() {
         });
       });
       renderUpdateStatus();
-      refreshUpdateStatus().then(() => renderUpdateStatus());
+      refreshUpdateStatus().then(() => {
+        renderUpdateStatus();
+        if (options.checkUpdate && desktop && modal.isConnected) {
+          setTimeout(() => {
+            if (modal.isConnected && !updateCheckBtn.disabled) updateCheckBtn.click();
+          }, 150);
+        }
+      });
 
       let embitStatus = null;
       let magpieStatus = null;
@@ -7266,6 +7280,7 @@ function bindGlobalListeners() {
     else if (action === 'command-palette') openCommandPalette();
     else if (action === 'pick-project') openProjectPickerFromTopbar();
     else if (action === 'settings') openSettingsModal();
+    else if (action === 'settings-update') openSettingsModal({ checkUpdate: true });
     else if (action === 'magpie-manage') openMagpieManageModal();
     else if (action === 'switch-project' && payload?.path) {
       setProjectPath(payload.path);

@@ -219,6 +219,7 @@ function rebuildTrayMenu() {
     },
     { type: 'separator' },
     { label: '设置…', click: () => sendTrayAction('settings') },
+    { label: '检查更新…', click: () => sendTrayAction('settings-update') },
     { label: 'Magpie 管理…', click: () => sendTrayAction('magpie-manage') },
     { type: 'separator' },
     {
@@ -374,9 +375,12 @@ function initializeAutoUpdater() {
       lastUpdateNotifiedVersion = version;
       try {
         if (Notification.isSupported()) {
+          const portable = isPortableUnpacked();
           const notification = new Notification({
             title: 'AgentSplit 有新版本',
-            body: `v${version} 已发布，可在设置中下载并安装更新`,
+            body: portable
+              ? `v${version} 已发布；免安装版可检查/下载，安装请使用 NSIS 安装版`
+              : `v${version} 已发布，可在设置中下载并安装更新`,
           });
           notification.on('click', () => showMainWindow());
           notification.show();
@@ -422,7 +426,9 @@ function initializeAutoUpdater() {
       if (Notification.isSupported()) {
         const notification = new Notification({
           title: 'AgentSplit 更新已下载',
-          body: `v${version || ''} 已就绪，点击设置中的“重启并安装”完成更新`,
+          body: portable
+            ? `v${version || ''} 已下载；当前为免安装版，请使用 NSIS 安装版更新`
+            : `v${version || ''} 已就绪，点击设置中的“重启并安装”完成更新`,
         });
         notification.on('click', () => showMainWindow());
         notification.show();
