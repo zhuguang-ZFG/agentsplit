@@ -137,6 +137,14 @@ function scheduleSaveWindowState() {
   windowStateSaveTimer.unref?.();
 }
 
+function isSameOrigin(target, base) {
+  try {
+    return new URL(target).origin === new URL(base).origin;
+  } catch {
+    return false;
+  }
+}
+
 function displayList() {
   const primaryId = screen.getPrimaryDisplay().id;
   return screen.getAllDisplays().map((display) => ({
@@ -966,6 +974,12 @@ function registerIpc() {
       if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
       return { action: 'deny' };
     });
+    magpiePanelWindow.webContents.on('will-navigate', (event, target) => {
+      if (!isSameOrigin(target, parsed.origin)) {
+        event.preventDefault();
+        if (/^https?:\/\//i.test(target)) shell.openExternal(target).catch(() => {});
+      }
+    });
     magpiePanelWindow.on('closed', () => {
       magpiePanelWindow = null;
     });
@@ -1038,14 +1052,14 @@ function createWindow(url, origin) {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
-    if (/^https?:\/\//i.test(target) && !target.startsWith(origin)) {
+    if (/^https?:\/\//i.test(target) && !isSameOrigin(target, origin)) {
       shell.openExternal(target).catch(() => {});
     }
     return { action: 'deny' };
   });
 
   mainWindow.webContents.on('will-navigate', (event, target) => {
-    if (!target.startsWith(origin)) {
+    if (!isSameOrigin(target, origin)) {
       event.preventDefault();
       if (/^https?:\/\//i.test(target)) shell.openExternal(target).catch(() => {});
     }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -18,6 +19,31 @@ const FAKE_CLAUDE = path.join(FIXTURE_DIR, 'agents', '@anthropic-ai', 'claude-co
 
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function requestWithHeaders(baseUrl, requestPath, headers) {
+  return new Promise((resolve, reject) => {
+    const target = new URL(baseUrl);
+    const req = http.request(
+      {
+        hostname: target.hostname,
+        port: target.port,
+        path: requestPath,
+        method: 'GET',
+        headers,
+      },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => resolve({ status: res.statusCode, body }));
+      },
+    );
+    req.on('error', reject);
+    req.end();
+  });
 }
 
 function spawnCli(options = {}) {
@@ -483,6 +509,23 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
       headers: { Authorization: 'Bearer test-secret-token', Origin: handle.baseUrl },
     });
     assert.equal(sameOrigin.status, 200);
+
+    // DNS-rebinding style requests can match Origin to Host; when bound to
+    // loopback, non-loopback Host headers must be rejected before auth/routes.
+    for (const guardedPath of ['/api/state', '/healthz']) {
+      const blockedHost = await requestWithHeaders(handle.baseUrl, guardedPath, {
+        Host: `evil.example:${handle.port}`,
+        Origin: `http://evil.example:${handle.port}`,
+        Authorization: 'Bearer test-secret-token',
+      });
+      assert.equal(blockedHost.status, 403, `${guardedPath} with non-loopback Host`);
+      assert.equal(JSON.parse(blockedHost.body).code, 'INVALID_HOST');
+    }
+    const loopbackHost = await requestWithHeaders(handle.baseUrl, '/api/state', {
+      Host: `localhost:${handle.port}`,
+      Authorization: 'Bearer test-secret-token',
+    });
+    assert.equal(loopbackHost.status, 200);
 
     const right = await fetch(`${handle.baseUrl}/api/state`, {
       headers: { Authorization: 'Bearer test-secret-token' },

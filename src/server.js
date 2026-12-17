@@ -220,6 +220,16 @@ function isLoopbackHost(host) {
   return h === '127.0.0.1' || h === 'localhost' || h === '::1';
 }
 
+function hostHeaderIsLoopback(req) {
+  const raw = String(req.headers.host || '').trim();
+  if (!raw) return false;
+  try {
+    return isLoopbackHost(new URL(`http://${raw}`).hostname);
+  } catch {
+    return false;
+  }
+}
+
 function originMatchesHost(req) {
   const origin = req.headers.origin;
   if (!origin) return true;
@@ -243,6 +253,7 @@ export async function startServer(options = {}) {
       customAgents: options.customAgents,
     });
   const host = options.host || env.AGENTSPLIT_HOST || '127.0.0.1';
+  const loopbackOnly = isLoopbackHost(host);
   const port = Number(options.port ?? env.AGENTSPLIT_PORT ?? 4310);
   const token = String(options.token ?? env.AGENTSPLIT_TOKEN ?? '');
   if (!isLoopbackHost(host) && !token) {
@@ -358,6 +369,10 @@ export async function startServer(options = {}) {
     const method = req.method || 'GET';
 
     try {
+      if (loopbackOnly && !hostHeaderIsLoopback(req)) {
+        sendJson(res, 403, { error: '请求 Host 不被允许', code: 'INVALID_HOST' });
+        return;
+      }
       if (pathname === '/healthz' && method === 'GET') {
         sendJson(res, 200, { ok: true, version: VERSION });
         return;
@@ -1948,6 +1963,11 @@ export async function startServer(options = {}) {
     }
     if (url.pathname !== '/ws') {
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    if (loopbackOnly && !hostHeaderIsLoopback(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }

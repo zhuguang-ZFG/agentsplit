@@ -407,15 +407,15 @@ flowchart LR
 
 - 服务端 → 客户端：`hello`、`sync`、`replay {paneId, data, seq, reset, truncated}`、`output {paneId, data, seq}`、`pane`、`pane-removed`、`pane-reset`、`clipboard-write {paneId, selection, text}`、`clipboard-read {paneId, selection}`、`error`、`input-rejected`。
 - 客户端 → 服务端：`attach {seqs}`、`input {paneId, data}`、`resize {paneId, cols, rows}`、`clipboard-reply {paneId, selection?, text}`、`ping`。
-- 重连时客户端提交每个窗格的最后序号；服务端仅补发缺失输出，不重复回放。服务实例变化（`serverId` 改变）时重建终端并全量回放。
+- 重连时客户端提交每个窗格的最后序号；服务端仅补发缺失输出，不重复回放；若客户端落后超过回放缓冲窗口，则 `reset: true, truncated: true` 并重置终端后重放仍保留的输出。服务实例变化（`serverId` 改变）时重建终端并全量回放。
 - 只有完成 `attach` 的连接才接收实时事件；`attach` 时先回放再同步窗格元数据，保证顺序一致。
 
 ## 安全
 
 - 默认只监听 `127.0.0.1`；绑定非回环地址必须提供 `--token` / `AGENTSPLIT_TOKEN`，否则拒绝启动。
 - 桌面版每次启动生成随机端口 + 随机 192-bit token；token 存入 `sessionStorage` 并从地址栏移除；REST 用 `Authorization: Bearer`，WS 用 `?token=`。
-- REST 与 WebSocket 升级都校验 `Origin` 与 `Host` 同源（浏览器跨站请求返回 `403 CROSS_ORIGIN`），防止恶意网页跨站读取/写入本地接口或连接本地终端；`/healthz` 之外所有 `/api/*` 均需鉴权。
-- 浏览器启用 CSP（`script-src 'self' 'wasm-unsafe-eval'`，后者仅用于 `@xterm/addon-image` 的 WebAssembly 解码器；其余脚本仍限同源）、`X-Content-Type-Options`、`Referrer-Policy`；Electron 窗口 `contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`，拦截外部导航与新窗口。
+- REST 与 WebSocket 升级都校验 `Origin` 与 `Host` 同源（浏览器跨站请求返回 `403 CROSS_ORIGIN`），防止恶意网页跨站读取/写入本地接口或连接本地终端；绑定回环地址时还要求请求 `Host` 为 `127.0.0.1` / `localhost` / `::1`（否则返回 `403 INVALID_HOST`，防 DNS rebinding）；`/healthz` 之外所有 `/api/*` 均需鉴权。
+- 浏览器启用 CSP（`script-src 'self' 'wasm-unsafe-eval'`，后者仅用于 `@xterm/addon-image` 的 WebAssembly 解码器；其余脚本仍限同源）、`X-Content-Type-Options`、`Referrer-Policy`；Electron 窗口 `contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`，外部导航与新窗口按完整 URL origin 校验后拦截（不会把 `http://127.0.0.1:<port>@evil.example` 之类前缀误判为同源）。
 - OSC 52 支持读写系统剪贴板（仅 clipboard selection `c`）；默认每次询问，用户可在帮助弹窗中设为始终允许/始终拒绝；单次数据上限 96 KiB base64（约 72 KiB 文本）；拒绝读取时返回空剪贴板响应，读取内容不显示在界面。
 - 静态资源与 `/src/*` 路径做白名单与目录穿越校验。
 - GitHub 克隆通过 `execFile` 参数数组调用 `gh` / `git`（不经 shell），仓库名与目标路径做白名单校验并限制在选定父目录内；克隆使用隐藏暂存目录，失败清理。
@@ -455,7 +455,7 @@ flowchart LR
 ## 测试与验证
 
 ```bash
-npm test                  # 182 个测试：单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作/行内评论 + 工程文件树/搜索过滤/预览编辑 + 工程脚本/端口 + 快捷键 + 变更/Diff/Hunk/提交/推送/Amend/Stash/提交历史筛选/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
+npm test                  # 184 个测试：单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作/行内评论 + 工程文件树/搜索过滤/预览编辑 + 工程脚本/端口 + 快捷键 + 变更/Diff/Hunk/提交/推送/Amend/Stash/提交历史筛选/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
 ```
 
 - 清单引擎：23 份 herdr 清单全部编译（152 条规则），Claude/Codex/Gemini/OpenCode/Embit 状态 fixture，本地覆盖/非法覆盖回退，正则翻译。
@@ -479,6 +479,7 @@ npm test                  # 182 个测试：单元 + 真实 PTY 端到端 + 会�
 - 端口与导出增强：`netstat -ano` / `lsof` 解析、进程树过滤、端口排除、URL 规范化与命令缺失降级；ANSI 调色板、带样式转义的 HTML 日志导出、含 `</script>` 安全转义的回放 HTML 导出。
 - GitHub PR 行内协作：PR 详情解析 `headRefOid`/行内评论/仓库标签；`addPullRequestLineComment` 校验与 `gh api` 参数；集成测试覆盖 PR 评论、文件保存冲突与端口 API。
 - 交互与导出：窗格拖动交换（`swapPaneIds` 保持分叉比例与树结构）、可配置快捷键（新建 Shell / 上下窗格 / 窗格搜索 / 广播 / 关闭 / 重启 / 最大化）规范化；终端日志与搜索结果导出格式（头部信息、大小写不敏感匹配、行号、非法文件名字符清理）；文件管理器 `reveal/openDir` 跨平台参数。
+- 重连与录制优化：回放缓冲落后时 `getReplay` 返回 `reset: true, truncated: true` 并重放保留窗口，避免把尾部输出追加到过期屏幕；`SocketClient` 忽略被 `reconnectNow()` 替换的旧套接字迟到的 `close` 事件，不误报断开或触发多余重连；终端录制改由 xterm 写入回调标记脏数据、每秒仅对发生输出的窗格抓取帧，达到帧数/字节上限后停止采样，销毁窗格时清理初始化定时器与终端引用；侧栏会话列表内容未变化时不重建 DOM；回环绑定拒绝非回环 `Host`，Electron 导航按完整 origin 校验。
 - GitHub 协作：通知全部已读与单线程已读、PR 草稿切换与标签/审查人增删、Actions 重新运行（`--failed`）及参数校验；PR 详情解析标签与请求审查人。
 - 终端输入：Shell 路径转义（PowerShell/CMD/POSIX）、拖放路径拼接、`file:line:col` 检测（绝对/相对/裸文件名、忽略 URL 与版本号）、CJK 显示列宽、Windows/POSIX 路径解析。
 - 剪贴板图片与文件打开：PNG 校验/落盘/过期清理/超限、`--goto file:line:col` 编辑器优先与系统默认打开回退（Windows 经环境变量传路径）、路径校验与行列钳制。

@@ -755,14 +755,25 @@ export class PaneManager extends EventEmitter {
     }
     const after = Number(afterSeq);
     if (after >= seq) return { data: '', seq, reset: false, truncated: false };
-    const chunks = pane.replay.filter((c) => c.seq > after);
     const first = pane.replay[0];
-    const truncated = Boolean(first && after + 1 < first.seq);
+    const truncated = Boolean(first && after >= 0 && after + 1 < first.seq);
+    if (truncated) {
+      // The client missed chunks that already fell out of the ring buffer.
+      // Appending the retained tail onto its stale terminal would leave a
+      // corrupted screen, so reset and replay everything still retained.
+      return {
+        data: pane.replay.map((c) => c.data).join(''),
+        seq,
+        reset: true,
+        truncated: true,
+      };
+    }
+    const chunks = pane.replay.filter((c) => c.seq > after);
     return {
       data: chunks.map((c) => c.data).join(''),
       seq,
       reset: after < 0,
-      truncated,
+      truncated: false,
     };
   }
 

@@ -181,7 +181,10 @@ export class SocketClient {
       this.onMessage?.(message);
     };
     ws.onclose = () => {
-      if (this.ws === ws) this.ws = null;
+      // Ignore late close events from a socket that has already been replaced
+      // by reconnectNow()/close(); otherwise a reconnect can be marked closed.
+      if (this.ws !== ws) return;
+      this.ws = null;
       this._setState('closed');
       this.onClose?.();
       if (!this.closed) this._scheduleReconnect();

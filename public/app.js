@@ -158,6 +158,7 @@ const state = {
   projectSessionsMeta: null,
   projectSessionsLoading: false,
   projectSessionsError: '',
+  projectSessionsHtml: '',
   sessionsInFlight: false,
   sessionsRequestSeq: 0,
   sessionsPollTimer: null,
@@ -733,8 +734,9 @@ function renderProjectSessions() {
   const count = sessions.length;
   if (els.sessionCount) els.sessionCount.textContent = String(count);
 
+  let sessionsHtml = '';
   if (state.projectSessionsLoading && count === 0) {
-    els.projectSessions.innerHTML = '<div class="sidebar-empty">正在扫描当前工程中正在运行的 agent…</div>';
+    sessionsHtml = '<div class="sidebar-empty">正在扫描当前工程中正在运行的 agent…</div>';
   } else if (count === 0) {
     const scanOff = state.projectSessionsMeta && state.projectSessionsMeta.processScan === false;
     const message = state.projectSessionsError
@@ -742,9 +744,9 @@ function renderProjectSessions() {
       : scanOff
         ? '进程树识别已关闭，当前仅能发现本应用窗格中的 agent。'
         : '当前工程未发现运行中的 agent。在任意终端里进入该工程并运行 claude / codex 等，会自动出现在这里。';
-    els.projectSessions.innerHTML = `<div class="sidebar-empty">${message}</div>`;
+    sessionsHtml = `<div class="sidebar-empty">${message}</div>`;
   } else {
-    els.projectSessions.innerHTML = sessions
+    sessionsHtml = sessions
       .map((session) => {
         const agent = session.agent || {};
         const isPane = session.source === 'pane';
@@ -775,6 +777,10 @@ function renderProjectSessions() {
           </button>`;
       })
       .join('');
+  }
+  if (state.projectSessionsHtml !== sessionsHtml) {
+    state.projectSessionsHtml = sessionsHtml;
+    els.projectSessions.innerHTML = sessionsHtml;
   }
 
   const badge = els.projectRunningBadge;
@@ -875,11 +881,14 @@ function createPaneView(paneId) {
     lastRows: 0,
     lastUserInputAt: 0,
     fitRaf: 0,
+    disposed: false,
     recordStart: 0,
     recordFrames: [],
     recordLastText: '',
     recordChars: 0,
+    recordInitTimer: null,
     recordTimer: null,
+    recordDirty: false,
     recordLimited: false,
   };
   state.terminal.set(paneId, view);
@@ -1173,36 +1182,43 @@ function snapshotPaneText(view) {
     .join('\n');
 }
 
-function capturePaneFrame(view, { force = false } = {}) {
-  if (!view?.term) return false;
+function capturePaneFrame(view) {
+  if (!view?.term || view.disposed || view.recordLimited) return false;
   const text = snapshotPaneText(view);
   if (!view.recordFrames.length) {
     view.recordStart = Date.now();
     view.recordFrames.push({ t: 0, text });
     view.recordLastText = text;
     view.recordChars = text.length;
+    view.recordDirty = false;
     return true;
   }
-  if (!force && text === view.recordLastText) return false;
-  if (text === view.recordLastText && force) return false;
+  if (text === view.recordLastText) {
+    view.recordDirty = false;
+    return false;
+  }
   if (view.recordFrames.length >= 300 || view.recordChars + text.length > 2 * 1024 * 1024) {
     view.recordLimited = true;
+    view.recordDirty = false;
     return false;
   }
   view.recordFrames.push({ t: Math.max(0, Date.now() - view.recordStart), text });
   view.recordLastText = text;
   view.recordChars += text.length;
+  view.recordDirty = false;
   return true;
 }
 
 function startPaneRecording(view) {
   if (!view || view.recordTimer) return;
   view.recordStart = Date.now();
-  setTimeout(() => {
-    if (view.term) capturePaneFrame(view, { force: true });
+  view.recordInitTimer = setTimeout(() => {
+    view.recordInitTimer = null;
+    if (!view.disposed && view.term) capturePaneFrame(view);
   }, 250);
   view.recordTimer = setInterval(() => {
-    if (!document.hidden && view.term) capturePaneFrame(view);
+    if (document.hidden || view.disposed || !view.term || !view.recordDirty || view.recordLimited) return;
+    capturePaneFrame(view);
   }, 1000);
 }
 
@@ -1315,7 +1331,7 @@ async function exportPaneReplay(paneId) {
     showToast({ tone: 'warning', title: '无法导出', text: '窗格不存在或终端尚未初始化。' });
     return false;
   }
-  capturePaneFrame(view, { force: true });
+  capturePaneFrame(view);
   const frames = view.recordFrames.length
     ? view.recordFrames.slice()
     : [{ t: 0, text: snapshotPaneText(view) }];
@@ -1483,6 +1499,9 @@ function disposeView(paneId) {
     // ignore
   }
   cancelAnimationFrame(view.fitRaf);
+  view.disposed = true;
+  clearTimeout(view.recordInitTimer);
+  view.recordInitTimer = null;
   clearInterval(view.recordTimer);
   view.recordTimer = null;
   try {
@@ -1500,6 +1519,7 @@ function disposeView(paneId) {
   } catch {
     // ignore
   }
+  view.term = null;
   view.paneEl.remove();
 }
 
@@ -1577,18 +1597,23 @@ function closePaneSearch(view) {
 
 function applyReplayToView(view, msg) {
   if (!view?.term) return;
-  if (msg.reset) {
+  if (msg.reset || msg.truncated) {
     try {
       view.term.reset();
     } catch {
       // ignore
     }
+    markPaneRecordDirty(view);
   }
-  if (msg.data) view.term.write(msg.data);
+  if (msg.data) view.term.write(msg.data, () => markPaneRecordDirty(view));
   if (Number.isFinite(msg.seq)) {
     const prev = state.lastSeq.get(view.paneId);
     state.lastSeq.set(view.paneId, Math.max(Number.isFinite(prev) ? prev : -1, msg.seq));
   }
+}
+
+function markPaneRecordDirty(view) {
+  if (view && !view.disposed) view.recordDirty = true;
 }
 
 function flushPendingForView(view) {
@@ -1600,7 +1625,7 @@ function flushPendingForView(view) {
   const chunks = state.pendingData.get(view.paneId);
   if (chunks && chunks.length) {
     state.pendingData.delete(view.paneId);
-    for (const chunk of chunks) view.term.write(chunk);
+    for (const chunk of chunks) view.term.write(chunk, () => markPaneRecordDirty(view));
   }
 }
 
@@ -10188,7 +10213,7 @@ function handleSocketMessage(message) {
       }
       const view = state.terminal.get(message.paneId);
       if (view?.term) {
-        view.term.write(message.data);
+        view.term.write(message.data, () => markPaneRecordDirty(view));
       } else {
         const list = state.pendingData.get(message.paneId) || [];
         list.push(message.data);
@@ -10230,6 +10255,7 @@ function handleSocketMessage(message) {
         } catch {
           // ignore
         }
+        view.recordDirty = true;
       }
       scheduleSessionsRefresh(350);
       break;
