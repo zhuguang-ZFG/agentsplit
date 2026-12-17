@@ -410,8 +410,11 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
       ['POST', '/api/git/branch'],
       ['POST', '/api/git/switch'],
       ['POST', '/api/git/stage'],
+      ['POST', '/api/git/stage-all'],
       ['POST', '/api/git/unstage'],
       ['POST', '/api/git/discard'],
+      ['POST', '/api/git/commit'],
+      ['POST', '/api/git/push'],
       ['GET', '/api/github/pr?number=1'],
       ['GET', '/api/github/issue?number=1'],
       ['GET', '/api/github/run?id=1'],
@@ -452,6 +455,16 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
 
     const wrong = await fetch(`${handle.baseUrl}/api/state`, { headers: { Authorization: 'Bearer nope' } });
     assert.equal(wrong.status, 401);
+
+    const crossOrigin = await fetch(`${handle.baseUrl}/api/state`, {
+      headers: { Authorization: 'Bearer test-secret-token', Origin: 'https://evil.example' },
+    });
+    assert.equal(crossOrigin.status, 403);
+    assert.equal((await crossOrigin.json()).code, 'CROSS_ORIGIN');
+    const sameOrigin = await fetch(`${handle.baseUrl}/api/state`, {
+      headers: { Authorization: 'Bearer test-secret-token', Origin: handle.baseUrl },
+    });
+    assert.equal(sameOrigin.status, 200);
 
     const right = await fetch(`${handle.baseUrl}/api/state`, {
       headers: { Authorization: 'Bearer test-secret-token' },
@@ -1081,7 +1094,8 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
       };
     }
     if (args[0] === 'check-ref-format') return { stdout: '', stderr: '' };
-    if (['switch', 'add', 'restore'].includes(args[0])) return { stdout: '', stderr: '' };
+    if (['switch', 'add', 'restore', 'push'].includes(args[0])) return { stdout: 'ok\n', stderr: '' };
+    if (args[0] === 'commit') return { stdout: '[main abc1234] test commit\n', stderr: '' };
     throw new Error(`unexpected git ${args.join(' ')}`);
   };
   const githubRun = async (command, args) => {
@@ -1287,6 +1301,29 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
       });
       assert.equal(res.status, 200, endpoint);
     }
+    const stageAllRes = await fetch(`${handle.baseUrl}/api/git/stage-all`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir }),
+    });
+    assert.equal(stageAllRes.status, 200);
+    assert.equal((await stageAllRes.json()).changes.isGit, true);
+    const commitRes = await fetch(`${handle.baseUrl}/api/git/commit`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, message: 'test commit' }),
+    });
+    assert.equal(commitRes.status, 200);
+    const commitBody = await commitRes.json();
+    assert.equal(commitBody.hash, 'abc1234');
+    assert.equal(commitBody.ok, true);
+    const pushRes = await fetch(`${handle.baseUrl}/api/git/push`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir }),
+    });
+    assert.equal(pushRes.status, 200);
+    assert.equal((await pushRes.json()).ok, true);
 
     const prRes = await fetch(`${handle.baseUrl}/api/github/pr?path=${encodeURIComponent(repoDir)}&number=7`);
     assert.equal(prRes.status, 200);

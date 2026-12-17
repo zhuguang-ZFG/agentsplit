@@ -6,10 +6,21 @@ export const DEFAULT_SHORTCUTS = Object.freeze({
   commandPalette: 'Ctrl+Shift+P',
   projectSearch: 'Ctrl+Shift+S',
   newPane: 'Ctrl+Shift+N',
+  newShell: 'Ctrl+Shift+T',
+  nextPane: 'Ctrl+Shift+ArrowRight',
+  prevPane: 'Ctrl+Shift+ArrowLeft',
   toggleSidebar: 'Ctrl+Shift+B',
 });
 
-const SHORTCUT_ACTIONS = ['commandPalette', 'projectSearch', 'newPane', 'toggleSidebar'];
+const SHORTCUT_ACTIONS = [
+  'commandPalette',
+  'projectSearch',
+  'newPane',
+  'newShell',
+  'nextPane',
+  'prevPane',
+  'toggleSidebar',
+];
 const SHORTCUT_RE =
   /^(?:(?:Ctrl|Alt|Shift|Meta)\+){1,4}(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Arrow(?:Up|Down|Left|Right)|Enter|Escape|Tab|Space|Backspace|Delete|Insert)$/;
 

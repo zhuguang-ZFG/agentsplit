@@ -137,7 +137,7 @@ async function collectTextFiles(root) {
 }
 
 function rgExcludeGlobs() {
-  return [...IGNORED_DIRS, '.tmp*'].flatMap((name) => ['--glob', `!${name}/**`]);
+  return [...IGNORED_DIRS, '.tmp*'].flatMap((name) => ['--glob', `!**/${name}/**`]);
 }
 
 function escapeRipgrepGlob(value) {

@@ -33,6 +33,9 @@ import {
   stageFile,
   unstageFile,
   discardFile,
+  stageAllFiles,
+  commitChanges,
+  pushChanges,
 } from './git-changes.js';
 import { saveClipboardImage } from './clipboard-image.js';
 import { openFileLocation } from './open-file.js';
@@ -202,6 +205,17 @@ function isLoopbackHost(host) {
   return h === '127.0.0.1' || h === 'localhost' || h === '::1';
 }
 
+function originMatchesHost(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    return parsed.host.toLowerCase() === String(req.headers.host || '').toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 export async function startServer(options = {}) {
   const env = options.env || process.env;
   const logger = options.logger || console;
@@ -335,6 +349,10 @@ export async function startServer(options = {}) {
       }
 
       if (pathname.startsWith('/api/')) {
+        if (!originMatchesHost(req)) {
+          sendJson(res, 403, { error: '跨站请求被拒绝', code: 'CROSS_ORIGIN' });
+          return;
+        }
         if (!authorized(req, url)) {
           sendJson(res, 401, { error: '需要访问令牌', code: 'UNAUTHORIZED' });
           return;
@@ -595,6 +613,7 @@ export async function startServer(options = {}) {
             const body = await readJsonBody(req);
             const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
             const data = await createIssue(target, { title: body.title, body: body.body }, { env, run: options.githubRun });
+            githubProjectCache.clear();
             sendJson(res, 201, data);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || '创建 Issue 失败', code: err?.code });
@@ -610,6 +629,7 @@ export async function startServer(options = {}) {
             const body = await readJsonBody(req);
             const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
             const data = await addIssueComment(target, body.number, body.body, { env, run: options.githubRun });
+            githubProjectCache.clear();
             sendJson(res, 200, data);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || '评论 Issue 失败', code: err?.code });
@@ -630,6 +650,7 @@ export async function startServer(options = {}) {
               { state: body.state, comment: body.comment },
               { env, run: options.githubRun },
             );
+            githubProjectCache.clear();
             sendJson(res, 200, data);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || '更新 Issue 状态失败', code: err?.code });
@@ -650,6 +671,7 @@ export async function startServer(options = {}) {
               { method: body.method, deleteBranch: body.deleteBranch },
               { env, run: options.githubRun },
             );
+            githubProjectCache.clear();
             sendJson(res, 200, data);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || '合并 PR 失败', code: err?.code });
@@ -665,6 +687,7 @@ export async function startServer(options = {}) {
             const body = await readJsonBody(req);
             const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
             const data = await checkoutPullRequest(target, body.number, { env, run: options.githubRun });
+            githubProjectCache.clear();
             sendJson(res, 200, data);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Checkout PR 失败', code: err?.code });
@@ -684,6 +707,7 @@ export async function startServer(options = {}) {
               { title: body.title, body: body.body, base: body.base, draft: body.draft },
               { env, run: options.githubRun },
             );
+            githubProjectCache.clear();
             sendJson(res, 201, data);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || '创建 PR 失败', code: err?.code });
@@ -704,6 +728,7 @@ export async function startServer(options = {}) {
               { action: body.action, body: body.body },
               { env, run: options.githubRun },
             );
+            githubProjectCache.clear();
             sendJson(res, 200, data);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || '提交 PR 审查失败', code: err?.code });
@@ -778,6 +803,7 @@ export async function startServer(options = {}) {
             pathname === '/api/git/switch' ||
             pathname === '/api/git/stage' ||
             pathname === '/api/git/unstage' ||
+            pathname === '/api/git/stage-all' ||
             pathname === '/api/git/discard') &&
           method === 'POST'
         ) {
@@ -786,18 +812,59 @@ export async function startServer(options = {}) {
             const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
             const run = options.gitRun || options.githubRun;
             if (pathname === '/api/git/branch') {
-              sendJson(res, 200, await createBranch(target, body.name, { env, run }));
+              const data = await createBranch(target, body.name, { env, run });
+              githubProjectCache.clear();
+              sendJson(res, 200, data);
             } else if (pathname === '/api/git/switch') {
-              sendJson(res, 200, await switchBranch(target, body.name, { env, run }));
+              const data = await switchBranch(target, body.name, { env, run });
+              githubProjectCache.clear();
+              sendJson(res, 200, data);
             } else if (pathname === '/api/git/stage') {
-              sendJson(res, 200, { ok: true, changes: await stageFile(target, body.file, { env, run }) });
+              const changes = await stageFile(target, body.file, { env, run });
+              githubProjectCache.clear();
+              sendJson(res, 200, { ok: true, changes });
             } else if (pathname === '/api/git/unstage') {
-              sendJson(res, 200, { ok: true, changes: await unstageFile(target, body.file, { env, run }) });
+              const changes = await unstageFile(target, body.file, { env, run });
+              githubProjectCache.clear();
+              sendJson(res, 200, { ok: true, changes });
+            } else if (pathname === '/api/git/stage-all') {
+              const changes = await stageAllFiles(target, { env, run });
+              githubProjectCache.clear();
+              sendJson(res, 200, { ok: true, changes });
             } else {
-              sendJson(res, 200, { ok: true, changes: await discardFile(target, body.file, { env, run }) });
+              const changes = await discardFile(target, body.file, { env, run });
+              githubProjectCache.clear();
+              sendJson(res, 200, { ok: true, changes });
             }
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Git 操作失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/git/commit' && method === 'POST') {
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await commitChanges(target, body.message, {
+              env,
+              run: options.gitRun || options.githubRun,
+            });
+            githubProjectCache.clear();
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Git 提交失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/git/push' && method === 'POST') {
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await pushChanges(target, { env, run: options.gitRun || options.githubRun });
+            githubProjectCache.clear();
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Git 推送失败', code: err?.code });
           }
           return;
         }
@@ -1490,19 +1557,10 @@ export async function startServer(options = {}) {
     }
     // WebSockets are not protected by CORS: only accept the page served by
     // this same local server (or non-browser clients that omit Origin).
-    const origin = req.headers.origin;
-    if (origin) {
-      let originHost = '';
-      try {
-        originHost = new URL(origin).host;
-      } catch {
-        originHost = '';
-      }
-      if (!originHost || originHost !== req.headers.host) {
-        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-        socket.destroy();
-        return;
-      }
+    if (!originMatchesHost(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
     }
     if (!authorized(req, url)) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');

@@ -18,12 +18,12 @@
 - **内置 Magpie 网关**：应用内嵌 [yetone/magpie](https://github.com/yetone/magpie) CLI（MIT，Windows x64 当前 v0.1.6649），启动时自动运行 `magpie serve --web=127.0.0.1:0`：在 `127.0.0.1:3425` 提供 OpenAI / Anthropic / Gemini 兼容网关，并在本机随机端口提供 Magpie 管理界面；面板可启停/刷新网关、查看模型/路由组/供应商、配额窗口与 7 天用量、打开内嵌 Magpie 管理面板（Electron 子窗口）；启动器可直接选择 Magpie 模型并调用 `magpie <agent> <model>` 切换；检测到本机已有 Magpie 网关时直接复用，不重复启动；启用 local-key 校验时支持读取 `local-key` 并提示鉴权状态。
 - **Magpie 插件支持**：内置 Magpie CLI 本身支持社区插件（`magpie plugin`）与 14 个内置插件；AgentSplit 的窗口与缩放面板新增可折叠「Magpie 插件」区域，可查看已安装社区插件（启用/停用状态、提供的 provider、安装时间）、插件供应商与内置插件状态，支持启停单个社区插件与一键 `plugin update`；安装新插件与登录插件供应商通过 Magpie 管理界面完成。
 - **系统通知与设置中心**：等待输入/空闲切换时发送桌面通知（可仅窗口失焦时通知）；顶栏设置窗口集中管理通知、终端字号（10–22）、Magpie 自动启动与后台守护进程状态。
-- **Git 工作流**：GitHub 概览内支持工作区变更暂存/取消暂存/丢弃（两步确认）、分支列表/新建/切换（带脏工作区保护）、当前分支创建 PR、PR 详情内嵌审查（正文、评论、审查结论、统一 Diff、评论与提交审查）。
+- **Git 工作流**：GitHub 概览内支持工作区变更暂存/全部暂存/取消暂存/丢弃（两步确认；仅有已暂存变更时不再显示无效的丢弃按钮）、填写提交信息提交已暂存变更（Enter 提交）、推送当前分支（非交互、无上游时给出提示）、分支列表/新建/切换（带脏工作区保护）、当前分支创建 PR、PR 详情内嵌审查（正文、评论、审查结论、统一 Diff、评论与提交审查）。
 - **会话持久化守护**：服务端可作为后台守护运行（`bin/agentsplit-daemon.js`），关闭桌面窗口后窗格与 Magpie 继续存活，重新打开自动连接并回放会话；设置中心可停止守护。
 - **系统托盘与快捷切换**：桌面版创建系统托盘图标，关闭主窗口时隐藏到托盘而不是退出（托盘菜单「退出 AgentSplit」才真正退出）；托盘菜单显示当前工程与窗格 / 工作 / 等待输入数量，支持显示主窗口、新建智能体 / 窗格、打开命令面板、选择工程、快速切换最近工程、设置、Magpie 管理与退出；托盘状态由渲染进程同步，托盘操作通过 IPC 触发主窗口对应动作。
-- **命令面板**：顶栏终端图标或 `Ctrl+Shift+P`（终端聚焦时同样生效）打开命令面板，支持关键词过滤与 ↑↓ / Enter / Esc 键盘操作；内置命令包括新建智能体、切换工程 / 最近工程、布局模板、GitHub 工程信息 / 通知 / 新建 Issue、Magpie Provider/Profile 管理、窗口与缩放 / Magpie 网关、设置、帮助、切换侧栏、广播输入、最大化当前窗格、搜索工程文件 / 当前窗格、检查更新。
-- **工程文件树与全文搜索**：侧栏「工程文件」默认折叠（点击标题展开，状态持久化到本地偏好；`Ctrl+Shift+S` / 命令面板「搜索工程文件」会自动展开并聚焦），按层懒加载工程目录（跳过 `node_modules`、`.git`、`release`、`dist`、隐藏临时目录，不跟随符号链接）；文件行统一为「点击打开编辑器 + 右侧 ＋ 插入绝对路径到当前终端」；搜索框支持文件名与文本内容搜索（优先使用 `rg`，缺失或失败时回退 Node 扫描；大小写不敏感、跳过二进制、上限 100 条结果），搜索结果同样支持点击定位行号与 ＋ 插入路径。
-- **自定义快捷键**：设置中心「快捷键」可修改命令面板（默认 `Ctrl+Shift+P`）、项目搜索（`Ctrl+Shift+S`）、新建窗格（`Ctrl+Shift+N`）、切换侧栏（`Ctrl+Shift+B`）；支持修饰键组合校验、冲突提示与恢复默认，保存到 `settings.json`，终端聚焦时同样生效（命令面板快捷键在输入框聚焦时也可用）。
+- **命令面板**：顶栏终端图标或 `Ctrl+Shift+P`（终端聚焦时同样生效）打开命令面板，支持关键词过滤与 ↑↓ / Enter / Esc 键盘操作；内置命令包括新建智能体 / 直接新建 Shell 窗格、聚焦下一个 / 上一个窗格、切换工程 / 最近工程、布局模板、GitHub 工程信息 / 通知 / 新建 Issue、Git 分支管理、Magpie Provider/Profile 管理、窗口与缩放 / Magpie 网关、设置、帮助、切换侧栏、广播输入、最大化当前窗格、搜索工程文件 / 当前窗格、检查更新。
+- **工程文件树与全文搜索**：侧栏「工程文件」默认折叠（点击标题展开，状态持久化到本地偏好；`Ctrl+Shift+S` / 命令面板「搜索工程文件」会自动展开并聚焦），按层懒加载工程目录（跳过任意层级的 `node_modules`、`.git`、`release`、`dist`、隐藏临时目录，不跟随符号链接）；文件行统一为「点击打开编辑器 + 右侧 ＋ 插入绝对路径到当前终端」；搜索框支持文件名与文本内容搜索（优先使用 `rg`，缺失或失败时回退 Node 扫描；大小写不敏感、跳过二进制、上限 100 条结果），搜索结果同样支持点击定位行号与 ＋ 插入带行号的绝对路径（`file:line`）。
+- **自定义快捷键**：设置中心「快捷键」可修改命令面板（默认 `Ctrl+Shift+P`）、项目搜索（`Ctrl+Shift+S`）、新建窗格（`Ctrl+Shift+N`）、新建 Shell（默认 `Ctrl+Shift+T`，直接分屏打开系统 Shell）、下一个窗格（`Ctrl+Shift+ArrowRight`）、上一个窗格（`Ctrl+Shift+ArrowLeft`）、切换侧栏（`Ctrl+Shift+B`）；支持修饰键组合校验、冲突提示与恢复默认，保存到 `settings.json`，终端聚焦时同样生效（命令面板快捷键在输入框聚焦时也可用）。
 - **自动更新**：集成 `electron-updater`（GitHub Releases provider，仓库 `zhuguang-ZFG/agentsplit`）；安装版启动约 6 秒后自动检查更新，发现新版本发送系统通知并在设置中心「自动更新」区显示，可手动「检查更新 / 下载更新 / 重启并安装」，命令面板或托盘菜单的「检查更新…」可直接打开设置并触发检查。下载安装前会停止后台会话守护以避免文件占用；检测到从 `release/win-unpacked` 免安装目录运行时仍可检查/下载更新，但隐藏安装按钮并提示使用 NSIS 安装版；开发模式（`electron .`）与浏览器模式不执行自动更新。支持 `AGENTSPLIT_DISABLE_UPDATE_CHECK=1` 关闭启动检查、`AGENTSPLIT_UPDATE_FEED_URL` 覆盖 generic 更新源。
 - **CC Switch 迁移检测与一键导入**：检测 `~/.cc-switch`（`AGENTSPLIT_CCS_HOME` 可覆盖）、CCS 本地代理 15721 及 Claude Code / Codex / Embit 配置中的代理占用，提示受影响 Agent 并可备份 CC Switch 数据目录；设置中心「一键导入 Provider 到 Magpie」弹窗读取 `cc-switch.db` 的 Provider，预览协议 / Host / 模型（不返回 API Key），按「协议 + Base URL + Key」标记并默认跳过重复项，默认勾选其余可导入项后逐个调用 `magpie provider add`（Claude/Anthropic → `anthropic=`、Codex/Responses → `responses=`、Gemini → `gemini=`、其余 → `url=`），OAuth / 订阅 / 缺少 Key 或 Base URL 的项跳过并提示到 Magpie 管理界面登录；导入结果可「移除本次导入」回滚该批次创建的 Magpie Provider。
 - **Magpie Provider / Profile 管理**：窗口面板 → 「Provider / Profile 管理」打开内嵌管理弹窗：列出自定义 API Provider（协议、Base URL、模型数、是否已设置 Key，不回显 Key），支持新增、编辑、测试连接与两步确认删除；Profile 区可保存当前 Agent 设置为 Profile、应用 / 删除 Profile、绑定 / 解绑当前工程，切换工程时自动 `magpie use` 该工程绑定的 Profile。
@@ -370,7 +370,10 @@ flowchart LR
 | `POST` | `/api/github/pr/review` | `{ path, number, action, body? }`：提交 comment / approve / request-changes 审查 |
 | `POST` | `/api/github/pr/merge` | `{ path, number, method: "merge"|"squash"|"rebase", deleteBranch? }`：合并 PR |
 | `POST` | `/api/github/pr/checkout` | `{ path, number }`：Checkout PR 分支到本地 |
-| `POST` | `/api/git/stage` / `/api/git/unstage` / `/api/git/discard` | 暂存 / 取消暂存 / 丢弃单个文件的变更 |
+| `POST` | `/api/git/stage` / `/api/git/unstage` / `/api/git/discard` | 暂存 / 取消暂存 / 丢弃单个文件的未暂存变更（仅有已暂存改动时丢弃返回 `409 NOTHING_TO_DISCARD`） |
+| `POST` | `/api/git/stage-all` | `{ path }`：`git add -A` 暂存全部变更并返回更新后的变更列表 |
+| `POST` | `/api/git/commit` | `{ path, message }`：提交已暂存变更（`GIT_TERMINAL_PROMPT=0`；空消息 `400`、无可提交内容 `409`），返回 `hash` 与更新后的变更列表 |
+| `POST` | `/api/git/push` | `{ path }`：推送当前分支（非交互；没有上游分支返回 `400 NO_UPSTREAM`） |
 | `POST` | `/api/daemon/shutdown` | 停止后台守护（仅供守护自身进程处理；Electron 通过 IPC 查询状态/启动/停止） |
 | `POST` | `/api/embit/configure` | `{ path, model, baseUrl?, providerType?, apiKeyEnv? }`：改写 Embit 项目 `.embit/config.toml` 的默认模型与 provider |
 | `GET` | `/api/embit/status?path=` | Embit 专项就绪检查：安装路径/版本/引擎、工程是否初始化、模型配置、`EMBIT_API_KEY`、`EMBIT_MODEL`/`EMBIT_BASE_URL` 配对与配置目录 |
@@ -391,12 +394,12 @@ flowchart LR
 
 - 默认只监听 `127.0.0.1`；绑定非回环地址必须提供 `--token` / `AGENTSPLIT_TOKEN`，否则拒绝启动。
 - 桌面版每次启动生成随机端口 + 随机 192-bit token；token 存入 `sessionStorage` 并从地址栏移除；REST 用 `Authorization: Bearer`，WS 用 `?token=`。
-- WebSocket 升级校验 `Origin` 与 `Host` 同源，防止恶意网页跨站连接本地终端；`/healthz` 之外所有 `/api/*` 均需鉴权。
+- REST 与 WebSocket 升级都校验 `Origin` 与 `Host` 同源（浏览器跨站请求返回 `403 CROSS_ORIGIN`），防止恶意网页跨站读取/写入本地接口或连接本地终端；`/healthz` 之外所有 `/api/*` 均需鉴权。
 - 浏览器启用 CSP（`script-src 'self' 'wasm-unsafe-eval'`，后者仅用于 `@xterm/addon-image` 的 WebAssembly 解码器；其余脚本仍限同源）、`X-Content-Type-Options`、`Referrer-Policy`；Electron 窗口 `contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`，拦截外部导航与新窗口。
 - OSC 52 支持读写系统剪贴板（仅 clipboard selection `c`）；默认每次询问，用户可在帮助弹窗中设为始终允许/始终拒绝；单次数据上限 96 KiB base64（约 72 KiB 文本）；拒绝读取时返回空剪贴板响应，读取内容不显示在界面。
 - 静态资源与 `/src/*` 路径做白名单与目录穿越校验。
 - GitHub 克隆通过 `execFile` 参数数组调用 `gh` / `git`（不经 shell），仓库名与目标路径做白名单校验并限制在选定父目录内；克隆使用隐藏暂存目录，失败清理。
-- GitHub 工程概览只读调用 `git` / `gh`，不修改仓库状态；返回的 `remoteUrl` 会剥离 URL 中可能存在的用户名/令牌等凭据。
+- GitHub 工程概览只读调用 `git` / `gh`，不修改仓库状态；Git 写操作（暂存/提交/推送/合并/评论等）仅在用户明确点击后执行，并清理服务端 30 秒概览缓存；返回的 `remoteUrl` 会剥离 URL 中可能存在的用户名/令牌等凭据。
 - Git Diff 仅接受仓库内相对路径（拒绝绝对路径与 `..`）；`/api/files/open` 只打开已存在的普通文件，编辑器以参数数组启动（不经 shell），Windows 默认打开回退通过环境变量把路径交给 PowerShell `Start-Process`（避免 `cmd` 元字符注入）；拖放 / 截图插入路径按 Shell 白名单转义；剪贴板图片仅接受 ≤ 8 MB 的 PNG 并只写入指定临时目录；布局模板校验最多 6 个窗格、深度与智能体白名单；Magpie 管理链接的 `?k=` 在状态日志中脱敏。
 - 终端与 `/api/fs/list` 具备同等本机权限；**不要**把 Web 模式暴露到公网。
 
@@ -432,7 +435,7 @@ flowchart LR
 ## 测试与验证
 
 ```bash
-npm test                  # 159 个测试：单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作 + 工程文件树/搜索 + 快捷键 + 变更/Diff/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
+npm test                  # 161 个测试：单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作 + 工程文件树/搜索 + 快捷键 + 变更/Diff/提交/推送/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
 ```
 
 - 清单引擎：23 份 herdr 清单全部编译（152 条规则），Claude/Codex/Gemini/OpenCode/Embit 状态 fixture，本地覆盖/非法覆盖回退，正则翻译。
@@ -449,13 +452,13 @@ npm test                  # 159 个测试：单元 + 真实 PTY 端到端 + 会�
 - 工程：目录浏览、Git 标记、深度 2 发现、忽略目录、`~` 展开、自定义扫描根。
 - GitHub 仓库：地址解析（HTTPS / SSH / `owner/repo`、拒绝非 GitHub 与子路径）、`gh repo list` 映射与未登录/缺少 `gh` 提示、已登录优先 `gh repo clone`、否则回退 `git clone`、暂存目录与失败清理、目标已存在 409、命令缺失/超时错误、API 鉴权与端到端克隆。
 - GitHub 工程概览：非 Git 工程与缺失路径、Git 状态/领先落后/脏文件解析、最近提交、`gh repo view`/`pr list`/`issue list`/`run list` 归一化（含 Issue 标签）、非 GitHub origin 不调用 `gh`、无 origin/游离 HEAD、未登录 `gh` 保留本地信息并剥离 remote 凭据、`gh` 部分失败保留本地信息、API 鉴权/405/端到端读取。
-- 工作区变更与 Diff：`git status --porcelain=v1 -z` 解析（暂存/未暂存/未跟踪/重命名/冲突/截断/失败降级）、unified diff（staged 参数、未跟踪文本/二进制合成、二进制识别、截断、路径穿越与仓库外拒绝、未跟踪符号链接不跟随读取目标）。
+- 工作区变更与 Diff：`git status --porcelain=v1 -z` 解析（暂存/未暂存/未跟踪/重命名/冲突/截断/失败降级）、unified diff（staged 参数、未跟踪文本/二进制合成、二进制识别、截断、路径穿越与仓库外拒绝、未跟踪符号链接不跟随读取目标）；全部暂存、提交（校验消息/无暂存变更/输出 hash）、非交互推送（无上游提示）与仅暂存文件丢弃保护；仅暂存文件不显示丢弃按钮。
 - 终端输入：Shell 路径转义（PowerShell/CMD/POSIX）、拖放路径拼接、`file:line:col` 检测（绝对/相对/裸文件名、忽略 URL 与版本号）、CJK 显示列宽、Windows/POSIX 路径解析。
 - 剪贴板图片与文件打开：PNG 校验/落盘/过期清理/超限、`--goto file:line:col` 编辑器优先与系统默认打开回退（Windows 经环境变量传路径）、路径校验与行列钳制。
 - 布局模板：节点校验、比例钳制、6 窗格上限、智能体白名单、同名更新、持久化读写与删除；API 端到端保存/读取/删除、鉴权、剪贴板图片与文件打开接口。
 - 窗口与 Magpie：缩放钳制/状态清洗/越界回收/多显示器循环/居中重置；Magpie 解析顺序（覆盖/打包资源/仓库/ PATH）、URL 推导、`MAGPIE_API_KEY`/`local-key` 探测 key、401/403 `authRequired` 与 `MAGPIE_AUTH_REQUIRED`、`/v1/models` 模型分类与错误、网关管理器启动/复用外部网关/停止/早退/超时/自动启动开关/关闭中断、日志中 `k` 脱敏；API 鉴权/405/状态/启动/停止；打包版 Electron 实测原生缩放 125%、全屏、始终置顶、回到主屏、全局快捷键启用/停用、`window-state.json` 持久化、内置 Magpie 自动启动（v0.1.6649）、模型/管理链接/启停与退出清理；浏览器模式实测 CSS zoom 回退与桌面专属按钮禁用。
 - 会话发现：Windows 大小写不敏感路径包含判断、工程内/外过滤、本应用窗格优先映射、外部进程与终端类型推断、嵌套同 agent 去重、无 cwd 覆盖、标题回退窗格、已关闭窗格 PID 排除。
-- 端到端（真实 PTY + 假 Claude TUI）：从 Shell 内手动启动 `node .../@anthropic-ai/claude-code/cli.js` → 进程树识别 Claude → `working → blocked → idle` → 退出后回到 Shell；`/api/projects/sessions` 先报告本应用窗格 `p1`（`blocked`），再从外部启动同工程进程并用 PEB cwd 发现为 `external` 会话；6 窗格上限与关闭释放名额；重命名/手动覆盖；目录/工程接口；token 鉴权、跨站 WS 拒绝、非回环地址强制 token。
+- 端到端（真实 PTY + 假 Claude TUI）：从 Shell 内手动启动 `node .../@anthropic-ai/claude-code/cli.js` → 进程树识别 Claude → `working → blocked → idle` → 退出后回到 Shell；`/api/projects/sessions` 先报告本应用窗格 `p1`（`blocked`），再从外部启动同工程进程并用 PEB cwd 发现为 `external` 会话；6 窗格上限与关闭释放名额；重命名/手动覆盖；目录/工程接口；token 鉴权、跨站 REST 返回 `403 CROSS_ORIGIN`、跨站 WS 拒绝、非回环地址强制 token。
 - 打包：免安装版 `release/win-unpacked/AgentSplit.exe` 实测启动、Embit 自动初始化与状态识别；NSIS 安装包静默安装到临时目录、启动已安装程序、静默卸载均通过（退出码 0，安装目录与快捷方式清理干净）。
 
 ## 参考项目与致谢

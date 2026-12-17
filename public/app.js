@@ -1878,6 +1878,22 @@ function toggleSidebar() {
   setTimeout(() => fitAll(), 200);
 }
 
+function cyclePaneFocus(direction = 1) {
+  const ids = collectPaneIds(state.layout).filter((id) => state.panes.has(id));
+  if (!ids.length) return;
+  const current = ids.indexOf(state.focusedPaneId);
+  const step = direction < 0 ? -1 : 1;
+  const index = current < 0 ? (step > 0 ? 0 : ids.length - 1) : (current + step + ids.length) % ids.length;
+  const next = ids[index];
+  if (state.maximizedPaneId && state.maximizedPaneId !== next) {
+    state.maximizedPaneId = null;
+    applyMaximizedClasses();
+    updateAllPaneUI();
+    scheduleFitAll();
+  }
+  setFocus(next, { focusTerminal: true });
+}
+
 function isEditableShortcutTarget(target) {
   if (!target || typeof target !== 'object') return false;
   const tag = String(target.tagName || '').toUpperCase();
@@ -1896,6 +1912,9 @@ function handleAppShortcut(event) {
     if (action === 'commandPalette') openCommandPalette();
     else if (action === 'projectSearch') focusProjectSearch();
     else if (action === 'newPane') openLaunchModal();
+    else if (action === 'newShell') spawnSplit('row');
+    else if (action === 'nextPane') cyclePaneFocus(1);
+    else if (action === 'prevPane') cyclePaneFocus(-1);
     else if (action === 'toggleSidebar') toggleSidebar();
     return true;
   }
@@ -1960,13 +1979,14 @@ async function openProjectFile(relPath, line = 1) {
   }
 }
 
-function insertProjectFileIntoTerminal(relPath) {
+function insertProjectFileIntoTerminal(relPath, line = null) {
   const paneId = state.focusedPaneId || firstLeaf(state.layout)?.paneId || null;
   if (!paneId || !state.panes.has(paneId)) {
     showToast({ tone: 'warning', title: '当前没有窗格', text: '先启动一个终端窗格，再点击文件插入路径。' });
     return;
   }
-  insertPathsIntoPane(paneId, [projectAbsolutePath(relPath)]);
+  const absolute = projectAbsolutePath(relPath);
+  insertPathsIntoPane(paneId, [line ? `${absolute}:${line}` : absolute]);
 }
 
 function renderTreeEntries(entries, depth, pf) {
@@ -2031,7 +2051,7 @@ function renderProjectFiles() {
             <span class="search-result-path">${esc(item.path)}${item.line ? `:${item.line}` : ''}</span>
             <span class="search-result-text">${esc(item.kind === 'filename' ? '文件名匹配' : item.text || '')}</span>
           </button>
-          <button class="file-row-action" type="button" data-file-insert="${esc(item.path)}" title="插入绝对路径到当前终端">＋</button>
+          <button class="file-row-action" type="button" data-file-insert="${esc(item.path)}" data-file-insert-line="${esc(item.line || '')}" title="${item.line ? '插入绝对路径（含行号）到当前终端' : '插入绝对路径到当前终端'}">＋</button>
         </div>`,
         )
         .join('') +
@@ -3166,9 +3186,17 @@ const GIT_CHANGE_LETTER = {
   typechange: 'T',
 };
 
-function renderGitChangesSection(data) {
+function renderGitChangesSection(data, { commitDraft = '', branch = null } = {}) {
   if (!data?.isGit) return '';
   const changes = Array.isArray(data.changes) ? data.changes : [];
+  const stagedCount = changes.filter((change) => change.staged).length;
+  const unstagedCount = changes.filter((change) => change.unstaged || change.untracked).length;
+  const branchText = branch?.name
+    ? `当前分支 ${branch.name}${branch.ahead ? ` · 领先 ${branch.ahead}` : ''}${branch.behind ? ` · 落后 ${branch.behind}` : ''}`
+    : branch
+      ? '当前处于游离 HEAD'
+      : '';
+  const canPush = !branch || Boolean(branch.name);
   const rows = changes
     .map((change) => {
       const status = change.status || 'modified';
@@ -3191,11 +3219,22 @@ function renderGitChangesSection(data) {
     <div class="gh-section git-changes-section">
       <div class="gh-section-head">
         <span>工作区变更</span>
-        <span class="gh-count">${data.counts?.total ?? changes.length}</span>
+        <span class="git-changes-head-actions">
+          ${unstagedCount ? '<button class="link-btn" type="button" data-git-stage-all>全部暂存</button>' : ''}
+          <span class="gh-count">${data.counts?.total ?? changes.length}</span>
+        </span>
       </div>
       ${data.error ? `<div class="gh-notice is-error">${esc(data.error)}</div>` : ''}
       ${changes.length ? `<div class="gh-list git-change-list">${rows}</div>` : data.error ? '' : '<div class="project-empty">工作区干净，没有未提交变更</div>'}
       ${data.truncated ? '<div class="gh-notice">变更数量较多，仅显示前 500 项。</div>' : ''}
+      <div class="git-commit-box">
+        <input class="text-input" id="git-commit-message" type="text" maxlength="5000" value="${esc(commitDraft)}" placeholder="提交信息（提交已暂存的 ${stagedCount} 项）" spellcheck="false" autocomplete="off" />
+        <div class="git-commit-actions">
+          <button class="btn btn-primary btn-mini" type="button" id="git-commit-btn" ${stagedCount ? '' : 'disabled'}>提交已暂存（${stagedCount}）</button>
+          <button class="btn btn-mini" type="button" id="git-push-btn" ${canPush ? '' : 'disabled'}>推送${branch?.ahead ? `（领先 ${branch.ahead}）` : ''}</button>
+          <span class="window-hint" id="git-commit-hint">${esc(branchText || (stagedCount ? '填写提交信息后提交已暂存变更' : '在文件 Diff 中暂存文件后可提交'))}</span>
+        </div>
+      </div>
       <div class="gh-diff-panel" id="git-diff-panel" hidden></div>
     </div>`;
 }
@@ -3424,6 +3463,27 @@ function buildPaletteCommands() {
       run: () => openLaunchModal(),
     },
     {
+      id: 'new-shell',
+      title: '新建 Shell 窗格',
+      hint: '直接在当前工程中分屏打开系统 Shell',
+      keywords: 'new shell terminal split 新建 终端 分屏',
+      run: () => spawnSplit('row'),
+    },
+    {
+      id: 'next-pane',
+      title: '聚焦下一个窗格',
+      hint: '在分屏窗格之间循环切换',
+      keywords: 'next pane focus cycle 下一个 窗格 切换',
+      run: () => cyclePaneFocus(1),
+    },
+    {
+      id: 'prev-pane',
+      title: '聚焦上一个窗格',
+      hint: '在分屏窗格之间反向循环切换',
+      keywords: 'prev previous pane focus cycle 上一个 窗格 切换',
+      run: () => cyclePaneFocus(-1),
+    },
+    {
       id: 'pick-project',
       title: '切换工程…',
       hint: '本机目录 / 最近工程 / 从 GitHub 克隆仓库',
@@ -3454,6 +3514,19 @@ function buildPaletteCommands() {
       hint: '分支、工作区变更 Diff、PR、Issue、Actions',
       keywords: 'github git diff pr issue actions 工程',
       run: () => openGithubProjectModal(),
+    },
+    {
+      id: 'git-branches',
+      title: 'Git 分支管理',
+      hint: '查看、新建、切换本地与远程分支',
+      keywords: 'git branch checkout 分支 切换',
+      run: () => {
+        if (!state.projectPath) {
+          showToast({ tone: 'warning', title: '未选择工程', text: '请先选择工程。' });
+          return;
+        }
+        openBranchesModal(state.projectPath);
+      },
     },
     {
       id: 'github-notifications',
@@ -3679,6 +3752,9 @@ function openGithubProjectModal() {
       let lastChanges = null;
       let activeChange = null;
       let diffSeq = 0;
+      let commitDraft = '';
+      const renderChangesHtml = () =>
+        lastChanges?.isGit ? renderGitChangesSection(lastChanges, { commitDraft, branch: lastData?.branch || null }) : '';
       const setError = (message = '') => {
         errorEl.textContent = message;
         errorEl.hidden = !message;
@@ -3705,7 +3781,13 @@ function openGithubProjectModal() {
               ${change.both ? `<button class="link-btn ${staged ? '' : 'is-active'}" type="button" data-diff-staged="0">未暂存</button><button class="link-btn ${staged ? 'is-active' : ''}" type="button" data-diff-staged="1">已暂存</button>` : ''}
               ${activeChange.unstaged || activeChange.untracked ? '<button class="link-btn" type="button" data-change-action="stage">暂存</button>' : ''}
               ${activeChange.staged ? '<button class="link-btn" type="button" data-change-action="unstage">取消暂存</button>' : ''}
-              <button class="link-btn is-danger" type="button" data-change-action="discard">${activeChange.untracked ? '删除文件' : '丢弃变更'}</button>
+              ${
+                activeChange.unstaged || activeChange.untracked
+                  ? `<button class="link-btn is-danger" type="button" data-change-action="discard">${
+                      activeChange.untracked ? '删除文件' : activeChange.both ? '丢弃未暂存改动' : '丢弃变更'
+                    }</button>`
+                  : ''
+              }
               <button class="link-btn" type="button" data-diff-close>收起</button>
             </div>
           </div>
@@ -3730,7 +3812,83 @@ function openGithubProjectModal() {
           if (diffBody) diffBody.innerHTML = `<div class="gh-notice is-error">${esc(err?.message || '无法读取 Diff')}</div>`;
         }
       };
+      changesEl.addEventListener('input', (event) => {
+        if (event.target.id === 'git-commit-message') commitDraft = event.target.value;
+      });
+      changesEl.addEventListener('keydown', (event) => {
+        if (event.target.id !== 'git-commit-message' || event.key !== 'Enter' || event.isComposing) return;
+        event.preventDefault();
+        changesEl.querySelector('#git-commit-btn:not([disabled])')?.click();
+      });
       changesEl.addEventListener('click', async (event) => {
+        const stageAllBtn = event.target.closest('[data-git-stage-all]');
+        if (stageAllBtn) {
+          stageAllBtn.disabled = true;
+          try {
+            const result = await apiFetch('/api/git/stage-all', {
+              method: 'POST',
+              body: { path: projectPath },
+            });
+            if (result?.changes) {
+              lastChanges = result.changes;
+              diffSeq++;
+              activeChange = null;
+              changesEl.innerHTML = renderChangesHtml();
+            }
+            showToast({ tone: 'success', title: '已暂存全部变更', timeout: 2400 });
+          } catch (err) {
+            stageAllBtn.disabled = false;
+            showToast({ tone: 'error', title: '暂存失败', text: err?.message || '未知错误' });
+          }
+          return;
+        }
+        const commitBtn = event.target.closest('#git-commit-btn');
+        if (commitBtn) {
+          const message = commitDraft.trim();
+          const inputEl = changesEl.querySelector('#git-commit-message');
+          if (!message) {
+            showToast({ tone: 'warning', title: '请输入提交信息', timeout: 2200 });
+            inputEl?.focus();
+            return;
+          }
+          commitBtn.disabled = true;
+          try {
+            const result = await apiFetch('/api/git/commit', {
+              method: 'POST',
+              body: { path: projectPath, message },
+            });
+            commitDraft = '';
+            showToast({
+              tone: 'success',
+              title: '已提交',
+              text: [result?.hash, message].filter(Boolean).join(' · ').slice(0, 140),
+              timeout: 3000,
+            });
+            scheduleSessionsRefresh(300);
+            await load(true);
+          } catch (err) {
+            commitBtn.disabled = false;
+            showToast({ tone: 'error', title: '提交失败', text: err?.message || '未知错误' });
+          }
+          return;
+        }
+        const pushBtn = event.target.closest('#git-push-btn');
+        if (pushBtn) {
+          pushBtn.disabled = true;
+          try {
+            await apiFetch('/api/git/push', {
+              method: 'POST',
+              body: { path: projectPath },
+            });
+            showToast({ tone: 'success', title: '推送成功', text: lastData?.branch?.name || '', timeout: 2800 });
+            scheduleSessionsRefresh(300);
+            await load(true);
+          } catch (err) {
+            pushBtn.disabled = false;
+            showToast({ tone: 'error', title: '推送失败', text: err?.message || '未知错误', timeout: 4800 });
+          }
+          return;
+        }
         const fileBtn = event.target.closest('[data-change-path]');
         if (fileBtn) {
           const changePath = fileBtn.dataset.changePath;
@@ -3764,7 +3922,7 @@ function openGithubProjectModal() {
               lastChanges = result.changes;
               diffSeq++;
               activeChange = null;
-              changesEl.innerHTML = lastChanges.isGit ? renderGitChangesSection(lastChanges) : '';
+              changesEl.innerHTML = renderChangesHtml();
             }
             showToast({
               tone: 'success',
@@ -3819,7 +3977,7 @@ function openGithubProjectModal() {
           if (changesResult.status === 'fulfilled') {
             lastChanges = changesResult.value;
             changesEl.hidden = !lastChanges?.isGit;
-            changesEl.innerHTML = lastChanges?.isGit ? renderGitChangesSection(lastChanges) : '';
+            changesEl.innerHTML = renderChangesHtml();
             diffSeq++;
             activeChange = null;
           } else {
@@ -7932,7 +8090,10 @@ function bindGlobalListeners() {
     }
     const insertBtn = event.target.closest('[data-tree-insert], [data-file-insert]');
     if (insertBtn) {
-      insertProjectFileIntoTerminal(insertBtn.dataset.treeInsert || insertBtn.dataset.fileInsert);
+      insertProjectFileIntoTerminal(
+        insertBtn.dataset.treeInsert || insertBtn.dataset.fileInsert,
+        Number(insertBtn.dataset.fileInsertLine) || null,
+      );
       return;
     }
     const fileBtn = event.target.closest('[data-tree-file]');

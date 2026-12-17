@@ -9,11 +9,13 @@ function makeProject() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-files-'));
   fs.mkdirSync(path.join(root, 'src', 'nested'), { recursive: true });
   fs.mkdirSync(path.join(root, 'node_modules', 'pkg'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'src', 'node_modules', 'nested-pkg'), { recursive: true });
   fs.mkdirSync(path.join(root, '.git'), { recursive: true });
   fs.writeFileSync(path.join(root, 'README.md'), '# Demo\nhello Alpha\nsecond line alpha\n');
   fs.writeFileSync(path.join(root, 'src', 'app.js'), 'export const alpha = 1;\n');
   fs.writeFileSync(path.join(root, 'src', 'nested', 'deep.txt'), 'beta alpha\n');
   fs.writeFileSync(path.join(root, 'node_modules', 'pkg', 'index.js'), 'alpha ignored\n');
+  fs.writeFileSync(path.join(root, 'src', 'node_modules', 'nested-pkg', 'index.js'), 'alpha nested ignored\n');
   fs.writeFileSync(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n');
   fs.writeFileSync(path.join(root, 'blob.bin'), Buffer.from([0, 1, 2, 3]));
   return root;
@@ -65,6 +67,7 @@ test('searchProjectFiles finds file names and content, skips binary and ignored 
     assert.ok(paths.includes('content:README.md:2'));
     assert.ok(paths.includes('content:README.md:3'));
     assert.ok(paths.includes('content:src/nested/deep.txt:1'));
+    assert.equal(fallback.results.some((item) => item.path.includes('node_modules')), false);
     assert.equal(result.results.some((item) => item.path.includes('node_modules')), false);
     assert.equal(result.results.some((item) => item.path.startsWith('.git')), false);
     assert.equal(result.results.some((item) => item.path === 'blob.bin'), false);

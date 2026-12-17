@@ -28,6 +28,12 @@ test('normalizeSettings fills defaults, clamps font size and coerces booleans', 
   assert.equal(withShortcuts.shortcuts.commandPalette, 'Ctrl+Alt+P');
   assert.equal(withShortcuts.shortcuts.projectSearch, DEFAULT_SHORTCUTS.projectSearch);
   assert.equal(withShortcuts.shortcuts.extra, undefined);
+  const withPaneShortcuts = normalizeSettings({
+    shortcuts: { newShell: 'ctrl+alt+t', nextPane: 'Ctrl+Shift+ArrowRight', prevPane: 'bad' },
+  });
+  assert.equal(withPaneShortcuts.shortcuts.newShell, 'Ctrl+Alt+T');
+  assert.equal(withPaneShortcuts.shortcuts.nextPane, 'Ctrl+Shift+ArrowRight');
+  assert.equal(withPaneShortcuts.shortcuts.prevPane, DEFAULT_SHORTCUTS.prevPane);
 });
 
 test('readSettings and writeSettings merge patches atomically on disk', async () => {

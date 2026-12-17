@@ -54,6 +54,10 @@ function commandFailure(err) {
   return (lines.slice(-3).join(' | ') || '未知错误').slice(0, 500);
 }
 
+function nonInteractiveEnv(env) {
+  return { ...(env || process.env), GIT_TERMINAL_PROMPT: '0' };
+}
+
 async function requireDirectory(rawPath) {
   const target = path.resolve(String(rawPath || '.').trim() || '.');
   let stat;
@@ -471,11 +475,76 @@ export async function unstageFile(rawPath, file, { env = process.env, run = defa
   return listProjectChanges(projectPath, { env, run });
 }
 
+export async function stageAllFiles(rawPath, { env = process.env, run = defaultRun } = {}) {
+  const { projectPath, gitRoot } = await requireGitRoot(rawPath);
+  try {
+    await run(gitCommand(env), ['add', '-A', '--', '.'], { env, cwd: gitRoot, timeout: 15000 });
+  } catch (err) {
+    throw httpError(502, `暂存全部变更失败：${commandFailure(err)}`, 'GIT_FAILED');
+  }
+  return listProjectChanges(projectPath, { env, run });
+}
+
+export async function commitChanges(rawPath, message, { env = process.env, run = defaultRun } = {}) {
+  const cleanMessage = String(message ?? '').replace(/\r\n/g, '\n').trim();
+  if (!cleanMessage || cleanMessage.length > 5000 || cleanMessage.includes('\u0000')) {
+    throw httpError(400, '提交信息不能为空且最多 5000 个字符', 'INVALID_MESSAGE');
+  }
+  const { projectPath, gitRoot } = await requireGitRoot(rawPath);
+  let stdout = '';
+  try {
+    const res = await run(gitCommand(env), ['commit', '-m', cleanMessage], {
+      env: nonInteractiveEnv(env),
+      cwd: gitRoot,
+      timeout: 30000,
+    });
+    stdout = res.stdout || '';
+  } catch (err) {
+    const detail = commandFailure(err);
+    if (/nothing to commit|no changes added to commit/i.test(detail)) {
+      throw httpError(409, '没有已暂存的变更可提交，请先暂存文件', 'NOTHING_TO_COMMIT');
+    }
+    throw httpError(502, `提交失败：${detail}`, 'GIT_COMMIT_FAILED');
+  }
+  const hash = /^\[[^\]]+\s+([0-9a-f]{4,40})\]/m.exec(stdout)?.[1] || null;
+  return {
+    ok: true,
+    hash,
+    output: stdout.trim().slice(0, 2000),
+    changes: await listProjectChanges(projectPath, { env, run }),
+  };
+}
+
+export async function pushChanges(rawPath, { env = process.env, run = defaultRun } = {}) {
+  const { gitRoot } = await requireGitRoot(rawPath);
+  let stdout = '';
+  let stderr = '';
+  try {
+    const res = await run(gitCommand(env), ['push'], {
+      env: nonInteractiveEnv(env),
+      cwd: gitRoot,
+      timeout: 60000,
+    });
+    stdout = res.stdout || '';
+    stderr = res.stderr || '';
+  } catch (err) {
+    const detail = commandFailure(err);
+    if (/has no upstream branch|no configured push destination|set-upstream/i.test(detail)) {
+      throw httpError(400, '当前分支没有上游分支，请先执行 git push -u origin <branch>', 'NO_UPSTREAM');
+    }
+    throw httpError(502, `推送失败：${detail}`, 'GIT_PUSH_FAILED');
+  }
+  return { ok: true, output: `${stdout}${stderr}`.trim().slice(0, 2000) };
+}
+
 export async function discardFile(rawPath, file, { env = process.env, run = defaultRun } = {}) {
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
   const { rel, abs } = normalizeRelativeFile(gitRoot, file);
   const before = await listProjectChanges(projectPath, { env, run });
   const entry = before.changes.find((change) => change.path === rel);
+  if (entry && !entry.untracked && !entry.unstaged) {
+    throw httpError(409, '该文件没有未暂存的改动可丢弃；如需撤回暂存请使用「取消暂存」', 'NOTHING_TO_DISCARD');
+  }
   if (entry?.untracked) {
     let stat = null;
     try {

@@ -841,6 +841,36 @@ button {
   max-height: 170px;
 }
 
+.git-changes-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.git-commit-box {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(7, 10, 15, 0.4);
+}
+
+.git-commit-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.git-commit-actions .window-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .gh-row-dot.git-status {
   background: rgba(245, 158, 11, 0.15);
   color: #fbbf24;

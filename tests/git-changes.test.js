@@ -12,6 +12,9 @@ import {
   stageFile,
   unstageFile,
   discardFile,
+  stageAllFiles,
+  commitChanges,
+  pushChanges,
 } from '../src/git-changes.js';
 
 function makeTempDir() {
@@ -377,6 +380,15 @@ test('stageFile, unstageFile and discardFile run the right git commands', async 
     await discardFile(repo, 'tracked.txt', { env: {}, run });
     assert.ok(calls.some((args) => args.join(' ') === 'restore --worktree -- tracked.txt'));
 
+    status = 'M  tracked.txt\0';
+    const beforeCalls = calls.length;
+    await assert.rejects(
+      discardFile(repo, 'tracked.txt', { env: {}, run }),
+      (err) => err.status === 409 && err.code === 'NOTHING_TO_DISCARD',
+    );
+    assert.ok(calls.slice(beforeCalls).every((args) => args[0] === 'status'));
+    assert.equal(calls.slice(beforeCalls).some((args) => args[0] === 'restore'), false);
+
     await assert.rejects(
       stageFile(repo, '../escape.txt', { env: {}, run }),
       (err) => err.status === 400 && err.code === 'INVALID_FILE',
@@ -388,6 +400,71 @@ test('stageFile, unstageFile and discardFile run the right git commands', async 
     await assert.rejects(
       stageFile(repo, 'tracked.txt', { env: {}, run: failRun }),
       (err) => err.status === 502 && err.code === 'GIT_FAILED',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('stageAllFiles, commitChanges and pushChanges validate input and run git non-interactively', async () => {
+  const root = makeTempDir();
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  const calls = [];
+  let status = ' M tracked.txt\0';
+  const run = async (command, args, opts = {}) => {
+    calls.push({ command, args, opts });
+    if (args[0] === 'status') return { stdout: status, stderr: '' };
+    if (args[0] === 'add') return { stdout: '', stderr: '' };
+    if (args[0] === 'commit') return { stdout: '[main abc1234] commit message\n', stderr: '' };
+    if (args[0] === 'push') return { stdout: '', stderr: 'Everything up-to-date\n' };
+    throw new Error(`unexpected ${args.join(' ')}`);
+  };
+  try {
+    const staged = await stageAllFiles(repo, { env: {}, run });
+    assert.ok(calls.some((call) => call.args.join(' ') === 'add -A -- .'));
+    assert.equal(staged.isGit, true);
+
+    const committed = await commitChanges(repo, '  commit message  ', { env: {}, run });
+    const commitCall = calls.find((call) => call.args[0] === 'commit');
+    assert.deepEqual(commitCall.args, ['commit', '-m', 'commit message']);
+    assert.equal(commitCall.opts.env.GIT_TERMINAL_PROMPT, '0');
+    assert.equal(committed.hash, 'abc1234');
+    assert.equal(committed.ok, true);
+
+    const pushed = await pushChanges(repo, { env: {}, run });
+    const pushCall = calls.find((call) => call.args[0] === 'push');
+    assert.deepEqual(pushCall.args, ['push']);
+    assert.equal(pushCall.opts.env.GIT_TERMINAL_PROMPT, '0');
+    assert.match(pushed.output, /Everything up-to-date/);
+
+    for (const bad of ['', '   ', 'x'.repeat(5001), 'bad\u0000message']) {
+      await assert.rejects(
+        commitChanges(repo, bad, { env: {}, run }),
+        (err) => err.status === 400 && err.code === 'INVALID_MESSAGE',
+      );
+    }
+
+    const nothingRun = async (command, args) => {
+      if (args[0] === 'commit') {
+        throw Object.assign(new Error('nothing'), { stdout: 'nothing to commit, working tree clean' });
+      }
+      throw new Error('unexpected');
+    };
+    await assert.rejects(
+      commitChanges(repo, 'msg', { env: {}, run: nothingRun }),
+      (err) => err.status === 409 && err.code === 'NOTHING_TO_COMMIT',
+    );
+
+    const noUpstreamRun = async (command, args) => {
+      if (args[0] === 'push') {
+        throw Object.assign(new Error('push'), { stderr: 'fatal: The current branch feature has no upstream branch.' });
+      }
+      throw new Error('unexpected');
+    };
+    await assert.rejects(
+      pushChanges(repo, { env: {}, run: noUpstreamRun }),
+      (err) => err.status === 400 && err.code === 'NO_UPSTREAM',
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

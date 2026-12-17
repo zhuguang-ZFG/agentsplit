@@ -32,3 +32,20 @@ test('eventToShortcut and matchesShortcut match only modified keys', () => {
     true,
   );
 });
+
+test('default shortcuts cover quick shell and pane navigation', () => {
+  assert.equal(DEFAULT_SHORTCUTS.newShell, 'Ctrl+Shift+T');
+  assert.equal(DEFAULT_SHORTCUTS.nextPane, 'Ctrl+Shift+ArrowRight');
+  assert.equal(DEFAULT_SHORTCUTS.prevPane, 'Ctrl+Shift+ArrowLeft');
+  assert.equal(
+    matchesShortcut({ key: 'ArrowRight', ctrlKey: true, shiftKey: true }, DEFAULT_SHORTCUTS.nextPane),
+    true,
+  );
+  const normalized = normalizeShortcutMap({
+    newShell: 'ctrl+alt+t',
+    nextPane: 'Ctrl+Shift+Right',
+    prevPane: 'Ctrl+Shift+Left',
+  });
+  assert.equal(normalized.newShell, 'Ctrl+Alt+T');
+  assert.equal(normalized.nextPane, 'Ctrl+Shift+ArrowRight');
+});
