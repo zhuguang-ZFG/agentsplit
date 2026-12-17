@@ -34,7 +34,7 @@ async function resolveProjectTarget(projectPath, relativeDir = '') {
   if (path.isAbsolute(clean)) throw httpError(400, '目录参数必须为工程内相对路径', 'INVALID_PATH');
   const resolved = path.resolve(root, clean);
   const relative = path.relative(root, resolved);
-  if (relative.startsWith('..') || path.isAbsolute(relative)) {
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     throw httpError(400, '目录超出当前工程范围', 'INVALID_PATH');
   }
   return { root, resolved, relative: toPosix(relative) };
@@ -69,7 +69,7 @@ export async function listProjectTree(projectPath, { dir = '', limit = MAX_ENTRI
     } else if (dirent.isFile()) {
       let size = 0;
       try {
-        size = (await fsp.stat(absolute)).size;
+        size = (await fsp.lstat(absolute)).size;
       } catch {
         size = 0;
       }
@@ -116,7 +116,7 @@ async function collectTextFiles(root) {
       const rel = relDir ? path.join(relDir, name) : name;
       let stat;
       try {
-        stat = await fsp.stat(path.join(root, rel));
+        stat = await fsp.lstat(path.join(root, rel));
       } catch {
         continue;
       }

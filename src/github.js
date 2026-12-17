@@ -1148,11 +1148,7 @@ export async function checkoutPullRequest(
   const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
   let stdout;
   try {
-    const res = await run(ghCommand(env), ['pr', 'checkout', String(prNumber), '-R', repo.fullName], {
-      env,
-      cwd: gitRoot,
-      timeout: timeoutMs,
-    });
+    const res = await run(ghCommand(env), ['pr', 'checkout', String(prNumber), '-R', repo.fullName], ghOptions(env, gitRoot, timeoutMs));
     stdout = res.stdout || '';
   } catch (err) {
     throw httpError(502, `Checkout Pull Request 失败：${commandFailure(err)}`, 'PR_CHECKOUT_FAILED');

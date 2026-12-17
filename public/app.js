@@ -195,6 +195,7 @@ const state = {
     expanded: new Set(),
     loadingDirs: new Set(),
     truncated: new Map(),
+    dirErrors: new Map(),
     error: null,
     searchQuery: '',
     searchResults: [],
@@ -1838,7 +1839,6 @@ function updateTopbar() {
   updateBroadcastUI();
 
   updateProjectChip();
-  syncTrayState();
   document.title = counts.blocked > 0 ? `(${counts.blocked}) AgentSplit` : 'AgentSplit';
 }
 
@@ -1949,12 +1949,18 @@ function renderTreeEntries(entries, depth, pf) {
         const expanded = pf.expanded.has(entry.path);
         const loading = pf.loadingDirs.has(entry.path);
         const children = pf.children.get(entry.path);
-        let html = `<button class="file-row is-dir" type="button" data-tree-dir="${esc(entry.path)}" style="padding-left:${pad}px" title="${esc(entry.path)}"><span class="file-arrow">${expanded ? '▾' : '▸'}</span><span class="file-name">${esc(entry.name)}</span></button>`;
+        const dirError = pf.dirErrors.get(entry.path);
+        let html = `<button class="file-row is-dir" type="button" data-tree-dir="${esc(entry.path)}" aria-expanded="${expanded ? 'true' : 'false'}" style="padding-left:${pad}px" title="${esc(entry.path)}"><span class="file-arrow">${expanded ? '▾' : '▸'}</span><span class="file-name">${esc(entry.name)}</span></button>`;
         if (expanded) {
-          if (loading || !children) {
+          if (dirError) {
+            html += `<div class="gh-notice is-error" style="margin-left:${pad + 12}px;padding:4px 6px;font-size:10px">${esc(dirError)}</div>`;
+          } else if (loading || !children) {
             html += `<div class="file-row is-dir" style="padding-left:${pad + 12}px;cursor:default"><span class="file-name">正在读取…</span></div>`;
           } else {
             html += renderTreeEntries(children, depth + 1, pf);
+            if (pf.truncated.get(entry.path)) {
+              html += `<div class="window-hint" style="padding-left:${pad + 12}px">目录条目过多，已截断显示</div>`;
+            }
           }
         }
         return html;
@@ -2008,7 +2014,8 @@ function renderProjectFiles() {
   }
   const entries = pf.children.get('') || [];
   treeEl.innerHTML = entries.length
-    ? renderTreeEntries(entries, 0, pf)
+    ? renderTreeEntries(entries, 0, pf) +
+      (pf.truncated.get('') ? '<div class="window-hint">目录条目过多，已截断显示</div>' : '')
     : '<div class="project-empty">工程目录为空</div>';
 }
 
@@ -2028,11 +2035,18 @@ async function fetchProjectTreeDir(dir = '', { force = false } = {}) {
     if (state.projectFiles !== pf || pf.generation !== generation) return;
     pf.children.set(dir, Array.isArray(data?.entries) ? data.entries : []);
     pf.truncated.set(dir, Boolean(data?.truncated));
-    pf.error = null;
+    pf.dirErrors.delete(dir);
+    if (dir === '') pf.error = null;
   } catch (err) {
     if (state.projectFiles !== pf || pf.generation !== generation) return;
-    pf.error = err?.message || '读取工程文件失败';
-    if (!pf.children.has(dir)) pf.children.set(dir, []);
+    const message = err?.message || '读取工程文件失败';
+    if (dir === '') {
+      pf.error = message;
+      if (!pf.children.has(dir)) pf.children.set(dir, []);
+    } else {
+      pf.dirErrors.set(dir, message);
+      pf.children.delete(dir);
+    }
   } finally {
     if (state.projectFiles === pf && pf.generation === generation) {
       pf.loadingDirs.delete(dir);
@@ -2048,6 +2062,7 @@ function resetProjectFiles({ reload = true } = {}) {
   pf.expanded.clear();
   pf.loadingDirs.clear();
   pf.truncated.clear();
+  pf.dirErrors.clear();
   pf.error = null;
   pf.searchQuery = '';
   pf.searchResults = [];
@@ -4547,7 +4562,7 @@ function openWorkflowRunModal(projectPath, runId) {
 function openSettingsModal(options = {}) {
   const projectPath = state.projectPath || state.defaultCwd || '';
   const html = `
-    ${modalHeader('设置', '系统通知、终端字号、内置 Magpie 与 Embit 配置、CCS 迁移助手与后台会话守护')}
+    ${modalHeader('设置', '系统通知、自动更新、快捷键、终端字号、Magpie / Embit、CCS 迁移与后台守护')}
     <div class="modal-body">
       <section class="settings-section">
         <h3 class="settings-title">系统通知</h3>
