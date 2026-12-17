@@ -4165,10 +4165,11 @@ function openSettingsModal(options = {}) {
       });
       magpieAutoEl.addEventListener('change', () => persist({ magpieAutoStart: magpieAutoEl.checked }));
 
+      const desktopUpdate = Boolean(window.agentsplitDesktop?.getUpdateStatus);
       const renderUpdateStatus = () => {
         if (!modal.isConnected) return;
         const info = state.update || {};
-        const desktop = Boolean(window.agentsplitDesktop?.getUpdateStatus);
+        const desktop = desktopUpdate;
         updateVersionEl.textContent = `v${info.currentVersion || state.version || '—'}`;
         const setHint = (text = '') => {
           updateHintEl.textContent = text;
@@ -4274,7 +4275,7 @@ function openSettingsModal(options = {}) {
       renderUpdateStatus();
       refreshUpdateStatus().then(() => {
         renderUpdateStatus();
-        if (options.checkUpdate && desktop && modal.isConnected) {
+        if (options.checkUpdate && desktopUpdate && modal.isConnected) {
           setTimeout(() => {
             if (modal.isConnected && !updateCheckBtn.disabled) updateCheckBtn.click();
           }, 150);
