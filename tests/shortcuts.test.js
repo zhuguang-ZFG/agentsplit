@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_SHORTCUTS,
+  eventToShortcut,
+  matchesShortcut,
+  normalizeShortcut,
+  normalizeShortcutMap,
+} from '../public/src/shortcuts.js';
+
+test('normalizeShortcut canonicalizes modifiers and validates format', () => {
+  assert.equal(normalizeShortcut('ctrl+shift+p'), 'Ctrl+Shift+P');
+  assert.equal(normalizeShortcut('shift+control+alt+p'), 'Ctrl+Alt+Shift+P');
+  assert.equal(normalizeShortcut('cmd+option+k'), 'Alt+Meta+K');
+  assert.equal(normalizeShortcut('ctrl+esc'), 'Ctrl+Escape');
+  assert.equal(normalizeShortcut('p', 'Fallback'), 'Fallback');
+  assert.equal(normalizeShortcut('Ctrl+Shift+', 'Fallback'), 'Fallback');
+  assert.equal(normalizeShortcut('Hyper+P', 'Fallback'), 'Fallback');
+  assert.equal(normalizeShortcutMap({ commandPalette: 'ctrl+alt+p', bad: 'x' }).projectSearch, DEFAULT_SHORTCUTS.projectSearch);
+});
+
+test('eventToShortcut and matchesShortcut match only modified keys', () => {
+  const event = { key: 'P', ctrlKey: true, shiftKey: true, altKey: false, metaKey: false };
+  assert.equal(eventToShortcut(event), 'Ctrl+Shift+P');
+  assert.equal(matchesShortcut(event, 'Ctrl+Shift+P'), true);
+  assert.equal(matchesShortcut(event, 'Ctrl+Alt+P'), false);
+  assert.equal(eventToShortcut({ key: 'p', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }), '');
+  assert.equal(eventToShortcut({ key: 'Shift', shiftKey: true }), '');
+  assert.equal(eventToShortcut({ key: 'v', ctrlKey: true, isComposing: true }), '');
+  assert.equal(
+    matchesShortcut({ key: 'ArrowUp', ctrlKey: true, altKey: true }, 'Ctrl+Alt+ArrowUp'),
+    true,
+  );
+});

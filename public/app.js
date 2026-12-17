@@ -25,6 +25,13 @@ import {
   displayWidth,
   resolveFileLink,
 } from '/src/terminal-input.js';
+import {
+  DEFAULT_SHORTCUTS,
+  SHORTCUT_DEFS,
+  matchesShortcut,
+  normalizeShortcut,
+  normalizeShortcutMap,
+} from '/src/shortcuts.js';
 
 const LAYOUT_KEY = 'agentsplit.prefs.v2';
 const RECENT_KEY = 'agentsplit.recent.v1';
@@ -180,6 +187,21 @@ const state = {
     notifyOnlyWhenUnfocused: true,
     terminalFontSize: 13,
     magpieAutoStart: true,
+    shortcuts: { ...DEFAULT_SHORTCUTS },
+  },
+  projectFiles: {
+    generation: 0,
+    children: new Map(),
+    expanded: new Set(),
+    loadingDirs: new Set(),
+    truncated: new Map(),
+    error: null,
+    searchQuery: '',
+    searchResults: [],
+    searchLoading: false,
+    searchTruncated: false,
+    searchError: '',
+    searchSeq: 0,
   },
   pendingSpawn: null,
   contextMenuPaneId: null,
@@ -215,6 +237,7 @@ let osc52Busy = false;
 let windowModalSync = null;
 let updateStatusSync = null;
 let updateNotifiedVersion = null;
+let projectSearchTimer = null;
 
 // ------------------------------------------------------------------ helpers
 
@@ -424,6 +447,7 @@ function applySettings(raw) {
     notifyOnlyWhenUnfocused: raw.notifyOnlyWhenUnfocused !== false,
     terminalFontSize: Number.isFinite(size) ? Math.max(10, Math.min(22, Math.round(size))) : 13,
     magpieAutoStart: raw.magpieAutoStart !== false,
+    shortcuts: normalizeShortcutMap(raw.shortcuts),
   };
   const fontChanged = Number(state.fontSize) !== next.terminalFontSize;
   state.settings = next;
@@ -530,8 +554,11 @@ function setProjectPath(target, { silent = false } = {}) {
     state.sessionsInFlight = false;
     state.projectSessionsLoading = false;
     renderProjectSessions();
-    if (state.ready) refreshProjectSessions({ force: true });
-    if (state.ready) maybeApplyBoundProfile(next);
+    if (state.ready) {
+      resetProjectFiles();
+      refreshProjectSessions({ force: true });
+      maybeApplyBoundProfile(next);
+    }
   }
 }
 
@@ -1192,11 +1219,6 @@ function handleTerminalKey(view, event) {
     openPaneSearch(view.paneId);
     return false;
   }
-  if (ctrl && event.shiftKey && key === 'p') {
-    event.preventDefault();
-    openCommandPalette();
-    return false;
-  }
   // Ctrl+C: copy when there is a selection, otherwise let xterm send SIGINT.
   if (ctrl && !event.shiftKey && key === 'c') {
     if (view.term.hasSelection()) {
@@ -1226,6 +1248,7 @@ function handleTerminalKey(view, event) {
     view.term.selectAll();
     return false;
   }
+  if (handleAppShortcut(event)) return false;
   return true;
 }
 
@@ -1852,6 +1875,237 @@ function toggleSidebar() {
   setTimeout(() => fitAll(), 200);
 }
 
+function isEditableShortcutTarget(target) {
+  if (!target || typeof target !== 'object') return false;
+  const tag = String(target.tagName || '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target.isContentEditable);
+}
+
+function handleAppShortcut(event) {
+  if (!event || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return false;
+  const target = event.target;
+  if (isEditableShortcutTarget(target) && !target.closest?.('.xterm')) return false;
+  const shortcuts = state.settings.shortcuts || DEFAULT_SHORTCUTS;
+  for (const [action, shortcut] of Object.entries(shortcuts)) {
+    if (!matchesShortcut(event, shortcut)) continue;
+    event.preventDefault();
+    if (action === 'commandPalette') openCommandPalette();
+    else if (action === 'projectSearch') focusProjectSearch();
+    else if (action === 'newPane') openLaunchModal();
+    else if (action === 'toggleSidebar') toggleSidebar();
+    return true;
+  }
+  return false;
+}
+
+function focusProjectSearch() {
+  if (!state.sidebarOpen) {
+    state.sidebarOpen = true;
+    els.app.classList.remove('sidebar-hidden');
+    savePrefsDebounced();
+    scheduleFitAll();
+    setTimeout(() => fitAll(), 200);
+  }
+  if (!els.projectSearchInput) return;
+  els.projectSearchInput.scrollIntoView({ block: 'nearest' });
+  els.projectSearchInput.focus();
+  els.projectSearchInput.select?.();
+}
+
+function projectAbsolutePath(relPath) {
+  const sep = state.platform === 'win32' ? '\\' : '/';
+  const base = String(state.projectPath || state.defaultCwd || '').replace(/[\\/]+$/, '');
+  const rel = String(relPath || '')
+    .replace(/^[\\/]+/, '')
+    .split('/')
+    .join(sep);
+  return base ? `${base}${sep}${rel}` : rel;
+}
+
+async function openProjectFile(relPath, line = 1) {
+  const absolute = projectAbsolutePath(relPath);
+  try {
+    await apiFetch('/api/files/open', { method: 'POST', body: { path: absolute, line: line || 1, column: 1 } });
+  } catch (err) {
+    showToast({ tone: 'error', title: '无法打开文件', text: `${relPath}：${err?.message || '未知错误'}`, timeout: 4200 });
+  }
+}
+
+function insertProjectFileIntoTerminal(relPath) {
+  const paneId = state.focusedPaneId || firstLeaf(state.layout)?.paneId || null;
+  if (!paneId || !state.panes.has(paneId)) {
+    showToast({ tone: 'warning', title: '当前没有窗格', text: '先启动一个终端窗格，再点击文件插入路径。' });
+    return;
+  }
+  insertPathsIntoPane(paneId, [projectAbsolutePath(relPath)]);
+}
+
+function renderTreeEntries(entries, depth, pf) {
+  return entries
+    .map((entry) => {
+      const pad = 6 + depth * 12;
+      if (entry.type === 'dir') {
+        const expanded = pf.expanded.has(entry.path);
+        const loading = pf.loadingDirs.has(entry.path);
+        const children = pf.children.get(entry.path);
+        let html = `<button class="file-row is-dir" type="button" data-tree-dir="${esc(entry.path)}" style="padding-left:${pad}px" title="${esc(entry.path)}"><span class="file-arrow">${expanded ? '▾' : '▸'}</span><span class="file-name">${esc(entry.name)}</span></button>`;
+        if (expanded) {
+          if (loading || !children) {
+            html += `<div class="file-row is-dir" style="padding-left:${pad + 12}px;cursor:default"><span class="file-name">正在读取…</span></div>`;
+          } else {
+            html += renderTreeEntries(children, depth + 1, pf);
+          }
+        }
+        return html;
+      }
+      return `<button class="file-row is-file" type="button" data-tree-file="${esc(entry.path)}" style="padding-left:${pad + 10}px" title="点击插入路径，双击打开编辑器：${esc(entry.path)}"><span class="file-arrow">·</span><span class="file-name">${esc(entry.name)}</span></button>`;
+    })
+    .join('');
+}
+
+function renderProjectFiles() {
+  const treeEl = els.projectTree;
+  if (!treeEl) return;
+  const pf = state.projectFiles;
+  if (!state.projectPath) {
+    treeEl.innerHTML = '<div class="project-empty">未选择工程</div>';
+    return;
+  }
+  if (pf.searchQuery) {
+    if (pf.searchLoading) {
+      treeEl.innerHTML = '<div class="project-empty">正在搜索…</div>';
+      return;
+    }
+    if (pf.searchError) {
+      treeEl.innerHTML = `<div class="gh-notice is-error">${esc(pf.searchError)}</div>`;
+      return;
+    }
+    if (!pf.searchResults.length) {
+      treeEl.innerHTML = '<div class="project-empty">没有匹配结果</div>';
+      return;
+    }
+    treeEl.innerHTML =
+      pf.searchResults
+        .map(
+          (item) => `
+        <button class="file-row search-result" type="button" data-file-open="${esc(item.path)}" data-file-line="${esc(item.line || 1)}" title="${esc(`${item.path}${item.line ? `:${item.line}` : ''}`)}">
+          <span class="search-result-path">${esc(item.path)}${item.line ? `:${item.line}` : ''}</span>
+          <span class="search-result-text">${esc(item.kind === 'filename' ? '文件名匹配' : item.text || '')}</span>
+        </button>`,
+        )
+        .join('') +
+      (pf.searchTruncated ? '<div class="window-hint">结果过多，已截断显示。</div>' : '');
+    return;
+  }
+  if (pf.error) {
+    treeEl.innerHTML = `<div class="gh-notice is-error">${esc(pf.error)}</div>`;
+    return;
+  }
+  if (!pf.children.has('')) {
+    treeEl.innerHTML = '<div class="project-empty">正在读取工程文件…</div>';
+    return;
+  }
+  const entries = pf.children.get('') || [];
+  treeEl.innerHTML = entries.length
+    ? renderTreeEntries(entries, 0, pf)
+    : '<div class="project-empty">工程目录为空</div>';
+}
+
+async function fetchProjectTreeDir(dir = '', { force = false } = {}) {
+  const pf = state.projectFiles;
+  const projectPath = state.projectPath;
+  if (!projectPath || !els.projectTree) return;
+  if (!force && (pf.children.has(dir) || pf.loadingDirs.has(dir))) return;
+  if (pf.loadingDirs.has(dir)) return;
+  const generation = pf.generation;
+  pf.loadingDirs.add(dir);
+  if (!dir) renderProjectFiles();
+  try {
+    const data = await apiFetch(
+      `/api/project/tree?path=${encodeURIComponent(projectPath)}&dir=${encodeURIComponent(dir)}`,
+    );
+    if (state.projectFiles !== pf || pf.generation !== generation) return;
+    pf.children.set(dir, Array.isArray(data?.entries) ? data.entries : []);
+    pf.truncated.set(dir, Boolean(data?.truncated));
+    pf.error = null;
+  } catch (err) {
+    if (state.projectFiles !== pf || pf.generation !== generation) return;
+    pf.error = err?.message || '读取工程文件失败';
+    if (!pf.children.has(dir)) pf.children.set(dir, []);
+  } finally {
+    if (state.projectFiles === pf && pf.generation === generation) {
+      pf.loadingDirs.delete(dir);
+      renderProjectFiles();
+    }
+  }
+}
+
+function resetProjectFiles({ reload = true } = {}) {
+  const pf = state.projectFiles;
+  pf.generation++;
+  pf.children.clear();
+  pf.expanded.clear();
+  pf.loadingDirs.clear();
+  pf.truncated.clear();
+  pf.error = null;
+  pf.searchQuery = '';
+  pf.searchResults = [];
+  pf.searchTruncated = false;
+  pf.searchError = '';
+  pf.searchLoading = false;
+  pf.searchSeq++;
+  clearTimeout(projectSearchTimer);
+  if (els.projectSearchInput) els.projectSearchInput.value = '';
+  renderProjectFiles();
+  if (reload && state.projectPath) fetchProjectTreeDir('', { force: true });
+}
+
+async function runProjectSearch(query, seq) {
+  const pf = state.projectFiles;
+  const projectPath = state.projectPath;
+  if (!projectPath) return;
+  try {
+    const data = await apiFetch(
+      `/api/project/search?path=${encodeURIComponent(projectPath)}&q=${encodeURIComponent(query)}`,
+    );
+    if (seq !== pf.searchSeq || state.projectFiles !== pf) return;
+    pf.searchResults = Array.isArray(data?.results) ? data.results : [];
+    pf.searchTruncated = Boolean(data?.truncated);
+    pf.searchError = '';
+  } catch (err) {
+    if (seq !== pf.searchSeq || state.projectFiles !== pf) return;
+    pf.searchResults = [];
+    pf.searchError = err?.message || '搜索失败';
+  } finally {
+    if (seq === pf.searchSeq && state.projectFiles === pf) {
+      pf.searchLoading = false;
+      renderProjectFiles();
+    }
+  }
+}
+
+function scheduleProjectSearch() {
+  const pf = state.projectFiles;
+  clearTimeout(projectSearchTimer);
+  const query = String(els.projectSearchInput?.value || '').trim();
+  pf.searchSeq++;
+  if (!query) {
+    pf.searchQuery = '';
+    pf.searchResults = [];
+    pf.searchLoading = false;
+    pf.searchError = '';
+    pf.searchTruncated = false;
+    renderProjectFiles();
+    return;
+  }
+  const seq = pf.searchSeq;
+  pf.searchQuery = query;
+  pf.searchLoading = true;
+  pf.searchError = '';
+  renderProjectFiles();
+  projectSearchTimer = setTimeout(() => runProjectSearch(query, seq), 250);
+}
+
 // ------------------------------------------------------------------ snapshot / sync
 
 function notifyTransition(prev, meta) {
@@ -2471,7 +2725,7 @@ function openHelpModal() {
             <tr><td>鼠标中键</td><td>粘贴剪贴板内容</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd></td><td>全选当前终端缓冲区</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭）</td></tr>
-            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd></td><td>打开命令面板：快速切换工程、启动窗格、打开模板 / GitHub / Magpie / 设置，或切换侧栏 / 广播 / 最大化 / 搜索</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd></td><td>打开命令面板：快速切换工程、启动窗格、打开模板 / GitHub / Magpie / 设置，或切换侧栏 / 广播 / 最大化 / 搜索（可在设置中心「快捷键」中自定义）</td></tr>
             <tr><td>其余按键</td><td>原样送入 PTY：<kbd>Ctrl</kbd>+<kbd>D</kbd>、<kbd>Ctrl</kbd>+<kbd>Z</kbd>、<kbd>Tab</kbd>、方向键、<kbd>Shift</kbd>+<kbd>Enter</kbd>、<kbd>Esc</kbd>、IME 组合输入等均不被应用劫持</td></tr>
           </tbody>
         </table>
@@ -2489,6 +2743,8 @@ function openHelpModal() {
           <li><strong>命令面板与系统托盘</strong>：顶栏终端图标或 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 打开命令面板（↑↓ 选择、Enter 执行、Esc 关闭），可快速切换最近工程、启动智能体、打开模板 / GitHub / Magpie 管理 / 设置等。桌面版关闭主窗口会隐藏到系统托盘（不结束守护与窗格）；托盘菜单可显示主窗口、新建窗格、打开命令面板、选择工程、快速切换最近工程、打开设置 / Magpie 管理，或退出应用。</li>
           <li><strong>自动更新</strong>：安装版启动约 6 秒后自动检查 GitHub Releases，发现新版本会发送系统通知并在设置中心「自动更新」区提示，可手动检查更新、下载并「重启并安装」（命令面板 / 托盘菜单「检查更新…」可直接打开设置并检查）；可用 <code>AGENTSPLIT_DISABLE_UPDATE_CHECK=1</code> 关闭启动检查，或用 <code>AGENTSPLIT_UPDATE_FEED_URL</code> 指定自定义 generic 更新源。</li>
           <li>选中的工程会设为「当前工程」并带入启动窗口，新建的智能体与终端默认在该工程目录中启动；启动成功后也会自动记住该工程。</li>
+          <li><strong>工程文件与搜索</strong>：侧栏「工程文件」按层加载目录，点击文件把绝对路径插入当前终端，双击在编辑器中打开；上方搜索框可搜索文件名与内容，点击结果直接定位文件行号。</li>
+          <li><strong>GitHub 写操作</strong>：GitHub 概览内可直接新建 Issue；Issue 详情可发表评论、关闭 / 重新打开；PR 详情可选择 Merge / Squash / Rebase 合并（可选删除分支）或 Checkout 到本地。</li>
           <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 3 秒自动扫描该工程内正在运行的 agent。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID、工作目录、终端类型与命令行。仅展示位置，不嵌入、不接管外部进程。</li>
           <li>每个窗格标题栏提供：向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例。</li>
           <li>双击窗格标题可重命名；点击智能体徽标可手动指定 agent 或恢复自动识别。</li>
@@ -2788,7 +3044,6 @@ function renderGithubProjectData(data) {
         )
         .join('')
     : `<div class="project-empty">${data.authenticated ? '没有打开的 Issue' : '登录 GitHub CLI（gh auth login）后可查看 Issue'}</div>`;
-  const newIssueUrl = repo.url ? `${String(repo.url).replace(/\/+$/, '')}/issues/new` : '';
   const runHtml = runs.length
     ? runs
         .map(
@@ -2829,7 +3084,7 @@ function renderGithubProjectData(data) {
     <div class="gh-section">
       <div class="gh-section-head">
         <span>打开的 Issue</span>
-        <span class="gh-section-actions">${newIssueUrl ? `<button class="link-btn" type="button" data-open-url="${esc(newIssueUrl)}">新建 Issue</button>` : ''}<span class="gh-count">${issues.length}</span></span>
+        <span class="gh-section-actions">${data.authenticated ? '<button class="link-btn" type="button" data-issue-create>新建 Issue</button>' : ''}<span class="gh-count">${issues.length}</span></span>
       </div>
       <div class="gh-list">${issueHtml}</div>
     </div>
@@ -3170,6 +3425,20 @@ function buildPaletteCommands() {
       hint: '缩放、全屏、置顶、多显示器、插件与网关状态',
       keywords: 'window zoom magpie gateway plugin 窗口 缩放',
       run: () => openWindowModal(),
+    },
+    {
+      id: 'project-search',
+      title: '搜索工程文件',
+      hint: '聚焦侧栏搜索文件名 / 内容',
+      keywords: 'search find project files 搜索 工程',
+      run: () => focusProjectSearch(),
+    },
+    {
+      id: 'new-issue',
+      title: '新建 GitHub Issue',
+      hint: '在当前工程的 GitHub 仓库创建 Issue',
+      keywords: 'github issue new create 新建',
+      run: () => openCreateIssueModal(state.projectPath),
     },
     {
       id: 'check-updates',
@@ -3527,6 +3796,11 @@ function openGithubProjectModal() {
           openCreatePrModal(projectPath, lastData);
           return;
         }
+        if (event.target.closest('[data-issue-create]')) {
+          closeModal({ restoreFocus: false, silent: true });
+          openCreateIssueModal(projectPath);
+          return;
+        }
         const prRow = event.target.closest('[data-pr-number]');
         if (prRow) {
           openPullRequestModal(projectPath, Number(prRow.dataset.prNumber));
@@ -3849,6 +4123,28 @@ function openPullRequestModal(projectPath, number) {
               <span class="window-hint" id="pr-review-hint"></span>
             </div>
             <div class="form-error" id="pr-review-error" hidden></div>
+          </div>
+          <div class="gh-section pr-merge-section">
+            <div class="gh-section-head"><span>合并 Pull Request</span><span class="magpie-badge">${esc(pr.state || 'OPEN')}</span></div>
+            <div class="settings-grid">
+              <div>
+                <label class="form-label" for="pr-merge-method"><span>合并方式</span></label>
+                <select class="text-input" id="pr-merge-method" ${String(pr.state || '').toUpperCase() !== 'OPEN' ? 'disabled' : ''}>
+                  <option value="merge">Merge commit</option>
+                  <option value="squash">Squash and merge</option>
+                  <option value="rebase">Rebase and merge</option>
+                </select>
+              </div>
+              <div class="pr-draft-row">
+                <label class="settings-check"><input type="checkbox" id="pr-merge-delete-branch" ${String(pr.state || '').toUpperCase() !== 'OPEN' ? 'disabled' : ''} /><span>合并后删除本地及远程分支</span></label>
+              </div>
+            </div>
+            <div class="config-actions">
+              <button class="btn btn-primary btn-mini" type="button" id="pr-merge-submit" ${String(pr.state || '').toUpperCase() !== 'OPEN' ? 'disabled' : ''}>合并 PR</button>
+              <button class="btn btn-mini" type="button" id="pr-checkout-btn">Checkout 到本地</button>
+              <span class="window-hint" id="pr-merge-hint"></span>
+            </div>
+            <div class="form-error" id="pr-merge-error" hidden></div>
           </div>`;
         const actionEl = bodyEl.querySelector('#pr-review-action');
         const reviewBodyEl = bodyEl.querySelector('#pr-review-body');
@@ -3880,6 +4176,74 @@ function openPullRequestModal(projectPath, number) {
             reviewErrorEl.hidden = false;
           }
         });
+        const mergeMethodEl = bodyEl.querySelector('#pr-merge-method');
+        const mergeDeleteEl = bodyEl.querySelector('#pr-merge-delete-branch');
+        const mergeBtn = bodyEl.querySelector('#pr-merge-submit');
+        const checkoutBtn = bodyEl.querySelector('#pr-checkout-btn');
+        const mergeErrorEl = bodyEl.querySelector('#pr-merge-error');
+        const mergeHintEl = bodyEl.querySelector('#pr-merge-hint');
+        let mergeArmed = false;
+        const setMergeError = (message = '') => {
+          mergeErrorEl.textContent = message;
+          mergeErrorEl.hidden = !message;
+        };
+        mergeBtn.addEventListener('click', async () => {
+          setMergeError('');
+          if (String(pr.state || '').toUpperCase() !== 'OPEN') return;
+          if (!mergeArmed) {
+            mergeArmed = true;
+            mergeBtn.textContent = `确认合并（${mergeMethodEl.value}）`;
+            mergeBtn.classList.add('btn-danger', 'is-armed');
+            mergeHintEl.textContent = '再次点击确认合并';
+            return;
+          }
+          mergeBtn.disabled = true;
+          mergeHintEl.textContent = '正在合并…';
+          try {
+            await apiFetch('/api/github/pr/merge', {
+              method: 'POST',
+              body: {
+                path: projectPath,
+                number,
+                method: mergeMethodEl.value,
+                deleteBranch: mergeDeleteEl.checked,
+              },
+            });
+            showToast({ tone: 'success', title: 'Pull Request 已合并', text: `#${number} · ${mergeMethodEl.value}`, timeout: 3200 });
+            await load();
+          } catch (err) {
+            mergeBtn.disabled = false;
+            mergeArmed = false;
+            mergeBtn.classList.remove('btn-danger', 'is-armed');
+            mergeBtn.textContent = '合并 PR';
+            mergeHintEl.textContent = '';
+            setMergeError(err?.message || '合并 PR 失败');
+          }
+        });
+        checkoutBtn.addEventListener('click', async () => {
+          setMergeError('');
+          mergeHintEl.textContent = '正在 Checkout PR 分支…';
+          checkoutBtn.disabled = true;
+          try {
+            const result = await apiFetch('/api/github/pr/checkout', {
+              method: 'POST',
+              body: { path: projectPath, number },
+            });
+            showToast({
+              tone: 'success',
+              title: '已 Checkout PR 分支',
+              text: result?.output ? String(result.output).replace(/\s+/g, ' ').slice(0, 120) : `#${number}`,
+              timeout: 3600,
+            });
+            mergeHintEl.textContent = '已 Checkout 到本地';
+            scheduleSessionsRefresh(300);
+          } catch (err) {
+            mergeHintEl.textContent = '';
+            setMergeError(err?.message || 'Checkout PR 失败');
+          } finally {
+            checkoutBtn.disabled = false;
+          }
+        });
       };
       const load = async () => {
         bodyEl.innerHTML = '<div class="project-empty">正在读取 Pull Request…</div>';
@@ -3905,6 +4269,68 @@ function runStepIcon(step) {
   if (step.conclusion === 'skipped') return '–';
   if (step.status === 'in_progress') return '…';
   return '○';
+}
+
+function openCreateIssueModal(projectPath) {
+  if (!projectPath) {
+    showToast({ tone: 'warning', title: '未选择工程', text: '请先选择当前工程。' });
+    return;
+  }
+  const html = `
+    ${modalHeader('新建 GitHub Issue', `仓库：${projectNameOf(projectPath)}`)}
+    <form class="modal-form" id="issue-create-form" novalidate>
+      <div class="modal-body">
+        <label class="form-label" for="issue-create-title"><span>标题</span><span class="hint">最多 256 字符</span></label>
+        <input class="text-input" id="issue-create-title" type="text" maxlength="256" placeholder="Issue 标题" autocomplete="off" autofocus />
+        <label class="form-label" for="issue-create-body"><span>正文</span><span class="hint">可选，最多 20000 字符</span></label>
+        <textarea class="text-input pr-textarea" id="issue-create-body" rows="8" placeholder="描述问题、复现步骤或需求…"></textarea>
+        <div class="form-error" id="issue-create-error" hidden></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" type="button" data-modal-close>取消</button>
+        <button class="btn btn-primary" type="submit" id="issue-create-submit">创建 Issue</button>
+      </div>
+    </form>`;
+  openModal({
+    html,
+    onMount(modal, close) {
+      const form = modal.querySelector('#issue-create-form');
+      const titleEl = modal.querySelector('#issue-create-title');
+      const bodyEl = modal.querySelector('#issue-create-body');
+      const errorEl = modal.querySelector('#issue-create-error');
+      const submitBtn = modal.querySelector('#issue-create-submit');
+      const setError = (message = '') => {
+        errorEl.textContent = message;
+        errorEl.hidden = !message;
+      };
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const title = titleEl.value.trim();
+        if (!title) {
+          setError('请填写 Issue 标题');
+          titleEl.focus();
+          return;
+        }
+        setError('');
+        submitBtn.disabled = true;
+        submitBtn.textContent = '创建中…';
+        try {
+          const result = await apiFetch('/api/github/issue/create', {
+            method: 'POST',
+            body: { path: projectPath, title, body: bodyEl.value },
+          });
+          close({ restoreFocus: false, silent: true });
+          showToast({ tone: 'success', title: 'Issue 已创建', text: result.url || '', timeout: 4200 });
+          if (result.number) openIssueModal(projectPath, Number(result.number));
+          else if (result.url) openExternal(result.url);
+        } catch (err) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = '创建 Issue';
+          setError(err?.message || '创建 Issue 失败');
+        }
+      });
+    },
+  });
 }
 
 function openIssueModal(projectPath, number) {
@@ -3958,7 +4384,72 @@ function openIssueModal(projectPath, number) {
                       .join('')}</div>`
                   : '<div class="project-empty">暂无评论</div>'
               }
+            </div>
+            <div class="gh-section">
+              <div class="gh-section-head"><span>添加评论</span></div>
+              <textarea class="text-input pr-textarea" id="issue-comment-body" rows="3" placeholder="写下评论…"></textarea>
+              <div class="config-actions">
+                <button class="btn btn-primary btn-mini" type="button" id="issue-comment-submit">发表评论</button>
+                <button class="btn btn-mini" type="button" id="issue-state-toggle">${String(issue.state || '').toUpperCase() === 'OPEN' ? '关闭 Issue' : '重新打开 Issue'}</button>
+                <span class="window-hint" id="issue-action-hint"></span>
+              </div>
+              <div class="form-error" id="issue-action-error" hidden></div>
             </div>`;
+          const commentEl = bodyEl.querySelector('#issue-comment-body');
+          const commentBtn = bodyEl.querySelector('#issue-comment-submit');
+          const stateBtn = bodyEl.querySelector('#issue-state-toggle');
+          const actionError = bodyEl.querySelector('#issue-action-error');
+          const actionHint = bodyEl.querySelector('#issue-action-hint');
+          const setActionError = (message = '') => {
+            actionError.textContent = message;
+            actionError.hidden = !message;
+          };
+          commentBtn.addEventListener('click', async () => {
+            const comment = commentEl.value.trim();
+            if (!comment) {
+              setActionError('请填写评论内容');
+              commentEl.focus();
+              return;
+            }
+            setActionError('');
+            actionHint.textContent = '正在发表评论…';
+            commentBtn.disabled = true;
+            try {
+              await apiFetch('/api/github/issue/comment', {
+                method: 'POST',
+                body: { path: projectPath, number, body: comment },
+              });
+              showToast({ tone: 'success', title: '评论已发表', text: `Issue #${number}`, timeout: 2600 });
+              await load();
+            } catch (err) {
+              commentBtn.disabled = false;
+              actionHint.textContent = '';
+              setActionError(err?.message || '评论 Issue 失败');
+            }
+          });
+          stateBtn.addEventListener('click', async () => {
+            const nextState = String(issue.state || '').toUpperCase() === 'OPEN' ? 'close' : 'reopen';
+            setActionError('');
+            actionHint.textContent = nextState === 'close' ? '正在关闭 Issue…' : '正在重新打开 Issue…';
+            stateBtn.disabled = true;
+            try {
+              await apiFetch('/api/github/issue/state', {
+                method: 'POST',
+                body: { path: projectPath, number, state: nextState },
+              });
+              showToast({
+                tone: 'success',
+                title: nextState === 'close' ? 'Issue 已关闭' : 'Issue 已重新打开',
+                text: `#${number}`,
+                timeout: 2600,
+              });
+              await load();
+            } catch (err) {
+              stateBtn.disabled = false;
+              actionHint.textContent = '';
+              setActionError(err?.message || '更新 Issue 状态失败');
+            }
+          });
         } catch (err) {
           if (modal.isConnected) {
             bodyEl.innerHTML = `<div class="form-error">${esc(err?.message || '读取 Issue 失败')}</div>`;
@@ -4080,6 +4571,23 @@ function openSettingsModal(options = {}) {
         </div>
       </section>
       <section class="settings-section">
+        <h3 class="settings-title">快捷键</h3>
+        <div class="window-hint">至少包含一个修饰键（Ctrl / Alt / Shift / Meta），例如 Ctrl+Shift+P；修改后立即生效并保存。</div>
+        <div class="settings-grid">
+          ${SHORTCUT_DEFS.map(
+            (def) => `
+          <div>
+            <label class="form-label" for="shortcut-${def.id}"><span>${esc(def.label)}</span><span class="hint">${esc(def.hint)}</span></label>
+            <input class="text-input" id="shortcut-${def.id}" data-shortcut="${esc(def.id)}" type="text" value="${esc(state.settings.shortcuts?.[def.id] || DEFAULT_SHORTCUTS[def.id])}" spellcheck="false" autocomplete="off" />
+          </div>`,
+          ).join('')}
+        </div>
+        <div class="config-actions">
+          <button class="btn btn-mini" type="button" id="shortcuts-reset">恢复默认</button>
+          <span class="window-hint" id="shortcuts-hint"></span>
+        </div>
+      </section>
+      <section class="settings-section">
         <h3 class="settings-title">终端与 Magpie</h3>
         <label class="form-label" for="settings-font-size"><span>终端字号</span><span class="hint">10–22 px</span></label>
         <input class="text-input settings-input-narrow" id="settings-font-size" type="number" min="10" max="22" step="1" value="${esc(state.settings.terminalFontSize)}" />
@@ -4114,6 +4622,9 @@ function openSettingsModal(options = {}) {
     },
     onMount(modal) {
       const notificationsEl = modal.querySelector('#settings-notifications');
+      const shortcutInputs = Array.from(modal.querySelectorAll('[data-shortcut]'));
+      const shortcutHintEl = modal.querySelector('#shortcuts-hint');
+      const shortcutsResetBtn = modal.querySelector('#shortcuts-reset');
       const updateVersionEl = modal.querySelector('#settings-update-version');
       const updateBodyEl = modal.querySelector('#settings-update-body');
       const updateHintEl = modal.querySelector('#settings-update-hint');
@@ -4164,6 +4675,40 @@ function openSettingsModal(options = {}) {
         persist({ terminalFontSize: value });
       });
       magpieAutoEl.addEventListener('change', () => persist({ magpieAutoStart: magpieAutoEl.checked }));
+      const saveShortcuts = async (shortcuts, message = '快捷键已保存') => {
+        try {
+          await saveSettings({ shortcuts });
+          for (const input of shortcutInputs) {
+            const value = state.settings.shortcuts?.[input.dataset.shortcut];
+            if (value) input.value = value;
+          }
+          shortcutHintEl.textContent = message;
+        } catch (err) {
+          shortcutHintEl.textContent = err?.message || '保存快捷键失败';
+        }
+      };
+      for (const input of shortcutInputs) {
+        input.addEventListener('change', async () => {
+          const action = input.dataset.shortcut;
+          const current = { ...(state.settings.shortcuts || DEFAULT_SHORTCUTS) };
+          const normalized = normalizeShortcut(input.value);
+          if (!normalized) {
+            shortcutHintEl.textContent = '格式无效，示例：Ctrl+Shift+P';
+            input.value = current[action] || DEFAULT_SHORTCUTS[action];
+            return;
+          }
+          const conflict = Object.entries(current).find(([id, value]) => id !== action && value === normalized);
+          if (conflict) {
+            const label = SHORTCUT_DEFS.find((def) => def.id === conflict[0])?.label || conflict[0];
+            shortcutHintEl.textContent = `与「${label}」冲突，请更换快捷键`;
+            input.value = current[action] || DEFAULT_SHORTCUTS[action];
+            return;
+          }
+          current[action] = normalized;
+          await saveShortcuts(current);
+        });
+      }
+      shortcutsResetBtn.addEventListener('click', () => saveShortcuts({ ...DEFAULT_SHORTCUTS }, '已恢复默认快捷键'));
 
       const desktopUpdate = Boolean(window.agentsplitDesktop?.getUpdateStatus);
       const renderUpdateStatus = () => {
@@ -7243,6 +7788,7 @@ async function connectAndStart() {
     state.ready = true;
     savePrefsNow();
     syncTrayState();
+    resetProjectFiles();
     maybeApplyBoundProfile(state.projectPath);
     startSocket();
     startSessionsPolling();
@@ -7295,6 +7841,52 @@ function bindGlobalListeners() {
   els.broadcastToggle.addEventListener('click', () => toggleBroadcast());
   els.broadcastStop.addEventListener('click', () => toggleBroadcast(false));
 
+  els.filesRefreshBtn?.addEventListener('click', () => resetProjectFiles());
+  els.projectSearchInput?.addEventListener('input', scheduleProjectSearch);
+  els.projectSearchInput?.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      els.projectSearchInput.value = '';
+      scheduleProjectSearch();
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      clearTimeout(projectSearchTimer);
+      const query = els.projectSearchInput.value.trim();
+      if (query) {
+        state.projectFiles.searchSeq++;
+        const seq = state.projectFiles.searchSeq;
+        state.projectFiles.searchQuery = query;
+        state.projectFiles.searchLoading = true;
+        renderProjectFiles();
+        runProjectSearch(query, seq);
+      }
+    }
+  });
+  els.projectTree?.addEventListener('click', (event) => {
+    const dirBtn = event.target.closest('[data-tree-dir]');
+    if (dirBtn) {
+      const dirPath = dirBtn.dataset.treeDir;
+      const pf = state.projectFiles;
+      if (pf.expanded.has(dirPath)) pf.expanded.delete(dirPath);
+      else {
+        pf.expanded.add(dirPath);
+        if (!pf.children.has(dirPath)) fetchProjectTreeDir(dirPath);
+      }
+      renderProjectFiles();
+      return;
+    }
+    const fileBtn = event.target.closest('[data-tree-file]');
+    if (fileBtn) {
+      insertProjectFileIntoTerminal(fileBtn.dataset.treeFile);
+      return;
+    }
+    const resultBtn = event.target.closest('[data-file-open]');
+    if (resultBtn) openProjectFile(resultBtn.dataset.fileOpen, Number(resultBtn.dataset.fileLine) || 1);
+  });
+  els.projectTree?.addEventListener('dblclick', (event) => {
+    const fileBtn = event.target.closest('[data-tree-file]');
+    if (fileBtn) openProjectFile(fileBtn.dataset.treeFile, 1);
+  });
   els.sidebar.addEventListener('click', (event) => {
     const paneBtn = event.target.closest('.agent-row');
     if (paneBtn) {
@@ -7366,11 +7958,8 @@ function bindGlobalListeners() {
   });
   window.addEventListener('keydown', (event) => {
     if (event.isComposing || event.keyCode === 229) return;
-    if ((event.ctrlKey || event.metaKey) && event.shiftKey && String(event.key).toLowerCase() === 'p') {
-      event.preventDefault();
-      openCommandPalette();
-      return;
-    }
+    if (event.defaultPrevented) return;
+    if (handleAppShortcut(event)) return;
     if (event.key === 'Escape') {
       if (!els.contextMenu.hidden) {
         event.preventDefault();
@@ -7430,6 +8019,9 @@ function cacheElements() {
     'agent-count',
     'sidebar-tools',
     'tool-count',
+    'project-search-input',
+    'project-tree',
+    'files-refresh-btn',
     'status-summary',
     'pane-counter',
     'new-pane-btn',

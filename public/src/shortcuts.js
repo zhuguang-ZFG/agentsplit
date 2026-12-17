@@ -1,0 +1,106 @@
+export const DEFAULT_SHORTCUTS = Object.freeze({
+  commandPalette: 'Ctrl+Shift+P',
+  projectSearch: 'Ctrl+Shift+S',
+  newPane: 'Ctrl+Shift+N',
+  toggleSidebar: 'Ctrl+Shift+B',
+});
+
+export const SHORTCUT_DEFS = [
+  { id: 'commandPalette', label: '命令面板', hint: '打开命令面板' },
+  { id: 'projectSearch', label: '项目搜索', hint: '聚焦侧栏工程文件搜索' },
+  { id: 'newPane', label: '新建窗格', hint: '打开智能体 / 终端启动器' },
+  { id: 'toggleSidebar', label: '切换侧栏', hint: '显示 / 隐藏侧栏' },
+];
+
+const MODIFIER_ALIASES = {
+  ctrl: 'Ctrl',
+  control: 'Ctrl',
+  alt: 'Alt',
+  option: 'Alt',
+  shift: 'Shift',
+  meta: 'Meta',
+  cmd: 'Meta',
+  command: 'Meta',
+};
+
+const KEY_ALIASES = {
+  esc: 'Escape',
+  escape: 'Escape',
+  enter: 'Enter',
+  return: 'Enter',
+  space: 'Space',
+  ' ': 'Space',
+  tab: 'Tab',
+  backspace: 'Backspace',
+  delete: 'Delete',
+  del: 'Delete',
+  insert: 'Insert',
+  up: 'ArrowUp',
+  down: 'ArrowDown',
+  left: 'ArrowLeft',
+  right: 'ArrowRight',
+};
+
+function normalizeKey(rawKey) {
+  const key = String(rawKey || '').trim();
+  if (!key) return '';
+  const lower = key.toLowerCase();
+  if (KEY_ALIASES[lower]) return KEY_ALIASES[lower];
+  if (/^f([1-9]|1[0-2])$/i.test(key)) return key.toUpperCase();
+  if (key.length === 1) return key.toUpperCase();
+  if (/^[a-z][a-z0-9]*$/i.test(key) && key.length <= 12) return key[0].toUpperCase() + key.slice(1);
+  return '';
+}
+
+/** Normalize a shortcut string like "ctrl+shift+p" to "Ctrl+Shift+P"; returns fallback or "" if invalid. */
+export function normalizeShortcut(value, fallback = '') {
+  const text = String(value || '').trim();
+  if (!text) return fallback;
+  const rawParts = text.split('+').map((part) => part.trim());
+  if (rawParts.some((part) => !part)) return fallback;
+  const parts = rawParts;
+  if (!parts.length) return fallback;
+  const key = parts.pop();
+  const modifiers = new Set();
+  for (const part of parts) {
+    const modifier = MODIFIER_ALIASES[part.toLowerCase()];
+    if (!modifier) return fallback;
+    modifiers.add(modifier);
+  }
+  if (!modifiers.size) return fallback;
+  const normalizedKey = normalizeKey(key);
+  if (!normalizedKey) return fallback;
+  const ordered = ['Ctrl', 'Alt', 'Shift', 'Meta'].filter((name) => modifiers.has(name));
+  return [...ordered, normalizedKey].join('+');
+}
+
+/** Convert a KeyboardEvent-like object to a normalized shortcut (empty when only modifier or unmodified). */
+export function eventToShortcut(event) {
+  if (!event || event.isComposing || event.keyCode === 229) return '';
+  const key = String(event.key || '');
+  if (!key || ['Control', 'Alt', 'Shift', 'Meta', 'OS'].includes(key)) return '';
+  const modifiers = [];
+  if (event.ctrlKey) modifiers.push('Ctrl');
+  if (event.altKey) modifiers.push('Alt');
+  if (event.shiftKey) modifiers.push('Shift');
+  if (event.metaKey) modifiers.push('Meta');
+  if (!modifiers.length) return '';
+  const normalizedKey = normalizeKey(key);
+  if (!normalizedKey) return '';
+  return [...modifiers, normalizedKey].join('+');
+}
+
+export function matchesShortcut(event, shortcut) {
+  const spec = normalizeShortcut(shortcut);
+  if (!spec) return false;
+  return eventToShortcut(event) === spec;
+}
+
+export function normalizeShortcutMap(raw) {
+  const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const result = {};
+  for (const [action, fallback] of Object.entries(DEFAULT_SHORTCUTS)) {
+    result[action] = normalizeShortcut(input[action], fallback) || fallback;
+  }
+  return result;
+}

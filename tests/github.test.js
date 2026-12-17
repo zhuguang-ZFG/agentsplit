@@ -14,6 +14,11 @@ import {
   listGithubNotifications,
   createPullRequest,
   submitPullRequestReview,
+  mergePullRequest,
+  checkoutPullRequest,
+  createIssue,
+  addIssueComment,
+  setIssueState,
 } from '../src/github.js';
 
 function makeTempDir() {
@@ -760,6 +765,119 @@ test('createPullRequest validates inputs and invokes gh pr create', async () => 
     await assert.rejects(
       createPullRequest(repoDir, { title: 'x' }, { env: {}, run: failingRun }),
       (err) => err.status === 502 && err.code === 'PR_CREATE_FAILED' && /not pushed/.test(err.message),
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('mergePullRequest and checkoutPullRequest invoke gh pr merge/checkout with validation', async () => {
+  const { root, repoDir } = makeGithubRepo();
+  const calls = [];
+  const run = async (command, args, options) => {
+    calls.push({ command, args, options });
+    if (command === 'git' && args[0] === 'remote') {
+      return { stdout: 'https://github.com/octocat/hello.git\n', stderr: '' };
+    }
+    if (command === 'gh' && args[0] === 'pr' && args[1] === 'merge') {
+      return { stdout: 'Merged pull request #9\n', stderr: '' };
+    }
+    if (command === 'gh' && args[0] === 'pr' && args[1] === 'checkout') {
+      return { stdout: 'Switched to branch fix\n', stderr: '' };
+    }
+    throw new Error(`unexpected ${command} ${args.join(' ')}`);
+  };
+  try {
+    const merged = await mergePullRequest(repoDir, 9, { method: 'squash', deleteBranch: true }, { env: {}, run });
+    assert.equal(merged.ok, true);
+    assert.equal(merged.method, 'squash');
+    assert.equal(merged.deleteBranch, true);
+    const mergeCall = calls.find((call) => call.args[1] === 'merge');
+    assert.deepEqual(mergeCall.args, ['pr', 'merge', '9', '--squash', '-R', 'octocat/hello', '--delete-branch']);
+    await assert.rejects(
+      mergePullRequest(repoDir, 9, { method: 'bogus' }, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_MERGE_METHOD',
+    );
+    await assert.rejects(
+      mergePullRequest(repoDir, 'bad', {}, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_PR',
+    );
+    const checked = await checkoutPullRequest(repoDir, 9, { env: {}, run });
+    assert.equal(checked.ok, true);
+    const checkoutCall = calls.find((call) => call.args[1] === 'checkout');
+    assert.deepEqual(checkoutCall.args, ['pr', 'checkout', '9', '-R', 'octocat/hello']);
+
+    const failing = async (command, args) => {
+      if (command === 'git') return { stdout: 'https://github.com/octocat/hello.git\n', stderr: '' };
+      throw Object.assign(new Error('gh failed'), { stderr: 'not mergeable' });
+    };
+    await assert.rejects(
+      mergePullRequest(repoDir, 9, {}, { env: {}, run: failing }),
+      (err) => err.status === 502 && err.code === 'PR_MERGE_FAILED' && /not mergeable/.test(err.message),
+    );
+    await assert.rejects(
+      checkoutPullRequest(repoDir, 9, { env: {}, run: failing }),
+      (err) => err.status === 502 && err.code === 'PR_CHECKOUT_FAILED',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('createIssue, addIssueComment and setIssueState validate and invoke gh issue writes', async () => {
+  const { root, repoDir } = makeGithubRepo();
+  const calls = [];
+  const run = async (command, args, options) => {
+    calls.push({ command, args, options });
+    if (command === 'git' && args[0] === 'remote') {
+      return { stdout: 'https://github.com/octocat/hello.git\n', stderr: '' };
+    }
+    if (command === 'gh' && args[0] === 'issue' && args[1] === 'create') {
+      return { stdout: 'https://github.com/octocat/hello/issues/21\n', stderr: '' };
+    }
+    if (command === 'gh' && args[0] === 'issue' && ['comment', 'close', 'reopen'].includes(args[1])) {
+      return { stdout: `issue ${args[1]} ok\n`, stderr: '' };
+    }
+    throw new Error(`unexpected ${command} ${args.join(' ')}`);
+  };
+  try {
+    const created = await createIssue(repoDir, { title: 'Found bug', body: 'Details' }, { env: {}, run });
+    assert.equal(created.ok, true);
+    assert.equal(created.number, 21);
+    assert.equal(created.url, 'https://github.com/octocat/hello/issues/21');
+    const createCall = calls.find((call) => call.args[1] === 'create');
+    assert.deepEqual(createCall.args, ['issue', 'create', '-R', 'octocat/hello', '--title', 'Found bug', '--body', 'Details']);
+
+    const commented = await addIssueComment(repoDir, 21, 'Thanks', { env: {}, run });
+    assert.equal(commented.ok, true);
+    assert.deepEqual(
+      calls.find((call) => call.args[1] === 'comment').args,
+      ['issue', 'comment', '21', '-R', 'octocat/hello', '--body', 'Thanks'],
+    );
+    const closed = await setIssueState(repoDir, 21, { state: 'close', comment: 'done' }, { env: {}, run });
+    assert.equal(closed.state, 'closed');
+    assert.deepEqual(
+      calls.find((call) => call.args[1] === 'close').args,
+      ['issue', 'close', '21', '-R', 'octocat/hello', '--comment', 'done'],
+    );
+    const reopened = await setIssueState(repoDir, 21, { state: 'reopen' }, { env: {}, run });
+    assert.equal(reopened.state, 'open');
+    assert.deepEqual(
+      calls.find((call) => call.args[1] === 'reopen').args,
+      ['issue', 'reopen', '21', '-R', 'octocat/hello'],
+    );
+
+    await assert.rejects(
+      createIssue(repoDir, { title: '', body: 'x' }, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_TITLE',
+    );
+    await assert.rejects(
+      addIssueComment(repoDir, 21, '  ', { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_BODY',
+    );
+    await assert.rejects(
+      setIssueState(repoDir, 21, { state: 'bogus' }, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_STATE',
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

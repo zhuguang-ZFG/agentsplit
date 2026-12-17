@@ -418,6 +418,13 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
       ['GET', '/api/github/notifications'],
       ['POST', '/api/github/pr/create'],
       ['POST', '/api/github/pr/review'],
+      ['POST', '/api/github/pr/merge'],
+      ['POST', '/api/github/pr/checkout'],
+      ['POST', '/api/github/issue/create'],
+      ['POST', '/api/github/issue/comment'],
+      ['POST', '/api/github/issue/state'],
+      ['GET', '/api/project/tree'],
+      ['GET', '/api/project/search'],
       ['GET', '/api/magpie/quota'],
       ['GET', '/api/magpie/usage'],
       ['POST', '/api/magpie/select-model'],
@@ -1015,6 +1022,7 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
   const ccsHome = path.join(tempRoot, '.cc-switch');
   fs.mkdirSync(path.join(repoDir, '.git'), { recursive: true });
   fs.writeFileSync(path.join(repoDir, 'app.js'), 'x\n');
+  fs.writeFileSync(path.join(repoDir, 'notes.txt'), 'ProjectSearchNeedle\nsecond line\n');
   fs.mkdirSync(ccsHome, { recursive: true });
   {
     const { DatabaseSync } = await import('node:sqlite');
@@ -1113,6 +1121,18 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     }
     if (command === 'gh' && args[0] === 'pr' && args[1] === 'review') {
       return { stdout: 'Reviewed\n', stderr: '' };
+    }
+    if (command === 'gh' && args[0] === 'pr' && args[1] === 'merge') {
+      return { stdout: 'Merged pull request #7\n', stderr: '' };
+    }
+    if (command === 'gh' && args[0] === 'pr' && args[1] === 'checkout') {
+      return { stdout: 'Switched to branch fix\n', stderr: '' };
+    }
+    if (command === 'gh' && args[0] === 'issue' && args[1] === 'create') {
+      return { stdout: 'https://github.com/octocat/hello/issues/21\n', stderr: '' };
+    }
+    if (command === 'gh' && args[0] === 'issue' && ['comment', 'close', 'reopen'].includes(args[1])) {
+      return { stdout: 'issue updated\n', stderr: '' };
     }
     if (command === 'gh' && args[0] === 'api' && String(args[1] || '').startsWith('notifications?')) {
       return {
@@ -1221,12 +1241,18 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     const settingsPut = await fetch(`${handle.baseUrl}/api/settings`, {
       method: 'PUT',
       headers,
-      body: JSON.stringify({ terminalFontSize: 17, magpieAutoStart: false }),
+      body: JSON.stringify({
+        terminalFontSize: 17,
+        magpieAutoStart: false,
+        shortcuts: { commandPalette: 'Ctrl+Alt+P' },
+      }),
     });
     assert.equal(settingsPut.status, 200);
     const settingsBody = await settingsPut.json();
     assert.equal(settingsBody.settings.terminalFontSize, 17);
     assert.equal(settingsBody.settings.magpieAutoStart, false);
+    assert.equal(settingsBody.settings.shortcuts.commandPalette, 'Ctrl+Alt+P');
+    assert.equal(settingsBody.settings.shortcuts.projectSearch, 'Ctrl+Shift+S');
     assert.ok(fs.existsSync(path.join(configDir, 'settings.json')));
 
     const branches = await fetch(`${handle.baseUrl}/api/git/branches?path=${encodeURIComponent(repoDir)}`).then((r) => r.json());
@@ -1281,6 +1307,58 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
       body: JSON.stringify({ path: repoDir, number: 7, action: 'comment', body: 'looks good' }),
     });
     assert.equal(reviewRes.status, 200);
+    const mergeRes = await fetch(`${handle.baseUrl}/api/github/pr/merge`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, number: 7, method: 'squash', deleteBranch: true }),
+    });
+    assert.equal(mergeRes.status, 200);
+    assert.equal((await mergeRes.json()).method, 'squash');
+    const checkoutRes = await fetch(`${handle.baseUrl}/api/github/pr/checkout`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, number: 7 }),
+    });
+    assert.equal(checkoutRes.status, 200);
+    assert.equal((await checkoutRes.json()).ok, true);
+    const createIssueRes = await fetch(`${handle.baseUrl}/api/github/issue/create`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, title: 'New issue', body: 'Issue body' }),
+    });
+    assert.equal(createIssueRes.status, 201);
+    const createdIssue = await createIssueRes.json();
+    assert.equal(createdIssue.number, 21);
+    assert.equal(createdIssue.url, 'https://github.com/octocat/hello/issues/21');
+    const issueCommentRes = await fetch(`${handle.baseUrl}/api/github/issue/comment`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, number: 5, body: 'Thanks' }),
+    });
+    assert.equal(issueCommentRes.status, 200);
+    const issueStateRes = await fetch(`${handle.baseUrl}/api/github/issue/state`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, number: 5, state: 'close', comment: 'fixed' }),
+    });
+    assert.equal(issueStateRes.status, 200);
+    assert.equal((await issueStateRes.json()).state, 'closed');
+    const treeRes = await fetch(`${handle.baseUrl}/api/project/tree?path=${encodeURIComponent(repoDir)}`);
+    assert.equal(treeRes.status, 200);
+    const treeBody = await treeRes.json();
+    assert.ok(treeBody.entries.some((entry) => entry.name === 'notes.txt' && entry.type === 'file'));
+    assert.equal(treeBody.entries.some((entry) => entry.name === '.git'), false);
+    const searchRes = await fetch(
+      `${handle.baseUrl}/api/project/search?path=${encodeURIComponent(repoDir)}&q=ProjectSearchNeedle`,
+    );
+    assert.equal(searchRes.status, 200);
+    const searchBody = await searchRes.json();
+    assert.equal(searchBody.results[0].path, 'notes.txt');
+    assert.equal(searchBody.results[0].line, 1);
+    const badTreeRes = await fetch(
+      `${handle.baseUrl}/api/project/tree?path=${encodeURIComponent(repoDir)}&dir=${encodeURIComponent('../')}`,
+    );
+    assert.equal(badTreeRes.status, 400);
     const notificationsRes = await fetch(`${handle.baseUrl}/api/github/notifications?refresh=1`);
     assert.equal(notificationsRes.status, 200);
     const notificationsBody = await notificationsRes.json();

@@ -18,6 +18,11 @@ import {
   getIssueDetails,
   getWorkflowRunDetails,
   listGithubNotifications,
+  mergePullRequest,
+  checkoutPullRequest,
+  createIssue,
+  addIssueComment,
+  setIssueState,
 } from './github.js';
 import {
   listProjectChanges,
@@ -64,6 +69,7 @@ import {
 } from './ccs.js';
 import { describeOmp, describePi } from './omp-pi.js';
 import { resolveWorkingDirectory } from './shell.js';
+import { listProjectTree, searchProjectFiles } from './project-files.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(MODULE_DIR, '../public');
@@ -392,6 +398,45 @@ export async function startServer(options = {}) {
           sendJson(res, 200, data);
           return;
         }
+        if (pathname === '/api/project/tree') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const data = await listProjectTree(target, {
+              dir: url.searchParams.get('dir') || '',
+              limit: url.searchParams.get('limit') || undefined,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '无法读取工程目录', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/project/search') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const data = await searchProjectFiles(target, url.searchParams.get('q') || '', {
+              limit: url.searchParams.get('limit') || undefined,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '搜索工程失败', code: err?.code });
+          }
+          return;
+        }
         if (pathname === '/api/github/repos') {
           if (method !== 'GET') {
             sendJson(res, 405, { error: '不支持的请求方法' });
@@ -538,6 +583,91 @@ export async function startServer(options = {}) {
             sendJson(res, 200, data);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 PR 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/github/issue/create') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await createIssue(target, { title: body.title, body: body.body }, { env, run: options.githubRun });
+            sendJson(res, 201, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '创建 Issue 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/github/issue/comment') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await addIssueComment(target, body.number, body.body, { env, run: options.githubRun });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '评论 Issue 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/github/issue/state') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await setIssueState(
+              target,
+              body.number,
+              { state: body.state, comment: body.comment },
+              { env, run: options.githubRun },
+            );
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '更新 Issue 状态失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/github/pr/merge') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await mergePullRequest(
+              target,
+              body.number,
+              { method: body.method, deleteBranch: body.deleteBranch },
+              { env, run: options.githubRun },
+            );
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '合并 PR 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/github/pr/checkout') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await checkoutPullRequest(target, body.number, { env, run: options.githubRun });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Checkout PR 失败', code: err?.code });
           }
           return;
         }

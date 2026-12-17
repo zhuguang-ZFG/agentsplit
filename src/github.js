@@ -1105,3 +1105,154 @@ export async function submitPullRequestReview(
     output: stdout.trim().slice(0, 2000),
   };
 }
+
+/** Merge a Pull Request using gh pr merge. */
+export async function mergePullRequest(
+  rawPath,
+  number,
+  { method = 'merge', deleteBranch = false } = {},
+  { env = process.env, run = defaultRun, timeoutMs = 60000 } = {},
+) {
+  const prNumber = validatePrNumber(number);
+  const cleanMethod = String(method || 'merge').trim();
+  if (!['merge', 'squash', 'rebase'].includes(cleanMethod)) {
+    throw httpError(400, '不支持的合并方式', 'INVALID_MERGE_METHOD');
+  }
+  const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
+  const args = ['pr', 'merge', String(prNumber), `--${cleanMethod}`, '-R', repo.fullName];
+  if (deleteBranch) args.push('--delete-branch');
+  let stdout;
+  try {
+    const res = await run(ghCommand(env), args, ghOptions(env, gitRoot, timeoutMs));
+    stdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(502, `合并 Pull Request 失败：${commandFailure(err)}`, 'PR_MERGE_FAILED');
+  }
+  return {
+    ok: true,
+    number: prNumber,
+    method: cleanMethod,
+    deleteBranch: Boolean(deleteBranch),
+    repo: repo.fullName,
+    output: stdout.trim().slice(0, 2000),
+  };
+}
+
+/** Check out a Pull Request branch locally using gh pr checkout. */
+export async function checkoutPullRequest(
+  rawPath,
+  number,
+  { env = process.env, run = defaultRun, timeoutMs = 60000 } = {},
+) {
+  const prNumber = validatePrNumber(number);
+  const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
+  let stdout;
+  try {
+    const res = await run(ghCommand(env), ['pr', 'checkout', String(prNumber), '-R', repo.fullName], {
+      env,
+      cwd: gitRoot,
+      timeout: timeoutMs,
+    });
+    stdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(502, `Checkout Pull Request 失败：${commandFailure(err)}`, 'PR_CHECKOUT_FAILED');
+  }
+  return { ok: true, number: prNumber, repo: repo.fullName, output: stdout.trim().slice(0, 2000) };
+}
+
+function cleanIssueTitle(value) {
+  const title = String(value ?? '').trim();
+  if (!title || title.length > 256 || /\r|\n/.test(title)) {
+    throw httpError(400, 'Issue 标题不能为空且最多 256 个字符', 'INVALID_TITLE');
+  }
+  return title;
+}
+
+function cleanIssueBody(value, { required = false } = {}) {
+  const body = String(value ?? '').trim();
+  if (body.length > 20000) throw httpError(400, '内容最多 20000 个字符', 'INVALID_BODY');
+  if (required && !body) throw httpError(400, '评论内容不能为空', 'INVALID_BODY');
+  return body;
+}
+
+/** Create a GitHub Issue with gh issue create. */
+export async function createIssue(
+  rawPath,
+  { title, body } = {},
+  { env = process.env, run = defaultRun, timeoutMs = 60000 } = {},
+) {
+  const cleanTitle = cleanIssueTitle(title);
+  const cleanBody = cleanIssueBody(body);
+  const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
+  const args = ['issue', 'create', '-R', repo.fullName, '--title', cleanTitle, '--body', cleanBody];
+  let stdout;
+  try {
+    const res = await run(ghCommand(env), args, ghOptions(env, gitRoot, timeoutMs));
+    stdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(502, `创建 Issue 失败：${commandFailure(err)}`, 'ISSUE_CREATE_FAILED');
+  }
+  const url = /https:\/\/github\.com\/[^\s]+\/issues\/\d+/.exec(stdout)?.[0] || '';
+  const numberMatch = /\/issues\/(\d+)/.exec(url);
+  return {
+    ok: true,
+    repo: repo.fullName,
+    url,
+    number: numberMatch ? Number(numberMatch[1]) : null,
+    output: stdout.trim().slice(0, 2000),
+  };
+}
+
+/** Add a comment to an Issue. */
+export async function addIssueComment(
+  rawPath,
+  number,
+  body,
+  { env = process.env, run = defaultRun, timeoutMs = 30000 } = {},
+) {
+  const issueNumber = validateIssueNumber(number);
+  const cleanBody = cleanIssueBody(body, { required: true });
+  const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
+  let stdout;
+  try {
+    const res = await run(
+      ghCommand(env),
+      ['issue', 'comment', String(issueNumber), '-R', repo.fullName, '--body', cleanBody],
+      ghOptions(env, gitRoot, timeoutMs),
+    );
+    stdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(502, `评论 Issue 失败：${commandFailure(err)}`, 'ISSUE_COMMENT_FAILED');
+  }
+  return { ok: true, number: issueNumber, repo: repo.fullName, output: stdout.trim().slice(0, 2000) };
+}
+
+/** Close or reopen an Issue, optionally with a closing comment. */
+export async function setIssueState(
+  rawPath,
+  number,
+  { state, comment } = {},
+  { env = process.env, run = defaultRun, timeoutMs = 30000 } = {},
+) {
+  const issueNumber = validateIssueNumber(number);
+  const action = state === 'close' || state === 'closed' ? 'close' : state === 'reopen' || state === 'open' ? 'reopen' : '';
+  if (!action) throw httpError(400, '不支持的 Issue 状态操作', 'INVALID_STATE');
+  const cleanComment = cleanIssueBody(comment);
+  const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
+  const args = ['issue', action, String(issueNumber), '-R', repo.fullName];
+  if (cleanComment) args.push('--comment', cleanComment);
+  let stdout;
+  try {
+    const res = await run(ghCommand(env), args, ghOptions(env, gitRoot, timeoutMs));
+    stdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(502, `更新 Issue 状态失败：${commandFailure(err)}`, 'ISSUE_STATE_FAILED');
+  }
+  return {
+    ok: true,
+    number: issueNumber,
+    state: action === 'close' ? 'closed' : 'open',
+    repo: repo.fullName,
+    output: stdout.trim().slice(0, 2000),
+  };
+}

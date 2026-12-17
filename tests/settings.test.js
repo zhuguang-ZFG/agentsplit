@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_SETTINGS, normalizeSettings, readSettings, writeSettings } from '../src/settings.js';
+import { DEFAULT_SETTINGS, DEFAULT_SHORTCUTS, normalizeSettings, readSettings, writeSettings } from '../src/settings.js';
 
 test('normalizeSettings fills defaults, clamps font size and coerces booleans', () => {
   assert.deepEqual(normalizeSettings(null), DEFAULT_SETTINGS);
@@ -18,9 +18,16 @@ test('normalizeSettings fills defaults, clamps font size and coerces booleans', 
     notifyOnlyWhenUnfocused: false,
     terminalFontSize: 22,
     magpieAutoStart: false,
+    shortcuts: DEFAULT_SHORTCUTS,
   });
   assert.equal(normalizeSettings({ terminalFontSize: 2 }).terminalFontSize, 10);
   assert.equal(normalizeSettings({ terminalFontSize: 'bad' }).terminalFontSize, 13);
+  const withShortcuts = normalizeSettings({
+    shortcuts: { commandPalette: 'ctrl+alt+p', projectSearch: 'bad', extra: 'Ctrl+K' },
+  });
+  assert.equal(withShortcuts.shortcuts.commandPalette, 'Ctrl+Alt+P');
+  assert.equal(withShortcuts.shortcuts.projectSearch, DEFAULT_SHORTCUTS.projectSearch);
+  assert.equal(withShortcuts.shortcuts.extra, undefined);
 });
 
 test('readSettings and writeSettings merge patches atomically on disk', async () => {
@@ -38,6 +45,10 @@ test('readSettings and writeSettings merge patches atomically on disk', async ()
     assert.equal(patched.terminalFontSize, 16);
     assert.equal(patched.magpieAutoStart, false);
     assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), patched);
+    const withShortcut = await writeSettings(file, { shortcuts: { commandPalette: 'Ctrl+Alt+P' } });
+    assert.equal(withShortcut.shortcuts.commandPalette, 'Ctrl+Alt+P');
+    assert.equal(withShortcut.shortcuts.projectSearch, DEFAULT_SHORTCUTS.projectSearch);
+    assert.equal(withShortcut.terminalFontSize, 16);
 
     fs.writeFileSync(file, 'not json');
     assert.deepEqual(await readSettings(file), DEFAULT_SETTINGS);
