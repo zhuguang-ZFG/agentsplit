@@ -132,6 +132,10 @@ export class SocketClient {
     this.state = 'idle';
   }
 
+  get readyState() {
+    return this.ws ? this.ws.readyState : WebSocket.CLOSED;
+  }
+
   connect() {
     this.closed = false;
     this._open();

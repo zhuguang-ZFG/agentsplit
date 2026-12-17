@@ -419,7 +419,9 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
       ['POST', '/api/git/amend'],
       ['POST', '/api/git/push'],
       ['GET', '/api/git/stashes'],
+      ['GET', '/api/git/stash/diff'],
       ['POST', '/api/git/stash'],
+      ['POST', '/api/git/hunk'],
       ['POST', '/api/files/reveal'],
       ['GET', '/api/github/pr?number=1'],
       ['GET', '/api/github/issue?number=1'],
@@ -436,11 +438,14 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
       ['POST', '/api/github/run/rerun'],
       ['POST', '/api/github/pr/draft'],
       ['POST', '/api/github/pr/edit'],
+      ['POST', '/api/github/pr/comment'],
       ['GET', '/api/project/tree'],
       ['GET', '/api/project/search'],
       ['GET', '/api/project/file'],
+      ['PUT', '/api/project/file'],
       ['GET', '/api/project/scripts'],
       ['POST', '/api/project/run-script'],
+      ['GET', '/api/project/ports'],
       ['GET', '/api/magpie/quota'],
       ['GET', '/api/magpie/usage'],
       ['POST', '/api/magpie/select-model'],
@@ -1216,6 +1221,12 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     if (command === 'gh' && args[0] === 'api' && args[1] === '--method' && args[2] === 'PUT') {
       return { stdout: '', stderr: '' };
     }
+    if (command === 'gh' && args[0] === 'api' && args[1] === '--method' && args[2] === 'POST') {
+      return {
+        stdout: JSON.stringify({ id: 55, html_url: 'https://github.com/octocat/hello/pull/7#discussion_r55' }),
+        stderr: '',
+      };
+    }
     if (command === 'gh' && args[0] === 'issue' && args[1] === 'create') {
       return { stdout: 'https://github.com/octocat/hello/issues/21\n', stderr: '' };
     }
@@ -1322,6 +1333,7 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
       githubRun,
       magpieCliRun,
       revealSpawn: () => ({ on() {}, unref() {} }),
+      portsRun: async () => ({ stdout: '', stderr: '' }),
       ccsProbePort: async () => false,
     });
     const headers = { 'Content-Type': 'application/json' };
@@ -1469,6 +1481,21 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     });
     assert.equal(checkoutRes.status, 200);
     assert.equal((await checkoutRes.json()).ok, true);
+    const prCommentRes = await fetch(`${handle.baseUrl}/api/github/pr/comment`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        path: repoDir,
+        number: 7,
+        file: 'app.js',
+        line: 2,
+        side: 'RIGHT',
+        body: 'Inline note',
+        commitId: 'abcdef123456',
+      }),
+    });
+    assert.equal(prCommentRes.status, 201);
+    assert.equal((await prCommentRes.json()).id, 55);
     const createIssueRes = await fetch(`${handle.baseUrl}/api/github/issue/create`, {
       method: 'POST',
       headers,
@@ -1524,6 +1551,39 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     assert.equal(preview.file, 'app.js');
     assert.equal(preview.content, 'x\n');
     assert.equal(preview.binary, false);
+    assert.equal(typeof preview.hash, 'string');
+    const saveRes = await fetch(`${handle.baseUrl}/api/project/file`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        path: repoDir,
+        file: 'app.js',
+        content: 'saved\n',
+        expectedHash: preview.hash,
+      }),
+    });
+    assert.equal(saveRes.status, 200);
+    const saved = await saveRes.json();
+    assert.equal(fs.readFileSync(path.join(repoDir, 'app.js'), 'utf8'), 'saved\n');
+    const staleSaveRes = await fetch(`${handle.baseUrl}/api/project/file`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        path: repoDir,
+        file: 'app.js',
+        content: 'stale\n',
+        expectedHash: preview.hash,
+      }),
+    });
+    assert.equal(staleSaveRes.status, 409);
+    assert.equal((await staleSaveRes.json()).code, 'FILE_CHANGED');
+    const portsRes = await fetch(
+      `${handle.baseUrl}/api/project/ports?path=${encodeURIComponent(repoDir)}&paneId=p1&refresh=1`,
+    );
+    assert.equal(portsRes.status, 404);
+    const projectPortsRes = await fetch(`${handle.baseUrl}/api/project/ports?path=${encodeURIComponent(repoDir)}`);
+    assert.equal(projectPortsRes.status, 200);
+    assert.equal((await projectPortsRes.json()).available, true);
     const scriptsRes = await fetch(`${handle.baseUrl}/api/project/scripts?path=${encodeURIComponent(repoDir)}`);
     assert.equal(scriptsRes.status, 200);
     const scriptsBody = await scriptsRes.json();

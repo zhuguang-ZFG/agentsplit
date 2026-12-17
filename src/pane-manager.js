@@ -1236,6 +1236,7 @@ export class PaneManager extends EventEmitter {
       cwd: pane.cwd,
       requestedAdapterId: pane.requestedAdapterId,
       command: pane.launchCommand,
+      scriptCommand: pane.initialCommand || null,
       cols: pane.cols,
       rows: pane.rows,
       pid: pane.rootPid,

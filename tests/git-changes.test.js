@@ -21,6 +21,8 @@ import {
   listStashes,
   stashChanges,
   stashAction,
+  getStashDiff,
+  applyFileHunk,
 } from '../src/git-changes.js';
 
 function makeTempDir() {
@@ -537,15 +539,33 @@ test('listCommits and getCommitDetails parse history, file filters, stats and di
     throw new Error(`unexpected ${args.join(' ')}`);
   };
   try {
-    const commits = await listCommits(repo, { limit: 5, file: 'src/a.js', env: {}, run });
+    const commits = await listCommits(repo, {
+      limit: 5,
+      file: 'src/a.js',
+      author: 'Alice',
+      since: '2026-01-01',
+      until: '2026-02-01',
+      branch: 'main',
+      env: {},
+      run,
+    });
     assert.equal(commits.isGit, true);
     assert.equal(commits.file, 'src/a.js');
     assert.equal(commits.commits.length, 2);
     assert.equal(commits.commits[0].shortHash, 'abc1234');
     assert.deepEqual(commits.commits[0].refs, ['HEAD -> main', 'tag: v1']);
+    assert.equal(commits.filters.author, 'Alice');
     const logCall = calls.find((args) => args[0] === 'log');
+    assert.ok(logCall.includes('--author=Alice'));
+    assert.ok(logCall.includes('--since=2026-01-01'));
+    assert.ok(logCall.includes('--until=2026-02-01'));
+    assert.ok(logCall.includes('main'));
     assert.ok(logCall.includes('--'));
     assert.equal(logCall[logCall.length - 1], 'src/a.js');
+    await assert.rejects(
+      listCommits(repo, { branch: '--no-pager', env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_BRANCH',
+    );
 
     const details = await getCommitDetails(repo, 'abc1234', { env: {}, run });
     assert.equal(details.commit.author, 'Alice');
@@ -698,6 +718,117 @@ test('listStashes, stashChanges and stashAction parse and run stash operations',
     await assert.rejects(
       stashChanges(repo, { message: 'x' }, { env: {}, run: nothingRun }),
       (err) => err.status === 409 && err.code === 'NOTHING_TO_STASH',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('getStashDiff reads patch context and truncates long output', async () => {
+  const root = makeTempDir();
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  const calls = [];
+  const run = async (command, args) => {
+    calls.push(args);
+    if (args[0] === 'stash' && args[1] === 'list') {
+      return {
+        stdout: ['stash@{0}', 'abc1234', '2026-01-02T00:00:00Z', 'On main: wip'].join('\x00') + '\x1e',
+        stderr: '',
+      };
+    }
+    if (args[0] === 'stash' && args[1] === 'show') {
+      return {
+        stdout: `diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-old\n+new\n+${'x'.repeat(100)}\n`,
+        stderr: '',
+      };
+    }
+    throw new Error(`unexpected ${args.join(' ')}`);
+  };
+  try {
+    const result = await getStashDiff(repo, 0, { env: {}, run });
+    assert.equal(result.ref, 'stash@{0}');
+    assert.equal(result.stash.message, 'On main: wip');
+    assert.match(result.diff, /\+new/);
+    assert.equal(result.truncated, false);
+    const showCall = calls.find((args) => args[1] === 'show');
+    assert.ok(showCall.includes('--include-untracked'));
+    const truncated = await getStashDiff(repo, 0, { env: {}, run, maxBytes: 64 });
+    assert.equal(truncated.truncated, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('applyFileHunk applies a single hunk to index and supports reverse unstaging', async () => {
+  const root = makeTempDir();
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  const diffText = [
+    'diff --git a/a.txt b/a.txt',
+    'index 111..222 100644',
+    '--- a/a.txt',
+    '+++ b/a.txt',
+    '@@ -1,2 +1,2 @@',
+    ' first',
+    '-old1',
+    '+new1',
+    '@@ -10,2 +10,2 @@',
+    ' tenth',
+    '-old2',
+    '+new2',
+    '',
+  ].join('\n');
+  const calls = [];
+  const run = async (command, args, opts = {}) => {
+    calls.push({ args, opts });
+    if (args[0] === 'diff') return { stdout: diffText, stderr: '' };
+    if (args[0] === 'apply') return { stdout: '', stderr: '' };
+    if (args[0] === 'status') return { stdout: ' M a.txt\0', stderr: '' };
+    throw new Error(`unexpected ${args.join(' ')}`);
+  };
+  try {
+    const staged = await applyFileHunk(repo, 'a.txt', 1, { env: {}, run });
+    assert.equal(staged.ok, true);
+    assert.equal(staged.hunkIndex, 1);
+    const applyCall = calls.find((call) => call.args[0] === 'apply');
+    assert.deepEqual(applyCall.args.slice(0, 3), ['apply', '--cached', '--whitespace=nowarn']);
+    assert.ok(applyCall.opts.input.includes('@@ -10,2 +10,2 @@'));
+    assert.equal(applyCall.opts.input.includes('@@ -1,2 +1,2 @@'), false);
+    assert.ok(applyCall.opts.input.includes('diff --git a/a.txt b/a.txt'));
+
+    calls.length = 0;
+    const unstaged = await applyFileHunk(repo, 'a.txt', 0, { reverse: true, env: {}, run });
+    assert.equal(unstaged.reverse, true);
+    const diffCall = calls.find((call) => call.args[0] === 'diff');
+    assert.ok(diffCall.args.includes('--cached'));
+    const reverseCall = calls.find((call) => call.args[0] === 'apply');
+    assert.ok(reverseCall.args.includes('--reverse'));
+
+    await assert.rejects(
+      applyFileHunk(repo, 'a.txt', 9, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_HUNK',
+    );
+    await assert.rejects(
+      applyFileHunk(repo, 'a.txt', -1, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_HUNK',
+    );
+    const noHunkRun = async (command, args) => {
+      if (args[0] === 'diff') return { stdout: '', stderr: '' };
+      throw new Error('unexpected');
+    };
+    await assert.rejects(
+      applyFileHunk(repo, 'a.txt', 0, { env: {}, run: noHunkRun }),
+      (err) => err.status === 409 && err.code === 'NO_HUNKS',
+    );
+    const conflictRun = async (command, args) => {
+      if (args[0] === 'diff') return { stdout: diffText, stderr: '' };
+      if (args[0] === 'apply') throw Object.assign(new Error('fail'), { stderr: 'patch does not apply' });
+      throw new Error('unexpected');
+    };
+    await assert.rejects(
+      applyFileHunk(repo, 'a.txt', 0, { env: {}, run: conflictRun }),
+      (err) => err.status === 409 && err.code === 'HUNK_APPLY_FAILED',
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

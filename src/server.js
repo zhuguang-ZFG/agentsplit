@@ -27,6 +27,7 @@ import {
   rerunWorkflowRun,
   setPullRequestDraft,
   editPullRequest,
+  addPullRequestLineComment,
 } from './github.js';
 import {
   listProjectChanges,
@@ -46,6 +47,8 @@ import {
   listStashes,
   stashChanges,
   stashAction,
+  getStashDiff,
+  applyFileHunk,
 } from './git-changes.js';
 import { saveClipboardImage } from './clipboard-image.js';
 import { openFileLocation, revealFileLocation } from './open-file.js';
@@ -82,8 +85,9 @@ import {
 } from './ccs.js';
 import { describeOmp, describePi } from './omp-pi.js';
 import { resolveWorkingDirectory } from './shell.js';
-import { listProjectTree, readProjectFile, searchProjectFiles } from './project-files.js';
+import { listProjectTree, readProjectFile, searchProjectFiles, writeProjectFile } from './project-files.js';
 import { readProjectScripts, resolveProjectScript } from './project-scripts.js';
+import { listListeningPorts } from './ports.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(MODULE_DIR, '../public');
@@ -447,11 +451,7 @@ export async function startServer(options = {}) {
           }
           return;
         }
-        if (pathname === '/api/project/file') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
+        if (pathname === '/api/project/file' && method === 'GET') {
           try {
             const target = resolveWorkingDirectory(
               url.searchParams.get('path') || manager.defaultCwd,
@@ -464,6 +464,66 @@ export async function startServer(options = {}) {
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, {
               error: err?.message || '读取工程文件失败',
+              code: err?.code,
+            });
+          }
+          return;
+        }
+        if (pathname === '/api/project/file' && (method === 'PUT' || method === 'POST')) {
+          try {
+            const body = await readJsonBody(req, 8 * 1024 * 1024);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await writeProjectFile(target, body.file, body.content, {
+              expectedHash: body.expectedHash,
+              force: body.force === true,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            const details = err?.details && typeof err.details === 'object' ? err.details : {};
+            sendJson(res, Number(err?.status) || 400, {
+              error: err?.message || '保存工程文件失败',
+              code: err?.code,
+              ...details,
+            });
+          }
+          return;
+        }
+        if (pathname === '/api/project/ports') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            if (manager.sampler?.enabled) {
+              try {
+                await manager.sampler.refreshNow();
+              } catch {
+                // fall back to last snapshot
+              }
+            }
+            let excludePorts = [];
+            try {
+              const address = httpServer.address();
+              if (address && typeof address === 'object' && address.port) excludePorts = [address.port];
+            } catch {
+              excludePorts = [];
+            }
+            const data = await listListeningPorts({
+              manager,
+              paneId: url.searchParams.get('paneId') || '',
+              projectPath: target,
+              platform: options.platform || process.platform,
+              run: options.portsRun,
+              excludePorts,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, {
+              error: err?.message || '检测监听端口失败',
               code: err?.code,
             });
           }
@@ -860,6 +920,33 @@ export async function startServer(options = {}) {
           }
           return;
         }
+        if (pathname === '/api/github/pr/comment') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await addPullRequestLineComment(
+              target,
+              body.number,
+              {
+                body: body.body,
+                path: body.file,
+                line: body.line,
+                side: body.side,
+                commitId: body.commitId,
+              },
+              { env, run: options.githubRun },
+            );
+            githubProjectCache.clear();
+            sendJson(res, 201, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '添加行内评论失败', code: err?.code });
+          }
+          return;
+        }
         if (pathname === '/api/github/pr/draft') {
           if (method !== 'POST') {
             sendJson(res, 405, { error: '不支持的请求方法' });
@@ -1061,6 +1148,10 @@ export async function startServer(options = {}) {
             const data = await listCommits(target, {
               file: url.searchParams.get('file') || '',
               limit: url.searchParams.get('limit') || 20,
+              author: url.searchParams.get('author') || '',
+              since: url.searchParams.get('since') || '',
+              until: url.searchParams.get('until') || '',
+              branch: url.searchParams.get('branch') || '',
               env,
               run: options.gitRun || options.githubRun,
             });
@@ -1083,6 +1174,38 @@ export async function startServer(options = {}) {
             sendJson(res, 200, data);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取提交详情失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/git/stash/diff' && method === 'GET') {
+          try {
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const data = await getStashDiff(target, url.searchParams.get('index') || 0, {
+              env,
+              run: options.gitRun || options.githubRun,
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 Stash Diff 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/git/hunk' && method === 'POST') {
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await applyFileHunk(target, body.file, body.hunkIndex, {
+              reverse: body.reverse === true,
+              env,
+              run: options.gitRun || options.githubRun,
+            });
+            githubProjectCache.clear();
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '应用 Change Hunk 失败', code: err?.code });
           }
           return;
         }

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { findExecutable } from './catalog.js';
@@ -8,11 +9,21 @@ const MAX_ENTRIES = 200;
 const MAX_FILES = 5000;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
-function httpError(status, message, code) {
+function httpError(status, message, code, details = null) {
   const err = new Error(message);
   err.status = status;
   if (code) err.code = code;
+  if (details && typeof details === 'object') err.details = details;
   return err;
+}
+
+function hashBuffer(buffer) {
+  return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
+function looksBinary(buffer) {
+  const slice = buffer.subarray(0, Math.min(buffer.length, 8192));
+  return slice.includes(0) || slice.includes(0xff);
 }
 
 function toPosix(value) {
@@ -380,17 +391,85 @@ export async function readProjectFile(
   } finally {
     await handle.close().catch(() => {});
   }
-  const binary =
-    buffer.subarray(0, Math.min(buffer.length, 8192)).includes(0) ||
-    buffer.subarray(0, Math.min(buffer.length, 8192)).includes(0xff);
+  const binary = looksBinary(buffer);
+  const truncated = stat.size > limit;
   return {
     projectPath: root,
     file: rel,
     size: stat.size,
     bytesRead: buffer.length,
-    truncated: stat.size > limit,
+    truncated,
     binary,
+    hash: truncated || binary ? null : hashBuffer(buffer),
+    mtimeMs: stat.mtimeMs,
     content: binary ? '' : buffer.toString('utf8'),
+  };
+}
+
+/** Save a project-relative text file, optionally checking the expected sha256 hash. */
+export async function writeProjectFile(
+  projectPath,
+  file,
+  content,
+  { expectedHash = '', force = false, maxBytes = 2 * 1024 * 1024 } = {},
+) {
+  const { root } = await resolveProjectTarget(projectPath, '');
+  const { rel, abs } = normalizeProjectFile(root, file);
+  let stat;
+  try {
+    stat = await fsp.lstat(abs);
+  } catch {
+    throw httpError(404, `文件不存在：${rel}`, 'FILE_NOT_FOUND');
+  }
+  if (stat.isSymbolicLink()) throw httpError(400, '不支持编辑符号链接', 'INVALID_FILE');
+  if (!stat.isFile()) throw httpError(400, '目标不是文件', 'INVALID_FILE');
+  const rootReal = await fsp.realpath(root).catch(() => path.resolve(root));
+  const fileReal = await fsp.realpath(abs).catch(() => path.resolve(abs));
+  if (fileReal !== rootReal && !fileReal.startsWith(rootReal + path.sep)) {
+    throw httpError(400, '文件路径超出工程范围', 'INVALID_FILE');
+  }
+  const limit = Math.max(1024, Math.min(4 * 1024 * 1024, Number(maxBytes) || 2 * 1024 * 1024));
+  if (stat.size > limit) throw httpError(413, '文件过大，无法在应用内编辑', 'FILE_TOO_LARGE');
+  const nextBuffer = Buffer.from(String(content ?? ''), 'utf8');
+  if (nextBuffer.length > limit) throw httpError(413, '保存内容过大', 'FILE_TOO_LARGE');
+  const currentBuffer = await fsp.readFile(abs);
+  if (looksBinary(currentBuffer)) throw httpError(400, '二进制文件不支持编辑', 'BINARY_FILE');
+  const currentHash = hashBuffer(currentBuffer);
+  if (!force && expectedHash && String(expectedHash) !== currentHash) {
+    throw httpError(409, '文件已被外部修改，请重新加载或强制保存', 'FILE_CHANGED', {
+      currentHash,
+      mtimeMs: stat.mtimeMs,
+    });
+  }
+  const tempFile = `${abs}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    await fsp.writeFile(tempFile, nextBuffer);
+    await fsp.rename(tempFile, abs);
+  } catch (err) {
+    await fsp.rm(tempFile, { force: true }).catch(() => {});
+    if (['EPERM', 'EEXIST', 'EBUSY', 'EACCES'].includes(err?.code)) {
+      try {
+        await fsp.writeFile(abs, nextBuffer);
+      } catch (writeErr) {
+        throw httpError(500, `保存文件失败：${writeErr?.message || writeErr}`, 'WRITE_FAILED');
+      }
+    } else {
+      throw httpError(500, `保存文件失败：${err?.message || err}`, 'WRITE_FAILED');
+    }
+  }
+  let mtimeMs = Date.now();
+  try {
+    mtimeMs = (await fsp.stat(abs)).mtimeMs;
+  } catch {
+    // keep fallback timestamp
+  }
+  return {
+    ok: true,
+    projectPath: root,
+    file: rel,
+    size: nextBuffer.length,
+    hash: hashBuffer(nextBuffer),
+    mtimeMs,
   };
 }
 

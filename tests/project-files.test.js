@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { listProjectTree, readProjectFile, searchProjectFiles } from '../src/project-files.js';
+import { listProjectTree, readProjectFile, searchProjectFiles, writeProjectFile } from '../src/project-files.js';
 
 function makeProject() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-files-'));
@@ -154,6 +154,33 @@ test('readProjectFile returns text previews, truncates and rejects binary/traver
     await assert.rejects(
       readProjectFile(root, 'src'),
       (err) => err.status === 400 && err.code === 'INVALID_FILE',
+    );
+    const saved = await writeProjectFile(root, 'text.txt', 'updated\ncontent\n', { expectedHash: preview.hash });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.file, 'text.txt');
+    assert.notEqual(saved.hash, preview.hash);
+    assert.equal(fs.readFileSync(path.join(root, 'text.txt'), 'utf8'), 'updated\ncontent\n');
+    await assert.rejects(
+      writeProjectFile(root, 'text.txt', 'stale write', { expectedHash: preview.hash }),
+      (err) => err.status === 409 && err.code === 'FILE_CHANGED' && typeof err.details?.currentHash === 'string',
+    );
+    const forced = await writeProjectFile(root, 'text.txt', 'forced\n', {
+      expectedHash: preview.hash,
+      force: true,
+    });
+    assert.equal(forced.ok, true);
+    assert.equal(fs.readFileSync(path.join(root, 'text.txt'), 'utf8'), 'forced\n');
+    await assert.rejects(
+      writeProjectFile(root, 'bin.dat', 'text'),
+      (err) => err.status === 400 && err.code === 'BINARY_FILE',
+    );
+    await assert.rejects(
+      writeProjectFile(root, '../outside.txt', 'x'),
+      (err) => err.status === 400 && err.code === 'INVALID_FILE',
+    );
+    await assert.rejects(
+      writeProjectFile(root, 'missing.txt', 'x'),
+      (err) => err.status === 404 && err.code === 'FILE_NOT_FOUND',
     );
     try {
       fs.symlinkSync(outside, path.join(root, 'link.txt'), 'file');

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -19,7 +19,71 @@ function gitCommand(env) {
   return String(env?.AGENTSPLIT_GIT || 'git');
 }
 
-function defaultRun(command, args, { env, cwd, timeout = 15000 } = {}) {
+function runWithInput(command, args, { env, cwd, timeout = 15000, input = '' } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      env: env || process.env,
+      cwd,
+      windowsHide: true,
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let timer = null;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) {
+        err.stdout = stdout;
+        err.stderr = stderr;
+        reject(err);
+        return;
+      }
+      resolve({ stdout, stderr });
+    };
+    timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      const err = new Error(`命令超时（${timeout}ms）`);
+      err.killed = true;
+      finish(err);
+    }, timeout);
+    child.stdout?.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+      if (stdout.length + stderr.length > 16 * 1024 * 1024) {
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+      }
+    });
+    child.stderr?.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.on('error', finish);
+    child.on('close', (code) => {
+      if (code === 0) {
+        finish(null);
+      } else {
+        const err = new Error(`命令失败（退出码 ${code}）`);
+        err.code = code;
+        finish(err);
+      }
+    });
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(String(input ?? ''), 'utf8');
+  });
+}
+
+function defaultRun(command, args, { env, cwd, timeout = 15000, input = null } = {}) {
+  if (input !== null && input !== undefined) {
+    return runWithInput(command, args, { env, cwd, timeout, input });
+  }
   return new Promise((resolve, reject) => {
     execFile(
       command,
@@ -612,18 +676,38 @@ export async function amendCommit(rawPath, message, { env = process.env, run = d
   };
 }
 
+function cleanHistoryFilter(value, label, maxLength = 120) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  if (text.length > maxLength || /[\u0000-\u001f\u007f]/.test(text)) {
+    throw httpError(400, `${label}不合法`, 'INVALID_FILTER');
+  }
+  return text;
+}
+
 export async function listCommits(
   rawPath,
-  { file = '', limit = 20, env = process.env, run = defaultRun } = {},
+  { file = '', limit = 20, author = '', since = '', until = '', branch = '', env = process.env, run = defaultRun } = {},
 ) {
   const projectPath = await requireDirectory(rawPath);
   const gitRoot = findGitRootUp(projectPath);
   const max = Math.max(1, Math.min(100, Number(limit) || 20));
+  const cleanAuthor = cleanHistoryFilter(author, '作者', 100);
+  const cleanSince = cleanHistoryFilter(since, '起始时间', 64);
+  const cleanUntil = cleanHistoryFilter(until, '结束时间', 64);
+  const cleanBranch = cleanHistoryFilter(branch, '分支', 200);
+  if (cleanBranch && !/^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]+$/.test(cleanBranch)) {
+    throw httpError(400, '分支名不合法', 'INVALID_BRANCH');
+  }
   if (!gitRoot) {
-    return { projectPath, gitRoot: null, isGit: false, file: null, commits: [] };
+    return { projectPath, gitRoot: null, isGit: false, file: null, commits: [], filters: null };
   }
   const rel = String(file || '').trim() ? normalizeRelativeFile(gitRoot, file).rel : null;
   const args = ['log', '-n', String(max), '--format=%H%x00%h%x00%an%x00%aI%x00%D%x00%s%x1e'];
+  if (cleanAuthor) args.push(`--author=${cleanAuthor}`);
+  if (cleanSince) args.push(`--since=${cleanSince}`);
+  if (cleanUntil) args.push(`--until=${cleanUntil}`);
+  if (cleanBranch) args.push(cleanBranch);
   if (rel) args.push('--', rel);
   let stdout;
   try {
@@ -641,6 +725,7 @@ export async function listCommits(
     gitRoot,
     isGit: true,
     file: rel,
+    filters: { author: cleanAuthor, since: cleanSince, until: cleanUntil, branch: cleanBranch },
     commits: parseCommitRecords(stdout).slice(0, max),
   };
 }
@@ -835,6 +920,114 @@ export async function stashAction(
     output: stdout.trim().slice(0, 2000),
     changes: await listProjectChanges(projectPath, { env, run }),
     stashes: (await listStashes(projectPath, { env, run })).stashes,
+  };
+}
+
+function splitUnifiedDiff(diff) {
+  const lines = String(diff || '').replace(/\r\n/g, '\n').split('\n');
+  const starts = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].startsWith('@@ ')) starts.push(i);
+  }
+  if (!starts.length) {
+    return { header: lines.join('\n').replace(/\n+$/, ''), hunks: [] };
+  }
+  const header = lines.slice(0, starts[0]).join('\n').replace(/\n+$/, '');
+  const hunks = starts.map((start, index) =>
+    lines
+      .slice(start, index + 1 < starts.length ? starts[index + 1] : lines.length)
+      .join('\n')
+      .replace(/\n+$/, ''),
+  );
+  return { header, hunks };
+}
+
+export async function getStashDiff(
+  rawPath,
+  index = 0,
+  { env = process.env, run = defaultRun, maxBytes = MAX_DIFF_BYTES } = {},
+) {
+  const stashIndex = normalizeStashIndex(index);
+  const { projectPath, gitRoot } = await requireGitRoot(rawPath);
+  const ref = `stash@{${stashIndex}}`;
+  let stdout = '';
+  let thrown = null;
+  try {
+    const res = await run(
+      gitCommand(env),
+      ['stash', 'show', '--no-color', '--no-ext-diff', '--no-textconv', '-p', '--include-untracked', ref],
+      { env, cwd: gitRoot, timeout: 20000 },
+    );
+    stdout = res.stdout || '';
+  } catch (err) {
+    thrown = err;
+    try {
+      const res = await run(
+        gitCommand(env),
+        ['stash', 'show', '--no-color', '--no-ext-diff', '--no-textconv', '-p', ref],
+        { env, cwd: gitRoot, timeout: 20000 },
+      );
+      stdout = res.stdout || '';
+      thrown = null;
+    } catch (fallbackErr) {
+      thrown = fallbackErr;
+    }
+  }
+  if (thrown) {
+    throw httpError(502, `读取 Stash Diff 失败：${commandFailure(thrown)}`, 'STASH_DIFF_FAILED');
+  }
+  const stash = (await listStashes(projectPath, { env, run })).stashes.find((item) => item.index === stashIndex) || null;
+  const cut = truncateUtf8(stdout, Math.max(64, maxBytes));
+  return { projectPath, gitRoot, index: stashIndex, ref, stash, diff: cut.text, truncated: cut.truncated };
+}
+
+export async function applyFileHunk(
+  rawPath,
+  file,
+  hunkIndex,
+  { reverse = false, env = process.env, run = defaultRun } = {},
+) {
+  const { projectPath, gitRoot } = await requireGitRoot(rawPath);
+  const { rel } = normalizeRelativeFile(gitRoot, file);
+  const index = Number(hunkIndex);
+  if (!Number.isInteger(index) || index < 0) {
+    throw httpError(400, 'Hunk 索引不合法', 'INVALID_HUNK');
+  }
+  const diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv'];
+  if (reverse) diffArgs.push('--cached');
+  diffArgs.push('--', rel);
+  let diffStdout = '';
+  try {
+    const res = await run(gitCommand(env), diffArgs, { env, cwd: gitRoot, timeout: 20000 });
+    diffStdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(502, `读取 Diff 失败：${commandFailure(err)}`, 'DIFF_FAILED');
+  }
+  const { header, hunks } = splitUnifiedDiff(diffStdout);
+  if (!hunks.length) throw httpError(409, '当前文件没有可应用的 Change Hunk', 'NO_HUNKS');
+  if (index >= hunks.length) {
+    throw httpError(400, `Hunk 索引超出范围（共 ${hunks.length} 块）`, 'INVALID_HUNK');
+  }
+  const patch = `${header}\n${hunks[index]}\n`;
+  const applyArgs = ['apply', '--cached', '--whitespace=nowarn'];
+  if (reverse) applyArgs.push('--reverse');
+  applyArgs.push('-');
+  try {
+    await run(gitCommand(env), applyArgs, {
+      env: nonInteractiveEnv(env),
+      cwd: gitRoot,
+      timeout: 15000,
+      input: patch,
+    });
+  } catch (err) {
+    throw httpError(409, `应用变更块失败：${commandFailure(err)}`, 'HUNK_APPLY_FAILED');
+  }
+  return {
+    ok: true,
+    file: rel,
+    hunkIndex: index,
+    reverse: Boolean(reverse),
+    changes: await listProjectChanges(projectPath, { env, run }),
   };
 }
 

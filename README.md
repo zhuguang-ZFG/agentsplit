@@ -9,8 +9,8 @@
 - 操作与非嵌入式终端一致：不劫持 `Ctrl+C/D/Z/R/L`、`Tab`、方向键、`Shift+Enter` 等；复制粘贴、右键菜单、中文输入、滚轮回滚按原生终端习惯工作。
 - 自由分屏（最多 6 个窗格）：横/竖分屏、拖拽分隔条、拖动标题栏把手交换窗格位置、最大化、重命名、重启、关闭、广播输入。
 - 工程选择：顶栏工程切换器支持输入路径、目录浏览、最近工程、自动扫描 Git 工程，并可直接打开 GitHub 仓库（输入 `owner/repo` / HTTPS / SSH 地址克隆到本机并切换为当前工程；已登录 `gh` 可列出并克隆私有仓库，否则走 `git clone` 克隆公开仓库）；桌面版提供系统文件夹选择器。
-- **GitHub 工程概览与写操作**：顶栏工程切换器右侧的 GitHub 按钮查看当前工程：仓库信息与可见性、当前分支与领先/落后、未提交变更、最近提交（点击查看提交详情与 Diff，「全部历史」查看工程/文件级提交历史）、打开的 Pull Request、打开的 Issue 与最近 Actions 运行记录；点击 PR / Issue / Actions 行在应用内查看详情（Issue 正文与评论；Actions 运行 Job / 步骤列表与失败步骤日志，支持重新运行全部或失败任务）。支持应用内新建 Issue（标题 / 正文）、发表评论、关闭 / 重新打开 Issue；PR 详情支持选择 Merge / Squash / Rebase 合并（可选删除分支，两步确认）、Checkout PR 分支到本地、草稿/可审查状态切换、添加/移除标签、请求/移除审查人；需要登录 `gh` 才能读取/写入远端信息。
-- **GitHub 通知**：顶栏铃铛按钮显示未读数（每 90 秒及窗口回到前台时刷新，30 秒缓存可手动刷新），弹窗列出最近未读通知（仓库、类型、原因中文标签、相对时间），支持按标题/仓库/原因过滤与「全部标为已读」（`PUT /notifications`），点击通知用系统浏览器打开对应 PR / Issue / Commit 页面，并可直达 GitHub 通知页；通过 `gh api notifications` 读取，未登录时给出提示。
+- **GitHub 工程概览与写操作**：顶栏工程切换器右侧的 GitHub 按钮查看当前工程：仓库信息与可见性、当前分支与领先/落后、未提交变更、最近提交（点击查看提交详情与 Diff，「全部历史」查看工程/文件级提交历史并按分支/作者/日期筛选）、打开的 Pull Request、打开的 Issue 与最近 Actions 运行记录；点击 PR / Issue / Actions 行在应用内查看详情（Issue 正文与评论；Actions 运行 Job / 步骤列表与失败步骤日志，支持重新运行全部或失败任务）。支持应用内新建 Issue（标题 / 正文）、发表评论、关闭 / 重新打开 Issue；PR 详情支持选择 Merge / Squash / Rebase 合并（可选删除分支，两步确认）、Checkout PR 分支到本地、草稿切换、标签（仓库标签自动补全）与审查人管理、按文件过滤 Diff、点击 Diff 行发表行内评论（`gh api` review comments）。
+- **GitHub 通知**：顶栏铃铛按钮显示未读数（每 90 秒及窗口回到前台时刷新，30 秒缓存可手动刷新），弹窗列出最近未读通知（仓库、类型、原因中文标签、相对时间），支持单条「标为已读」、「全部标为已读」、按标题/仓库/类型/原因过滤，以及本地静音规则（仓库 / 类型 / 原因，持久化到本地偏好并从徽标未读数扣除）；点击通知用系统浏览器打开对应 PR / Issue / Commit 页面，并可直达 GitHub 通知页；通过 `gh api notifications` 读取，未登录时给出提示。
 - **工作区变更与 Diff**：GitHub 概览弹窗同时列出当前 Git 工程未提交变更（修改 / 新增 / 删除 / 未跟踪 / 重命名 / 复制 / 冲突 / 类型变更），点击文件查看 unified diff（+/- 着色；暂存与未暂存同时存在时可切换；未跟踪文本合成新增 Diff，二进制/过长有提示）；Diff 面板可打开该文件的提交历史并查看提交详情/Diff。
 - **文件拖放 / 截图粘贴 / 文件链接**：桌面版拖放文件进窗格插入按 Shell 转义的路径；剪贴板截图在粘贴时保存为临时 PNG 并插入路径；终端输出里的 `file:line:col` 可点击，优先用 VS Code / Cursor 定位行列，否则系统默认程序打开。
 - **布局模板 / 多 Agent 一键启动**：顶栏「模板」把当前分屏布局、各窗格智能体与目录保存到 `<AGENTSPLIT_HOME>/templates.json`；应用时确认替换当前窗格并按模板重建多 Agent 布局（最多 6 个窗格；应用前校验智能体已安装，启动失败时尽量恢复原布局）。
@@ -18,14 +18,14 @@
 - **内置 Magpie 网关**：应用内嵌 [yetone/magpie](https://github.com/yetone/magpie) CLI（MIT，Windows x64 当前 v0.1.6649），启动时自动运行 `magpie serve --web=127.0.0.1:0`：在 `127.0.0.1:3425` 提供 OpenAI / Anthropic / Gemini 兼容网关，并在本机随机端口提供 Magpie 管理界面；面板可启停/刷新网关、查看模型/路由组/供应商、配额窗口与 7 天用量、打开内嵌 Magpie 管理面板（Electron 子窗口）；启动器可直接选择 Magpie 模型并调用 `magpie <agent> <model>` 切换；检测到本机已有 Magpie 网关时直接复用，不重复启动；启用 local-key 校验时支持读取 `local-key` 并提示鉴权状态。
 - **Magpie 插件支持**：内置 Magpie CLI 本身支持社区插件（`magpie plugin`）与 14 个内置插件；AgentSplit 的窗口与缩放面板新增可折叠「Magpie 插件」区域，可查看已安装社区插件（启用/停用状态、提供的 provider、安装时间）、插件供应商与内置插件状态，支持启停单个社区插件与一键 `plugin update`；安装新插件与登录插件供应商通过 Magpie 管理界面完成。
 - **系统通知与设置中心**：等待输入/空闲切换时发送桌面通知（可仅窗口失焦时通知）；顶栏设置窗口集中管理通知、终端字号（10–22）、Magpie 自动启动与后台守护进程状态。
-- **Git 工作流**：GitHub 概览内支持工作区变更暂存/全部暂存/取消暂存/丢弃（两步确认；仅有已暂存变更时不再显示无效的丢弃按钮）、填写提交信息提交已暂存变更（Enter 提交）、Amend 上次提交（两步确认，可用新信息改写或并入已暂存改动）、Stash 全部变更并在列表弹出/应用/删除、推送当前分支（无上游时自动 `git push -u origin <branch>`）、分支列表/新建/切换（带脏工作区保护）、当前分支创建 PR、PR 详情内嵌审查（正文、评论、审查结论、统一 Diff、评论与提交审查），提交历史与提交详情（文件统计与 unified Diff）。
+- **Git 工作流**：GitHub 概览内支持工作区变更暂存/全部暂存/取消暂存/丢弃（两步确认；仅有已暂存变更时不再显示无效的丢弃按钮）、按 Hunk 暂存/取消暂存（`git apply --cached [--reverse]` 写入 stdin）、填写提交信息提交已暂存变更（Enter 提交）、Amend 上次提交（两步确认，可用新信息改写或并入已暂存改动）、Stash 全部变更并在列表查看 Diff/弹出/应用/删除、推送当前分支（无上游时自动 `git push -u origin <branch>`）、分支列表/新建/切换（带脏工作区保护）、当前分支创建 PR、PR 详情内嵌审查（正文、评论、审查结论、统一 Diff、评论与提交审查），提交历史（按分支 / 作者 / 日期筛选）与提交详情（文件统计与 unified Diff）。
 - **会话持久化守护**：服务端可作为后台守护运行（`bin/agentsplit-daemon.js`），关闭桌面窗口后窗格与 Magpie 继续存活，重新打开自动连接并回放会话；设置中心可停止守护。
 - **系统托盘与快捷切换**：桌面版创建系统托盘图标，关闭主窗口时隐藏到托盘而不是退出（托盘菜单「退出 AgentSplit」才真正退出）；托盘菜单显示当前工程与窗格 / 工作 / 等待输入数量，支持显示主窗口、新建智能体 / 窗格、打开命令面板、选择工程、快速切换最近工程、设置、Magpie 管理与退出；托盘状态由渲染进程同步，托盘操作通过 IPC 触发主窗口对应动作。
 - **命令面板**：顶栏终端图标或 `Ctrl+Shift+P`（终端聚焦时同样生效）打开命令面板，支持关键词过滤与 ↑↓ / Enter / Esc 键盘操作；内置命令包括新建智能体 / 直接新建 Shell 窗格、聚焦下一个 / 上一个窗格、关闭 / 重启当前窗格、导出当前窗格日志、切换工程 / 最近工程、运行工程脚本、布局模板、GitHub 工程信息 / 通知 / 新建 Issue、Git 分支管理 / 提交历史、Magpie Provider/Profile 管理、窗口与缩放 / Magpie 网关、设置、帮助、切换侧栏、广播输入、最大化当前窗格、搜索工程文件 / 当前窗格、检查更新。
-- **工程文件树与全文搜索**：侧栏「工程文件」默认折叠（点击标题展开，状态持久化到本地偏好；`Ctrl+Shift+S` / 命令面板「搜索工程文件」会自动展开并聚焦），按层懒加载工程目录（跳过任意层级的 `node_modules`、`.git`、`release`、`dist`、隐藏临时目录，不跟随符号链接）；文件行统一为「点击打开编辑器 + 右侧 ＋ 插入绝对路径到当前终端」，右键可先在应用内预览文件（带行号、定位搜索结果行、可转入编辑器），或插入相对/绝对路径、复制绝对/相对路径、在资源管理器中显示、打开所在目录；搜索框支持文件名与文本内容搜索（优先使用 `rg`，缺失或失败时回退 Node 扫描；跳过二进制、上限 100 条结果），支持区分大小写、正则（仅内容）、包含/排除路径（支持 `*`、`**`、`?`）与文件类型过滤（筛选条件持久化到本地偏好），搜索结果同样支持点击定位行号与 ＋ 插入带行号的绝对路径（`file:line`）。
-- **运行工程脚本**：命令面板「运行工程脚本…」读取当前工程 `package.json` 的 `scripts`，按 `packageManager` 字段或 lockfile 识别 npm / pnpm / yarn / bun；校验脚本名后在新分屏 Shell 窗格中执行 `pm run <name>`，窗格标题显示脚本名，重启与恢复窗格时保留启动命令；名称不安全的脚本会被跳过并提示。
+- **工程文件树与全文搜索**：侧栏「工程文件」默认折叠（点击标题展开，状态持久化到本地偏好；`Ctrl+Shift+S` / 命令面板「搜索工程文件」会自动展开并聚焦），按层懒加载工程目录（跳过任意层级的 `node_modules`、`.git`、`release`、`dist`、隐藏临时目录，不跟随符号链接）；文件行统一为「点击打开编辑器 + 右侧 ＋ 插入绝对路径到当前终端」，右键可先在应用内预览或轻量编辑保存（带行号、目标行定位、sha256 冲突检测、重新加载磁盘版本/强制保存，可转入外部编辑器），或插入相对/绝对路径、复制绝对/相对路径、在资源管理器中显示、打开所在目录；搜索框支持文件名与文本内容搜索（优先使用 `rg`，缺失或失败时回退 Node 扫描；跳过二进制、上限 100 条结果），支持区分大小写、正则（仅内容）、包含/排除路径（支持 `*`、`**`、`?`）与文件类型过滤（筛选条件持久化到本地偏好），搜索结果同样支持点击定位行号与 ＋ 插入带行号的绝对路径（`file:line`）。
+- **运行工程脚本与端口检测**：命令面板「运行工程脚本…」读取当前工程 `package.json` 的 `scripts`，按 `packageManager` 字段或 lockfile 识别 npm / pnpm / yarn / bun；校验脚本名后在新分屏 Shell 窗格中执行 `pm run <name>`，窗格标题显示脚本名，重启与恢复窗格时保留启动命令；记录最近运行脚本并显示在脚本弹窗/命令面板；脚本窗格右键可发送 Ctrl+C 停止脚本（保留 Shell）；窗格右键「查看监听端口…」检测该窗格进程树监听的 TCP 端口（Windows `netstat -ano` / POSIX `lsof`），支持复制地址或在系统浏览器打开。
 - **自定义快捷键**：设置中心「快捷键」可修改命令面板（默认 `Ctrl+Shift+P`）、项目搜索（`Ctrl+Shift+S`）、新建窗格（`Ctrl+Shift+N`）、新建 Shell（`Ctrl+Shift+T`）、下一个/上一个窗格（`Ctrl+Shift+ArrowRight` / `Ctrl+Shift+ArrowLeft`）、窗格搜索（`Ctrl+Shift+F`）、广播输入（`Ctrl+Shift+U`）、关闭窗格（`Ctrl+Shift+X`）、重启窗格（`Ctrl+Shift+E`）、最大化窗格（`Ctrl+Shift+M`）、切换侧栏（`Ctrl+Shift+B`）；支持修饰键组合校验、冲突提示与恢复默认，保存到 `settings.json`，终端聚焦时同样生效（命令面板快捷键在输入框聚焦时也可用）。
-- **终端导出**：窗格右键菜单或命令面板「导出当前窗格回滚日志」把完整回滚缓冲区导出为 `.log`（桌面版保存对话框，浏览器模式下载）；窗格搜索栏的 `⤓` 按钮导出当前搜索词的全部匹配行（含行号）。
+- **终端导出**：窗格右键菜单或命令面板可把完整回滚缓冲区导出为 `.log`、保留 ANSI 颜色的独立 HTML（按 xterm 单元格颜色/粗斜体/下划线/反色生成内联样式），或把会话录制屏幕帧导出为可播放/暂停/拖动进度的独立 HTML 回放（每窗格 1 秒采样，最多 300 帧 / 2 MB）；窗格搜索栏的 `⤓` 按钮导出当前搜索词的全部匹配行（含行号）。
 - **自动更新**：集成 `electron-updater`（GitHub Releases provider，仓库 `zhuguang-ZFG/agentsplit`）；安装版启动约 6 秒后自动检查更新，发现新版本发送系统通知并在设置中心「自动更新」区显示，可手动「检查更新 / 下载更新 / 重启并安装」，命令面板或托盘菜单的「检查更新…」可直接打开设置并触发检查。下载安装前会停止后台会话守护以避免文件占用；检测到从 `release/win-unpacked` 免安装目录运行时仍可检查/下载更新，但隐藏安装按钮并提示使用 NSIS 安装版；开发模式（`electron .`）与浏览器模式不执行自动更新。支持 `AGENTSPLIT_DISABLE_UPDATE_CHECK=1` 关闭启动检查、`AGENTSPLIT_UPDATE_FEED_URL` 覆盖 generic 更新源。
 - **CC Switch 迁移检测与一键导入**：检测 `~/.cc-switch`（`AGENTSPLIT_CCS_HOME` 可覆盖）、CCS 本地代理 15721 及 Claude Code / Codex / Embit 配置中的代理占用，提示受影响 Agent 并可备份 CC Switch 数据目录；设置中心「一键导入 Provider 到 Magpie」弹窗读取 `cc-switch.db` 的 Provider，预览协议 / Host / 模型（不返回 API Key），按「协议 + Base URL + Key」标记并默认跳过重复项，默认勾选其余可导入项后逐个调用 `magpie provider add`（Claude/Anthropic → `anthropic=`、Codex/Responses → `responses=`、Gemini → `gemini=`、其余 → `url=`），OAuth / 订阅 / 缺少 Key 或 Base URL 的项跳过并提示到 Magpie 管理界面登录；导入结果可「移除本次导入」回滚该批次创建的 Magpie Provider。
 - **Magpie Provider / Profile 管理**：窗口面板 → 「Provider / Profile 管理」打开内嵌管理弹窗：列出自定义 API Provider（协议、Base URL、模型数、是否已设置 Key，不回显 Key），支持新增、编辑、测试连接与两步确认删除；Profile 区可保存当前 Agent 设置为 Profile、应用 / 删除 Profile、绑定 / 解绑当前工程，切换工程时自动 `magpie use` 该工程绑定的 Profile。
@@ -330,9 +330,11 @@ flowchart LR
 | `GET` | `/api/fs/list?path=` | 目录浏览（目录列表、Git 标记、父目录、快捷入口） |
 | `GET` | `/api/project/tree?path=&dir=&limit=` | 工程文件树单层目录（过滤忽略目录、跳过符号链接、目录优先排序） |
 | `GET` | `/api/project/search?path=&q=&limit=&case=1&regex=1&include=&exclude=&type=` | 工程文件名 / 文本内容搜索（`case=1` 区分大小写、`regex=1` 正则且仅搜内容、`include/exclude` 路径 glob、`type` 扩展名列表；跳过二进制与忽略目录、结果上限与截断标记；返回 `filters` 与 `engine`） |
-| `GET` | `/api/project/file?path=&file=&maxBytes=` | 读取工程内单文件文本预览（拒绝绝对路径/`..`/符号链接，默认最多 512 KB，检测二进制并返回 `truncated/binary/content`） |
+| `GET` | `/api/project/file?path=&file=&maxBytes=` | 读取工程内单文件文本预览/编辑（拒绝绝对路径/`..`/符号链接，默认最多 512 KB，检测二进制并返回 `truncated/binary/hash/content`） |
+| `PUT` | `/api/project/file` | `{ path, file, content, expectedHash?, force? }`：保存文本文件（sha256 冲突返回 `409 FILE_CHANGED`；原子临时文件替换；上限 2 MB） |
 | `GET` | `/api/project/scripts?path=` | 读取 `package.json` scripts 与包管理器（npm/pnpm/yarn/bun），返回 `{ isNodeProject, packageManager, scripts, skipped }` |
-| `POST` | `/api/project/run-script` | `{ path, name }`：校验脚本名后在新 Shell 窗格执行 `pm run <name>`（分屏、标题 `脚本: <name>`，支持恢复） |
+| `POST` | `/api/project/run-script` | `{ path, name }`：校验脚本名后在新 Shell 窗格执行 `pm run <name>`（分屏、标题 `脚本: <name>`，`scriptCommand` 纳入窗格元数据并随 `panes.json` 恢复） |
+| `GET` | `/api/project/ports?path=&paneId=&refresh=1` | 检测窗格进程树监听的 TCP 端口（Windows `netstat -ano` / POSIX `lsof`），返回 `{ ports: [{ port, host, pid, paneId, url, processName }], available, error }`；不可用时优雅降级 |
 | `GET` | `/api/projects?refresh=1` | 自动发现的 Git 工程（30 秒缓存） |
 | `GET` | `/api/projects/sessions?path=&refresh=1` | 当前工程运行中的 agent 会话：`{ projectPath, scannedAt, processScan, counts, sessions }`，包含 `source: "pane"`（带 `paneId`/`status`）与 `source: "external"`（带 `pid`/`terminalHint`/`parentChain`） |
 | `GET` | `/api/github/repos?refresh=1` | 当前登录 GitHub CLI 账号可见仓库列表（60 秒缓存）：`{ available, authenticated, repos, reason?, error? }`；未安装或未登录 `gh` 时返回 `available/authenticated: false` 与提示 |
@@ -374,8 +376,9 @@ flowchart LR
 | `GET` | `/api/git/branches?path=` | 本地/远端分支与当前分支、领先落后、脏工作区标记 |
 | `POST` | `/api/git/branch` / `/api/git/switch` | `{ path, name }`：新建并切换分支 / 切换分支（脏工作区保护） |
 | `POST` | `/api/github/pr/create` | `{ path, title, body?, base?, draft? }`：为当前分支创建 PR |
-| `GET` | `/api/github/pr?path=&number=` | PR 详情：正文、评论、审查、文件与统一 Diff |
+| `GET` | `/api/github/pr?path=&number=` | PR 详情：正文、评论、审查、行内评论（`inlineComments`）、仓库标签（`repoLabels`）、`headSha`、文件与统一 Diff |
 | `POST` | `/api/github/pr/review` | `{ path, number, action, body? }`：提交 comment / approve / request-changes 审查 |
+| `POST` | `/api/github/pr/comment` | `{ path, number, file, line, side?, body, commitId? }`：通过 `gh api` 在 Diff 行发表行内审查评论 |
 | `POST` | `/api/github/pr/merge` | `{ path, number, method: "merge"|"squash"|"rebase", deleteBranch? }`：合并 PR |
 | `POST` | `/api/github/pr/checkout` | `{ path, number }`：Checkout PR 分支到本地 |
 | `POST` | `/api/github/pr/draft` | `{ path, number, draft }`：`gh pr ready [--undo]` 转换为草稿或标记为可审查 |
@@ -385,9 +388,11 @@ flowchart LR
 | `POST` | `/api/git/commit` | `{ path, message }`：提交已暂存变更（`GIT_TERMINAL_PROMPT=0`；空消息 `400`、无可提交内容 `409`），返回 `hash` 与更新后的变更列表 |
 | `POST` | `/api/git/push` | `{ path }`：推送当前分支（`GIT_TERMINAL_PROMPT=0`；没有上游分支时自动执行 `git push -u origin <branch>` 并返回 `upstreamSet: true`） |
 | `POST` | `/api/git/amend` | `{ path, message? }`：Amend 上次提交（消息为空时 `--no-edit`） |
-| `GET` | `/api/git/commits?path=&limit=&file=` | 最近提交列表；带 `file` 时返回该文件的提交历史 |
+| `GET` | `/api/git/commits?path=&limit=&file=&author=&since=&until=&branch=` | 最近提交列表；`file` 返回文件历史，`author/since/until/branch` 筛选提交 |
 | `GET` | `/api/git/commit?path=&hash=` | 提交详情：作者/提交者/时间/refs/说明、变更文件统计与 unified Diff |
 | `GET` | `/api/git/stashes?path=` | Stash 列表（`stash@{n}`、hash、时间、说明） |
+| `GET` | `/api/git/stash/diff?path=&index=` | 查看指定 Stash 的 unified Diff（优先 `--include-untracked`，过长截断） |
+| `POST` | `/api/git/hunk` | `{ path, file, hunkIndex, reverse? }`：仅暂存/取消暂存一个 Change Hunk（`git apply --cached [--reverse]` 经 stdin） |
 | `POST` | `/api/git/stash` | `{ path, action: "push"|"pop"|"apply"|"drop", message?, includeUntracked?, keepIndex?, index? }`：创建或操作 Stash（无变更 `409 NOTHING_TO_STASH`、冲突 `409 STASH_CONFLICT`） |
 | `POST` | `/api/daemon/shutdown` | 停止后台守护（仅供守护自身进程处理；Electron 通过 IPC 查询状态/启动/停止） |
 | `POST` | `/api/embit/configure` | `{ path, model, baseUrl?, providerType?, apiKeyEnv? }`：改写 Embit 项目 `.embit/config.toml` 的默认模型与 provider |
@@ -450,7 +455,7 @@ flowchart LR
 ## 测试与验证
 
 ```bash
-npm test                  # 176 个测试：单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作 + 工程文件树/搜索过滤/预览 + 工程脚本 + 快捷键 + 变更/Diff/提交/推送/Amend/Stash/提交历史/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
+npm test                  # 182 个测试：单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作/行内评论 + 工程文件树/搜索过滤/预览编辑 + 工程脚本/端口 + 快捷键 + 变更/Diff/Hunk/提交/推送/Amend/Stash/提交历史筛选/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
 ```
 
 - 清单引擎：23 份 herdr 清单全部编译（152 条规则），Claude/Codex/Gemini/OpenCode/Embit 状态 fixture，本地覆盖/非法覆盖回退，正则翻译。
@@ -469,7 +474,10 @@ npm test                  # 176 个测试：单元 + 真实 PTY 端到端 + 会�
 - GitHub 工程概览：非 Git 工程与缺失路径、Git 状态/领先落后/脏文件解析、最近提交、`gh repo view`/`pr list`/`issue list`/`run list` 归一化（含 Issue 标签）、非 GitHub origin 不调用 `gh`、无 origin/游离 HEAD、未登录 `gh` 保留本地信息并剥离 remote 凭据、`gh` 部分失败保留本地信息、API 鉴权/405/端到端读取。
 - 工作区变更与 Diff：`git status --porcelain=v1 -z` 解析（暂存/未暂存/未跟踪/重命名/冲突/截断/失败降级）、unified diff（staged 参数、未跟踪文本/二进制合成、二进制识别、截断、路径穿越与仓库外拒绝、未跟踪符号链接不跟随读取目标）；全部暂存、提交（校验消息/无暂存变更/输出 hash）、Amend（`--no-edit` / 新消息）、推送（无上游自动 `push -u origin <branch>`）、Stash 列表/创建/弹出/应用/删除/冲突与无变更错误、提交历史/文件历史/提交详情（文件统计与 Diff 截断）与仅暂存文件丢弃保护；仅暂存文件不显示丢弃按钮。
 - 工程搜索过滤：区分大小写、正则（校验非法正则）、包含/排除路径 glob、文件类型过滤，ripgrep 与 Node 回退路径结果一致；只匹配路径/内容过滤与非法过滤模式错误；筛选条件写入界面偏好并在刷新后恢复。
-- 工程文件预览与脚本：文本预览、512 KB 截断、二进制检测、路径穿越/符号链接拒绝；`package.json` scripts 读取、packageManager/lockfile 探测、非法脚本名跳过、脚本命令解析、API 鉴权与真实 PTY 窗格创建（标题/启动命令）。
+- 工程文件预览与脚本：文本预览、512 KB 截断、二进制检测、路径穿越/符号链接拒绝；sha256 保存与 `409 FILE_CHANGED` 冲突/强制保存；`package.json` scripts 读取、packageManager/lockfile 探测、非法脚本名跳过、脚本命令解析、API 鉴权与真实 PTY 窗格创建（标题/启动命令）。
+- Hunk / Stash / 历史筛选：`applyFileHunk` 单 Hunk `--cached [--reverse]` stdin 补丁与无 Hunk/冲突错误；Stash unidiff、截断与元数据；提交历史 `author/since/until/branch` 过滤参数与非法分支拒绝。
+- 端口与导出增强：`netstat -ano` / `lsof` 解析、进程树过滤、端口排除、URL 规范化与命令缺失降级；ANSI 调色板、带样式转义的 HTML 日志导出、含 `</script>` 安全转义的回放 HTML 导出。
+- GitHub PR 行内协作：PR 详情解析 `headRefOid`/行内评论/仓库标签；`addPullRequestLineComment` 校验与 `gh api` 参数；集成测试覆盖 PR 评论、文件保存冲突与端口 API。
 - 交互与导出：窗格拖动交换（`swapPaneIds` 保持分叉比例与树结构）、可配置快捷键（新建 Shell / 上下窗格 / 窗格搜索 / 广播 / 关闭 / 重启 / 最大化）规范化；终端日志与搜索结果导出格式（头部信息、大小写不敏感匹配、行号、非法文件名字符清理）；文件管理器 `reveal/openDir` 跨平台参数。
 - GitHub 协作：通知全部已读与单线程已读、PR 草稿切换与标签/审查人增删、Actions 重新运行（`--failed`）及参数校验；PR 详情解析标签与请求审查人。
 - 终端输入：Shell 路径转义（PowerShell/CMD/POSIX）、拖放路径拼接、`file:line:col` 检测（绝对/相对/裸文件名、忽略 URL 与版本号）、CJK 显示列宽、Windows/POSIX 路径解析。

@@ -23,6 +23,7 @@ import {
   rerunWorkflowRun,
   setPullRequestDraft,
   editPullRequest,
+  addPullRequestLineComment,
 } from '../src/github.js';
 
 function makeTempDir() {
@@ -670,6 +671,7 @@ test('getPullRequestDetails normalizes PR metadata, comments, reviews and diff',
           author: { login: 'alice' },
           baseRefName: 'main',
           headRefName: 'fix',
+          headRefOid: 'abcdef1234567890abcdef1234567890abcdef12',
           additions: 10,
           deletions: 3,
           changedFiles: 2,
@@ -689,6 +691,26 @@ test('getPullRequestDetails normalizes PR metadata, comments, reviews and diff',
     if (command === 'gh' && args[0] === 'pr' && args[1] === 'diff') {
       return { stdout: 'diff --git a/a.js b/a.js\n+new line\n', stderr: '' };
     }
+    if (command === 'gh' && args[0] === 'api' && args[1].includes('/pulls/7/comments?')) {
+      return {
+        stdout: JSON.stringify([
+          {
+            id: 9,
+            user: { login: 'carol' },
+            body: 'inline note',
+            path: 'a.js',
+            line: 9,
+            side: 'RIGHT',
+            created_at: '2026-01-05T00:00:00Z',
+            html_url: 'https://github.com/octocat/hello/pull/7#discussion_r9',
+          },
+        ]),
+        stderr: '',
+      };
+    }
+    if (command === 'gh' && args[0] === 'api' && args[1].includes('/labels?')) {
+      return { stdout: JSON.stringify([{ name: 'bug' }, { name: 'ui' }]), stderr: '' };
+    }
     throw new Error(`unexpected ${command} ${args.join(' ')}`);
   };
   try {
@@ -703,6 +725,12 @@ test('getPullRequestDetails normalizes PR metadata, comments, reviews and diff',
     assert.equal(result.pr.files[0].path, 'a.js');
     assert.deepEqual(result.pr.labels, ['bug', 'ui']);
     assert.deepEqual(result.pr.reviewRequests, ['dave', 'acme/core']);
+    assert.equal(result.pr.headSha, 'abcdef1234567890abcdef1234567890abcdef12');
+    assert.deepEqual(result.repoLabels, ['bug', 'ui']);
+    assert.equal(result.inlineComments.length, 1);
+    assert.equal(result.inlineComments[0].path, 'a.js');
+    assert.equal(result.inlineComments[0].line, 9);
+    assert.equal(result.inlineComments[0].author, 'carol');
     assert.match(result.diff, /\+new line/);
     assert.equal(result.truncated, false);
     assert.equal(result.diffError, null);
@@ -1217,6 +1245,74 @@ test('rerunWorkflowRun validates run id and forwards --failed', async () => {
       rerunWorkflowRun(repoDir, '5001', {}, { env: {}, run: failRun }),
       (err) => err.status === 502 && err.code === 'RUN_RERUN_FAILED',
     );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('addPullRequestLineComment validates and posts inline review comments', async () => {
+  const { root, repoDir } = makeGithubRepo();
+  const calls = [];
+  const run = async (command, args) => {
+    calls.push({ command, args });
+    if (command === 'git' && args[0] === 'remote') return { stdout: 'https://github.com/octocat/hello.git\n', stderr: '' };
+    if (command === 'gh' && args[0] === 'pr' && args[1] === 'view') {
+      return { stdout: JSON.stringify({ headRefOid: 'abcdef1234567890abcdef1234567890abcdef12' }), stderr: '' };
+    }
+    if (command === 'gh' && args[0] === 'api' && args[1] === '--method' && args[2] === 'POST') {
+      return {
+        stdout: JSON.stringify({ id: 99, html_url: 'https://github.com/octocat/hello/pull/7#discussion_r99' }),
+        stderr: '',
+      };
+    }
+    throw new Error(`unexpected ${command} ${args.join(' ')}`);
+  };
+  try {
+    const result = await addPullRequestLineComment(
+      repoDir,
+      7,
+      { body: 'Check this line', path: 'a.js', line: 9, side: 'RIGHT' },
+      { env: {}, run },
+    );
+    assert.equal(result.ok, true);
+    assert.equal(result.id, 99);
+    assert.match(result.url, /discussion_r99/);
+    assert.ok(calls.some((call) => call.command === 'gh' && call.args[1] === 'view'));
+    const postCall = calls.find((call) => call.args[1] === '--method' && call.args[2] === 'POST');
+    assert.equal(postCall.args[3], 'repos/octocat/hello/pulls/7/comments');
+    assert.ok(postCall.args.includes('body=Check this line'));
+    assert.ok(postCall.args.includes('path=a.js'));
+    assert.ok(postCall.args.includes('line=9'));
+    assert.ok(postCall.args.includes('side=RIGHT'));
+    assert.ok(postCall.args.includes('commit_id=abcdef1234567890abcdef1234567890abcdef12'));
+
+    calls.length = 0;
+    const withCommit = await addPullRequestLineComment(
+      repoDir,
+      7,
+      {
+        body: 'Left line',
+        path: 'a.js',
+        line: 3,
+        side: 'left',
+        commitId: 'deadbeef',
+      },
+      { env: {}, run },
+    );
+    assert.equal(withCommit.side, 'LEFT');
+    assert.equal(calls.some((call) => call.args[1] === 'view'), false);
+    for (const [input, code] of [
+      [{ body: '', path: 'a.js', line: 1 }, 'INVALID_BODY'],
+      [{ body: 'x', path: '', line: 1 }, 'INVALID_FILE'],
+      [{ body: 'x', path: 'a.js', line: 0 }, 'INVALID_LINE'],
+      [{ body: 'x', path: 'a.js', line: 1, side: 'TOP' }, 'INVALID_SIDE'],
+      [{ body: 'x', path: 'a.js', line: 1, commitId: 'bad hash' }, 'INVALID_COMMIT'],
+    ]) {
+      await assert.rejects(
+        addPullRequestLineComment(repoDir, 7, input, { env: {}, run }),
+        (err) => err.status === 400 && err.code === code,
+      );
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
