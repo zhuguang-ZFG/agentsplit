@@ -3075,10 +3075,13 @@ function applyUpdateStatus(info = {}) {
     });
   }
   if (state.update.status === 'downloaded' && previous.status !== 'downloaded') {
+    const portable = state.update.installSupported === false;
     showToast({
-      tone: 'success',
+      tone: portable ? 'warning' : 'success',
       title: '更新已下载',
-      text: `v${state.update.version || ''} · 在设置中重启并安装`,
+      text: portable
+        ? `v${state.update.version || ''} · 免安装版不支持自动替换安装，请使用 NSIS 安装版`
+        : `v${state.update.version || ''} · 在设置中重启并安装`,
       timeout: 5200,
       actionLabel: '打开设置',
       onAction: () => openSettingsModal(),
@@ -4181,7 +4184,11 @@ function openSettingsModal() {
           updateCheckBtn.disabled = true;
           updateDownloadBtn.hidden = false;
           updateBodyEl.textContent = `${info.message || `发现新版本 v${info.version || ''}`}${info.releaseName ? ` · ${info.releaseName}` : ''}`;
-          setHint('下载完成后会提示重启安装');
+          setHint(
+            info.installSupported === false
+              ? '当前为免安装版，仅可检查/下载更新；自动替换安装请使用 NSIS 安装版'
+              : '下载完成后会提示重启安装',
+          );
         } else if (info.status === 'downloading') {
           updateCheckBtn.disabled = true;
           updateDownloadBtn.hidden = true;
@@ -4191,9 +4198,16 @@ function openSettingsModal() {
           return;
         } else if (info.status === 'downloaded') {
           updateCheckBtn.disabled = true;
-          updateInstallBtn.hidden = false;
-          updateBodyEl.textContent = info.message || `新版本 v${info.version || ''} 已下载，重启后安装`;
-          setHint('安装会停止后台守护并重启应用');
+          if (info.installSupported === false) {
+            updateInstallBtn.hidden = true;
+            updateBodyEl.className = 'window-hint is-warning';
+            updateBodyEl.textContent = info.message || `新版本 v${info.version || ''} 已下载；当前为免安装版（win-unpacked），无法自动替换安装，请使用 NSIS 安装版`;
+            setHint('请下载 NSIS 安装版完成更新');
+          } else {
+            updateInstallBtn.hidden = false;
+            updateBodyEl.textContent = info.message || `新版本 v${info.version || ''} 已下载，重启后安装`;
+            setHint('安装会停止后台守护并重启应用');
+          }
         } else if (info.status === 'installing') {
           updateCheckBtn.disabled = true;
           updateBodyEl.textContent = info.message || '正在重启并安装更新…';

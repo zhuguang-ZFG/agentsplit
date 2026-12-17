@@ -3353,6 +3353,10 @@ button {
   color: #fca5a5;
 }
 
+.window-hint.is-warning {
+  color: #fbbf24;
+}
+
 .command-empty {
   padding: 18px 8px;
   color: var(--text-faint);

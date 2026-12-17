@@ -292,10 +292,24 @@ function updateSupported() {
   return Boolean(app.isPackaged);
 }
 
+function isPortableUnpacked() {
+  if (process.platform !== 'win32' || !app.isPackaged) return false;
+  try {
+    const executable = path.resolve(process.execPath);
+    const dir = path.dirname(executable).toLowerCase();
+    return path.basename(dir) === 'win-unpacked' || /[\\/]release[\\/]win-unpacked([\\/]|$)/.test(dir);
+  } catch {
+    return false;
+  }
+}
+
 function updateSnapshot() {
+  const portable = isPortableUnpacked();
   return {
     ...updateState,
     supported: updateSupported(),
+    portable,
+    installSupported: updateSupported() && !portable,
     currentVersion: app.getVersion(),
     autoCheck: process.env.AGENTSPLIT_DISABLE_UPDATE_CHECK !== '1',
   };
@@ -393,11 +407,14 @@ function initializeAutoUpdater() {
   });
   autoUpdater.on('update-downloaded', (info) => {
     const version = info?.version ? String(info.version) : updateState.version;
+    const portable = isPortableUnpacked();
     setUpdateState({
       status: 'downloaded',
       version,
       percent: 100,
-      message: `新版本 v${version || ''} 已下载，重启后安装`,
+      message: portable
+        ? `新版本 v${version || ''} 已下载；当前为免安装版（win-unpacked），无法自动替换安装，请使用 NSIS 安装版`
+        : `新版本 v${version || ''} 已下载，重启后安装`,
       error: null,
       checkedAt: Date.now(),
     });
@@ -482,6 +499,13 @@ async function installUpdate() {
   }
   if (updateState.status !== 'downloaded') {
     return setUpdateState({ error: '更新尚未下载完成', message: '请先下载更新' });
+  }
+  if (isPortableUnpacked()) {
+    return setUpdateState({
+      status: 'downloaded',
+      message: '当前为免安装版（win-unpacked），无法自动替换安装；请使用 NSIS 安装版更新',
+      error: null,
+    });
   }
   setUpdateState({ status: 'installing', message: '正在停止后台守护并重启安装更新…', error: null });
   try {
