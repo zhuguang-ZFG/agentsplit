@@ -46,4 +46,17 @@ contextBridge.exposeInMainWorld('agentsplitDesktop', {
   },
   openMagpiePanel: (url) => ipcRenderer.invoke('magpie:openPanel', url),
   stopDaemon: () => ipcRenderer.invoke('daemon:stop'),
+  getUpdateStatus: () => ipcRenderer.invoke('update:getStatus'),
+  checkForUpdates: () => ipcRenderer.invoke('update:check'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  onUpdateStatus: (callback) => {
+    ipcRenderer.on('update:status', (_event, status) => {
+      try {
+        callback(status || {});
+      } catch {
+        // ignore
+      }
+    });
+  },
 });

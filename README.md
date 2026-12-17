@@ -22,6 +22,7 @@
 - **会话持久化守护**：服务端可作为后台守护运行（`bin/agentsplit-daemon.js`），关闭桌面窗口后窗格与 Magpie 继续存活，重新打开自动连接并回放会话；设置中心可停止守护。
 - **系统托盘与快捷切换**：桌面版创建系统托盘图标，关闭主窗口时隐藏到托盘而不是退出（托盘菜单「退出 AgentSplit」才真正退出）；托盘菜单显示当前工程与窗格 / 工作 / 等待输入数量，支持显示主窗口、新建智能体 / 窗格、打开命令面板、选择工程、快速切换最近工程、设置、Magpie 管理与退出；托盘状态由渲染进程同步，托盘操作通过 IPC 触发主窗口对应动作。
 - **命令面板**：顶栏终端图标或 `Ctrl+Shift+P`（终端聚焦时同样生效）打开命令面板，支持关键词过滤与 ↑↓ / Enter / Esc 键盘操作；内置命令包括新建智能体、切换工程 / 最近工程、布局模板、GitHub 工程信息 / 通知、Magpie Provider/Profile 管理、窗口与缩放 / Magpie 网关、设置、帮助、切换侧栏、广播输入、最大化当前窗格、搜索当前窗格。
+- **自动更新**：集成 `electron-updater`（GitHub Releases provider，仓库 `zhuguang-ZFG/agentsplit`）；安装版启动约 6 秒后自动检查更新，发现新版本发送系统通知并在设置中心「自动更新」区显示，可手动「检查更新 / 下载更新 / 重启并安装」。下载安装前会停止后台会话守护以避免文件占用；开发模式（`electron .`）与浏览器模式不执行自动更新。支持 `AGENTSPLIT_DISABLE_UPDATE_CHECK=1` 关闭启动检查、`AGENTSPLIT_UPDATE_FEED_URL` 覆盖 generic 更新源。
 - **CC Switch 迁移检测与一键导入**：检测 `~/.cc-switch`（`AGENTSPLIT_CCS_HOME` 可覆盖）、CCS 本地代理 15721 及 Claude Code / Codex / Embit 配置中的代理占用，提示受影响 Agent 并可备份 CC Switch 数据目录；设置中心「一键导入 Provider 到 Magpie」弹窗读取 `cc-switch.db` 的 Provider，预览协议 / Host / 模型（不返回 API Key），按「协议 + Base URL + Key」标记并默认跳过重复项，默认勾选其余可导入项后逐个调用 `magpie provider add`（Claude/Anthropic → `anthropic=`、Codex/Responses → `responses=`、Gemini → `gemini=`、其余 → `url=`），OAuth / 订阅 / 缺少 Key 或 Base URL 的项跳过并提示到 Magpie 管理界面登录；导入结果可「移除本次导入」回滚该批次创建的 Magpie Provider。
 - **Magpie Provider / Profile 管理**：窗口面板 → 「Provider / Profile 管理」打开内嵌管理弹窗：列出自定义 API Provider（协议、Base URL、模型数、是否已设置 Key，不回显 Key），支持新增、编辑、测试连接与两步确认删除；Profile 区可保存当前 Agent 设置为 Profile、应用 / 删除 Profile、绑定 / 解绑当前工程，切换工程时自动 `magpie use` 该工程绑定的 Profile。
 - **Embit Magpie 配置**：启动器选择 Magpie 模型时同步改写 Embit 项目 `.embit/config.toml` 的默认模型与 `embit` provider 指向本地 Magpie 网关，并在启动 Embit 时自动注入 `EMBIT_BASE_URL` / `EMBIT_MODEL` / `EMBIT_API_KEY`。
@@ -65,6 +66,8 @@ npm run dist              # 生成 Windows NSIS 安装包 release/AgentSplit-Set
 ```
 
 `node-pty` 1.1.0 使用 N-API 预编译二进制，无需本机 C++ 工具链；因此打包配置关闭了 `npmRebuild`。
+
+自动更新发布流程：更新 `package.json` 版本号后运行 `npm run dist`，把 `release/AgentSplit-Setup-<version>.exe`、`release/AgentSplit-Setup-<version>.exe.blockmap`、`release/latest.yml` 上传到 GitHub Release（tag `v<version>`）；已安装的旧版会在启动后读取 `latest.yml` 检查并下载新版本。
 
 ## 选择工程
 
@@ -394,6 +397,8 @@ flowchart LR
 | `AGENTSPLIT_MAGPIE_WEB=0` | 启动网关时不带 `--web`（不启用 Magpie 管理页面） |
 | `AGENTSPLIT_MAGPIE_WEB_ADDR` | Magpie 管理页面监听地址（默认 `127.0.0.1:0` 随机端口） |
 | `AGENTSPLIT_MAGPIE_KEY` | 覆盖 Magpie 探测 key（默认依次 `MAGPIE_API_KEY` / `MAGPIE_KEY` → `local-key` 文件 → `magpie`） |
+| `AGENTSPLIT_DISABLE_UPDATE_CHECK=1` | 禁用安装版启动时的自动更新检查（仍可在设置中手动检查） |
+| `AGENTSPLIT_UPDATE_FEED_URL` | 覆盖自动更新源为 generic URL（默认使用 GitHub Releases 仓库 `zhuguang-ZFG/agentsplit`） |
 | `AGENTSPLIT_PROCESS_SCAN=0` | 禁用进程树识别，仅标题/屏幕 |
 | `AGENTSPLIT_PROCESS_INTERVAL_MS` | 进程采样间隔（默认 2500ms Windows / 1500ms POSIX） |
 | `AGENTSPLIT_IDLE_SETTLE_MS` | `working/blocked → idle` 稳定确认时间（默认 600ms） |
@@ -450,6 +455,7 @@ npm test                  # 153 个测试：单元 + 真实 PTY 端到端 + 会�
 - 识别依赖进程快照 + 屏幕规则：同一窗格同时运行多个 agent，或通过 VM / 容器完全隐藏子进程时，按「最浅层 + 最新创建」近似；Windows 上最多有约 2.5 秒识别延迟（可通过 `AGENTSPLIT_PROCESS_INTERVAL_MS` 调整）。
 - 状态规则随 agent 版本演进；若屏幕改版导致规则未命中，会显示「空闲（兜底）」而不是乱猜；可更新 `~/.agentsplit/manifests/` 下的清单。
 - 应用退出会结束由应用直接启动的窗格进程；桌面版关闭主窗口默认隐藏到系统托盘，需从托盘菜单「退出 AgentSplit」或设置中心的「停止后台守护并退出应用」真正退出；启用后台守护进程后，守护与其窗格在窗口关闭后继续运行，重新打开应用会自动连接；守护状态保存在 `<AGENTSPLIT_HOME>/daemon.json`。
+- 自动更新依赖 GitHub Release 中的 `latest.yml`、安装包与 `.blockmap` 资产，且仅安装版支持（`release/win-unpacked` 可直接检查更新，但完整安装/替换需 NSIS 安装版）；Windows 安装包未配置代码签名证书，更新安装时可能出现系统未知发布者提示。
 - 外部会话发现依赖进程工作目录：以其他用户 / 管理员身份运行、无法读取 PEB 或 `/proc` 的进程会被跳过（不猜测归属）；Windows 上以 PEB 偏移读取 x64/x86 目标，未来系统结构变化可能影响读取（失败时仅退化为 `cwd` 为空）。
 - 内置状态扩展默认安装到已存在的 Pi/OMP 全局扩展目录，手动在 Shell 中运行也会生效；若设置 `AGENTSPLIT_INSTALL_EXTENSIONS=0`、启动时对应 agent 配置目录尚不存在，或用户以 `--no-extensions` 启动 agent，则回退到已有 herdr 扩展/屏幕规则（Oh My Pi 无内置屏幕清单时仅识别身份）。真实 Pi TUI 的 UI 提示阻塞态已用临时提示扩展验证（无需付费模型）；权限系统/工具审批链路由本地 socket 事件模拟与桥接单测覆盖，未使用付费模型触发完整模型工具调用。
 - 外部会话仅做发现与位置展示，不接管或镜像已有 PTY，也不嵌入外部进程；终端类型（Windows Terminal、VS Code 等）由父进程链推断，未知时显示「外部终端」，Windows Terminal 内部的具体 pane 编号无法获取。

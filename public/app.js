@@ -192,6 +192,15 @@ const state = {
     error: null,
     reason: '',
   },
+  update: {
+    supported: false,
+    status: 'idle',
+    currentVersion: '',
+    version: null,
+    percent: null,
+    message: '',
+    error: null,
+  },
 };
 
 let socket = null;
@@ -204,6 +213,8 @@ const osc52Queue = [];
 let osc52Prompt = null;
 let osc52Busy = false;
 let windowModalSync = null;
+let updateStatusSync = null;
+let updateNotifiedVersion = null;
 
 // ------------------------------------------------------------------ helpers
 
@@ -2476,6 +2487,7 @@ function openHelpModal() {
           <li><strong>布局模板</strong>：顶栏「模板」把当前分屏布局、各窗格智能体与目录保存为模板（存储在 <code>&lt;AGENTSPLIT_HOME&gt;/templates.json</code>）；应用模板会确认后关闭当前窗格，并按保存的布局与智能体一键重建多 Agent 工作区。</li>
           <li><strong>窗口与缩放 / 内置 Magpie 网关</strong>：顶栏放大镜按钮打开窗口面板——界面/终端原生缩放（50%–200%）、全屏、始终置顶、移动到下一显示器、回到主屏居中、可选全局快捷键（Ctrl+Alt+↑/↓ 缩放、Ctrl+Alt+0 重置、Ctrl+Alt+F 全屏、Ctrl+Alt+T 置顶）；窗口状态保存到 <code>&lt;AGENTSPLIT_HOME&gt;/window-state.json</code>。面板同时管理内置 yetone/magpie 网关：自动/手动启动与停止、查看网关地址与模型列表、打开 Magpie 管理界面；检测到已有外部 Magpie 网关时直接复用，不重复启动。</li>
           <li><strong>命令面板与系统托盘</strong>：顶栏终端图标或 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 打开命令面板（↑↓ 选择、Enter 执行、Esc 关闭），可快速切换最近工程、启动智能体、打开模板 / GitHub / Magpie 管理 / 设置等。桌面版关闭主窗口会隐藏到系统托盘（不结束守护与窗格）；托盘菜单可显示主窗口、新建窗格、打开命令面板、选择工程、快速切换最近工程、打开设置 / Magpie 管理，或退出应用。</li>
+          <li><strong>自动更新</strong>：安装版启动约 6 秒后自动检查 GitHub Releases，发现新版本会发送系统通知并在设置中心「自动更新」区提示，可手动检查更新、下载并「重启并安装」；可用 <code>AGENTSPLIT_DISABLE_UPDATE_CHECK=1</code> 关闭启动检查，或用 <code>AGENTSPLIT_UPDATE_FEED_URL</code> 指定自定义 generic 更新源。</li>
           <li>选中的工程会设为「当前工程」并带入启动窗口，新建的智能体与终端默认在该工程目录中启动；启动成功后也会自动记住该工程。</li>
           <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 3 秒自动扫描该工程内正在运行的 agent。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID、工作目录、终端类型与命令行。仅展示位置，不嵌入、不接管外部进程。</li>
           <li>每个窗格标题栏提供：向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例。</li>
@@ -3039,6 +3051,57 @@ function openNotificationsModal() {
       load(true);
     },
   });
+}
+
+function applyUpdateStatus(info = {}) {
+  if (!info || typeof info !== 'object') return;
+  const previous = state.update || {};
+  state.update = { ...previous, ...info };
+  updateStatusSync?.();
+  if (state.update.supported === false) return;
+  if (
+    state.update.status === 'available' &&
+    state.update.version &&
+    state.update.version !== updateNotifiedVersion
+  ) {
+    updateNotifiedVersion = state.update.version;
+    showToast({
+      tone: 'info',
+      title: '发现新版本',
+      text: `v${state.update.version} · 可在设置中下载更新`,
+      timeout: 5200,
+      actionLabel: '打开设置',
+      onAction: () => openSettingsModal(),
+    });
+  }
+  if (state.update.status === 'downloaded' && previous.status !== 'downloaded') {
+    showToast({
+      tone: 'success',
+      title: '更新已下载',
+      text: `v${state.update.version || ''} · 在设置中重启并安装`,
+      timeout: 5200,
+      actionLabel: '打开设置',
+      onAction: () => openSettingsModal(),
+    });
+  }
+}
+
+async function refreshUpdateStatus() {
+  if (!window.agentsplitDesktop?.getUpdateStatus) {
+    applyUpdateStatus({
+      supported: false,
+      status: 'disabled',
+      message: '浏览器模式不支持自动更新（仅桌面安装版支持）',
+    });
+    return null;
+  }
+  try {
+    const info = await window.agentsplitDesktop.getUpdateStatus();
+    applyUpdateStatus(info || {});
+    return state.update;
+  } catch {
+    return null;
+  }
 }
 
 function buildPaletteCommands() {
@@ -3994,6 +4057,19 @@ function openSettingsModal() {
         </div>
       </section>
       <section class="settings-section">
+        <div class="settings-title-row">
+          <h3 class="settings-title">自动更新</h3>
+          <span class="magpie-badge" id="settings-update-version">v${esc(state.version || '—')}</span>
+        </div>
+        <div id="settings-update-body" class="window-hint">正在读取更新状态…</div>
+        <div class="config-actions">
+          <button class="btn btn-primary btn-mini" type="button" id="settings-update-check">检查更新</button>
+          <button class="btn btn-primary btn-mini" type="button" id="settings-update-download" hidden>下载更新</button>
+          <button class="btn btn-primary btn-mini" type="button" id="settings-update-install" hidden>重启并安装</button>
+          <span class="window-hint" id="settings-update-hint"></span>
+        </div>
+      </section>
+      <section class="settings-section">
         <h3 class="settings-title">终端与 Magpie</h3>
         <label class="form-label" for="settings-font-size"><span>终端字号</span><span class="hint">10–22 px</span></label>
         <input class="text-input settings-input-narrow" id="settings-font-size" type="number" min="10" max="22" step="1" value="${esc(state.settings.terminalFontSize)}" />
@@ -4023,8 +4099,17 @@ function openSettingsModal() {
     </div>`;
   openModal({
     html,
+    onClose: () => {
+      updateStatusSync = null;
+    },
     onMount(modal) {
       const notificationsEl = modal.querySelector('#settings-notifications');
+      const updateVersionEl = modal.querySelector('#settings-update-version');
+      const updateBodyEl = modal.querySelector('#settings-update-body');
+      const updateHintEl = modal.querySelector('#settings-update-hint');
+      const updateCheckBtn = modal.querySelector('#settings-update-check');
+      const updateDownloadBtn = modal.querySelector('#settings-update-download');
+      const updateInstallBtn = modal.querySelector('#settings-update-install');
       const notifyBgEl = modal.querySelector('#settings-notify-bg');
       const notifyHint = modal.querySelector('#settings-notify-hint');
       const testNotifyBtn = modal.querySelector('#settings-test-notify');
@@ -4069,6 +4154,104 @@ function openSettingsModal() {
         persist({ terminalFontSize: value });
       });
       magpieAutoEl.addEventListener('change', () => persist({ magpieAutoStart: magpieAutoEl.checked }));
+
+      const renderUpdateStatus = () => {
+        if (!modal.isConnected) return;
+        const info = state.update || {};
+        const desktop = Boolean(window.agentsplitDesktop?.getUpdateStatus);
+        updateVersionEl.textContent = `v${info.currentVersion || state.version || '—'}`;
+        const setHint = (text = '') => {
+          updateHintEl.textContent = text;
+        };
+        updateCheckBtn.hidden = false;
+        updateDownloadBtn.hidden = true;
+        updateInstallBtn.hidden = true;
+        updateCheckBtn.disabled = !desktop;
+        updateBodyEl.className = 'window-hint';
+        if (!desktop || info.supported === false) {
+          updateCheckBtn.hidden = true;
+          updateBodyEl.textContent = info.message || '当前模式不支持自动更新（仅桌面安装版支持）';
+          setHint('');
+          return;
+        }
+        if (info.status === 'checking') {
+          updateCheckBtn.disabled = true;
+          updateBodyEl.textContent = info.message || '正在检查更新…';
+        } else if (info.status === 'available') {
+          updateCheckBtn.disabled = true;
+          updateDownloadBtn.hidden = false;
+          updateBodyEl.textContent = `${info.message || `发现新版本 v${info.version || ''}`}${info.releaseName ? ` · ${info.releaseName}` : ''}`;
+          setHint('下载完成后会提示重启安装');
+        } else if (info.status === 'downloading') {
+          updateCheckBtn.disabled = true;
+          updateDownloadBtn.hidden = true;
+          const percent = Math.max(0, Math.min(100, Number(info.percent) || 0));
+          updateBodyEl.innerHTML = `<div>${esc(info.message || `正在下载更新 ${percent}%`)}</div><div class="update-progress"><span style="width:${percent}%"></span></div>`;
+          setHint(`${percent}%`);
+          return;
+        } else if (info.status === 'downloaded') {
+          updateCheckBtn.disabled = true;
+          updateInstallBtn.hidden = false;
+          updateBodyEl.textContent = info.message || `新版本 v${info.version || ''} 已下载，重启后安装`;
+          setHint('安装会停止后台守护并重启应用');
+        } else if (info.status === 'installing') {
+          updateCheckBtn.disabled = true;
+          updateBodyEl.textContent = info.message || '正在重启并安装更新…';
+        } else if (info.status === 'not-available') {
+          updateCheckBtn.disabled = false;
+          updateBodyEl.textContent = info.message || `当前已是最新版本 v${info.currentVersion || ''}`;
+        } else if (info.status === 'error') {
+          updateCheckBtn.disabled = false;
+          updateBodyEl.className = 'window-hint is-error';
+          updateBodyEl.textContent = `${info.message || '自动更新失败'}${info.error ? `：${info.error}` : ''}`;
+        } else {
+          updateCheckBtn.disabled = false;
+          updateBodyEl.textContent = `当前版本 v${info.currentVersion || state.version || '—'} · 尚未检查更新`;
+        }
+        setHint('');
+      };
+      updateStatusSync = renderUpdateStatus;
+      updateCheckBtn.addEventListener('click', async () => {
+        updateCheckBtn.disabled = true;
+        updateHintEl.textContent = '正在检查…';
+        try {
+          const result = await window.agentsplitDesktop.checkForUpdates();
+          applyUpdateStatus(result || {});
+        } catch (err) {
+          updateBodyEl.textContent = `检查更新失败：${err?.message || err}`;
+          updateBodyEl.className = 'window-hint is-error';
+          updateCheckBtn.disabled = false;
+        }
+      });
+      updateDownloadBtn.addEventListener('click', async () => {
+        updateDownloadBtn.disabled = true;
+        try {
+          const result = await window.agentsplitDesktop.downloadUpdate();
+          applyUpdateStatus(result || {});
+        } catch (err) {
+          updateBodyEl.textContent = `下载更新失败：${err?.message || err}`;
+          updateBodyEl.className = 'window-hint is-error';
+        } finally {
+          updateDownloadBtn.disabled = false;
+        }
+      });
+      updateInstallBtn.addEventListener('click', () => {
+        openConfirmModal({
+          title: '重启并安装更新',
+          message: '将停止后台会话守护并重启 AgentSplit 以安装更新；正在运行的窗格与 Magpie 网关会结束。确定继续？',
+          confirmLabel: '重启并安装',
+          onConfirm: async () => {
+            try {
+              const result = await window.agentsplitDesktop.installUpdate();
+              applyUpdateStatus(result || {});
+            } catch (err) {
+              showToast({ tone: 'error', title: '启动更新安装失败', text: err?.message || '未知错误' });
+            }
+          },
+        });
+      });
+      renderUpdateStatus();
+      refreshUpdateStatus().then(() => renderUpdateStatus());
 
       let embitStatus = null;
       let magpieStatus = null;
@@ -7022,6 +7205,7 @@ async function connectAndStart() {
     const data = await apiFetch('/api/state');
     applyInitialState(data);
     await loadSettings();
+    refreshUpdateStatus();
     if (!listenersBound) {
       bindGlobalListeners();
       listenersBound = true;
@@ -7062,6 +7246,7 @@ function bindGlobalListeners() {
   window.agentsplitDesktop?.onWindowStateChanged?.((snapshot) => {
     windowModalSync?.(snapshot);
   });
+  window.agentsplitDesktop?.onUpdateStatus?.((info) => applyUpdateStatus(info));
   window.agentsplitDesktop?.onTrayAction?.((action, payload = {}) => {
     if (action === 'new-pane') openLaunchModal();
     else if (action === 'command-palette') openCommandPalette();

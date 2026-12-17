@@ -1,4 +1,5 @@
 import electron from 'electron';
+import updaterPkg from 'electron-updater';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -37,6 +38,7 @@ const {
   Notification,
   Tray,
 } = electron;
+const { autoUpdater } = updaterPkg;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -56,6 +58,20 @@ let trayState = {
   blockedCount: 0,
   workingCount: 0,
 };
+let updateState = {
+  status: 'idle',
+  version: null,
+  releaseName: null,
+  releaseDate: null,
+  percent: null,
+  message: '',
+  error: null,
+  checkedAt: null,
+};
+let updateInitialized = false;
+let updateCheckInFlight = false;
+let updateCheckTimer = null;
+let lastUpdateNotifiedVersion = null;
 let appUrl = null;
 let appBaseUrl = null;
 let magpiePanelWindow = null;
@@ -270,6 +286,226 @@ function createTray() {
     console.error('[agentsplit] 创建系统托盘失败：', err?.message || err);
     tray = null;
   }
+}
+
+function updateSupported() {
+  return Boolean(app.isPackaged);
+}
+
+function updateSnapshot() {
+  return {
+    ...updateState,
+    supported: updateSupported(),
+    currentVersion: app.getVersion(),
+    autoCheck: process.env.AGENTSPLIT_DISABLE_UPDATE_CHECK !== '1',
+  };
+}
+
+function broadcastUpdateStatus() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    mainWindow.webContents.send('update:status', updateSnapshot());
+  } catch {
+    // ignore
+  }
+}
+
+function setUpdateState(patch) {
+  updateState = { ...updateState, ...patch };
+  broadcastUpdateStatus();
+  return updateSnapshot();
+}
+
+function initializeAutoUpdater() {
+  if (updateInitialized) return;
+  updateInitialized = true;
+  updateState.currentVersion = app.getVersion();
+  if (!app.isPackaged) {
+    setUpdateState({ status: 'disabled', message: '开发模式不执行自动更新（请使用安装包版本）' });
+    return;
+  }
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.allowPrerelease = false;
+  autoUpdater.logger = {
+    info: (...args) => console.log('[updater]', ...args),
+    warn: (...args) => console.warn('[updater]', ...args),
+    error: (...args) => console.error('[updater]', ...args),
+    debug: () => {},
+  };
+  const feedOverride = String(process.env.AGENTSPLIT_UPDATE_FEED_URL || '').trim();
+  if (feedOverride) {
+    try {
+      autoUpdater.setFeedURL({ provider: 'generic', url: feedOverride.replace(/\/+$/, '') });
+    } catch (err) {
+      console.warn('[updater] 自定义更新源无效：', err?.message || err);
+    }
+  }
+  autoUpdater.on('checking-for-update', () => {
+    setUpdateState({ status: 'checking', message: '正在检查更新…', error: null, percent: null });
+  });
+  autoUpdater.on('update-available', (info) => {
+    const version = info?.version ? String(info.version) : null;
+    setUpdateState({
+      status: 'available',
+      version,
+      releaseName: info?.releaseName || null,
+      releaseDate: info?.releaseDate || null,
+      percent: null,
+      message: `发现新版本 v${version || ''}`,
+      error: null,
+      checkedAt: Date.now(),
+    });
+    if (version && lastUpdateNotifiedVersion !== version) {
+      lastUpdateNotifiedVersion = version;
+      try {
+        if (Notification.isSupported()) {
+          const notification = new Notification({
+            title: 'AgentSplit 有新版本',
+            body: `v${version} 已发布，可在设置中下载并安装更新`,
+          });
+          notification.on('click', () => showMainWindow());
+          notification.show();
+        }
+      } catch {
+        // Notification is best-effort.
+      }
+    }
+  });
+  autoUpdater.on('update-not-available', (info) => {
+    setUpdateState({
+      status: 'not-available',
+      version: info?.version ? String(info.version) : null,
+      percent: null,
+      message: `当前已是最新版本 v${app.getVersion()}`,
+      error: null,
+      checkedAt: Date.now(),
+    });
+  });
+  autoUpdater.on('download-progress', (progress) => {
+    const percent = Math.max(0, Math.min(100, Math.round(Number(progress?.percent) || 0)));
+    setUpdateState({
+      status: 'downloading',
+      percent,
+      message: `正在下载更新 ${percent}%`,
+      error: null,
+    });
+  });
+  autoUpdater.on('update-downloaded', (info) => {
+    const version = info?.version ? String(info.version) : updateState.version;
+    setUpdateState({
+      status: 'downloaded',
+      version,
+      percent: 100,
+      message: `新版本 v${version || ''} 已下载，重启后安装`,
+      error: null,
+      checkedAt: Date.now(),
+    });
+    try {
+      if (Notification.isSupported()) {
+        const notification = new Notification({
+          title: 'AgentSplit 更新已下载',
+          body: `v${version || ''} 已就绪，点击设置中的“重启并安装”完成更新`,
+        });
+        notification.on('click', () => showMainWindow());
+        notification.show();
+      }
+    } catch {
+      // ignore
+    }
+  });
+  autoUpdater.on('error', (err) => {
+    setUpdateState({
+      status: 'error',
+      message: '自动更新失败',
+      error: String(err?.message || err || '未知错误').slice(0, 400),
+      checkedAt: Date.now(),
+    });
+  });
+}
+
+async function checkForUpdates({ manual = false } = {}) {
+  if (!updateSupported()) {
+    return setUpdateState({ status: 'disabled', message: '当前版本不支持自动更新（请使用安装包版本）', error: null });
+  }
+  initializeAutoUpdater();
+  if (updateCheckInFlight) return updateSnapshot();
+  updateCheckInFlight = true;
+  setUpdateState({ status: 'checking', message: '正在检查更新…', error: null, percent: null });
+  try {
+    await autoUpdater.checkForUpdates();
+    if (updateState.status === 'checking' && manual) {
+      setUpdateState({ message: '检查完成', checkedAt: Date.now() });
+    }
+  } catch (err) {
+    if (updateState.status !== 'error') {
+      setUpdateState({
+        status: 'error',
+        message: '检查更新失败',
+        error: String(err?.message || err || '未知错误').slice(0, 400),
+        checkedAt: Date.now(),
+      });
+    }
+  } finally {
+    updateCheckInFlight = false;
+  }
+  return updateSnapshot();
+}
+
+async function downloadUpdate() {
+  if (!updateSupported()) {
+    return setUpdateState({ status: 'disabled', message: '当前版本不支持自动更新', error: null });
+  }
+  initializeAutoUpdater();
+  if (updateState.status !== 'available' && updateState.status !== 'downloading') {
+    return setUpdateState({ error: updateState.error || '当前没有可下载的更新', message: '请先检查更新' });
+  }
+  setUpdateState({ status: 'downloading', percent: 0, message: '准备下载更新…', error: null });
+  try {
+    await autoUpdater.downloadUpdate();
+  } catch (err) {
+    if (updateState.status !== 'error') {
+      setUpdateState({
+        status: 'error',
+        message: '下载更新失败',
+        error: String(err?.message || err || '未知错误').slice(0, 400),
+        checkedAt: Date.now(),
+      });
+    }
+  }
+  return updateSnapshot();
+}
+
+async function installUpdate() {
+  if (!updateSupported()) {
+    return setUpdateState({ status: 'disabled', message: '当前版本不支持自动更新', error: null });
+  }
+  if (updateState.status !== 'downloaded') {
+    return setUpdateState({ error: '更新尚未下载完成', message: '请先下载更新' });
+  }
+  setUpdateState({ status: 'installing', message: '正在停止后台守护并重启安装更新…', error: null });
+  try {
+    const { infoFile } = daemonContext();
+    const info = readDaemonInfo(infoFile);
+    if (info) {
+      await requestDaemonShutdown(info);
+      clearDaemonInfo(infoFile, info.pid);
+    }
+  } catch {
+    // Best-effort: the installer can still close running app processes.
+  }
+  setTimeout(() => {
+    try {
+      autoUpdater.quitAndInstall(false, true);
+    } catch (err) {
+      setUpdateState({
+        status: 'error',
+        message: '启动更新安装失败',
+        error: String(err?.message || err || '未知错误').slice(0, 400),
+      });
+    }
+  }, 500);
+  return updateSnapshot();
 }
 
 function broadcastWindowState() {
@@ -682,6 +918,10 @@ function registerIpc() {
   });
   ipcMain.handle('daemon:stop', () => stopDaemonProcess());
   ipcMain.handle('tray:update', (_event, payload = {}) => updateTrayState(payload || {}));
+  ipcMain.handle('update:getStatus', () => updateSnapshot());
+  ipcMain.handle('update:check', () => checkForUpdates({ manual: true }));
+  ipcMain.handle('update:download', () => downloadUpdate());
+  ipcMain.handle('update:install', () => installUpdate());
 }
 
 function createWindow(url, origin) {
@@ -719,7 +959,14 @@ function createWindow(url, origin) {
     }
   };
   applySavedZoom();
-  mainWindow.webContents.on('did-finish-load', applySavedZoom);
+  mainWindow.webContents.on('did-finish-load', () => {
+    applySavedZoom();
+    try {
+      mainWindow.webContents.send('update:status', updateSnapshot());
+    } catch {
+      // ignore
+    }
+  });
 
   mainWindow.once('ready-to-show', () => {
     if (!mainWindow) return;
@@ -836,6 +1083,13 @@ if (gotLock) {
         createWindow(serverHandle.url, serverHandle.baseUrl);
       }
       createTray();
+      initializeAutoUpdater();
+      if (app.isPackaged && process.env.AGENTSPLIT_DISABLE_UPDATE_CHECK !== '1') {
+        updateCheckTimer = setTimeout(() => {
+          checkForUpdates({ manual: false }).catch(() => {});
+        }, 6000);
+        updateCheckTimer.unref?.();
+      }
       if (windowState.globalShortcuts) {
         try {
           applyGlobalShortcuts(true);
@@ -852,6 +1106,7 @@ if (gotLock) {
 
   app.on('will-quit', () => {
     clearTimeout(windowStateSaveTimer);
+    clearTimeout(updateCheckTimer);
     try {
       globalShortcut.unregisterAll();
     } catch {

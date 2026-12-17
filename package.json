@@ -1,6 +1,6 @@
 {
   "name": "agentsplit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Desktop split-pane terminal for AI coding agents with automatic agent detection",
   "type": "module",
   "license": "MIT",
@@ -35,6 +35,7 @@
     "@xterm/addon-webgl": "^0.19.0",
     "@xterm/headless": "^6.0.0",
     "@xterm/xterm": "^6.0.0",
+    "electron-updater": "^6.8.11",
     "node-pty": "^1.1.0",
     "smol-toml": "^1.9.1",
     "ws": "^8.23.3"
@@ -48,7 +49,13 @@
     "productName": "AgentSplit",
     "copyright": "Copyright © 2026 AgentSplit",
     "npmRebuild": false,
-    "publish": null,
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "zhuguang-ZFG",
+        "repo": "agentsplit"
+      }
+    ],
     "directories": {
       "output": "release",
       "buildResources": "build"
