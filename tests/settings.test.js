@@ -40,6 +40,7 @@ test('normalizeSettings fills defaults, clamps font size and coerces booleans', 
     copyOnSelect: false,
     magpieAutoStart: false,
     shellAutoIntegration: false,
+    autoRestartPanes: false,
     shortcuts: DEFAULT_SHORTCUTS,
     embitDefault: DEFAULT_EMBIT_DEFAULT,
   });

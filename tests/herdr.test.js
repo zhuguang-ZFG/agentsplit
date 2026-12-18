@@ -100,7 +100,7 @@ test('HerdrChannel accepts agent state and session reports over its local socket
         params: { pane_id: 'p1', source: 'herdr:omp', agent: 'omp', agent_session_id: 'sess-9' },
       })}\n`,
     );
-    await waitFor(() => reply.split('\n').length >= 3);
+    assert.equal(await waitFor(() => reply.split('\n').length >= 3), true);
     assert.equal(reports.length, 1);
     assert.equal(reports[0].state, 'working');
     assert.equal(sessions.length, 1);
@@ -303,7 +303,7 @@ test('Pi/OMP launch injects the built-in state extension and resumes reported se
     const omp = runtime.catalog.byId.get('omp');
     assert.equal(hasHerdrExtension('pi', { ...process.env, PI_CODING_AGENT_DIR: agentDir }), false);
     const piCmd = manager._launchCommandFor(pi, dir, { identity: { agentId: 'pi' }, resumeSession: null });
-    assert.match(piCmd, /--extension\s+"?.*agentsplit-state-extension\.ts"?$/);
+    assert.match(piCmd, /--extension\s+["']?.*agentsplit-state-extension\.ts["']?$/);
     const extPath = path.join(runtime.configDir, 'extensions', 'agentsplit-state-extension.ts');
     assert.equal(fs.existsSync(extPath), true);
 

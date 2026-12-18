@@ -10,7 +10,12 @@ import { selectForegroundAgent, detectAgentFromSignals, identifyProcess } from '
 import { resolveShell, buildSpawnSpec, resolveWorkingDirectory } from './shell.js';
 import { discoverShellProfiles, findShellProfile, publicShellProfile } from './shell-profiles.js';
 import { CommandMarkScanner } from './command-marks.js';
-import { ensureShellIntegrationScripts, syncClinkUserScript } from './shell-integration.js';
+import {
+  ensureShellIntegrationScripts,
+  syncClinkUserScript,
+  detectClink,
+  isClinkAutorunActive,
+} from './shell-integration.js';
 import { ProcessSampler } from './processes.js';
 import { discoverProjectSessions } from './sessions.js';
 import { embitNeedsInit, embitMagpieRuntimeEnv, readEmbitSessions } from './embit.js';
@@ -91,6 +96,7 @@ export class PaneManager extends EventEmitter {
         ? options.shellProfiles
         : discoverShellProfiles({ shell: this.shell, env: this.env, platform: this.platform });
     this.shellAutoIntegration = options.shellAutoIntegration === true;
+    this.autoRestartPanes = options.autoRestartPanes === true;
     this.shellIntegrationFiles = null;
     this.maxPanes = Math.min(MAX_PANES, Math.max(1, Number(options.maxPanes || MAX_PANES)));
     this.idleSettleMs = Math.max(0, Number(options.idleSettleMs ?? this.env.AGENTSPLIT_IDLE_SETTLE_MS ?? 600));
@@ -633,6 +639,8 @@ export class PaneManager extends EventEmitter {
       embitSessionBaseline: null,
       lastEmbitSessionCheck: 0,
       reportProcessSeen: false,
+      autoRestartTimer: null,
+      autoRestartAttempts: 0,
       statusMessage: null,
       screen: '',
       terminalTitle: '',
@@ -952,13 +960,26 @@ export class PaneManager extends EventEmitter {
     const effectiveShell = adapter ? this.shell : pane.shellProfile || this.shell;
     let shellIntegration = null;
     if (!adapter && !launchCommand && effectiveShell.kind === 'cmd') {
-      syncClinkUserScript({ enabled: this.shellAutoIntegration, env: this.env });
+      if (this.shellAutoIntegration) {
+        const clinkLauncher = detectClink({ env: this.env });
+        if (clinkLauncher) {
+          syncClinkUserScript({ enabled: true, env: this.env });
+          if (!isClinkAutorunActive(clinkLauncher, { env: this.env, platform: this.platform })) {
+            shellIntegration = { clinkLauncher };
+          }
+        }
+      } else {
+        syncClinkUserScript({ enabled: false, env: this.env });
+      }
     }
     if (!adapter && !launchCommand && this.shellAutoIntegration) {
       if (effectiveShell.kind === 'powershell') {
         const files = this._shellIntegrationScriptFiles();
         const scriptPath = files.find((file) => /\.ps1$/i.test(file)) || '';
         if (scriptPath) shellIntegration = { scriptPath };
+      } else if (effectiveShell.kind === 'fish' || effectiveShell.basename === 'fish') {
+        const info = this._shellIntegrationInfo();
+        if (info.fishScript) shellIntegration = { kind: 'fish', scriptPath: info.fishScript };
       } else if (effectiveShell.kind === 'posix') {
         const files = this._shellIntegrationScriptFiles();
         const info = this._shellIntegrationInfo();
@@ -1232,9 +1253,14 @@ export class PaneManager extends EventEmitter {
     return this._buildMeta(pane);
   }
 
-  restart(paneId) {
+  restart(paneId, { auto = false } = {}) {
     const pane = this.panes.get(paneId);
     if (!pane) throw httpError(404, '窗格不存在');
+    if (pane.autoRestartTimer) {
+      clearTimeout(pane.autoRestartTimer);
+      pane.autoRestartTimer = null;
+    }
+    if (!auto) pane.autoRestartAttempts = 0;
     const resumeAgent = pane.identity.agentId || pane.agentSession?.agent || null;
     const resumeSession =
       pane.agentSession && (resumeAgent === 'pi' || resumeAgent === 'omp' || resumeAgent === 'embit')
@@ -1355,6 +1381,37 @@ export class PaneManager extends EventEmitter {
     pane.evalTimer = null;
     clearTimeout(pane.headlessFlushTimer);
     pane.headlessFlushTimer = null;
+    if (pane.autoRestartTimer) {
+      clearTimeout(pane.autoRestartTimer);
+      pane.autoRestartTimer = null;
+    }
+  }
+
+  _scheduleAutoRestart(pane) {
+    if (!this.autoRestartPanes || this.closed || pane.deleted || pane.running) return;
+    const exitCode = Number(pane.exitCode);
+    if (!Number.isFinite(exitCode) || exitCode === 0) {
+      pane.autoRestartAttempts = 0;
+      return;
+    }
+    // A pane that stayed healthy for a while starts a fresh retry budget.
+    if (pane.startedAt && Date.now() - pane.startedAt > 30000) pane.autoRestartAttempts = 0;
+    if (pane.autoRestartAttempts >= 3) return;
+    const delayMs = [1000, 3000, 7000][pane.autoRestartAttempts] || 7000;
+    pane.autoRestartTimer = setTimeout(() => {
+      pane.autoRestartTimer = null;
+      if (!this.autoRestartPanes || this.closed || pane.deleted || pane.running) return;
+      if (this.panes.get(pane.id) !== pane) return;
+      pane.autoRestartAttempts += 1;
+      try {
+        this.restart(pane.id, { auto: true });
+        this.logger?.warn?.(`[agentsplit] auto-restarted pane ${pane.id} after exit ${pane.exitCode}`);
+      } catch (err) {
+        this.logger?.warn?.(`[agentsplit] auto-restart failed for pane ${pane.id}: ${err?.message || err}`);
+        this._scheduleAutoRestart(pane);
+      }
+    }, delayMs);
+    pane.autoRestartTimer.unref?.();
   }
 
   _resetHeadless(pane) {
@@ -2017,6 +2074,7 @@ export class PaneManager extends EventEmitter {
     pane.headlessPaused = false;
     this._setStatus(pane, 'exited', 'none', null, false);
     this._emitPane(pane);
+    this._scheduleAutoRestart(pane);
   }
 
   // ---------------------------------------------------------------- meta / events

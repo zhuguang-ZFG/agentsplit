@@ -51,6 +51,23 @@ import {
   xtermPaletteColor,
 } from '/src/terminal-export.js';
 import { TextEditHistory, editInputGroup } from '/src/edit-history.js';
+import {
+  collectPaneDescriptors,
+  descriptorsInProject,
+  formatPaneResource,
+  isPathInsideProjectClient,
+  mapLayoutPaneIds,
+  normalizeProjectKeyClient,
+} from '/src/workspace-model.js';
+import {
+  CUSTOM_THEME_SEARCH_MAP,
+  clampTerminalLineHeight,
+  isLightColor,
+  normalizeCustomTerminalThemeClient,
+  normalizeTerminalFontFamily,
+  parseCustomThemeJson,
+  themeConfigToJson,
+} from '/src/terminal-preferences.js';
 
 const LAYOUT_KEY = 'agentsplit.prefs.v2';
 const RECENT_KEY = 'agentsplit.recent.v1';
@@ -309,107 +326,8 @@ const FONT_FAMILY =
 const COMMAND_MARK_LIMIT = 100;
 const MAX_WRAPPED_LINK_ROWS = 200;
 const WEBGL_RECOVERY_DELAYS = [1200, 3000, 6000, 12000, 30000];
-const CUSTOM_THEME_COLOR_KEYS = [
-  'background',
-  'foreground',
-  'cursor',
-  'cursorAccent',
-  'selectionBackground',
-  'selectionInactiveBackground',
-  'scrollbarSliderBackground',
-  'scrollbarSliderHoverBackground',
-  'scrollbarSliderActiveBackground',
-  'black',
-  'red',
-  'green',
-  'yellow',
-  'blue',
-  'magenta',
-  'cyan',
-  'white',
-  'brightBlack',
-  'brightRed',
-  'brightGreen',
-  'brightYellow',
-  'brightBlue',
-  'brightMagenta',
-  'brightCyan',
-  'brightWhite',
-  'searchMatchBackground',
-  'searchMatchBorder',
-  'searchOverviewRuler',
-  'searchActiveBackground',
-  'searchActiveBorder',
-  'searchActiveColorOverviewRuler',
-];
-const CUSTOM_THEME_SEARCH_MAP = {
-  searchMatchBackground: 'matchBackground',
-  searchMatchBorder: 'matchBorder',
-  searchOverviewRuler: 'matchOverviewRuler',
-  searchActiveBackground: 'activeMatchBackground',
-  searchActiveBorder: 'activeMatchBorder',
-  searchActiveColorOverviewRuler: 'activeMatchColorOverviewRuler',
-};
-const THEME_COLOR_RE =
-  /^(#[0-9a-f]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$/i;
-
 function normalizeTerminalTheme(value) {
   return value === 'custom' || Object.prototype.hasOwnProperty.call(TERMINAL_THEMES, value) ? value : 'dark';
-}
-
-function normalizeCustomTerminalThemeClient(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const label = typeof raw.label === 'string' ? raw.label.trim().slice(0, 60) || '自定义' : '自定义';
-  const source = raw.colors && typeof raw.colors === 'object' && !Array.isArray(raw.colors) ? raw.colors : raw;
-  const colors = {};
-  for (const key of CUSTOM_THEME_COLOR_KEYS) {
-    const value = source[key];
-    if (typeof value !== 'string') continue;
-    const trimmed = value.trim();
-    if (THEME_COLOR_RE.test(trimmed)) colors[key] = trimmed;
-  }
-  if (!Object.keys(colors).length) return null;
-  return { label, colors };
-}
-
-function parseThemeColorRgb(value) {
-  const text = String(value || '').trim();
-  const hex = /^#([0-9a-f]{3,8})$/i.exec(text);
-  if (hex) {
-    const digits = hex[1];
-    if (digits.length === 3 || digits.length === 4) {
-      return [
-        parseInt(digits[0] + digits[0], 16),
-        parseInt(digits[1] + digits[1], 16),
-        parseInt(digits[2] + digits[2], 16),
-      ];
-    }
-    if (digits.length === 6 || digits.length === 8) {
-      return [
-        parseInt(digits.slice(0, 2), 16),
-        parseInt(digits.slice(2, 4), 16),
-        parseInt(digits.slice(4, 6), 16),
-      ];
-    }
-    return null;
-  }
-  const rgb = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i.exec(text);
-  if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
-  return null;
-}
-
-function isLightColor(value) {
-  const rgb = parseThemeColorRgb(value);
-  if (!rgb) return false;
-  return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] > 150;
-}
-
-function parseCustomThemeJson(text) {
-  try {
-    return normalizeCustomTerminalThemeClient(JSON.parse(String(text ?? '').trim()));
-  } catch {
-    return null;
-  }
 }
 
 function detectInstalledFontNames(names) {
@@ -433,32 +351,6 @@ function detectInstalledFontNames(names) {
     // font probing is optional
   }
   return found;
-}
-
-function themeConfigToJson(config) {
-  const colors = {};
-  for (const key of CUSTOM_THEME_COLOR_KEYS) {
-    const searchKey = CUSTOM_THEME_SEARCH_MAP[key];
-    if (searchKey) {
-      if (config.search?.[searchKey]) colors[key] = config.search[searchKey];
-    } else if (config.theme?.[key] !== undefined) {
-      colors[key] = config.theme[key];
-    }
-  }
-  return JSON.stringify({ label: config.label || '自定义', colors }, null, 2);
-}
-
-function normalizeTerminalFontFamily(value) {
-  if (typeof value !== 'string') return '';
-  return value
-    .replace(/[\x00-\x1f\x7f]/g, '')
-    .trim()
-    .slice(0, 240);
-}
-
-function clampTerminalLineHeight(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.max(1, Math.min(2, Math.round(n * 100) / 100)) : 1.2;
 }
 
 function terminalThemeConfig(themeId = state.settings?.terminalTheme) {
@@ -520,6 +412,11 @@ const els = {};
 const state = {
   ready: false,
   serverId: null,
+  clientId: null,
+  presence: { clients: [], activeInputs: [] },
+  presenceCount: 0,
+  snippets: [],
+  paneResources: new Map(),
   version: '',
   platform: '',
   defaultCwd: '',
@@ -611,6 +508,7 @@ const state = {
     copyOnSelect: false,
     magpieAutoStart: true,
     shellAutoIntegration: false,
+    autoRestartPanes: false,
     shortcuts: { ...DEFAULT_SHORTCUTS },
     embitDefault: {
       model: '',
@@ -678,6 +576,10 @@ let windowModalSync = null;
 let updateStatusSync = null;
 let updateNotifiedVersion = null;
 let projectSearchTimer = null;
+let workspaceSyncTimer = null;
+let workspaceSyncSeq = 0;
+let resourcePollTimer = null;
+let resourcePolling = false;
 let modalAgentStatusSync = null;
 let modalCommandMarksSync = null;
 let pendingInputNoticeAt = 0;
@@ -967,12 +869,178 @@ function savePrefsNow() {
   } catch {
     // storage may be unavailable
   }
+  scheduleWorkspaceSync();
 }
 
 function savePrefsDebounced() {
   if (!state.ready) return;
   clearTimeout(savePrefsTimer);
   savePrefsTimer = setTimeout(savePrefsNow, 120);
+  scheduleWorkspaceSync();
+}
+
+function projectWorkspacePayload(projectPath) {
+  const panes = descriptorsInProject(collectPaneDescriptors(state.panes), projectPath, state.platform);
+  const ids = new Set(panes.map((item) => item.id));
+  const layout = ids.size ? mapLayoutPaneIds(state.layout, new Map(panes.map((item) => [item.id, item.id]))) : null;
+  return {
+    path: projectPath,
+    panes,
+    layout,
+    focusedPaneId: ids.has(state.focusedPaneId) ? state.focusedPaneId : panes[0]?.id || null,
+    shellProfileId: state.lastShellProfileId || 'default',
+  };
+}
+
+function persistProjectWorkspaceNow(projectPath = state.projectPath) {
+  if (!state.ready || !projectPath) return Promise.resolve(null);
+  const payload = projectWorkspacePayload(projectPath);
+  workspaceSyncSeq++;
+  return apiFetch('/api/project/workspace', { method: 'PUT', body: payload }).catch(() => null);
+}
+
+function scheduleWorkspaceSync() {
+  if (!state.ready || !state.projectPath) return;
+  const projectPath = state.projectPath;
+  clearTimeout(workspaceSyncTimer);
+  workspaceSyncTimer = setTimeout(() => {
+    workspaceSyncTimer = null;
+    persistProjectWorkspaceNow(projectPath);
+  }, 700);
+}
+
+function rememberServerWorkspace(workspace) {
+  if (!workspace?.layout && !workspace?.panes?.length) return;
+  const key = normalizeProjectKey(workspace.path);
+  if (!key) return;
+  if (!state.workspaceLayouts[key]?.layout && workspace.layout) {
+    state.workspaceLayouts[key] = {
+      layout: workspace.layout,
+      focusedPaneId: workspace.focusedPaneId || null,
+      maximizedPaneId: null,
+      broadcast: false,
+      broadcastTargets: [],
+      shellProfileId: workspace.shellProfileId || 'default',
+      updatedAt: Number(workspace.updatedAt) || Date.now(),
+      panes: Array.isArray(workspace.panes) ? workspace.panes : [],
+    };
+  } else if (state.workspaceLayouts[key]) {
+    state.workspaceLayouts[key].panes = Array.isArray(workspace.panes) ? workspace.panes : [];
+  }
+}
+
+async function hydrateProjectWorkspace(target) {
+  if (!state.ready || !target) return null;
+  const wantedKey = normalizeProjectKey(target);
+  let workspace = null;
+  try {
+    const data = await apiFetch(`/api/project/workspace?path=${encodeURIComponent(target)}`);
+    workspace = data?.workspace || null;
+  } catch {
+    return null;
+  }
+  if (!workspace) return null;
+  rememberServerWorkspace(workspace);
+  if (normalizeProjectKey(state.projectPath) !== wantedKey) return workspace;
+  if (!applyProjectWorkspace(target) && workspace.layout) {
+    const liveIds = Array.from(state.panes.keys());
+    if (liveIds.length) {
+      const mapped = mapLayoutPaneIds(workspace.layout, new Map(liveIds.map((id) => [id, id])));
+      if (mapped) {
+        state.layout = reconcileLayout(mapped, liveIds);
+        renderWorkspace();
+      }
+    }
+  }
+  const savedPanes = Array.isArray(workspace.panes) ? workspace.panes : [];
+  if (savedPanes.length) {
+    const liveMatch = savedPanes.some(
+      (item) =>
+        state.panes.has(item.id) &&
+        isPathInsideProjectClient(state.panes.get(item.id)?.cwd, target, state.platform),
+    );
+    if (!liveMatch && !state.panes.size) {
+      restoreProjectWorkspacePanes(workspace, target).catch(() => {});
+    } else if (!liveMatch) {
+      showToast({
+        tone: 'info',
+        title: '发现已保存的工程窗格',
+        text: `工程「${projectNameOf(target)}」保存了 ${savedPanes.length} 个窗格，可恢复其布局与启动目录`,
+        actionLabel: '恢复窗格',
+        onAction: () => restoreProjectWorkspacePanes(workspace, target),
+        timeout: 9000,
+      });
+    }
+  }
+  return workspace;
+}
+
+async function restoreProjectWorkspacePanes(workspace, targetPath) {
+  if (!workspace || !Array.isArray(workspace.panes) || !workspace.panes.length) {
+    showToast({ tone: 'info', title: '没有可恢复的窗格', text: '当前工程尚未保存窗格快照，先打开窗格后会自动保存。' });
+    return false;
+  }
+  const busyPane = Array.from(state.panes.values()).find((pane) => pane.agent);
+  if (busyPane && !window.confirm('恢复该工程的窗格会关闭当前所有窗格，运行中的 Agent 会话可能结束。继续？')) {
+    return false;
+  }
+  for (const paneId of Array.from(state.panes.keys())) {
+    try {
+      await apiFetch(`/api/panes/${encodeURIComponent(paneId)}`, { method: 'DELETE' });
+    } catch {
+      // Pane may already be gone.
+    }
+    if (state.panes.has(paneId)) removePaneLocally(paneId);
+  }
+  const idMap = new Map();
+  const spawned = [];
+  let failed = 0;
+  let firstError = '';
+  for (const descriptor of workspace.panes) {
+    try {
+      const { pane } = await apiFetch('/api/panes', {
+        method: 'POST',
+        body: {
+          adapterId: descriptor.adapterId || 'shell',
+          cwd: descriptor.cwd,
+          title: descriptor.title,
+          shellProfileId: descriptor.shellProfileId || 'default',
+          initialCommand: descriptor.initialCommand || undefined,
+          resumeSession: descriptor.resumeSession || undefined,
+        },
+      });
+      idMap.set(descriptor.id, pane.id);
+      spawned.push(pane);
+    } catch (err) {
+      failed++;
+      if (!firstError) firstError = err?.message || '启动失败';
+    }
+  }
+  if (!spawned.length) {
+    showToast({ tone: 'error', title: '恢复工程窗格失败', text: firstError || '保存的窗格无法启动' });
+    return false;
+  }
+  for (const pane of spawned) {
+    if (!state.panes.has(pane.id)) upsertPane(pane);
+  }
+  const liveIds = spawned.map((pane) => pane.id);
+  const mapped = mapLayoutPaneIds(workspace.layout, idMap);
+  state.layout = mapped ? reconcileLayout(mapped, liveIds) : reconcileLayout(null, liveIds);
+  state.focusedPaneId =
+    (workspace.focusedPaneId && idMap.get(workspace.focusedPaneId)) ||
+    liveIds[0] ||
+    null;
+  state.maximizedPaneId = null;
+  renderWorkspace();
+  if (state.focusedPaneId) focusTerminal(state.focusedPaneId);
+  savePrefsNow();
+  scheduleWorkspaceSync();
+  showToast({
+    tone: failed ? 'warning' : 'success',
+    title: '已恢复工程窗格',
+    text: failed ? `已启动 ${spawned.length} 个窗格，${failed} 个失败：${firstError}` : `${spawned.length} 个窗格已恢复并映射到保存的布局`,
+  });
+  return true;
 }
 
 function normalizeTerminalCursorStyle(value) {
@@ -1072,6 +1140,7 @@ function applySettings(raw) {
     copyOnSelect: raw.copyOnSelect === true,
     magpieAutoStart: raw.magpieAutoStart !== false,
     shellAutoIntegration: raw.shellAutoIntegration === true,
+    autoRestartPanes: raw.autoRestartPanes === true,
     shortcuts: normalizeShortcutMap(raw.shortcuts),
     embitDefault: normalizeEmbitDefaultClient(raw.embitDefault),
   };
@@ -1166,10 +1235,7 @@ function projectNameOf(target) {
 }
 
 function normalizeProjectKey(value) {
-  let text = String(value || '').trim();
-  if (state.platform === 'win32') text = text.replace(/\//g, '\\').replace(/[\\/]+$/, '').toLowerCase();
-  else text = text.replace(/\/+$/, '');
-  return text;
+  return normalizeProjectKeyClient(value, state.platform);
 }
 
 function maybeApplyBoundProfile(projectPath) {
@@ -1200,7 +1266,10 @@ function setProjectPath(target, { silent = false } = {}) {
   const changed = normalizeProjectKey(next) !== normalizeProjectKey(state.projectPath);
   if (changed) {
     // Persist the outgoing project's layout before switching context.
+    clearTimeout(workspaceSyncTimer);
+    workspaceSyncTimer = null;
     savePrefsNow();
+    persistProjectWorkspaceNow(state.projectPath);
   }
   state.projectPath = next;
   updateProjectChip();
@@ -1219,6 +1288,7 @@ function setProjectPath(target, { silent = false } = {}) {
       resetProjectFiles();
       refreshProjectSessions({ force: true });
       maybeApplyBoundProfile(next);
+      hydrateProjectWorkspace(next);
     }
   }
 }
@@ -4777,6 +4847,8 @@ function updatePaneUI(paneId) {
         ${badge}
       </div>
       <div class="pane-actions">
+        <span class="pane-resource" data-role="resource" hidden></span>
+        <span class="pane-conflict" data-role="conflict" hidden title="另一个客户端正在输入此窗格">协作中</span>
         ${commandBadge}
         <span class="status-pill ${status.cls}" title="${esc(status.hint)}"><i class="status-dot"></i><span class="status-text">${esc(status.label)}</span></span>
         <button class="pane-btn" type="button" data-pane-action="split-right" title="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向右分屏'}" ${full ? 'disabled' : ''}>${ICON.splitRight}</button>
@@ -4809,6 +4881,7 @@ function updatePaneUI(paneId) {
     view.exitEl.innerHTML = '';
     view.lastExitKey = '';
   }
+  updatePaneStatusIndicators(paneId);
 }
 
 const AGENT_SOURCE_LABELS = {
@@ -5110,6 +5183,103 @@ function updateConnPill() {
   els.connPill.dataset.state = state.wsState;
   els.connText.textContent =
     state.wsState === 'open' ? '已连接' : state.wsState === 'connecting' ? '连接中' : state.wsState === 'closed' ? '已断开' : '连接中';
+}
+
+function updatePresenceUI() {
+  const count = state.presence?.clients?.length || 0;
+  state.presenceCount = count;
+  if (els.collabPill) {
+    els.collabPill.hidden = count <= 1;
+    if (els.collabText) {
+      els.collabText.textContent = count > 1 ? `协作 ${count}` : '';
+      els.collabPill.title =
+        count > 1
+          ? `当前有 ${count} 个客户端同时连接；多个客户端对同一窗格输入会相互影响`
+          : '多客户端协作状态';
+    }
+  }
+  updateAllPaneStatusIndicators();
+}
+
+function updatePaneStatusIndicators(paneId = null) {
+  const now = Date.now();
+  const inputs = Array.isArray(state.presence?.activeInputs) ? state.presence.activeInputs : [];
+  const ids = paneId ? [paneId] : Array.from(state.terminal.keys());
+  for (const id of ids) {
+    const view = state.terminal.get(id);
+    if (!view?.headerEl) continue;
+    const resourceEl = view.headerEl.querySelector('[data-role="resource"]');
+    if (resourceEl) {
+      const resource = state.paneResources.get(id);
+      const text = formatPaneResource(resource);
+      resourceEl.hidden = !text;
+      if (text) resourceEl.textContent = text;
+      resourceEl.title = resource
+        ? `窗格进程树约 ${resource.processCount} 个进程 · CPU ${Number(resource.cpuPercent || 0).toFixed(1)}% · 内存 ${formatBytesForTitle(resource.memoryBytes)}（单核百分比）`
+        : '';
+    }
+    const conflictEl = view.headerEl.querySelector('[data-role="conflict"]');
+    if (conflictEl) {
+      const other = inputs.find(
+        (entry) =>
+          entry.paneId === id &&
+          entry.clientId &&
+          entry.clientId !== state.clientId &&
+          now - Number(entry.at || 0) < 6000,
+      );
+      conflictEl.hidden = !other;
+    }
+  }
+}
+
+function updateAllPaneStatusIndicators() {
+  updatePaneStatusIndicators(null);
+}
+
+function formatBytesForTitle(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+async function refreshPaneResources() {
+  if (!state.ready) return;
+  if (resourcePolling) return;
+  if (document.hidden || state.wsState !== 'open') {
+    updateAllPaneStatusIndicators();
+    return;
+  }
+  if (!state.panes.size) {
+    if (state.paneResources.size) {
+      state.paneResources.clear();
+      updateAllPaneStatusIndicators();
+    }
+    return;
+  }
+  resourcePolling = true;
+  try {
+    const data = await apiFetch('/api/panes/resources');
+    const map = new Map();
+    for (const [id, info] of Object.entries(data?.panes || {})) {
+      if (state.panes.has(id)) map.set(id, info);
+    }
+    state.paneResources = map;
+    updateAllPaneStatusIndicators();
+  } catch {
+    updateAllPaneStatusIndicators();
+  } finally {
+    resourcePolling = false;
+  }
+}
+
+function startResourcePolling() {
+  if (resourcePollTimer) return;
+  refreshPaneResources();
+  resourcePollTimer = setInterval(() => {
+    updateAllPaneStatusIndicators();
+    refreshPaneResources();
+  }, 2800);
 }
 
 function toggleBroadcast(force) {
@@ -8138,6 +8308,20 @@ function buildPaletteCommands() {
   const recentScripts = state.projectPath ? recentScriptsForProject(state.projectPath).slice(0, 5) : [];
   return [
     {
+      id: 'snippets',
+      title: '命令片段库…',
+      hint: '保存常用命令片段，一键插入或发送到当前窗格',
+      keywords: 'snippet snippets command library 片段 命令 模板',
+      run: () => openSnippetsModal(),
+    },
+    {
+      id: 'restore-project-panes',
+      title: '恢复当前工程上次保存的窗格',
+      hint: '按保存的工作区快照重建窗格、目录与布局',
+      keywords: 'restore workspace project panes 恢复 工程 窗格 工作区',
+      run: () => restoreCurrentProjectWorkspace(),
+    },
+    {
       id: 'quick-open',
       title: '快速打开工程文件…',
       hint: '按文件名 / 路径片段快速预览或编辑当前工程文件 (Ctrl+Shift+O)',
@@ -8512,6 +8696,13 @@ function buildPaletteCommands() {
         stopScriptPane(paneId);
       },
     },
+    ...state.snippets.map((snippet) => ({
+      id: `snippet:${snippet.id}`,
+      title: `插入片段：${snippet.title}`,
+      hint: snippet.description || snippet.command,
+      keywords: `snippet 片段 ${snippet.title} ${snippet.description || ''} ${snippet.command}`,
+      run: () => insertSnippetIntoPane(snippet.command, { execute: false }),
+    })),
     ...projects.map((cwd) => ({
       id: `project:${cwd}`,
       title: `切换到工程：${projectNameOf(cwd)}`,
@@ -8537,6 +8728,204 @@ function buildPaletteCommands() {
       },
     })),
   ];
+}
+
+async function loadSnippets() {
+  try {
+    const data = await apiFetch('/api/snippets');
+    state.snippets = Array.isArray(data?.snippets) ? data.snippets : [];
+  } catch {
+    state.snippets = [];
+  }
+  return state.snippets;
+}
+
+function insertSnippetIntoPane(command, { execute = false } = {}) {
+  const paneId = state.focusedPaneId || firstLeaf(state.layout)?.paneId || null;
+  if (!paneId || !state.panes.has(paneId)) {
+    showToast({ tone: 'warning', title: '当前没有窗格', text: '先启动一个终端窗格，再插入命令片段。' });
+    return false;
+  }
+  const text = String(command || '');
+  if (!text) return false;
+  sendTerminalInput(paneId, execute ? `${text}\r` : text);
+  focusTerminal(paneId);
+  showToast({
+    tone: 'success',
+    title: execute ? '已发送命令片段' : '已插入命令片段',
+    text: text.split(/\r?\n/)[0].slice(0, 80),
+    timeout: 2000,
+  });
+  return true;
+}
+
+async function restoreCurrentProjectWorkspace(workspace = null) {
+  const target = state.projectPath || state.defaultCwd || '';
+  if (!target) {
+    showToast({ tone: 'warning', title: '未选择工程', text: '请先选择工程。' });
+    return false;
+  }
+  let saved = workspace;
+  if (!saved) {
+    try {
+      const data = await apiFetch(`/api/project/workspace?path=${encodeURIComponent(target)}`);
+      saved = data?.workspace || null;
+    } catch (err) {
+      showToast({ tone: 'error', title: '读取工程工作区失败', text: err?.message || '未知错误' });
+      return false;
+    }
+  }
+  if (!saved || !Array.isArray(saved.panes) || !saved.panes.length) {
+    showToast({ tone: 'info', title: '该工程暂无已保存窗格', text: '打开窗格后会自动保存当前工程的工作区快照。' });
+    return false;
+  }
+  return restoreProjectWorkspacePanes(saved, target);
+}
+
+function openSnippetsModal() {
+  const html = `
+    ${modalHeader('命令片段库', '保存常用命令；在命令面板直接搜索片段即可插入当前窗格')}
+    <div class="modal-body">
+      <div class="snippet-form">
+        <input class="text-input" id="snippet-title" type="text" maxlength="80" placeholder="片段标题，例如：启动开发服务器" autocomplete="off" />
+        <input class="text-input" id="snippet-description" type="text" maxlength="300" placeholder="说明（可选）" autocomplete="off" />
+        <textarea class="text-input" id="snippet-command" maxlength="4000" placeholder="命令内容，例如：npm run dev" spellcheck="false"></textarea>
+        <div class="form-error" id="snippet-error" hidden></div>
+        <div class="config-actions">
+          <button class="btn btn-primary btn-mini" type="button" id="snippet-save">保存片段</button>
+          <button class="btn btn-mini" type="button" id="snippet-cancel-edit" hidden>取消编辑</button>
+          <span class="window-hint" id="snippet-hint">插入不会自动回车；执行会发送回车。</span>
+        </div>
+      </div>
+      <div class="snippet-list" id="snippet-list"></div>
+    </div>
+    <div class="modal-foot">
+      <span class="window-hint">片段保存在本机 AgentSplit 配置中，不上传网络。</span>
+      <span class="foot-spacer"></span>
+      <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
+    </div>`;
+  openModal({
+    html,
+    onMount(modal) {
+      const titleEl = modal.querySelector('#snippet-title');
+      const descEl = modal.querySelector('#snippet-description');
+      const cmdEl = modal.querySelector('#snippet-command');
+      const errorEl = modal.querySelector('#snippet-error');
+      const listEl = modal.querySelector('#snippet-list');
+      const saveBtn = modal.querySelector('#snippet-save');
+      const cancelEditBtn = modal.querySelector('#snippet-cancel-edit');
+      const hintEl = modal.querySelector('#snippet-hint');
+      const baseHint = hintEl.textContent;
+      let editingId = null;
+
+      const resetForm = () => {
+        editingId = null;
+        titleEl.value = '';
+        descEl.value = '';
+        cmdEl.value = '';
+        errorEl.hidden = true;
+        cancelEditBtn.hidden = true;
+        saveBtn.textContent = '保存片段';
+        hintEl.textContent = baseHint;
+      };
+      const renderList = () => {
+        if (!state.snippets.length) {
+          listEl.innerHTML = '<div class="command-empty">还没有保存片段。填写上方表单即可创建第一条。</div>';
+          return;
+        }
+        listEl.innerHTML = state.snippets
+          .map(
+            (snippet) => `
+          <div class="snippet-item" data-snippet-id="${esc(snippet.id)}">
+            <div class="snippet-item-head">
+              <span class="snippet-item-title">${esc(snippet.title)}</span>
+              ${snippet.description ? `<span class="window-hint">${esc(snippet.description)}</span>` : ''}
+            </div>
+            <pre class="snippet-item-command">${esc(snippet.command)}</pre>
+            <div class="snippet-item-actions">
+              <button class="btn btn-primary btn-mini" type="button" data-snippet-action="insert">插入</button>
+              <button class="btn btn-mini" type="button" data-snippet-action="run">执行</button>
+              <button class="btn btn-mini" type="button" data-snippet-action="edit">编辑</button>
+              <button class="btn btn-danger btn-mini" type="button" data-snippet-action="delete">删除</button>
+            </div>
+          </div>`,
+          )
+          .join('');
+      };
+      renderList();
+      cancelEditBtn.addEventListener('click', resetForm);
+      saveBtn.addEventListener('click', async () => {
+        const title = titleEl.value.trim();
+        const command = cmdEl.value.trim();
+        if (!title) {
+          errorEl.textContent = '请填写片段标题。';
+          errorEl.hidden = false;
+          titleEl.focus();
+          return;
+        }
+        if (!command) {
+          errorEl.textContent = '请填写命令内容。';
+          errorEl.hidden = false;
+          cmdEl.focus();
+          return;
+        }
+        errorEl.hidden = true;
+        saveBtn.disabled = true;
+        try {
+          const body = { title, description: descEl.value.trim(), command };
+          if (editingId) body.id = editingId;
+          const wasEditing = Boolean(editingId);
+          const result = await apiFetch('/api/snippets', { method: wasEditing ? 'PUT' : 'POST', body });
+          state.snippets = Array.isArray(result?.snippets) ? result.snippets : await loadSnippets();
+          resetForm();
+          renderList();
+          showToast({ tone: 'success', title: wasEditing ? '片段已更新' : '片段已保存', timeout: 1800 });
+        } catch (err) {
+          errorEl.textContent = err?.message || '保存片段失败';
+          errorEl.hidden = false;
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+      listEl.addEventListener('click', async (event) => {
+        const button = event.target.closest('[data-snippet-action]');
+        const itemEl = button?.closest('[data-snippet-id]');
+        if (!button || !itemEl) return;
+        const snippet = state.snippets.find((entry) => entry.id === itemEl.dataset.snippetId);
+        if (!snippet) return;
+        const action = button.dataset.snippetAction;
+        if (action === 'insert' || action === 'run') {
+          insertSnippetIntoPane(snippet.command, { execute: action === 'run' });
+          return;
+        }
+        if (action === 'edit') {
+          editingId = snippet.id;
+          titleEl.value = snippet.title || '';
+          descEl.value = snippet.description || '';
+          cmdEl.value = snippet.command || '';
+          cancelEditBtn.hidden = false;
+          saveBtn.textContent = '更新片段';
+          hintEl.textContent = '正在编辑已有片段。';
+          errorEl.hidden = true;
+          titleEl.focus();
+          return;
+        }
+        if (action === 'delete') {
+          if (!window.confirm(`删除命令片段「${snippet.title}」？`)) return;
+          try {
+            const result = await apiFetch(`/api/snippets?id=${encodeURIComponent(snippet.id)}`, { method: 'DELETE' });
+            state.snippets = Array.isArray(result?.snippets) ? result.snippets : await loadSnippets();
+            if (editingId === snippet.id) resetForm();
+            renderList();
+            showToast({ tone: 'success', title: '片段已删除', timeout: 1800 });
+          } catch (err) {
+            showToast({ tone: 'error', title: '删除片段失败', text: err?.message || '未知错误' });
+          }
+        }
+      });
+      titleEl.focus();
+    },
+  });
 }
 
 function openCommandPalette() {
@@ -10966,8 +11355,9 @@ function openSettingsModal(options = {}) {
         <label class="settings-check"><input type="checkbox" id="settings-copy-on-select" ${state.settings.copyOnSelect === true ? 'checked' : ''} /><span>选中文本后自动复制到剪贴板</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-confirm-paste" ${state.settings.confirmMultilinePaste !== false ? 'checked' : ''} /><span>粘贴多行内容前确认（防止误执行多条命令）</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-magpie-autostart" ${state.settings.magpieAutoStart ? 'checked' : ''} /><span>启动 AgentSplit 时自动启动内置 Magpie 网关</span></label>
-        <label class="settings-check"><input type="checkbox" id="settings-shell-auto-integration" ${state.settings.shellAutoIntegration ? 'checked' : ''} /><span>自动加载 Shell OSC 133 集成（PowerShell / Bash / Zsh / Git Bash，新开窗格生效）</span></label>
-        <div class="window-hint">终端外观设置立即生效；Shell 自动集成仅对随后新建的匹配 Shell 窗格生效（不改写用户 profile；Bash 使用临时 --rcfile，Zsh 使用临时 ZDOTDIR）；cmd/Clink 会在已有 Clink profile 目录写入独立的 <code>agentsplit-osc133.lua</code>（不覆盖用户脚本）；Magpie 自动启动修改在下次启动 AgentSplit（含后台守护重启）时生效。</div>
+        <label class="settings-check"><input type="checkbox" id="settings-shell-auto-integration" ${state.settings.shellAutoIntegration ? 'checked' : ''} /><span>自动加载 Shell OSC 133 集成（PowerShell / Bash / Zsh / Fish / Git Bash，新开窗格生效）</span></label>
+        <label class="settings-check"><input type="checkbox" id="settings-auto-restart-panes" ${state.settings.autoRestartPanes ? 'checked' : ''} /><span>窗格异常退出时自动重启（仅非零退出码；连续失败 3 次后停止自动重启）</span></label>
+        <div class="window-hint">终端外观设置立即生效；Shell 自动集成仅对随后新建的匹配 Shell 窗格生效（不改写用户 profile；Bash 使用临时 --rcfile，Zsh 使用临时 ZDOTDIR，Fish 使用临时 --init-command）；cmd/Clink 优先通过已安装的 Clink 启动并写入独立的 <code>agentsplit-osc133.lua</code>（不覆盖用户脚本）；窗格异常自动重启可随时在设置中关闭。</div>
         <div class="config-actions">
           <button class="btn btn-mini" type="button" id="settings-terminal-reset">恢复默认外观</button>
           <span class="window-hint">重置字体、字号、行高、光标样式与主题，不影响 Shell 类型与快捷键。</span>
@@ -11073,6 +11463,7 @@ function openSettingsModal(options = {}) {
       const confirmPasteEl = modal.querySelector('#settings-confirm-paste');
       const magpieAutoEl = modal.querySelector('#settings-magpie-autostart');
       const shellAutoIntegrationEl = modal.querySelector('#settings-shell-auto-integration');
+      const autoRestartPanesEl = modal.querySelector('#settings-auto-restart-panes');
       const embitBody = modal.querySelector('#settings-embit-body');
       const ccsBody = modal.querySelector('#settings-ccs-body');
       const agentsBodyEl = modal.querySelector('#settings-agents-body');
@@ -11264,6 +11655,9 @@ function openSettingsModal(options = {}) {
       magpieAutoEl.addEventListener('change', () => persist({ magpieAutoStart: magpieAutoEl.checked }));
       shellAutoIntegrationEl.addEventListener('change', () =>
         persist({ shellAutoIntegration: shellAutoIntegrationEl.checked }, 'Shell 集成设置已保存（新窗格生效）'),
+      );
+      autoRestartPanesEl.addEventListener('change', () =>
+        persist({ autoRestartPanes: autoRestartPanesEl.checked }, '窗格异常自动重启设置已保存'),
       );
       const saveShortcuts = async (shortcuts, message = '快捷键已保存') => {
         try {
@@ -14920,6 +15314,7 @@ function handleSocketMessage(message) {
   if (!message || typeof message !== 'object') return;
   switch (message.type) {
     case 'hello': {
+      state.clientId = typeof message.clientId === 'string' ? message.clientId : state.clientId;
       const serverChanged = Boolean(state.serverId && message.serverId !== state.serverId);
       if (serverChanged) {
         resetForNewServer();
@@ -14935,6 +15330,23 @@ function handleSocketMessage(message) {
       flushAllPendingInput();
       requestAnimationFrame(() => fitAll({ forceResize: true }));
       scheduleSessionsRefresh(300);
+      break;
+    }
+    case 'presence': {
+      const previous = state.presenceCount;
+      state.presence = {
+        clients: Array.isArray(message.clients) ? message.clients : [],
+        activeInputs: Array.isArray(message.activeInputs) ? message.activeInputs : [],
+      };
+      updatePresenceUI();
+      if (previous <= 1 && state.presenceCount > 1) {
+        showToast({
+          tone: 'warning',
+          title: '多个客户端正在连接同一服务',
+          text: `当前有 ${state.presenceCount} 个客户端；对同一窗格同时输入会相互影响，窗格标题会显示「协作中」。`,
+          timeout: 4200,
+        });
+      }
       break;
     }
     case 'sync': {
@@ -15085,6 +15497,7 @@ async function connectAndStart() {
     const data = await apiFetch('/api/state');
     applyInitialState(data);
     await loadSettings();
+    await loadSnippets();
     refreshUpdateStatus();
     if (!listenersBound) {
       bindGlobalListeners();
@@ -15098,6 +15511,7 @@ async function connectAndStart() {
     resetProjectFiles();
     maybeApplyBoundProfile(state.projectPath);
     startSocket();
+    startResourcePolling();
     startSessionsPolling();
     refreshProjectSessions({ force: true });
     refreshGithubNotifications();
@@ -15478,6 +15892,9 @@ function bindGlobalListeners() {
       refreshGithubNotifications();
     }
   });
+  window.addEventListener('offline', () => {
+    if (state.ready) socket?.reconnectNow();
+  });
   window.addEventListener('online', () => {
     if (state.ready && state.wsState !== 'open') socket?.reconnectNow();
   });
@@ -15540,6 +15957,8 @@ function cacheElements() {
     'broadcast-banner',
     'broadcast-text',
     'broadcast-stop',
+    'collab-pill',
+    'collab-text',
     'conn-pill',
     'conn-text',
     'project-chip',

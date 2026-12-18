@@ -23,10 +23,17 @@ export class HerdrChannel {
     this.enabled = options.enabled !== false;
     const id = crypto.randomBytes(8).toString('hex');
     this.pipeName = `agentsplit-${id}`;
-    this.socketPath =
-      this.platform === 'win32'
-        ? `\\\\.\\pipe\\${this.pipeName}`
-        : path.join(options.tmpDir || os.tmpdir(), `${this.pipeName}.sock`);
+    if (this.platform === 'win32') {
+      this.socketPath = `\\\\.\\pipe\\${this.pipeName}`;
+    } else {
+      const preferred = path.join(options.tmpDir || os.tmpdir(), `${this.pipeName}.sock`);
+      const maxBytes = this.platform === 'darwin' ? 100 : 104;
+      // macOS per-user temp directories are often too long for sockaddr_un.
+      this.socketPath =
+        Buffer.byteLength(preferred) > maxBytes
+          ? path.join('/tmp', `${this.pipeName}.sock`)
+          : preferred;
+    }
     // On Windows the herdr extensions prepend \\.\pipe\ themselves.
     this.envSocketValue = this.platform === 'win32' ? this.pipeName : this.socketPath;
     this.server = null;
@@ -47,13 +54,21 @@ export class HerdrChannel {
       }
     }
     this.server = net.createServer((socket) => this._handleConnection(socket));
-    this.server.on('error', (err) => {
-      this.logger?.warn?.(`[agentsplit] herdr state channel error: ${err.message}`);
-    });
     return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+      this.server.on('error', (err) => {
+        this.logger?.warn?.(`[agentsplit] herdr state channel error: ${err.message}`);
+        this.listening = false;
+        finish(false);
+      });
       this.server.listen(this.socketPath, () => {
         this.listening = true;
-        resolve(true);
+        finish(true);
       });
     });
   }

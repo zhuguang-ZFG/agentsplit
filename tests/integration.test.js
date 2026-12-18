@@ -298,10 +298,16 @@ test('end-to-end: real PTY detects fake Claude via process tree, tracks workingâ
       // The in-app pane is back to a plain shell, so it must not be listed as an agent session.
       const scanAfter = await api(baseUrl, `/api/projects/sessions?path=${encodeURIComponent(FIXTURE_DIR)}`);
       assert.equal(scanAfter.data.sessions.some((s) => s.source === 'pane'), false);
-      // An unrelated project path must not include this session.
-      const otherScan = await api(baseUrl, `/api/projects/sessions?path=${encodeURIComponent(os.homedir())}`);
-      assert.equal(otherScan.status, 200);
-      assert.equal(otherScan.data.sessions.some((s) => s.pid === externalAgent.pid), false);
+      // An unrelated project path must not include this session. Do not use
+      // os.homedir(): on Linux CI the checkout lives below the home directory.
+      const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-other-'));
+      try {
+        const otherScan = await api(baseUrl, `/api/projects/sessions?path=${encodeURIComponent(otherDir)}`);
+        assert.equal(otherScan.status, 200);
+        assert.equal(otherScan.data.sessions.some((s) => s.pid === externalAgent.pid), false);
+      } finally {
+        fs.rmSync(otherDir, { recursive: true, force: true });
+      }
     } finally {
       try {
         externalAgent.kill();
@@ -1388,6 +1394,9 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     if (['save', 'use', 'rm'].includes(args[0])) return { stdout: `âœ“ ${args[0]} ${args[1]}\n`, stderr: '' };
     return { stdout: 'switched\n', stderr: '' };
   };
+  const magpieBin = path.join(tempRoot, process.platform === 'win32' ? 'magpie.exe' : 'magpie');
+  fs.writeFileSync(magpieBin, '');
+  if (process.platform !== 'win32') fs.chmodSync(magpieBin, 0o755);
   let handle = null;
   try {
     handle = await startServer({
@@ -1396,7 +1405,7 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
       initialPane: false,
       processScan: false,
       configDir,
-      env: { ...process.env, AGENTSPLIT_CCS_HOME: ccsHome, XDG_CONFIG_HOME: xdgConfigHome },
+      env: { ...process.env, AGENTSPLIT_CCS_HOME: ccsHome, XDG_CONFIG_HOME: xdgConfigHome, AGENTSPLIT_MAGPIE: magpieBin },
       gitRun,
       githubRun,
       magpieCliRun,

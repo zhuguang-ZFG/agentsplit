@@ -50,6 +50,8 @@ let serverHandle = null;
 let quitting = false;
 let serverShutdownStarted = false;
 let usedDaemon = false;
+let daemonWatchdogTimer = null;
+let daemonRecoveryInFlight = false;
 let tray = null;
 let trayState = {
   projectPath: '',
@@ -746,6 +748,37 @@ async function ensureDaemonServer() {
   return null;
 }
 
+function startDaemonWatchdog() {
+  if (daemonWatchdogTimer || !usedDaemon) return;
+  daemonWatchdogTimer = setInterval(async () => {
+    if (quitting || daemonRecoveryInFlight) return;
+    const { infoFile } = daemonContext();
+    const info = readDaemonInfo(infoFile);
+    if (info && (await checkDaemonHealth(info, { timeoutMs: 1200 }))) return;
+    daemonRecoveryInFlight = true;
+    try {
+      const recovered = await ensureDaemonServer();
+      if (!recovered) return;
+      usedDaemon = true;
+      const previousBase = appBaseUrl;
+      appUrl = recovered.url;
+      appBaseUrl = recovered.baseUrl;
+      if (mainWindow && !mainWindow.isDestroyed() && previousBase !== recovered.baseUrl) {
+        try {
+          await mainWindow.loadURL(recovered.url);
+        } catch {
+          // The renderer retry path will handle transient load failures.
+        }
+      }
+    } catch {
+      // Retry on the next interval.
+    } finally {
+      daemonRecoveryInFlight = false;
+    }
+  }, 10000);
+  daemonWatchdogTimer.unref?.();
+}
+
 async function stopDaemonProcess() {
   const { infoFile } = daemonContext();
   const info = readDaemonInfo(infoFile);
@@ -1210,6 +1243,7 @@ if (gotLock) {
         appUrl = daemon.url;
         appBaseUrl = daemon.baseUrl;
         createWindow(daemon.url, daemon.baseUrl);
+        startDaemonWatchdog();
       } else {
         serverHandle = await startServer({
           host: '127.0.0.1',
@@ -1250,6 +1284,8 @@ if (gotLock) {
   app.on('will-quit', () => {
     clearTimeout(windowStateSaveTimer);
     clearTimeout(updateCheckTimer);
+    clearInterval(daemonWatchdogTimer);
+    daemonWatchdogTimer = null;
     try {
       globalShortcut.unregisterAll();
     } catch {

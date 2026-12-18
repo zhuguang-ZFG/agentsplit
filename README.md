@@ -16,7 +16,9 @@
 - 终端体验：WebGL2 加速渲染（加载失败时回退默认渲染器；上下文丢失时立即回退 DOM 渲染器并在延迟后自动尝试重建 WebGL）、Unicode 11 宽度（CJK / emoji）、8000 行回滚搜索、可点击 `http(s)` 链接（桌面版由系统浏览器打开）；设置中心「终端」可调整字号、字体族 / 字体预览、行高（1.00–2.00）与 5 套配色主题（深色 / 午夜蓝 / Solarized Dark / 浅色 / 高对比度）以及自定义主题 JSON 导入 / 导出与恢复默认外观；浅色主题会同步调整窗格标题栏与搜索栏配色；可开启 xterm 无障碍屏幕阅读器模式。
 - 终端协议：支持 OSC 52 读写系统剪贴板（默认每次询问，可在帮助中改为始终允许/拒绝）与 Sixel / iTerm2 内联图像（`@xterm/addon-image`）；Kitty 图形协议常用静态图像子集（直接传输 PNG/RGB/RGBA、zlib 压缩、分块、存储/放置/查询）在服务端桥接为 IIP 渲染。支持 OSC 133 / 633 命令标记（Shell 集成发出 A/B/C/D 序列后）：窗格标题显示最近命令成功/失败与耗时，右侧概览标尺显示命令成功/失败/运行中标记，右键菜单 / 快捷键 / 命令面板可跳到上一条 / 下一条命令并打开命令记录弹窗查看状态、退出码与时间，点击定位命令行，支持复制命令、复制命令输出与重新执行命令；服务端在截断重连快照中附带命令摘要与起止行，避免命令历史丢失。应用启动时会把集成脚本与引导文件写到 `<AGENTSPLIT_HOME>/shell-integration/`，默认不修改用户 Shell profile；设置中心「终端」可开启自动加载，对新开的 PowerShell（`-NoExit -Command`）、Bash / Git Bash（临时 `--rcfile`）、Zsh（临时 `ZDOTDIR`）窗格生效，cmd/Clink 可使用生成目录中的 `agentsplit-clink.lua`。
 - **操作与非嵌入式终端一致**：不劫持 `Ctrl+C/D/Z/R/L`、`Tab`、方向键、`Shift+Enter` 等；复制粘贴、右键菜单、中文输入、滚轮回滚按原生终端习惯工作。设置中心「终端」可配置光标样式（竖线 / 方块 / 下划线）、光标闪烁、回滚行数（1000–50000）、终端响铃（BEL）窗格闪烁与窗口失焦通知、选中即复制与多行粘贴确认；粘贴多行（含末尾换行）内容前默认弹出预览确认，避免误执行多条命令；滚动回滚区时窗格右下角出现「↓ 滚动到底部」按钮，`Shift+PageUp/PageDown` 可按页滚动。
-- **Shell 类型与自动集成**：启动器选择 Shell 时可切换系统默认、PowerShell 7、Windows PowerShell、cmd、Git Bash、WSL（按本机可用性列出），选择会记住并在窗格持久化 / 布局模板中保存恢复；设置中心「终端」可开启「自动加载 Shell OSC 133 集成」，对之后新建的 PowerShell 窗格以 `-NoExit -Command` 加载脚本，对 Bash / Git Bash 使用临时 `--rcfile`、对 Zsh 使用临时 `ZDOTDIR` 引导脚本（均先加载用户原有 profile 再加载集成，不改写用户配置）；cmd/Clink 提供 `agentsplit-clink.lua` 可选脚本。
+- **Shell 类型与自动集成**：启动器选择 Shell 时可切换系统默认、PowerShell 7、Windows PowerShell、cmd、Git Bash、WSL（按本机可用性列出），选择会记住并在窗格持久化 / 布局模板中保存恢复；设置中心「终端」可开启「自动加载 Shell OSC 133 集成」，对之后新建的 PowerShell 窗格以 `-NoExit -Command` 加载脚本（缺少 PSReadLine 时回退 `PSConsoleHostReadLine`），对 Bash / Git Bash 使用临时 `--rcfile`、对 Zsh 使用临时 `ZDOTDIR`、对 Fish 使用 `--init-command` 加载脚本（均先加载用户原有 profile/配置再加载集成，不改写用户配置）；cmd 自动集成会把 `agentsplit-osc133.lua` 写入已有 Clink profile，Clink AutoRun 已启用时直接生效，否则通过 `%AGENTSPLIT_CLINK_LAUNCHER%` 安全执行 `clink.bat inject`。
+- **命令片段库**：命令面板「命令片段库…」可保存、编辑、删除常用命令片段，并一键插入或执行到当前聚焦窗格；片段保存在 `<AGENTSPLIT_HOME>/snippets.json`，命令面板可直接搜索片段标题/命令并插入。
+- **窗格资源观测与多客户端协作**：每 2.8 秒采样窗格进程树 CPU（单核归一百分比）与内存并在窗格标题栏显示；WebSocket `presence` 广播已连接客户端与 6 秒内输入活跃窗格，多客户端显示顶栏「协作 N」、窗格「协作中」标记与提示。
 - 自由分屏（最多 6 个窗格）：横/竖分屏、拖拽分隔条、拖拽窗格把手到另一窗格边缘重排或拖到中央交换位置、最大化、等分布局、重命名、重启、关闭、可限定接收窗格的广播输入。
 - 工程选择：顶栏工程切换器支持输入路径、目录浏览、最近工程、自动扫描 Git 工程，并可直接打开 GitHub 仓库（输入 `owner/repo` / HTTPS / SSH 地址克隆到本机并切换为当前工程；已登录 `gh` 可列出并克隆私有仓库，否则走 `git clone` 克隆公开仓库）；桌面版提供系统文件夹选择器。
 - **GitHub 工程概览与写操作**：在顶栏「更多」菜单 → GitHub → 工程信息查看当前工程：仓库信息与可见性、当前分支与领先/落后、未提交变更、最近提交（点击查看提交详情与 Diff，「全部历史」查看工程/文件级提交历史并按分支/作者/日期筛选）、打开的 Pull Request、打开的 Issue 与最近 Actions 运行记录；点击 PR / Issue / Actions 行在应用内查看详情（Issue 正文与评论；Actions 运行 Job / 步骤列表与失败步骤日志，支持重新运行全部或失败任务）。支持应用内新建 Issue（标题 / 正文）、发表评论、关闭 / 重新打开 Issue；PR 详情支持选择 Merge / Squash / Rebase 合并（可选删除分支，两步确认）、Checkout PR 分支到本地、草稿切换、标签（仓库标签自动补全）与审查人管理、按文件过滤 Diff、点击 Diff 行发表行内评论（`gh api` review comments）。
@@ -28,15 +30,15 @@
 - **内置 Magpie 网关**：应用内嵌 [yetone/magpie](https://github.com/yetone/magpie) CLI（MIT，Windows x64 当前 v0.1.6649），启动时自动运行 `magpie serve --web=127.0.0.1:0`：在 `127.0.0.1:3425` 提供 OpenAI / Anthropic / Gemini 兼容网关，并在本机随机端口提供 Magpie 管理界面；面板可启停/刷新网关、查看模型/路由组/供应商、配额窗口与 7 天用量、打开内嵌 Magpie 管理面板（Electron 子窗口）；启动器可直接选择 Magpie 模型并调用 `magpie <agent> <model>` 切换；检测到本机已有 Magpie 网关时直接复用，不重复启动；启用 local-key 校验时支持读取 `local-key` 并提示鉴权状态。
 - **Magpie 插件支持**：内置 Magpie CLI 本身支持社区插件（`magpie plugin`）与 14 个内置插件；AgentSplit 的窗口与缩放面板新增可折叠「Magpie 插件」区域，可查看已安装社区插件（启用/停用状态、提供的 provider、安装时间）、插件供应商与内置插件状态，支持启停单个社区插件与一键 `plugin update`；安装新插件与登录插件供应商通过 Magpie 管理界面完成。
 - **本机 Agent 版本与更新检查**：侧栏工具区、启动器、设置中心与「更多 → 本机 Agent → 版本与更新…」显示已安装 Agent 的当前版本、路径、安装来源（npm 全局 / Bun / 独立安装 / PATH）；本地 `--version` 探测带超时与缓存；npm 来源查询 npm registry 最新版本，Oh My Pi / Qoder CLI 调用工具自带只读检查命令（`update --check`），其它自管工具提示在工具内更新；结果缓存 12 小时于 `<AGENTSPLIT_HOME>/agent-updates.json`，只检查不自动安装。
-- **系统通知与设置中心**：等待输入/空闲切换时发送桌面通知（可仅窗口失焦时通知、可关闭系统提示音）；点击通知会显示窗口并聚焦对应窗格；顶栏「更多」菜单 → 设置集中管理通知与提示音、终端字号 / 字体 / 行高 / 配色主题、屏幕阅读器模式、Shell 自动集成、Magpie 自动启动与后台守护进程状态；所有弹窗支持 `Esc` 关闭与 `Tab` 焦点循环（焦点限制在弹窗内）。
+- **系统通知与设置中心**：等待输入/空闲切换时发送桌面通知（可仅窗口失焦时通知、可关闭系统提示音）；点击通知会显示窗口并聚焦对应窗格；顶栏「更多」菜单 → 设置集中管理通知与提示音、终端字号 / 字体 / 行高 / 配色主题、屏幕阅读器模式、Shell 自动集成、窗格异常自动重启（仅非零退出码，连续 3 次后停止）、Magpie 自动启动与后台守护进程状态；所有弹窗支持 `Esc` 关闭与 `Tab` 焦点循环（焦点限制在弹窗内）。
 - **Git 工作流**：GitHub 概览内支持工作区变更暂存/全部暂存/取消暂存/丢弃（两步确认；仅有已暂存变更时不再显示无效的丢弃按钮）、按 Hunk 暂存/取消暂存（`git apply --cached [--reverse]` 写入 stdin）、填写提交信息提交已暂存变更（Enter 提交）、Amend 上次提交（两步确认，可用新信息改写或并入已暂存改动）、Stash 全部变更并在列表查看 Diff/弹出/应用/删除、推送当前分支（无上游时自动 `git push -u origin <branch>`）、分支列表/新建/切换（带脏工作区保护）、当前分支创建 PR、PR 详情内嵌审查（正文、评论、审查结论、统一 Diff、评论与提交审查），提交历史（按分支 / 作者 / 日期筛选）与提交详情（文件统计与 unified Diff）。
-- **会话持久化守护**：服务端可作为后台守护运行（`bin/agentsplit-daemon.js`），关闭桌面窗口后窗格与 Magpie 继续存活，重新打开自动连接并回放会话；设置中心可停止守护。
+- **会话持久化守护**：服务端可作为后台守护运行（`bin/agentsplit-daemon.js`），关闭桌面窗口后窗格与 Magpie 继续存活，重新打开自动连接并回放会话；设置中心可停止守护。桌面版每 10 秒检查守护 `/healthz`，守护异常退出时自动重新拉起并重新加载窗口；窗格异常退出可按设置自动重启。
 - **系统托盘与快捷切换**：桌面版创建系统托盘图标，关闭主窗口时隐藏到托盘而不是退出（托盘菜单「退出 AgentSplit」才真正退出）；托盘菜单显示当前工程与窗格 / 工作 / 等待输入数量，支持显示主窗口、新建智能体 / 窗格、打开命令面板、选择工程、快速切换最近工程、设置、Magpie 管理与退出；托盘状态由渲染进程同步，托盘操作通过 IPC 触发主窗口对应动作。
-- **命令面板**：顶栏命令图标或 `Ctrl+Shift+P`（终端聚焦时同样生效）打开命令面板，支持关键词过滤与 ↑↓ / Enter / Esc 键盘操作；内置命令包括新建智能体 / 直接新建 Shell 窗格、聚焦下一个 / 上一个窗格、关闭 / 重启当前窗格、导出当前窗格日志、切换工程 / 最近工程、运行工程脚本、布局模板、GitHub 工程信息 / 通知 / 新建 Issue、Git 分支管理 / 提交历史、Magpie Provider/Profile 管理、窗口与缩放 / Magpie 网关、设置、帮助、切换侧栏、广播输入、最大化当前窗格、搜索工程文件 / 当前窗格、检查更新。
+- **命令面板**：顶栏命令图标或 `Ctrl+Shift+P`（终端聚焦时同样生效）打开命令面板，支持关键词过滤与 ↑↓ / Enter / Esc 键盘操作；内置命令包括新建智能体 / 直接新建 Shell 窗格、聚焦下一个 / 上一个窗格、关闭 / 重启当前窗格、导出当前窗格日志、命令片段库与片段插入、恢复当前工程上次保存的窗格、切换工程 / 最近工程、运行工程脚本、布局模板、GitHub 工程信息 / 通知 / 新建 Issue、Git 分支管理 / 提交历史、Magpie Provider/Profile 管理、窗口与缩放 / Magpie 网关、设置、帮助、切换侧栏、广播输入、最大化当前窗格、搜索工程文件 / 当前窗格、检查更新。
 - **工程文件树与全文搜索**：侧栏「工程文件」默认折叠（点击标题展开，状态持久化到本地偏好；`Ctrl+Shift+S` / 命令面板「搜索工程文件」会自动展开并聚焦），按层懒加载工程目录（跳过任意层级的 `node_modules`、`.git`、`release`、`dist`、隐藏临时目录，不跟随符号链接）；文件行统一为「点击打开编辑器 + 右侧 ＋ 插入绝对路径到当前终端」，右键可先在应用内预览或轻量编辑保存（带行号、目标行定位、sha256 冲突检测、重新加载磁盘版本/强制保存，可转入外部编辑器），或插入相对/绝对路径、复制绝对/相对路径、在资源管理器中显示、打开所在目录；搜索框支持文件名与文本内容搜索（优先使用 `rg`，缺失或失败时回退 Node 扫描；跳过二进制、上限 100 条结果），支持区分大小写、正则（仅内容）、包含/排除路径（支持 `*`、`**`、`?`）与文件类型过滤（筛选条件持久化到本地偏好），搜索结果同样支持点击定位行号与 ＋ 插入带行号的绝对路径（`file:line`）。
 - **运行工程脚本与端口检测**：命令面板「运行工程脚本…」读取当前工程 `package.json` 的 `scripts`，按 `packageManager` 字段或 lockfile 识别 npm / pnpm / yarn / bun；校验脚本名后在新分屏 Shell 窗格中执行 `pm run <name>`，窗格标题显示脚本名，重启与恢复窗格时保留启动命令；记录最近运行脚本并显示在脚本弹窗/命令面板；脚本窗格右键可发送 Ctrl+C 停止脚本（保留 Shell）；窗格右键「查看监听端口…」检测该窗格进程树监听的 TCP 端口（Windows `netstat -ano` / POSIX `lsof`），支持复制地址或在系统浏览器打开。
 - **自定义快捷键**：设置中心「快捷键」可修改命令面板（默认 `Ctrl+Shift+P`）、项目搜索（`Ctrl+Shift+S`）、快速打开工程文件（`Ctrl+Shift+O`）、新建窗格（`Ctrl+Shift+N`）、新建 Shell（`Ctrl+Shift+T`）、下一个/上一个窗格（`Ctrl+Shift+ArrowRight` / `Ctrl+Shift+ArrowLeft`）、窗格搜索（`Ctrl+Shift+F`）、广播输入（`Ctrl+Shift+U`）、关闭窗格（`Ctrl+Shift+X`）、重启窗格（`Ctrl+Shift+E`）、最大化窗格（`Ctrl+Shift+M`）、切换侧栏（`Ctrl+Shift+B`）、上一条/下一条命令（`Ctrl+Shift+ArrowUp` / `Ctrl+Shift+ArrowDown`）；支持修饰键组合校验、冲突提示与恢复默认，保存到 `settings.json`，终端聚焦时同样生效（命令面板快捷键在输入框聚焦时也可用）。
-- **快速打开与按工程工作区**：命令面板与 `Ctrl+Shift+O` 可打开「快速打开工程文件…」弹窗，按文件名/路径片段搜索并进入应用内预览；窗格布局、焦点、最大化、广播范围与 Shell 类型按工程自动保存，切换回同一工程时恢复匹配的工作区布局（不同窗格集合保持当前布局，不会销毁运行中的终端）。
+- **快速打开与按工程工作区**：命令面板与 `Ctrl+Shift+O` 可打开「快速打开工程文件…」弹窗，按文件名/路径片段搜索并进入应用内预览；窗格布局、焦点、最大化、广播范围与 Shell 类型按工程自动保存，同时把该工程窗格描述符（目录、Agent、Shell 类型、脚本命令、可恢复会话）与布局快照保存到 `<AGENTSPLIT_HOME>/project-workspaces.json`；切换回同一工程时恢复匹配布局，命令面板「恢复当前工程上次保存的窗格」可按快照重建窗格并映射布局（如存在运行中的 Agent 窗格会先确认）。
 - **终端导出**：窗格右键菜单或命令面板可把完整回滚缓冲区导出为 `.log`、保留 ANSI 颜色的独立 HTML（按 xterm 单元格颜色/粗斜体/下划线/反色生成内联样式），或把会话录制屏幕帧导出为可播放/暂停/拖动进度的独立 HTML 回放（每窗格 1 秒采样，最多 300 帧 / 2 MB）；窗格搜索栏的 `⤓` 按钮导出当前搜索词的全部匹配行（含行号）。
 - **自动更新**：集成 `electron-updater`（GitHub Releases provider，仓库 `zhuguang-ZFG/agentsplit`）；安装版启动约 6 秒后自动检查更新，发现新版本发送系统通知并在设置中心「自动更新」区显示，可手动「检查更新 / 下载更新 / 重启并安装」，命令面板或托盘菜单的「检查更新…」可直接打开设置并触发检查。下载安装前会停止后台会话守护以避免文件占用；检测到从 `release/win-unpacked` 免安装目录运行时仍可检查/下载更新，但隐藏安装按钮并提示使用 NSIS 安装版；开发模式（`electron .`）与浏览器模式不执行自动更新。支持 `AGENTSPLIT_DISABLE_UPDATE_CHECK=1` 关闭启动检查、`AGENTSPLIT_UPDATE_FEED_URL` 覆盖 generic 更新源。
 - **CC Switch 迁移检测与一键导入**：检测 `~/.cc-switch`（`AGENTSPLIT_CCS_HOME` 可覆盖）、CCS 本地代理 15721 及 Claude Code / Codex / Embit 配置中的代理占用，提示受影响 Agent 并可备份 CC Switch 数据目录；设置中心「一键导入 Provider 到 Magpie」弹窗读取 `cc-switch.db` 的 Provider，预览协议 / Host / 模型（不返回 API Key），按「协议 + Base URL + Key」标记并默认跳过重复项，默认勾选其余可导入项后逐个调用 `magpie provider add`（Claude/Anthropic → `anthropic=`、Codex/Responses → `responses=`、Gemini → `gemini=`、其余 → `url=`），OAuth / 订阅 / 缺少 Key 或 Base URL 的项跳过并提示到 Magpie 管理界面登录；导入结果可「移除本次导入」回滚该批次创建的 Magpie Provider。
@@ -58,7 +60,7 @@
 
 ## 快速开始
 
-环境：Node.js ≥ 22（开发与运行）；Windows 10 1809+ / macOS / Linux。当前 NSIS 安装包与自动更新发布链路为 Windows；macOS / Linux 可通过 `npm run pack:mac` / `npm run pack:linux` 构建本机未签名包（需对应平台环境验证）。
+环境：Node.js ≥ 22（开发与运行）；Windows 10 1809+ / macOS / Linux。GitHub Release 发布 Windows NSIS 安装包，并在 `windows-release` 成功后由 `macos-release` / `linux-release` 构建并上传 macOS（dmg / zip）与 Linux（AppImage / deb）未签名安装包及 `latest-mac.yml` / `latest-linux.yml`；本地也可用 `npm run dist:mac` / `npm run dist:linux` 构建。macOS 公证与跨平台代码签名需要配置对应证书，当前流水线以未签名方式构建。
 
 ```bash
 npm install
@@ -336,7 +338,12 @@ flowchart LR
 | `src/window-state.js` | 缩放钳制、窗口状态归一化、可见性/多显示器循环/居中计算 |
 | `src/magpie.js` | 内置/外部 Magpie CLI 解析、`serve --web` 网关进程生命周期、`/v1/models` 探测、Web 管理链接解析与日志脱敏 |
 | `src/sessions.js` | 当前工程运行会话发现：本应用窗格映射 + 外部进程工作目录过滤 + 终端类型推断 + 去重 |
-| `src/processes.js` | Windows 进程快照（含 PEB cwd）、POSIX `ps`/`/proc`/`lsof` |
+| `src/processes.js` | Windows 常驻 PowerShell 采样器：原生 PEB 读取 command line / parent PID / cwd，PID+启动时间缓存与 WMI 降级，CPU/内存 usage 查询；POSIX `ps`/`/proc`/`lsof` |
+| `src/snippets.js` | 命令片段校验、<AGENTSPLIT_HOME>/snippets.json 原子读写与增删改 |
+| `src/project-workspaces.js` | 按工程保存/读取窗格描述符与布局快照（<AGENTSPLIT_HOME>/project-workspaces.json，限制数量与路径字段） |
+| `src/pane-resources.js` | 窗格进程树 CPU / 内存聚合、POSIX ps 解析与单核归一百分比 |
+| `public/src/workspace-model.js` | 前端工程路径比较、窗格描述符采集、布局 ID 重映射与资源显示格式化 |
+| `public/src/terminal-preferences.js` | 前端终端主题颜色校验、字体/行高与自定义主题 JSON 归一化 |
 | `src/catalog.js` | 29 个内置 agent 目录、PATH/PATHEXT 扫描（不启动子进程） |
 | `src/shell.js` | Shell 解析与启动参数（agent 退出后保留 Shell） |
 | `public/*` | 无构建步骤前端（原生 ES modules + xterm UMD） |
@@ -371,7 +378,11 @@ flowchart LR
 | `GET` | `/api/magpie/status` | 内置/外部 Magpie 网关状态：`{ available, bundled, version, executable, url, webUrl, running, managed, pid, starting, autoStart, error, models, logs }` |
 | `POST` | `/api/magpie/start` | 启动内置 Magpie 网关（`magpie serve --web=...`，等待 `/v1/models` 就绪；已有网关直接复用；无二进制返回 400 `MAGPIE_UNAVAILABLE`） |
 | `POST` | `/api/magpie/stop` | 停止由 AgentSplit 启动的 Magpie 子进程（外部网关不处理，返回 `external: true`） |
-| `GET` / `PUT` | `/api/settings` | 读取 / 更新设置（通知、终端字号、Magpie 自动启动；`PUT`/`PATCH`/`POST` 均可） |
+| `GET` / `PUT` | `/api/settings` | 读取 / 更新设置（通知、终端字号、Shell 自动集成、窗格异常自动重启、Magpie 自动启动；并发 PUT 在服务端串行写入；`PUT`/`PATCH`/`POST` 均可）
+| `GET` / `POST` / `PUT` / `DELETE` | `/api/snippets` | 读取、创建/更新（`POST`/`PUT`）、删除（`DELETE ?id=` 或 body `{ id }`）命令片段，返回 `{ snippets, snippet? }` |
+| `GET` / `PUT` / `DELETE` | `/api/project/workspace?path=` | 读取、保存或删除按工程保存的窗格/布局快照（`GET/PUT/DELETE`；`PUT` body `{ path, panes, layout, focusedPaneId }`） |
+| `GET` | `/api/projects/workspaces` | 列出已保存的工程工作区快照（最多 40 个工程） |
+| `GET` | `/api/panes/resources` | 当前窗格进程树资源快照：`{ at, panes: { [paneId]: { pid, running, processCount, memoryBytes, cpuPercent } } }` |
 | `GET` | `/api/magpie/quota` / `/api/magpie/usage` | 读取 Magpie 配额窗口与用量文本（调用 `magpie quota --json` / `magpie usage`） |
 | `POST` | `/api/magpie/select-model` | `{ agent, model }`：调用 `magpie <agent> <model>` 切换模型；`agent=embit` 时同步 Embit 项目配置 |
 | `GET` | `/api/magpie/plugins` | 列出 Magpie 社区插件（启用/加载状态、提供的 provider）、插件供应商与内置插件状态 |
@@ -429,7 +440,7 @@ flowchart LR
 
 ### WebSocket `/ws`
 
-- 服务端 → 客户端：`hello`、`sync`、`replay {paneId, data, seq, reset, truncated, snapshot?}`、`output {paneId, data, seq}`、`pane`、`pane-removed`、`pane-reset`、`clipboard-write {paneId, selection, text}`、`clipboard-read {paneId, selection}`、`error`、`input-rejected`。
+- 服务端 → 客户端：`hello {serverId, clientId, ...}`、`sync`、`presence {clients, activeInputs}`、`replay {paneId, data, seq, reset, truncated, snapshot?}`、`output {paneId, data, seq}`、`pane`、`pane-removed`、`pane-reset`、`clipboard-write {paneId, selection, text}`、`clipboard-read {paneId, selection}`、`error`、`input-rejected`。`presence` 在客户端 attach/断开或输入后广播已连接客户端列表与 6 秒内活跃输入窗格。
 - 客户端 → 服务端：`attach {seqs}`、`input {paneId, data}`、`resize {paneId, cols, rows}`、`clipboard-reply {paneId, selection?, text}`、`ping`。
 - 实时 `output` 帧由服务端按约 16ms（`AGENTSPLIT_OUTPUT_BATCH_MS`）合批发送到已 attach 的客户端：同一窗格按顺序拼接 `data`，`seq` 取本批最后一块；其他事件广播前会先刷新待发批次，`attach` 前先向既有客户端刷新批次，再向新客户端发送回放，避免与回放重复。
 - 重连时客户端提交每个窗格的最后序号；服务端仅补发缺失输出，不重复回放；若客户端落后超过回放缓冲窗口，则 `reset: true, truncated: true` 并优先发送 `snapshot: true` 的 ANSI 屏幕快照（来自服务端 `@xterm/headless` 缓冲区的颜色、备用屏幕与光标位置），没有可用终端时回退为重放仍保留的原始输出。服务实例变化（`serverId` 改变）时重建终端并全量回放。
@@ -486,7 +497,7 @@ flowchart LR
 
 ```bash
 npm test                  # 单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作/行内评论 + 工程文件树/搜索过滤/预览编辑 + 工程脚本/端口 + 快捷键 + 变更/Diff/Hunk/提交/推送/Amend/Stash/提交历史筛选/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
-npm run test:ui           # Electron/CDP 浏览器冒烟：启动、弹窗保护快捷键、Quick Open、客户端模块、工作区持久化与控制台异常检查
+npm run test:ui           # Electron/CDP 冒烟：启动、弹窗保护、Quick Open、客户端模块、工作区持久化、设置持久化、命令片段、工程切换、文件编辑器放弃保护、多行粘贴确认、断线重连输入队列补发（CDP 离线/WebSocket 帧校验）
 ```
 
 - 清单引擎：23 份 herdr 清单全部编译（152 条规则），Claude/Codex/Gemini/OpenCode/Embit 状态 fixture，本地覆盖/非法覆盖回退，正则翻译。
@@ -538,7 +549,10 @@ npm run test:ui           # Electron/CDP 浏览器冒烟：启动、弹窗保护
 - 识别依赖进程快照 + 屏幕规则：同一窗格同时运行多个 agent，或通过 VM / 容器完全隐藏子进程时，按「最浅层 + 最新创建」近似；Windows 上最多有约 2.5 秒识别延迟（可通过 `AGENTSPLIT_PROCESS_INTERVAL_MS` 调整）。
 - 状态规则随 agent 版本演进；若屏幕改版导致规则未命中，会显示「空闲（兜底）」而不是乱猜；可更新 `~/.agentsplit/manifests/` 下的清单。
 - 应用退出会结束由应用直接启动的窗格进程；桌面版关闭主窗口默认隐藏到系统托盘，需从托盘菜单「退出 AgentSplit」或设置中心的「停止后台守护并退出应用」真正退出；启用后台守护进程后，守护与其窗格在窗口关闭后继续运行，重新打开应用会自动连接；守护状态保存在 `<AGENTSPLIT_HOME>/daemon.json`。
-- 自动更新依赖 GitHub Release 中的 `latest.yml`、安装包与 `.blockmap` 资产，且仅安装版支持自动替换安装（`release/win-unpacked` 可检查/下载，但应用会隐藏安装按钮并提示使用 NSIS 安装版）；Windows 安装包默认未签名（配置 `CSC_LINK` / `CSC_KEY_PASSWORD` 可启用签名），未签名时更新安装可能出现系统未知发布者提示。
+- 自动更新依赖 GitHub Release 中的 `latest.yml` / `latest-mac.yml` / `latest-linux.yml`、安装包与 `.blockmap` 资产；Windows NSIS 安装包默认未签名（配置 `CSC_LINK` / `CSC_KEY_PASSWORD` 可启用签名），macOS 公证/签名与 Linux 签名需另行配置证书；未签名时更新安装可能出现系统未知发布者/安全提示。Windows 自动更新已验证，macOS/Linux 更新链路随跨平台构建产物发布但尚未在真实已安装的 macOS/Linux 桌面上完成升级验证。
+- 跨平台 CI 在 Ubuntu 24.04 / macOS 上运行完整 `npm test`、Electron UI smoke（Linux 使用 xvfb）并构建 AppImage / deb / dmg / zip；Windows 专属行为（ConPTY、PEB、Clink AutoRun、Win 安装包静默安装等）仍主要在 Windows 上验证，zsh/fish 运行时脚本测试在缺少对应可执行文件时跳过。
+- 跨平台安装包未内置 Magpie CLI 二进制（`assets/magpie/version.json` 目前仅提供 `win32-x64`），macOS/Linux 上 Magpie 面板会提示未捆绑并可设置 `AGENTSPLIT_MAGPIE` 指向外部可执行文件。
+- 按工程工作区快照保存/恢复窗格描述符（目录、Agent、Shell 类型、启动命令与 Pi/OMP/Embit 会话引用）及布局，但切换工程时不会把不同工程的窗格同时常驻后台；恢复快照属于重建窗格，不保留旧窗格的实时进程内存状态（Pi/OMP/Embit 通过会话参数继续会话）。
 - 外部会话发现依赖进程工作目录：以其他用户 / 管理员身份运行、无法读取 PEB 或 `/proc` 的进程会被跳过（不猜测归属）；Windows 上已区分原生 x64 与 WOW64 / 32 位目标（PEB64 / PEB32 偏移），但未来系统结构变化仍可能影响读取（失败时仅退化为 `cwd` 为空，可在「诊断」中查看缺 cwd 候选数量）。
 - 内置状态扩展默认安装到已存在的 Pi/OMP 全局扩展目录，手动在 Shell 中运行也会生效；若设置 `AGENTSPLIT_INSTALL_EXTENSIONS=0`、启动时对应 agent 配置目录尚不存在，或用户以 `--no-extensions` 启动 agent，则回退到已有 herdr 扩展/屏幕规则（Oh My Pi 无内置屏幕清单时仅识别身份）。真实 Pi TUI 的 UI 提示阻塞态已用临时提示扩展验证（无需付费模型）；权限系统/工具审批链路由本地 socket 事件模拟与桥接单测覆盖，未使用付费模型触发完整模型工具调用。
 - 外部会话仅做发现与位置展示，不接管或镜像已有 PTY，也不嵌入外部进程；终端类型（Windows Terminal、VS Code 等）由父进程链推断，未知时显示「外部终端」，Windows Terminal 内部的具体 pane 编号无法获取。

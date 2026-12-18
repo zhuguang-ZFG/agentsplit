@@ -850,7 +850,7 @@ test('inspectEmbitDoctor reports local checks, toolchain, hardware and remediati
 
     const idfRoot = path.join(ctx.root, 'esp-idf');
     fs.mkdirSync(path.join(idfRoot, 'tools'), { recursive: true });
-    fs.writeFileSync(path.join(idfRoot, 'tools', 'idf.py'), '');
+    makeExecutable(path.join(idfRoot, 'tools', 'idf.py'));
     fs.writeFileSync(path.join(idfRoot, 'version.txt'), 'v5.5.1\n');
     const pythonEnv = path.join(ctx.root, 'idf-python-env');
     const pythonBin =

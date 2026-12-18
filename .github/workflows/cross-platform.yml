@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   test-and-pack:
-    timeout-minutes: 15
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -33,18 +33,24 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run cross-platform core tests
-        run: >-
-          node --test --test-concurrency=1
-          tests/command-palette.test.js
-          tests/edit-history.test.js
-          tests/layout.test.js
-          tests/settings.test.js
-          tests/shortcuts.test.js
-          tests/terminal-export.test.js
-          tests/terminal-input.test.js
-          tests/terminal-snapshot.test.js
-          tests/window-state.test.js
+      - name: Install Linux test dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y zsh fish xvfb
+
+      - name: Run tests
+        run: npm test
+        env:
+          NODE_OPTIONS: ''
+
+      - name: Run UI smoke (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run test:ui
+        env:
+          NODE_OPTIONS: ''
+
+      - name: Run UI smoke (macOS)
+        if: runner.os == 'macOS'
+        run: npm run test:ui
         env:
           NODE_OPTIONS: ''
 
@@ -54,3 +60,39 @@ jobs:
           npm run pack
         env:
           NODE_OPTIONS: ''
+
+      - name: Build Linux installers
+        if: runner.os == 'Linux'
+        run: npm run dist:linux
+        env:
+          NODE_OPTIONS: ''
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Build macOS installers
+        if: runner.os == 'macOS'
+        run: npm run dist:mac
+        env:
+          NODE_OPTIONS: ''
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Upload Linux installers
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentsplit-linux-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            release/*.AppImage
+            release/*.deb
+            release/latest-linux.yml
+
+      - name: Upload macOS installers
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentsplit-macos-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/latest-mac.yml

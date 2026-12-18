@@ -198,6 +198,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   copyOnSelect: false,
   magpieAutoStart: true,
   shellAutoIntegration: false,
+  autoRestartPanes: false,
   shortcuts: DEFAULT_SHORTCUTS,
   embitDefault: DEFAULT_EMBIT_DEFAULT,
 });
@@ -259,6 +260,10 @@ export function normalizeSettings(raw) {
       input.shellAutoIntegration === undefined
         ? DEFAULT_SETTINGS.shellAutoIntegration
         : Boolean(input.shellAutoIntegration),
+    autoRestartPanes:
+      input.autoRestartPanes === undefined
+        ? DEFAULT_SETTINGS.autoRestartPanes
+        : Boolean(input.autoRestartPanes),
     shortcuts: normalizeShortcuts(input.shortcuts),
     embitDefault: normalizeEmbitDefault(input.embitDefault),
   };

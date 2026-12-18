@@ -49,6 +49,7 @@ function createCdp(url) {
   let nextId = 1;
   const pending = new Map();
   const errors = [];
+  const events = [];
   ws.on('message', (raw) => {
     let msg;
     try {
@@ -56,6 +57,7 @@ function createCdp(url) {
     } catch {
       return;
     }
+    if (msg.method) events.push(msg);
     if (msg.id) {
       const entry = pending.get(msg.id);
       if (!entry) return;
@@ -78,7 +80,7 @@ function createCdp(url) {
       pending.set(id, { resolve, reject });
       ws.send(JSON.stringify({ id, method, params }));
     });
-  return { ws, ready, command, errors };
+  return { ws, ready, command, errors, events };
 }
 
 async function evaluate(cdp, expression) {
@@ -93,18 +95,36 @@ async function evaluate(cdp, expression) {
   return result.result?.value;
 }
 
+async function waitForEval(cdp, expression, predicate, timeoutMs, label) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < deadline) {
+    try {
+      last = await evaluate(cdp, expression);
+      if (predicate(last)) return last;
+    } catch {
+      // page is navigating or modal state is changing
+    }
+    await wait(120);
+  }
+  throw new Error(`timeout waiting for ${label}: ${JSON.stringify(last)}`);
+}
+
 async function main() {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-ui-smoke-'));
   const port = await freePort();
   const appData = path.join(temp, 'appdata');
   const localAppData = path.join(temp, 'localappdata');
+  const projectB = path.join(temp, 'project-b');
   fs.mkdirSync(appData, { recursive: true });
   fs.mkdirSync(localAppData, { recursive: true });
+  fs.mkdirSync(projectB, { recursive: true });
   const childEnv = {
     ...process.env,
     APPDATA: appData,
     LOCALAPPDATA: localAppData,
     AGENTSPLIT_HOME: path.join(temp, 'config'),
+    AGENTSPLIT_NO_DAEMON: '1',
     AGENTSPLIT_MAGPIE_AUTOSTART: '0',
     AGENTSPLIT_PROCESS_SCAN: '0',
     AGENTSPLIT_SHELL_NO_PROFILE: '1',
@@ -113,13 +133,14 @@ async function main() {
   };
   delete childEnv.ELECTRON_RUN_AS_NODE;
   delete childEnv.NODE_OPTIONS;
-  const child = spawn(
+    const child = spawn(
     electronPath,
     [
       ROOT,
       `--remote-debugging-port=${port}`,
       `--user-data-dir=${path.join(temp, 'userdata')}`,
       '--disable-gpu',
+      ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
     ],
     {
       cwd: ROOT,
@@ -281,6 +302,141 @@ async function main() {
       })`,
     );
     if (!pendingOk) throw new Error('client pending output module failed in browser');
+
+    const pageApi = (pathname, transform = '') =>
+      `import('/src/api.js').then((m) => m.apiFetch(${JSON.stringify(pathname)})${transform})`;
+    // Settings persistence through the real settings modal and server API.
+    await evaluate(cdp, `document.getElementById('app-menu-btn').click()`);
+    await wait(120);
+    await evaluate(cdp, `document.querySelector('[data-app-action="settings"]')?.click()`);
+    await waitForEval(cdp, `Boolean(document.getElementById('settings-font-size'))`, Boolean, 5000, 'settings modal');
+    const settingsBefore = await evaluate(cdp, pageApi('/api/settings', '.then((d) => d.settings)'));
+    const wantedFont = settingsBefore.terminalFontSize === 17 ? 18 : 17;
+    const wantedTheme = settingsBefore.terminalTheme === 'light' ? 'dark' : 'light';
+    await evaluate(
+      cdp,
+      `(() => {
+        const fire = (el, type) => el.dispatchEvent(new Event(type, { bubbles: true }));
+        const font = document.getElementById('settings-font-size');
+        font.value = '${wantedFont}';
+        fire(font, 'input'); fire(font, 'change'); fire(font, 'blur');
+        const line = document.getElementById('settings-line-height');
+        line.value = '1.35';
+        fire(line, 'input'); fire(line, 'change'); fire(line, 'blur');
+        const theme = document.getElementById('settings-theme');
+        theme.value = '${wantedTheme}';
+        fire(theme, 'change');
+        return true;
+      })()`,
+    );
+    const settingsSaved = await waitForEval(
+      cdp,
+      pageApi('/api/settings', '.then((d) => d.settings)'),
+      (s) => s?.terminalFontSize === wantedFont && s?.terminalLineHeight === 1.35 && s?.terminalTheme === wantedTheme,
+      6000,
+      'settings persisted to server',
+    );
+    await evaluate(cdp, `document.querySelector('.modal [data-modal-close]')?.click()`);
+    await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'settings modal closed');
+    await evaluate(cdp, `document.getElementById('app-menu-btn').click()`);
+    await wait(120);
+    await evaluate(cdp, `document.querySelector('[data-app-action="settings"]')?.click()`);
+    const reopenedSettings = await waitForEval(
+      cdp,
+      `(() => {
+        const font = document.getElementById('settings-font-size');
+        if (!font) return null;
+        return {
+          font: Number(font.value),
+          line: Number(document.getElementById('settings-line-height')?.value),
+          theme: document.getElementById('settings-theme')?.value,
+        };
+      })()`,
+      (value) => value && value.font === wantedFont && value.line === 1.35 && value.theme === wantedTheme,
+      5000,
+      'settings reflected after reopening modal',
+    );
+    if (!reopenedSettings) throw new Error('settings modal did not reopen');
+    await evaluate(cdp, `document.querySelector('.modal [data-modal-close]')?.click()`);
+    await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'settings modal closed again');
+
+    // Command snippet create, palette search and insertion into the focused pane.
+    await evaluate(cdp, `document.getElementById('command-btn').click()`);
+    await waitForEval(cdp, `Boolean(document.getElementById('command-input'))`, Boolean, 4000, 'command palette');
+    await evaluate(
+      cdp,
+      `(() => {
+        const input = document.getElementById('command-input');
+        input.value = '命令片段库';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`,
+    );
+    await waitForEval(cdp, `document.querySelectorAll('#command-list .command-item').length`, (n) => n > 0, 3000, 'snippet palette command');
+    await evaluate(cdp, `document.querySelector('#command-list .command-item')?.click()`);
+    await waitForEval(cdp, `Boolean(document.getElementById('snippet-title'))`, Boolean, 4000, 'snippet modal');
+    const snippetTitle = `Smoke snippet ${Date.now()}`;
+    await evaluate(
+      cdp,
+      `(() => {
+        document.getElementById('snippet-title').value = ${JSON.stringify(snippetTitle)};
+        document.getElementById('snippet-description').value = 'Created by UI smoke';
+        document.getElementById('snippet-command').value = 'echo UI_SMOKE_SNIPPET';
+        document.getElementById('snippet-save').click();
+        return true;
+      })()`,
+    );
+    const snippets = await waitForEval(
+      cdp,
+      pageApi('/api/snippets', '.then((d) => d.snippets)'),
+      (list) => Array.isArray(list) && list.some((item) => item.title === snippetTitle),
+      5000,
+      'snippet saved through API',
+    );
+    await waitForEval(
+      cdp,
+      `document.querySelectorAll('#snippet-list .snippet-item').length`,
+      (n) => n >= 1,
+      3000,
+      'snippet list rendered',
+    );
+    await evaluate(cdp, `document.querySelector('.modal-foot [data-modal-close]')?.click()`);
+    await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'snippet modal closed');
+    await evaluate(cdp, `document.getElementById('command-btn').click()`);
+    await waitForEval(cdp, `Boolean(document.getElementById('command-input'))`, Boolean, 4000, 'command palette for snippet');
+    await evaluate(
+      cdp,
+      `(() => {
+        const input = document.getElementById('command-input');
+        input.value = ${JSON.stringify(snippetTitle)};
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`,
+    );
+    await waitForEval(
+      cdp,
+      `Array.from(document.querySelectorAll('#command-list .command-item .command-title')).map((el) => el.textContent).join('|')`,
+      (text) => String(text).includes(`插入片段：${snippetTitle}`),
+      3000,
+      'snippet entry in command palette',
+    );
+    await evaluate(
+      cdp,
+      `(() => {
+        const row = Array.from(document.querySelectorAll('#command-list .command-item')).find((el) => el.textContent.includes(${JSON.stringify(snippetTitle)}));
+        row?.click();
+        return Boolean(row);
+      })()`,
+    );
+    await waitForEval(
+      cdp,
+      `Array.from(document.querySelectorAll('.toast-title')).map((el) => el.textContent).join('|')`,
+      (text) => String(text).includes('已插入命令片段'),
+      3000,
+      'snippet insertion toast',
+    );
+    if (!snippets.length) throw new Error('snippet list unexpectedly empty');
+
     const workspaceOk = await evaluate(
       cdp,
       `(() => {
@@ -290,8 +446,251 @@ async function main() {
       })()`,
     );
     if (!workspaceOk) throw new Error('per-project workspace prefs were not persisted');
+
+    const openPicker = async () => {
+      await evaluate(cdp, `document.getElementById('project-chip').click()`);
+      await waitForEval(cdp, `Boolean(document.getElementById('project-path'))`, Boolean, 4000, 'project picker');
+    };
+    const switchProject = async (target) => {
+      const acceptedPaths = [target];
+      try {
+        acceptedPaths.push(fs.realpathSync(target));
+      } catch {
+        // use the literal path only
+      }
+      const normalizePathText = (value) => String(value || '').trim().replace(/[\\/]+$/, '');
+      const acceptedNormalized = new Set(acceptedPaths.map(normalizePathText));
+      await openPicker();
+      await evaluate(
+        cdp,
+        `(() => {
+          const input = document.getElementById('project-path');
+          input.value = ${JSON.stringify(target)};
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          document.getElementById('project-confirm')?.click();
+          return true;
+        })()`,
+      );
+      await waitForEval(
+        cdp,
+        `Boolean(document.getElementById('launch-form')) || document.querySelectorAll('.modal').length === 0`,
+        Boolean,
+        5000,
+        'project selected',
+      );
+      await wait(150);
+      await evaluate(cdp, `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+      await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'launch modal closed after switch');
+      await waitForEval(
+        cdp,
+        `document.getElementById('project-chip-path')?.textContent || ''`,
+        (text) => acceptedNormalized.has(normalizePathText(text)),
+        4000,
+        'project chip updated',
+      );
+    };
+
+    const initialWorkspaces = await waitForEval(
+      cdp,
+      pageApi('/api/projects/workspaces'),
+      (data) =>
+        Array.isArray(data?.workspaces) &&
+        data.workspaces.some((item) => item.panes?.length >= 1),
+      6000,
+      'initial project workspace synced to server',
+    );
+    if (!initialWorkspaces.workspaces.some((item) => item.panes?.[0]?.cwd)) {
+      throw new Error('server workspace snapshot missing pane cwd');
+    }
+    await switchProject(projectB);
+    await waitForEval(
+      cdp,
+      pageApi('/api/projects/workspaces'),
+      (data) => Array.isArray(data?.workspaces) && data.workspaces.length >= 2,
+      6000,
+      'second project workspace synced to server',
+    );
+    await switchProject(ROOT);
+    const switchedPrefs = await evaluate(
+      cdp,
+      `(() => {
+        const prefs = JSON.parse(localStorage.getItem('agentsplit.prefs.v2') || 'null');
+        return { projectPath: prefs?.projectPath || '', keys: Object.keys(prefs?.workspaces || {}) };
+      })()`,
+    );
+    if (switchedPrefs.projectPath !== ROOT || switchedPrefs.keys.length < 2) {
+      throw new Error(`workspace switch did not persist both projects: ${JSON.stringify(switchedPrefs)}`);
+    }
+
+    // File editor dirty-close guard through Quick Open -> preview -> edit -> cancel.
+    await evaluate(
+      cdp,
+      `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'O', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))`,
+    );
+    await waitForEval(cdp, `Boolean(document.getElementById('quick-open-input'))`, Boolean, 4000, 'Quick Open for editor guard');
+    await evaluate(
+      cdp,
+      `(() => {
+        const input = document.getElementById('quick-open-input');
+        input.value = 'package.json';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`,
+    );
+    await waitForEval(cdp, `document.querySelectorAll('#quick-open-list .command-item').length`, (n) => n > 0, 5000, 'Quick Open result for editor');
+    await evaluate(cdp, `document.querySelector('#quick-open-list .command-item')?.click()`);
+    await waitForEval(cdp, `Boolean(document.getElementById('file-preview-edit'))`, Boolean, 5000, 'file preview modal');
+    await evaluate(cdp, `document.getElementById('file-preview-edit')?.click()`);
+    await waitForEval(cdp, `Boolean(document.getElementById('file-edit-content'))`, Boolean, 4000, 'file editor mode');
+    await evaluate(
+      cdp,
+      `(() => {
+        const ta = document.getElementById('file-edit-content');
+        ta.value = ta.value + '\\n// ui-smoke-unsaved-change';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('file-preview-cancel')?.click();
+        return true;
+      })()`,
+    );
+    const armed = await waitForEval(
+      cdp,
+      `document.getElementById('file-preview-cancel')?.textContent || ''`,
+      (text) => String(text).includes('确认放弃修改'),
+      3000,
+      'file editor discard armed',
+    );
+    if (!String(armed).includes('确认放弃修改')) throw new Error('file editor discard was not armed');
+    await evaluate(cdp, `document.querySelector('.modal-foot [data-modal-close]')?.click()`);
+    await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'file editor modal closed after guard');
+
+    // Multiline clipboard paste must open the confirmation modal, then cancel safely.
+    await evaluate(cdp, `window.agentsplitDesktop?.writeClipboard('echo ui-smoke-1\\necho ui-smoke-2')`);
+    await wait(120);
+    await evaluate(
+      cdp,
+      `(() => {
+        const ta = document.querySelector('.xterm-helper-textarea');
+        ta?.focus();
+        ta?.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', code: 'KeyV', ctrlKey: true, bubbles: true, cancelable: true }));
+        return Boolean(ta);
+      })()`,
+    );
+    const pasteModal = await waitForEval(
+      cdp,
+      `document.querySelector('.modal-title')?.textContent || ''`,
+      (text) => String(text).includes('确认粘贴多行内容'),
+      4000,
+      'multiline paste confirmation modal',
+    );
+    if (!String(pasteModal).includes('确认粘贴多行内容')) throw new Error('multiline paste modal did not open');
+    await evaluate(cdp, `document.querySelector('.modal [data-modal-close]')?.click()`);
+    await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'paste confirmation cancelled');
+
+    // Disconnect/reconnect: queue terminal input while offline, then flush after reconnect.
+    await cdp.command('Network.enable');
+    await cdp.command('Network.emulateNetworkConditions', {
+      offline: true,
+      latency: 0,
+      downloadThroughput: 0,
+      uploadThroughput: 0,
+      connectionType: 'none',
+    });
+    await evaluate(cdp, `window.dispatchEvent(new Event('offline'))`);
+    let wentOffline = false;
+    try {
+      await waitForEval(
+        cdp,
+        `document.getElementById('conn-pill')?.dataset.state || ''`,
+        (state) => state === 'closed' || state === 'connecting',
+        4000,
+        'offline disconnect',
+      );
+      wentOffline = true;
+    } catch {
+      // Some Chromium builds keep existing sockets under network emulation.
+    }
+    if (wentOffline) {
+      await evaluate(cdp, `window.agentsplitDesktop?.writeClipboard('echo UI_RECONNECT_OK')`);
+      await wait(120);
+      await evaluate(
+        cdp,
+        `(() => {
+          const ta = document.querySelector('.xterm-helper-textarea');
+          ta?.focus();
+          ta?.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', code: 'KeyV', ctrlKey: true, bubbles: true, cancelable: true }));
+          return true;
+        })()`,
+      );
+      await waitForEval(
+        cdp,
+        `Array.from(document.querySelectorAll('.toast-title')).map((el) => el.textContent).join('|')`,
+        (text) => String(text).includes('输入已暂存') || String(text).includes('连接未就绪'),
+        3000,
+        'offline input queued toast',
+      );
+      await cdp.command('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'Enter',
+        code: 'Enter',
+        windowsVirtualKeyCode: 13,
+        nativeVirtualKeyCode: 13,
+      });
+      await cdp.command('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: 'Enter',
+        code: 'Enter',
+        windowsVirtualKeyCode: 13,
+        nativeVirtualKeyCode: 13,
+      });
+      await wait(250);
+      if (
+        cdp.events.some(
+          (event) =>
+            event.method === 'Network.webSocketFrameSent' &&
+            String(event.params?.response?.payloadData || '').includes('UI_RECONNECT_OK'),
+        )
+      ) {
+        throw new Error('offline input was sent over WebSocket instead of being queued');
+      }
+      await cdp.command('Network.emulateNetworkConditions', {
+        offline: false,
+        latency: 0,
+        downloadThroughput: -1,
+        uploadThroughput: -1,
+        connectionType: 'wifi',
+      });
+      await evaluate(cdp, `window.dispatchEvent(new Event('online'))`);
+      await waitForEval(
+        cdp,
+        `document.getElementById('conn-pill')?.dataset.state || ''`,
+        (state) => state === 'open',
+        8000,
+        'websocket reconnect after offline',
+      );
+      const frameDeadline = Date.now() + 8000;
+      let flushed = false;
+      while (Date.now() < frameDeadline) {
+        flushed = cdp.events.some(
+          (event) =>
+            event.method === 'Network.webSocketFrameSent' &&
+            String(event.params?.response?.payloadData || '').includes('UI_RECONNECT_OK'),
+        );
+        if (flushed) break;
+        await wait(120);
+      }
+      if (!flushed) throw new Error('queued input WebSocket frame was not sent after reconnect');
+    } else {
+      await cdp.command('Network.emulateNetworkConditions', {
+        offline: false,
+        latency: 0,
+        downloadThroughput: -1,
+        uploadThroughput: -1,
+        connectionType: 'wifi',
+      });
+    }
+
     if (cdp.errors.length) throw new Error(`page exceptions: ${cdp.errors.slice(0, 3).join(' | ')}`);
-    console.log('UI smoke passed: boot, modal guard, Quick Open, client modules, workspace prefs, no page exceptions.');
+    console.log(`UI smoke passed: boot, modal guard, Quick Open, client modules, workspace prefs, settings persistence, snippets, project switching, file editor guard, multiline paste, reconnect queue=${wentOffline ? 'verified' : 'offline-emulation-unavailable'}, no page exceptions.`);
   } finally {
     try {
       cdp?.ws?.close();

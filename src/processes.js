@@ -1,6 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { findExecutable } from './catalog.js';
+import { normalizeUsageMap, parsePosixUsage } from './pane-resources.js';
 
 const POWERSHELL_SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
@@ -72,10 +73,53 @@ public static class AgentSplitProcCwd {
       return ReadUnicode(h, pp64 + 0x38);
     } finally { CloseHandle(h); }
   }
+  static string ReadCommandLine32(IntPtr h, long headerAddr) {
+    byte[] header = new byte[8];
+    IntPtr read;
+    if (!ReadProcessMemory(h, (IntPtr)headerAddr, header, 8, out read)) return "";
+    ushort length = BitConverter.ToUInt16(header, 0);
+    int bufferPtr = BitConverter.ToInt32(header, 4);
+    if (length == 0 || length > 32768 || bufferPtr == 0) return "";
+    byte[] strBuf = new byte[length];
+    if (!ReadProcessMemory(h, (IntPtr)bufferPtr, strBuf, length, out read)) return "";
+    return Encoding.Unicode.GetString(strBuf);
+  }
+  public static string GetInfo(int pid) {
+    IntPtr h = OpenProcess(0x0410, false, pid);
+    if (h == IntPtr.Zero) return "";
+    try {
+      PBI pbi; int ret;
+      if (NtQueryInformationProcess(h, 0, out pbi, Marshal.SizeOf(typeof(PBI)), out ret) != 0) return "";
+      long ppid = pbi.InheritedFromUniqueProcessId.ToInt64();
+      long peb64 = pbi.PebBaseAddress.ToInt64();
+      long peb32 = 0;
+      IntPtr wow; int wowRet;
+      if (IntPtr.Size == 8 && NtQueryWow64(h, 26, out wow, IntPtr.Size, out wowRet) == 0) peb32 = wow.ToInt64();
+      string commandLine = "";
+      if (IntPtr.Size == 4 || peb32 != 0) {
+        long peb = peb32 != 0 ? peb32 : peb64;
+        byte[] ptrBuf = new byte[4];
+        IntPtr read;
+        if (ReadProcessMemory(h, (IntPtr)(peb + 0x10), ptrBuf, 4, out read)) {
+          long pp = BitConverter.ToInt32(ptrBuf, 0);
+          if (pp != 0) commandLine = ReadCommandLine32(h, pp + 0x40);
+        }
+      } else {
+        byte[] ptr64 = new byte[8];
+        IntPtr read64;
+        if (ReadProcessMemory(h, (IntPtr)(peb64 + 0x20), ptr64, 8, out read64)) {
+          long pp64 = BitConverter.ToInt64(ptr64, 0);
+          if (pp64 != 0) commandLine = ReadUnicode(h, pp64 + 0x70);
+        }
+      }
+      return ppid.ToString() + " " + commandLine;
+    } finally { CloseHandle(h); }
+  }
 }
 "@ -ErrorAction Stop
   $hasCwdReader = $true
 } catch { $hasCwdReader = $false }
+$processInfoCache = @{}
 while ($true) {
   $line = [Console]::In.ReadLine()
   if ($null -eq $line) { break }
@@ -83,20 +127,83 @@ while ($true) {
   if ($line -eq 'snapshot') {
     try {
       $items = New-Object System.Collections.ArrayList
-      foreach ($p in (Get-CimInstance Win32_Process)) {
-        $created = [long]0
-        if ($p.CreationDate) { $created = ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() }
-        [void]$items.Add(@{
-          pid = [int]$p.ProcessId
-          ppid = [int]$p.ParentProcessId
-          name = [string]$p.Name
-          commandLine = [string]$p.CommandLine
-          createdAt = $created
-          cwd = ''
-        })
+      if ($hasCwdReader) {
+        foreach ($p in (Get-Process)) {
+          $pidValue = [int]$p.Id
+          $created = [long]0
+          try {
+            if ($p.StartTime) { $created = ([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds() }
+          } catch {}
+          $cacheKey = "\${pidValue}:\${created}"
+          $cached = $processInfoCache[$cacheKey]
+          if ($null -eq $cached) {
+            $info = ''
+            try { $info = [AgentSplitProcCwd]::GetInfo($pidValue) } catch { $info = '' }
+            $ppidValue = 0
+            $cmdLine = ''
+            if ($info) {
+              $sep = $info.IndexOf(' ')
+              if ($sep -gt 0) {
+                [void][int]::TryParse($info.Substring(0, $sep), [ref]$ppidValue)
+                if ($sep + 1 -lt $info.Length) { $cmdLine = $info.Substring($sep + 1) }
+              } elseif ($sep -lt 0) {
+                [void][int]::TryParse($info, [ref]$ppidValue)
+              }
+            }
+            $cached = @{ ppid = $ppidValue; commandLine = $cmdLine }
+            if ($created -gt 0 -and $ppidValue -gt 0) { $processInfoCache[$cacheKey] = $cached }
+          }
+          $name = [string]$p.ProcessName
+          if ($name -and -not $name.EndsWith('.exe', [StringComparison]::OrdinalIgnoreCase)) { $name = $name + '.exe' }
+          [void]$items.Add(@{
+            pid = $pidValue
+            ppid = [int]$cached.ppid
+            name = $name
+            commandLine = [string]$cached.commandLine
+            createdAt = $created
+            cwd = ''
+          })
+        }
+        if ($processInfoCache.Count -gt 1200) { $processInfoCache.Clear() }
+      } else {
+        foreach ($p in (Get-CimInstance Win32_Process)) {
+          $created = [long]0
+          if ($p.CreationDate) { $created = ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() }
+          [void]$items.Add(@{
+            pid = [int]$p.ProcessId
+            ppid = [int]$p.ParentProcessId
+            name = [string]$p.Name
+            commandLine = [string]$p.CommandLine
+            createdAt = $created
+            cwd = ''
+          })
+        }
       }
       $json = ConvertTo-Json -InputObject $items -Compress -Depth 3
       [Console]::Out.WriteLine('@@SNAP@@' + $json)
+      [Console]::Out.Flush()
+    } catch {
+      [Console]::Out.WriteLine('@@ERR@@' + $_.Exception.Message)
+      [Console]::Out.Flush()
+    }
+  } elseif ($line.StartsWith('usage ')) {
+    try {
+      $usage = New-Object System.Collections.ArrayList
+      foreach ($rawPid in $line.Substring(6).Split(',')) {
+        $pidValue = 0
+        if ([int]::TryParse($rawPid, [ref]$pidValue) -and $pidValue -gt 0) {
+          $p = Get-Process -Id $pidValue -ErrorAction SilentlyContinue
+          if ($p) {
+            [void]$usage.Add(@{
+              pid = [int]$p.Id
+              cpuSeconds = [double]$p.CPU
+              workingSetBytes = [long]$p.WorkingSet64
+            })
+          }
+        }
+      }
+      $json = ConvertTo-Json -InputObject $usage -Compress -Depth 3
+      [Console]::Out.WriteLine('@@USAGE@@' + $json)
       [Console]::Out.Flush()
     } catch {
       [Console]::Out.WriteLine('@@ERR@@' + $_.Exception.Message)
@@ -190,6 +297,7 @@ export class ProcessSampler {
     this.workerReady = false;
     this.stdoutBuffer = '';
     this.pendingRequest = null;
+    this.workerQueue = Promise.resolve();
     this.lastErrorLogAt = 0;
     this.workerBlockedUntil = 0;
     this.lastSuccessAt = 0;
@@ -239,6 +347,7 @@ export class ProcessSampler {
       clearTimeout(this.pendingRequest.timer);
       this.pendingRequest = null;
     }
+    this.workerQueue = Promise.resolve();
     this.inFlight = false;
   }
 
@@ -497,37 +606,71 @@ export class ProcessSampler {
   }
 
   _workerRequest(command, prefix, timeoutMs = 5000) {
-    return new Promise((resolve, reject) => {
-      try {
-        this._ensureWorker();
-      } catch (err) {
-        reject(err);
-        return;
-      }
-      const worker = this.worker;
-      if (!worker || !worker.stdin) {
-        reject(new Error('PowerShell worker not available'));
-        return;
-      }
-      const timer = setTimeout(() => {
-        const pending = this.pendingRequest;
-        if (pending && pending.resolve === resolve) {
-          this.pendingRequest = null;
-          this.workerBlockedUntil = Date.now() + 5000;
-          this._killWorker();
-          reject(new Error('PowerShell request timed out'));
+    const run = () =>
+      new Promise((resolve, reject) => {
+        try {
+          this._ensureWorker();
+        } catch (err) {
+          reject(err);
+          return;
         }
-      }, Math.max(1000, timeoutMs));
-      timer.unref?.();
-      this.pendingRequest = { resolve, reject, timer, prefix };
-      try {
-        worker.stdin.write(`${command}\n`);
-      } catch (err) {
-        clearTimeout(timer);
-        this.pendingRequest = null;
-        this._killWorker();
-        reject(new Error(`PowerShell stdin write failed: ${err.message}`));
-      }
+        const worker = this.worker;
+        if (!worker || !worker.stdin) {
+          reject(new Error('PowerShell worker not available'));
+          return;
+        }
+        const timer = setTimeout(() => {
+          const pending = this.pendingRequest;
+          if (pending && pending.resolve === resolve) {
+            this.pendingRequest = null;
+            this.workerBlockedUntil = Date.now() + 5000;
+            this._killWorker();
+            reject(new Error('PowerShell request timed out'));
+          }
+        }, Math.max(1000, timeoutMs));
+        timer.unref?.();
+        this.pendingRequest = { resolve, reject, timer, prefix };
+        try {
+          worker.stdin.write(`${command}\n`);
+        } catch (err) {
+          clearTimeout(timer);
+          this.pendingRequest = null;
+          this._killWorker();
+          reject(new Error(`PowerShell stdin write failed: ${err.message}`));
+        }
+      });
+    const next = this.workerQueue.then(run, run);
+    this.workerQueue = next.catch(() => {});
+    return next;
+  }
+
+  /**
+   * Sample CPU time and working set for the supplied PIDs. Callers compute
+   * per-pane deltas; failures return an empty map instead of breaking UI.
+   */
+  async queryUsage(pids) {
+    const clean = Array.from(
+      new Set(
+        (pids || [])
+          .map((pid) => Number(pid))
+          .filter((pid) => Number.isInteger(pid) && pid > 0),
+      ),
+    ).slice(0, 256);
+    if (!clean.length) return new Map();
+    if (this.platform === 'win32') {
+      const raw = await this._workerRequest(`usage ${clean.join(',')}`, '@@USAGE@@', 5000);
+      return normalizeUsageMap(raw);
+    }
+    return new Promise((resolve) => {
+      execFile(
+        'ps',
+        ['-o', 'pid=,time=,rss=', '-p', clean.join(',')],
+        { maxBuffer: 1024 * 1024, timeout: 3000, env: { ...this.env, NODE_OPTIONS: '' } },
+        (err, stdout) => {
+          if (err) resolve(new Map());
+          else resolve(parsePosixUsage(stdout));
+        },
+      );
     });
   }
 

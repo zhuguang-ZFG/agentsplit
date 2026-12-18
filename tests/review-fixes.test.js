@@ -16,7 +16,8 @@ test('shell integration materializes Bash/Zsh bootstraps and Clink script', () =
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-shell-auto-'));
   try {
     const result = ensureShellIntegrationScripts(root);
-    assert.equal(result.files.length, 2);
+    assert.equal(result.files.length, 3);
+    assert.ok(fs.existsSync(result.fishScript));
     assert.ok(fs.existsSync(result.bashBootstrap));
     assert.ok(fs.existsSync(path.join(result.zshDir, '.zshenv')));
     assert.ok(fs.existsSync(path.join(result.zshDir, '.zprofile')));

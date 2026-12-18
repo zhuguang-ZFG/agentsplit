@@ -1,0 +1,107 @@
+import crypto from 'node:crypto';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+
+export const MAX_SNIPPETS = 200;
+const ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+function httpError(status, message, code) {
+  const err = new Error(message);
+  err.status = status;
+  if (code) err.code = code;
+  return err;
+}
+
+function cleanText(value, max) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\r\n/g, '\n').replace(/\x00/g, '').trim().slice(0, max);
+}
+
+export function normalizeSnippet(raw, existing = null) {
+  const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const requestedId = typeof input.id === 'string' ? input.id.trim() : '';
+  if (requestedId && !ID_RE.test(requestedId)) {
+    throw httpError(400, '片段 ID 不合法', 'INVALID_SNIPPET_ID');
+  }
+  const id = requestedId || existing?.id || `sn_${crypto.randomBytes(6).toString('hex')}`;
+  const title = cleanText(input.title ?? existing?.title, 80);
+  const command = cleanText(input.command ?? existing?.command, 4000);
+  const description = cleanText(input.description ?? existing?.description, 300);
+  if (!title) throw httpError(400, '片段标题不能为空', 'INVALID_SNIPPET_TITLE');
+  if (!command) throw httpError(400, '片段命令不能为空', 'INVALID_SNIPPET_COMMAND');
+  const now = Date.now();
+  const createdAt = Number(existing?.createdAt ?? input.createdAt) || now;
+  const updatedAt = existing ? now : Number(input.updatedAt) || createdAt;
+  return {
+    id,
+    title,
+    command,
+    description,
+    createdAt,
+    updatedAt,
+  };
+}
+
+export function normalizeSnippets(raw) {
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.snippets) ? raw.snippets : [];
+  const result = [];
+  const seen = new Set();
+  for (const item of list.slice(0, MAX_SNIPPETS)) {
+    try {
+      const snippet = normalizeSnippet(item);
+      if (seen.has(snippet.id)) continue;
+      seen.add(snippet.id);
+      result.push(snippet);
+    } catch {
+      // Ignore malformed persisted entries.
+    }
+  }
+  return result;
+}
+
+export async function readSnippets(filePath) {
+  try {
+    const raw = JSON.parse(await fsp.readFile(filePath, 'utf8'));
+    return normalizeSnippets(raw);
+  } catch {
+    return [];
+  }
+}
+
+async function writeSnippets(filePath, snippets) {
+  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  await fsp.writeFile(tmp, `${JSON.stringify({ version: 1, snippets }, null, 2)}\n`, 'utf8');
+  await fsp.rename(tmp, filePath);
+}
+
+export async function upsertSnippet(filePath, input) {
+  const snippets = await readSnippets(filePath);
+  const inputId = typeof input?.id === 'string' ? input.id.trim() : '';
+  const index = inputId ? snippets.findIndex((item) => item.id === inputId) : -1;
+  if (inputId && !ID_RE.test(inputId)) throw httpError(400, '片段 ID 不合法', 'INVALID_SNIPPET_ID');
+  const existing = index >= 0 ? snippets[index] : null;
+  const snippet = normalizeSnippet(input, existing);
+  if (index >= 0) snippets[index] = snippet;
+  else {
+    if (snippets.length >= MAX_SNIPPETS) throw httpError(400, `命令片段最多保存 ${MAX_SNIPPETS} 条`, 'SNIPPET_LIMIT');
+    snippets.unshift(snippet);
+  }
+  // Updating an existing snippet moves it to the front for predictable ordering.
+  if (index >= 0) {
+    snippets.splice(index, 1);
+    snippets.unshift(snippet);
+  }
+  await writeSnippets(filePath, snippets);
+  return { snippet, snippets };
+}
+
+export async function deleteSnippet(filePath, id) {
+  const cleanId = typeof id === 'string' ? id.trim() : '';
+  if (!ID_RE.test(cleanId)) throw httpError(400, '片段 ID 不合法', 'INVALID_SNIPPET_ID');
+  const snippets = await readSnippets(filePath);
+  const next = snippets.filter((item) => item.id !== cleanId);
+  if (next.length === snippets.length) throw httpError(404, '命令片段不存在', 'SNIPPET_NOT_FOUND');
+  await writeSnippets(filePath, next);
+  return { deleted: cleanId, snippets: next };
+}

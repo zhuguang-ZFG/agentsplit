@@ -103,8 +103,9 @@ export function discoverProjectSessions({
   const procs = snapshot instanceof Map ? snapshot : new Map((snapshot || []).map((p) => [p.pid, p]));
   const index = catalog?.index || catalog;
   const byId = catalog?.byId || index?.byId;
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
   const result = {
-    projectPath: path.resolve(projectPath || ''),
+    projectPath: pathApi.resolve(projectPath || ''),
     sessions: [],
     counts: { pane: 0, external: 0 },
   };

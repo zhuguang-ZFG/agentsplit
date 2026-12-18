@@ -100,6 +100,14 @@ import { resolveWorkingDirectory } from './shell.js';
 import { listProjectTree, readProjectFile, searchProjectFiles, writeProjectFile } from './project-files.js';
 import { readProjectScripts, resolveProjectScript } from './project-scripts.js';
 import { listListeningPorts } from './ports.js';
+import { deleteSnippet, readSnippets, upsertSnippet } from './snippets.js';
+import {
+  deleteProjectWorkspace,
+  getProjectWorkspace,
+  readProjectWorkspaces,
+  saveProjectWorkspace,
+} from './project-workspaces.js';
+import { aggregatePaneResources, paneTreePids } from './pane-resources.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(MODULE_DIR, '../public');
@@ -320,6 +328,7 @@ export async function startServer(options = {}) {
       maxPanes: options.maxPanes,
       evalDebounceMs: options.evalDebounceMs,
       shellAutoIntegration: initialSettings.shellAutoIntegration === true,
+      autoRestartPanes: initialSettings.autoRestartPanes === true,
       paneStateFile,
     });
 
@@ -349,6 +358,11 @@ export async function startServer(options = {}) {
   const templateFile = path.join(runtime.configDir, 'templates.json');
   const projectProfilesFile = path.join(runtime.configDir, 'project-profiles.json');
   const ccsImportHistoryFile = path.join(runtime.configDir, 'ccs-imports.json');
+  const snippetsFile = path.join(runtime.configDir, 'snippets.json');
+  const workspacesFile = path.join(runtime.configDir, 'project-workspaces.json');
+  let resourcePrevious = new Map();
+  let resourceRequest = null;
+  let settingsWriteQueue = Promise.resolve();
   const opener = options.openFile || openFileLocation;
   const magpie =
     options.magpieManager ||
@@ -487,14 +501,121 @@ export async function startServer(options = {}) {
           }
           if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
             const body = await readJsonBody(req);
-            const settings = await writeSettings(settingsFile, body);
-            if (Object.prototype.hasOwnProperty.call(body, 'shellAutoIntegration')) {
-              manager.shellAutoIntegration = settings.shellAutoIntegration === true;
-            }
+            const apply = async () => {
+              const settings = await writeSettings(settingsFile, body);
+              if (Object.prototype.hasOwnProperty.call(body, 'shellAutoIntegration')) {
+                manager.shellAutoIntegration = settings.shellAutoIntegration === true;
+              }
+              if (Object.prototype.hasOwnProperty.call(body, 'autoRestartPanes')) {
+                manager.autoRestartPanes = settings.autoRestartPanes === true;
+              }
+              return settings;
+            };
+            const next = settingsWriteQueue.then(apply, apply);
+            settingsWriteQueue = next.catch(() => {});
+            const settings = await next;
             sendJson(res, 200, { settings });
             return;
           }
           sendJson(res, 405, { error: '不支持的请求方法' });
+          return;
+        }
+        if (pathname === '/api/snippets') {
+          if (method === 'GET') {
+            sendJson(res, 200, { snippets: await readSnippets(snippetsFile) });
+            return;
+          }
+          if (method === 'POST' || method === 'PUT') {
+            const body = await readJsonBody(req);
+            const wantsUpdate = typeof body?.id === 'string' && body.id.trim().length > 0;
+            const result = await upsertSnippet(snippetsFile, body);
+            sendJson(res, wantsUpdate ? 200 : 201, result);
+            return;
+          }
+          if (method === 'DELETE') {
+            const body =
+              req.headers['content-length'] && Number(req.headers['content-length']) > 0
+                ? await readJsonBody(req)
+                : {};
+            const id = url.searchParams.get('id') || body?.id || '';
+            sendJson(res, 200, await deleteSnippet(snippetsFile, id));
+            return;
+          }
+          sendJson(res, 405, { error: '不支持的请求方法' });
+          return;
+        }
+        if (pathname === '/api/projects/workspaces' && method === 'GET') {
+          const workspaces = await readProjectWorkspaces(workspacesFile, { platform: process.platform });
+          sendJson(res, 200, { workspaces: Object.values(workspaces) });
+          return;
+        }
+        if (pathname === '/api/project/workspace') {
+          if (method === 'GET') {
+            const target = url.searchParams.get('path') || '';
+            sendJson(res, 200, {
+              workspace: await getProjectWorkspace(workspacesFile, target, { platform: process.platform }),
+            });
+            return;
+          }
+          if (method === 'PUT' || method === 'POST') {
+            const body = await readJsonBody(req);
+            const workspace = await saveProjectWorkspace(
+              workspacesFile,
+              body?.path || url.searchParams.get('path') || '',
+              body || {},
+              { platform: process.platform },
+            );
+            sendJson(res, 200, { workspace });
+            return;
+          }
+          if (method === 'DELETE') {
+            const target = url.searchParams.get('path') || '';
+            sendJson(
+              res,
+              200,
+              await deleteProjectWorkspace(workspacesFile, target, { platform: process.platform }),
+            );
+            return;
+          }
+          sendJson(res, 405, { error: '不支持的请求方法' });
+          return;
+        }
+        if (pathname === '/api/panes/resources' && method === 'GET') {
+          if (!resourceRequest) {
+            resourceRequest = (async () => {
+              const panes = manager.listPanes();
+              const snapshot = manager.sampler?.getSnapshot?.() || new Map();
+              const pids = new Set();
+              for (const pane of panes) {
+                for (const pid of paneTreePids(snapshot, pane.pid)) pids.add(pid);
+              }
+              let usage = new Map();
+              if (manager.sampler?.queryUsage) {
+                try {
+                  usage = await manager.sampler.queryUsage(Array.from(pids));
+                } catch {
+                  usage = new Map();
+                }
+              }
+              const now = Date.now();
+              if (!resourcePrevious.__at || now - resourcePrevious.__at > 30000) resourcePrevious = new Map();
+              const aggregated = aggregatePaneResources({
+                panes,
+                snapshot,
+                usage,
+                previous: resourcePrevious,
+                now,
+                cpuCount: os.cpus().length,
+              });
+              resourcePrevious = aggregated.next;
+              return { at: now, panes: aggregated.panes };
+            })();
+          }
+          try {
+            sendJson(res, 200, await resourceRequest);
+          } finally {
+            resourceRequest = null;
+          }
           return;
         }
         if (pathname === '/api/fs/list' && method === 'GET') {
@@ -1970,6 +2091,8 @@ export async function startServer(options = {}) {
             rows: body.rows,
             title: body.title,
             shellProfileId: body.shellProfileId,
+            initialCommand: body.initialCommand,
+            resumeSession: body.resumeSession,
             envOverrides,
           });
           sendJson(res, 201, { pane });
@@ -2086,6 +2209,38 @@ export async function startServer(options = {}) {
     }
   };
 
+  const presenceSnapshot = () => {
+    const now = Date.now();
+    const attached = [];
+    const activeInputs = [];
+    for (const ws of clients) {
+      if (!ws.attached || ws.readyState !== WebSocket.OPEN) continue;
+      attached.push({
+        id: ws.clientId,
+        connectedAt: ws.attachedAt || ws.connectedAt || now,
+        userAgent: ws.clientLabel || '',
+      });
+      if (ws.lastInputAt && now - ws.lastInputAt < 6000 && ws.lastPaneId) {
+        activeInputs.push({
+          clientId: ws.clientId,
+          paneId: ws.lastPaneId,
+          at: ws.lastInputAt,
+        });
+      }
+    }
+    return { type: 'presence', clients: attached, activeInputs };
+  };
+
+  let presenceTimer = null;
+  const broadcastPresence = () => {
+    if (presenceTimer) return;
+    presenceTimer = setTimeout(() => {
+      presenceTimer = null;
+      broadcast(presenceSnapshot());
+    }, 80);
+    presenceTimer.unref?.();
+  };
+
   // Coalesce PTY output into short frames so high-throughput programs do not
   // produce one JSON/WebSocket frame per read. Replay buffers still store every
   // original chunk with its seq; the merged message carries the last seq.
@@ -2175,6 +2330,12 @@ export async function startServer(options = {}) {
   wss.on('connection', (ws) => {
     ws.attached = false;
     ws.isAlive = true;
+    ws.clientId = crypto.randomUUID();
+    ws.connectedAt = Date.now();
+    ws.attachedAt = 0;
+    ws.lastInputAt = 0;
+    ws.lastPaneId = null;
+    ws.clientLabel = String(ws._socket?.remoteAddress || '').slice(0, 64);
     clients.add(ws);
     ws.on('pong', () => {
       ws.isAlive = true;
@@ -2184,11 +2345,14 @@ export async function startServer(options = {}) {
       if (!hasAttachedClients()) {
         clearPendingOutput();
         manager.setClientPresence?.(false);
+      } else {
+        broadcastPresence();
       }
     });
     ws.on('error', () => {
       clients.delete(ws);
       if (!hasAttachedClients()) manager.setClientPresence?.(false);
+      else broadcastPresence();
     });
 
     const send = (message) => {
@@ -2203,6 +2367,7 @@ export async function startServer(options = {}) {
     send({
       type: 'hello',
       serverId,
+      clientId: ws.clientId,
       version: VERSION,
       maxPanes: manager.maxPanes,
       panes: manager.listPanes(),
@@ -2222,6 +2387,7 @@ export async function startServer(options = {}) {
         // replays, otherwise the new client would receive them twice.
         flushPendingOutput();
         ws.attached = true;
+        ws.attachedAt = Date.now();
         manager.setClientPresence?.(true);
         const seqs = msg.seqs && typeof msg.seqs === 'object' ? msg.seqs : {};
         const panes = manager.listPanes();
@@ -2230,12 +2396,16 @@ export async function startServer(options = {}) {
           if (replay) send({ type: 'replay', paneId: pane.id, ...replay });
         }
         send({ type: 'sync', panes });
+        broadcastPresence();
         return;
       }
       if (msg.type === 'input') {
         if (!ws.attached) return;
         if (typeof msg.paneId !== 'string' || typeof msg.data !== 'string') return;
         if (msg.data.length > 1024 * 1024) return;
+        ws.lastPaneId = msg.paneId;
+        ws.lastInputAt = Date.now();
+        broadcastPresence();
         if (!manager.write(msg.paneId, msg.data)) {
           send({ type: 'input-rejected', paneId: msg.paneId });
         }

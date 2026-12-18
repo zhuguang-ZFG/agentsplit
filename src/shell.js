@@ -90,6 +90,16 @@ function quotePosix(value) {
 export function buildSpawnSpec(shell, launchCommand = null, { env = process.env, shellIntegration = null } = {}) {
   const command = launchCommand ? String(launchCommand).trim() : '';
   if (shell.kind === 'cmd') {
+    if (!command && shellIntegration?.clinkLauncher) {
+      const launcher = String(shellIntegration.clinkLauncher).replace(/"/g, '');
+      // cmd.exe does not understand backslash-escaped quotes from node-pty;
+      // pass the quoted path through an environment variable instead.
+      return {
+        file: shell.executable,
+        args: ['/K', 'call %AGENTSPLIT_CLINK_LAUNCHER% inject'],
+        env: { AGENTSPLIT_CLINK_LAUNCHER: `"${launcher}"` },
+      };
+    }
     return {
       file: shell.executable,
       args: command ? ['/K', command] : [],
@@ -117,6 +127,16 @@ export function buildSpawnSpec(shell, launchCommand = null, { env = process.env,
       args: ['--', 'bash', '-lc', `${command}; exec bash -l`],
     };
   }
+  if (shell.kind === 'fish' || shell.basename === 'fish') {
+    const args = ['-l'];
+    if (!command && shellIntegration?.scriptPath) {
+      const scriptPath = String(shellIntegration.scriptPath).replace(/\\/g, '/').replace(/'/g, "\\'");
+      args.push('-C', `source '${scriptPath}'`);
+    }
+    if (command) args.push('-c', `${command}; exec ${quotePosix(shell.executable)} -l`);
+    return { file: shell.executable, args };
+  }
+
   // POSIX-like shells (also Git Bash on Windows).
   if (!command) {
     const kind = shellIntegration?.kind;
