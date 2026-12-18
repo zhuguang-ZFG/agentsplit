@@ -5,6 +5,42 @@ import path from 'node:path';
 export const MAX_WORKSPACES = 40;
 export const MAX_WORKSPACE_PANES = 12;
 const PANE_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const writeQueues = new Map();
+
+function queueKey(filePath) {
+  const resolved = path.resolve(String(filePath || ''));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function serializeWrite(filePath, task) {
+  const key = queueKey(filePath);
+  const previous = writeQueues.get(key) || Promise.resolve();
+  const next = previous.then(task, task);
+  const settled = next.then(
+    () => {
+      if (writeQueues.get(key) === settled) writeQueues.delete(key);
+    },
+    () => {
+      if (writeQueues.get(key) === settled) writeQueues.delete(key);
+    },
+  );
+  writeQueues.set(key, settled);
+  return next;
+}
+
+async function renameWithRetry(tmp, filePath) {
+  const delays = [25, 50, 100, 200, 400];
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fsp.rename(tmp, filePath);
+      return;
+    } catch (err) {
+      if (!RETRYABLE_RENAME_CODES.has(err?.code) || attempt >= delays.length) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    }
+  }
+}
 
 function httpError(status, message, code) {
   const err = new Error(message);
@@ -115,8 +151,13 @@ export async function readProjectWorkspaces(filePath, { platform = process.platf
 async function writeProjectWorkspaces(filePath, workspaces) {
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  await fsp.writeFile(tmp, `${JSON.stringify({ version: 1, workspaces }, null, 2)}\n`, 'utf8');
-  await fsp.rename(tmp, filePath);
+  try {
+    await fsp.writeFile(tmp, `${JSON.stringify({ version: 1, workspaces }, null, 2)}\n`, 'utf8');
+    await renameWithRetry(tmp, filePath);
+  } catch (err) {
+    await fsp.rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 export async function getProjectWorkspace(filePath, projectPath, options = {}) {
@@ -129,22 +170,26 @@ export async function getProjectWorkspace(filePath, projectPath, options = {}) {
 export async function saveProjectWorkspace(filePath, projectPath, payload, options = {}) {
   const pathText = cleanString(projectPath, 1024);
   if (!pathText) throw httpError(400, '工程路径不能为空', 'INVALID_PROJECT_PATH');
-  const workspaces = await readProjectWorkspaces(filePath, options);
-  const workspace = sanitizeWorkspace(pathText, { ...(payload || {}), updatedAt: Date.now() }, options.platform);
-  workspaces[workspace.key] = workspace;
-  const entries = Object.entries(workspaces)
-    .sort((a, b) => Number(b[1]?.updatedAt) - Number(a[1]?.updatedAt))
-    .slice(0, MAX_WORKSPACES);
-  await writeProjectWorkspaces(filePath, Object.fromEntries(entries));
-  return workspace;
+  return serializeWrite(filePath, async () => {
+    const workspaces = await readProjectWorkspaces(filePath, options);
+    const workspace = sanitizeWorkspace(pathText, { ...(payload || {}), updatedAt: Date.now() }, options.platform);
+    workspaces[workspace.key] = workspace;
+    const entries = Object.entries(workspaces)
+      .sort((a, b) => Number(b[1]?.updatedAt) - Number(a[1]?.updatedAt))
+      .slice(0, MAX_WORKSPACES);
+    await writeProjectWorkspaces(filePath, Object.fromEntries(entries));
+    return workspace;
+  });
 }
 
 export async function deleteProjectWorkspace(filePath, projectPath, options = {}) {
   const key = workspaceKey(projectPath, options.platform);
   if (!key) throw httpError(400, '工程路径不能为空', 'INVALID_PROJECT_PATH');
-  const workspaces = await readProjectWorkspaces(filePath, options);
-  if (!workspaces[key]) throw httpError(404, '工程工作区不存在', 'WORKSPACE_NOT_FOUND');
-  delete workspaces[key];
-  await writeProjectWorkspaces(filePath, workspaces);
-  return { deleted: key };
+  return serializeWrite(filePath, async () => {
+    const workspaces = await readProjectWorkspaces(filePath, options);
+    if (!workspaces[key]) throw httpError(404, '工程工作区不存在', 'WORKSPACE_NOT_FOUND');
+    delete workspaces[key];
+    await writeProjectWorkspaces(filePath, workspaces);
+    return { deleted: key };
+  });
 }

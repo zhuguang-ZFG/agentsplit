@@ -368,6 +368,22 @@ export async function startServer(options = {}) {
   let resourcePrevious = new Map();
   let resourceRequest = null;
   let settingsWriteQueue = Promise.resolve();
+  const embitInitQueues = new Map();
+  const runSerializedEmbitInit = (cwdTarget, task) => {
+    const key = process.platform === 'win32' ? path.resolve(cwdTarget).toLowerCase() : path.resolve(cwdTarget);
+    const prev = embitInitQueues.get(key) || Promise.resolve();
+    const next = prev.then(task, task);
+    const cleanup = next.then(
+      () => {
+        if (embitInitQueues.get(key) === cleanup) embitInitQueues.delete(key);
+      },
+      () => {
+        if (embitInitQueues.get(key) === cleanup) embitInitQueues.delete(key);
+      },
+    );
+    embitInitQueues.set(key, cleanup);
+    return next;
+  };
   const opener = options.openFile || openFileLocation;
   const magpie =
     options.magpieManager ||
@@ -2087,42 +2103,45 @@ export async function startServer(options = {}) {
             if (embitModel) {
               const magpieBaseUrl = `${resolveMagpieUrl(env).replace(/\/+$/, '')}/v1`;
               const apiKey = resolveMagpieApiKey({ env });
-              const config = readEmbitConfig(executable, cwdTarget, env);
-              if (config.initialized) {
-                configureEmbitProject({
-                  agentExecutable: executable,
-                  cwd: cwdTarget,
-                  env,
-                  model: embitModel,
-                  baseUrl: magpieBaseUrl,
-                  providerType: 'openai',
-                  apiKeyEnv: 'EMBIT_API_KEY',
-                });
-                envOverrides = { EMBIT_API_KEY: apiKey };
-              } else {
-                envOverrides = { EMBIT_MODEL: embitModel, EMBIT_BASE_URL: magpieBaseUrl, EMBIT_API_KEY: apiKey };
-              }
+              envOverrides = await runSerializedEmbitInit(cwdTarget, async () => {
+                const config = readEmbitConfig(executable, cwdTarget, env);
+                if (config.initialized) {
+                  configureEmbitProject({
+                    agentExecutable: executable,
+                    cwd: cwdTarget,
+                    env,
+                    model: embitModel,
+                    baseUrl: magpieBaseUrl,
+                    providerType: 'openai',
+                    apiKeyEnv: 'EMBIT_API_KEY',
+                  });
+                  return { EMBIT_API_KEY: apiKey };
+                }
+                return { EMBIT_MODEL: embitModel, EMBIT_BASE_URL: magpieBaseUrl, EMBIT_API_KEY: apiKey };
+              });
             } else {
-              const config = readEmbitConfig(executable, cwdTarget, env);
-              if (!config.initialized) {
-                const preset = (await readSettings(settingsFile)).embitDefault;
-                if (preset?.model && preset?.baseUrl) {
-                  try {
-                    await initializeAndConfigureEmbitProject({
-                      agentExecutable: executable,
-                      cwd: cwdTarget,
-                      env,
-                      model: preset.model,
-                      baseUrl: preset.baseUrl,
-                      providerType: preset.providerType,
-                      apiKeyEnv: preset.apiKeyEnv,
-                      credentialSourceProject: preset.sourceProject,
-                    });
-                  } catch (err) {
-                    logger.warn?.(`[agentsplit] could not apply default Embit config: ${err.message}`);
+              await runSerializedEmbitInit(cwdTarget, async () => {
+                const config = readEmbitConfig(executable, cwdTarget, env);
+                if (!config.initialized) {
+                  const preset = (await readSettings(settingsFile)).embitDefault;
+                  if (preset?.model && preset?.baseUrl) {
+                    try {
+                      await initializeAndConfigureEmbitProject({
+                        agentExecutable: executable,
+                        cwd: cwdTarget,
+                        env,
+                        model: preset.model,
+                        baseUrl: preset.baseUrl,
+                        providerType: preset.providerType,
+                        apiKeyEnv: preset.apiKeyEnv,
+                        credentialSourceProject: preset.sourceProject,
+                      });
+                    } catch (err) {
+                      logger.warn?.(`[agentsplit] could not apply default Embit config: ${err.message}`);
+                    }
                   }
                 }
-              }
+              });
             }
           }
           const pane = manager.spawn({

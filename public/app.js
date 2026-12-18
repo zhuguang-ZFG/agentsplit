@@ -324,7 +324,8 @@ const FONT_FAMILY =
 
 const COMMAND_MARK_LIMIT = 100;
 const MAX_WRAPPED_LINK_ROWS = 200;
-const WEBGL_RECOVERY_DELAYS = [1200, 3000, 6000, 12000, 30000];
+const WEBGL_RECOVERY_DELAYS = [1200, 3000, 6000];
+const MAX_WEBGL_CONTEXTS = 6;
 function normalizeTerminalTheme(value) {
   return value === 'custom' || Object.prototype.hasOwnProperty.call(TERMINAL_THEMES, value) ? value : 'dark';
 }
@@ -1933,6 +1934,7 @@ function createPaneView(paneId) {
     webglRecoveryTimer: null,
     webglHealthyTimer: null,
     webglRecoveryAttempts: 0,
+    webglDisabled: false,
     webglContextLostHandler: null,
     commandMarks: [],
     commandMarkSeq: 0,
@@ -2531,21 +2533,82 @@ function updatePaneScrollBottom(view) {
   view.scrollBottomEl.hidden = !scrolledUp;
 }
 
+function isPaneViewVisible(view) {
+  if (!view || view.disposed || !view.term || !view.host?.isConnected) return false;
+  if (state.maximizedPaneId && state.maximizedPaneId !== view.paneId) return false;
+  return true;
+}
+
+function detachWebglForView(view, { resetAttempts = true } = {}) {
+  if (!view) return;
+  clearTimeout(view.webglRecoveryTimer);
+  view.webglRecoveryTimer = null;
+  clearTimeout(view.webglHealthyTimer);
+  view.webglHealthyTimer = null;
+  const webgl = view.webgl;
+  view.webgl = null;
+  if (webgl) {
+    try {
+      webgl.dispose();
+    } catch {
+      // ignore dispose errors on lost/detached contexts
+    }
+  }
+  if (resetAttempts) {
+    view.webglRecoveryAttempts = 0;
+    view.webglDisabled = false;
+  }
+}
+
+function syncWebglForVisiblePanes() {
+  const visible = [];
+  for (const view of state.terminal.values()) {
+    if (!isPaneViewVisible(view)) {
+      detachWebglForView(view, { resetAttempts: true });
+    } else {
+      visible.push(view);
+    }
+  }
+  // Prioritize the focused pane so it always gets hardware acceleration first.
+  visible.sort((a, b) => {
+    if (a.paneId === state.focusedPaneId) return -1;
+    if (b.paneId === state.focusedPaneId) return 1;
+    return 0;
+  });
+  let active = 0;
+  for (const view of visible) {
+    if (view.webgl) {
+      if (active < MAX_WEBGL_CONTEXTS) active += 1;
+      else detachWebglForView(view, { resetAttempts: false });
+    }
+  }
+  for (const view of visible) {
+    if (active >= MAX_WEBGL_CONTEXTS) break;
+    if (view.webgl || view.webglDisabled) continue;
+    if (loadWebglForView(view)) active += 1;
+  }
+}
+
 function scheduleWebglRecovery(view) {
-  if (!view || view.disposed || !view.term) return;
+  if (!isPaneViewVisible(view)) return;
   const attempt = Math.max(0, Number(view.webglRecoveryAttempts) || 0);
-  const delay = WEBGL_RECOVERY_DELAYS[Math.min(attempt, WEBGL_RECOVERY_DELAYS.length - 1)];
+  if (attempt >= WEBGL_RECOVERY_DELAYS.length) {
+    // Stop thrashing the GPU process after repeated context losses; xterm's DOM renderer keeps running safely.
+    view.webglDisabled = true;
+    return;
+  }
+  const delay = WEBGL_RECOVERY_DELAYS[attempt];
   view.webglRecoveryAttempts = attempt + 1;
   clearTimeout(view.webglRecoveryTimer);
   view.webglRecoveryTimer = setTimeout(() => {
     view.webglRecoveryTimer = null;
-    if (view.disposed || !view.term || view.webgl) return;
+    if (!isPaneViewVisible(view) || view.webgl || view.webglDisabled) return;
     loadWebglForView(view, { retryOnFailure: true });
   }, delay);
 }
 
 function loadWebglForView(view, { retryOnFailure = false } = {}) {
-  if (!view?.term || view.disposed || view.webgl) return Boolean(view?.webgl);
+  if (!isPaneViewVisible(view) || view.webglDisabled || view.webgl) return Boolean(view?.webgl);
   const WebglCtor = window.WebglAddon?.WebglAddon || window.WebglAddon;
   if (!WebglCtor) return false;
   try {
@@ -3305,7 +3368,7 @@ function openTerminalForView(view) {
     view.host.addEventListener('webglcontextlost', view.webglContextLostHandler, true);
   }
 
-  loadWebglForView(view);
+  if (isPaneViewVisible(view)) loadWebglForView(view);
   const ImageCtor = window.ImageAddon?.ImageAddon || window.ImageAddon;
   if (ImageCtor) {
     try {
@@ -3421,10 +3484,7 @@ function disposeView(paneId) {
   view.recordTimer = null;
   clearTimeout(view.searchDebounceTimer);
   view.searchDebounceTimer = null;
-  clearTimeout(view.webglRecoveryTimer);
-  view.webglRecoveryTimer = null;
-  clearTimeout(view.webglHealthyTimer);
-  view.webglHealthyTimer = null;
+  detachWebglForView(view, { resetAttempts: true });
   if (view.webglContextLostHandler) {
     view.host?.removeEventListener('webglcontextlost', view.webglContextLostHandler, true);
     view.webglContextLostHandler = null;
@@ -4561,6 +4621,7 @@ function applyMaximizedClasses() {
   for (const [paneId, view] of state.terminal) {
     view.paneEl.classList.toggle('is-maximized', paneId === state.maximizedPaneId);
   }
+  syncWebglForVisiblePanes();
 }
 
 function toggleMaximize(paneId) {

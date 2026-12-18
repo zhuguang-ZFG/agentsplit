@@ -74,3 +74,34 @@ test('invalid workspace payloads are rejected and corrupt files recover empty', 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('concurrent saveProjectWorkspace calls serialize writes without losing updates or leaving temp files', async () => {
+  const { dir, file } = tempFile();
+  try {
+    const projects = Array.from({ length: 10 }, (_, idx) => `D:/Work/Proj-${idx}`);
+    await Promise.all(
+      projects.map((projectPath, idx) =>
+        saveProjectWorkspace(
+          file,
+          projectPath,
+          {
+            panes: [{ id: `p${idx + 1}`, title: `Pane ${idx + 1}`, cwd: projectPath, adapterId: 'shell' }],
+            layout: { type: 'leaf', paneId: `p${idx + 1}` },
+            focusedPaneId: `p${idx + 1}`,
+          },
+          { platform: 'win32' },
+        ),
+      ),
+    );
+    const all = await readProjectWorkspaces(file, { platform: 'win32' });
+    assert.equal(Object.keys(all).length, projects.length);
+    for (let idx = 0; idx < projects.length; idx++) {
+      const loaded = await getProjectWorkspace(file, projects[idx], { platform: 'win32' });
+      assert.equal(loaded?.panes?.[0]?.id, `p${idx + 1}`);
+    }
+    const leftoverTmp = fs.readdirSync(dir).filter((name) => name.endsWith('.tmp'));
+    assert.deepEqual(leftoverTmp, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

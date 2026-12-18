@@ -11,9 +11,15 @@ $hasCwdReader = $false
 try {
   Add-Type @"
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class AgentSplitProcCwd {
+  private static readonly Dictionary<string, string[]> InfoCache = new Dictionary<string, string[]>();
+  private static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
   [StructLayout(LayoutKind.Sequential)]
   public struct PBI {
     public IntPtr ExitStatus;
@@ -39,6 +45,17 @@ public static class AgentSplitProcCwd {
     if (!ReadProcessMemory(h, (IntPtr)bufferPtr, strBuf, length, out read)) return "";
     return Encoding.Unicode.GetString(strBuf);
   }
+  static string ReadUnicode32(IntPtr h, long headerAddr) {
+    byte[] header = new byte[8];
+    IntPtr read;
+    if (!ReadProcessMemory(h, (IntPtr)headerAddr, header, 8, out read)) return "";
+    ushort length = BitConverter.ToUInt16(header, 0);
+    int bufferPtr = BitConverter.ToInt32(header, 4);
+    if (length == 0 || length > 32768 || bufferPtr == 0) return "";
+    byte[] strBuf = new byte[length];
+    if (!ReadProcessMemory(h, (IntPtr)bufferPtr, strBuf, length, out read)) return "";
+    return Encoding.Unicode.GetString(strBuf);
+  }
   public static string Get(int pid) {
     IntPtr h = OpenProcess(0x0410, false, pid);
     if (h == IntPtr.Zero) return "";
@@ -56,14 +73,7 @@ public static class AgentSplitProcCwd {
         if (!ReadProcessMemory(h, (IntPtr)(peb + 0x10), ptrBuf, 4, out read)) return "";
         long pp = BitConverter.ToInt32(ptrBuf, 0);
         if (pp == 0) return "";
-        byte[] usBuf = new byte[8];
-        if (!ReadProcessMemory(h, (IntPtr)(pp + 0x24), usBuf, 8, out read)) return "";
-        ushort length = BitConverter.ToUInt16(usBuf, 0);
-        int bufferPtr = BitConverter.ToInt32(usBuf, 4);
-        if (length == 0 || length > 32768 || bufferPtr == 0) return "";
-        byte[] strBuf = new byte[length];
-        if (!ReadProcessMemory(h, (IntPtr)bufferPtr, strBuf, length, out read)) return "";
-        return Encoding.Unicode.GetString(strBuf);
+        return ReadUnicode32(h, pp + 0x24);
       }
       byte[] ptr64 = new byte[8];
       IntPtr read64;
@@ -72,17 +82,6 @@ public static class AgentSplitProcCwd {
       if (pp64 == 0) return "";
       return ReadUnicode(h, pp64 + 0x38);
     } finally { CloseHandle(h); }
-  }
-  static string ReadCommandLine32(IntPtr h, long headerAddr) {
-    byte[] header = new byte[8];
-    IntPtr read;
-    if (!ReadProcessMemory(h, (IntPtr)headerAddr, header, 8, out read)) return "";
-    ushort length = BitConverter.ToUInt16(header, 0);
-    int bufferPtr = BitConverter.ToInt32(header, 4);
-    if (length == 0 || length > 32768 || bufferPtr == 0) return "";
-    byte[] strBuf = new byte[length];
-    if (!ReadProcessMemory(h, (IntPtr)bufferPtr, strBuf, length, out read)) return "";
-    return Encoding.Unicode.GetString(strBuf);
   }
   public static string GetInfo(int pid) {
     IntPtr h = OpenProcess(0x0410, false, pid);
@@ -102,7 +101,7 @@ public static class AgentSplitProcCwd {
         IntPtr read;
         if (ReadProcessMemory(h, (IntPtr)(peb + 0x10), ptrBuf, 4, out read)) {
           long pp = BitConverter.ToInt32(ptrBuf, 0);
-          if (pp != 0) commandLine = ReadCommandLine32(h, pp + 0x40);
+          if (pp != 0) commandLine = ReadUnicode32(h, pp + 0x40);
         }
       } else {
         byte[] ptr64 = new byte[8];
@@ -115,71 +114,164 @@ public static class AgentSplitProcCwd {
       return ppid.ToString() + " " + commandLine;
     } finally { CloseHandle(h); }
   }
+  static void AppendJsonString(StringBuilder sb, string value) {
+    sb.Append('"');
+    if (!string.IsNullOrEmpty(value)) {
+      for (int i = 0; i < value.Length; i++) {
+        char c = value[i];
+        int code = (int)c;
+        if (code == 0x22) { sb.Append((char)92); sb.Append('"'); }
+        else if (code == 0x5c) { sb.Append((char)92); sb.Append((char)92); }
+        else if (code == 0x08) { sb.Append((char)92); sb.Append('b'); }
+        else if (code == 0x0c) { sb.Append((char)92); sb.Append('f'); }
+        else if (code == 0x0a) { sb.Append((char)92); sb.Append('n'); }
+        else if (code == 0x0d) { sb.Append((char)92); sb.Append('r'); }
+        else if (code == 0x09) { sb.Append((char)92); sb.Append('t'); }
+        else if (code < 0x20) {
+          sb.Append((char)92);
+          sb.Append('u');
+          sb.Append(code.ToString("x4", CultureInfo.InvariantCulture));
+        } else {
+          sb.Append(c);
+        }
+      }
+    }
+    sb.Append('"');
+  }
+  public static string SnapshotJson() {
+    var ic = CultureInfo.InvariantCulture;
+    Process[] procs = Process.GetProcesses();
+    StringBuilder sb = new StringBuilder(Math.Max(16384, procs.Length * 160));
+    sb.Append('[');
+    bool first = true;
+    for (int i = 0; i < procs.Length; i++) {
+      using (Process p = procs[i]) {
+        int pidValue = p.Id;
+        long created = 0;
+        try {
+          created = (long)(p.StartTime.ToUniversalTime() - UnixEpoch).TotalMilliseconds;
+        } catch {}
+        string pidStr = pidValue.ToString(ic);
+        string createdStr = created.ToString(ic);
+        string cacheKey = pidStr + ":" + createdStr;
+        string[] cached;
+        if (!InfoCache.TryGetValue(cacheKey, out cached)) {
+          string info = "";
+          try { info = GetInfo(pidValue); } catch { info = ""; }
+          int ppidValue = 0;
+          string cmdLine = "";
+          if (!string.IsNullOrEmpty(info)) {
+            int sep = info.IndexOf(' ');
+            if (sep > 0) {
+              int.TryParse(info.Substring(0, sep), NumberStyles.Integer, ic, out ppidValue);
+              if (sep + 1 < info.Length) cmdLine = info.Substring(sep + 1);
+            } else if (sep < 0) {
+              int.TryParse(info, NumberStyles.Integer, ic, out ppidValue);
+            }
+          }
+          cached = new string[] { ppidValue.ToString(ic), cmdLine };
+          if (created > 0 && ppidValue > 0) InfoCache[cacheKey] = cached;
+        }
+        string name = "";
+        try { name = p.ProcessName ?? ""; } catch {}
+        if (name.Length > 0 && !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name + ".exe";
+        if (!first) sb.Append(',');
+        first = false;
+        sb.Append("{\\"pid\\":").Append(pidStr);
+        sb.Append(",\\"ppid\\":").Append(cached[0]);
+        sb.Append(",\\"name\\":"); AppendJsonString(sb, name);
+        sb.Append(",\\"commandLine\\":"); AppendJsonString(sb, cached[1]);
+        sb.Append(",\\"createdAt\\":").Append(createdStr);
+        sb.Append(",\\"cwd\\":\\"\\"}");
+      }
+    }
+    sb.Append(']');
+    if (InfoCache.Count > 1200) InfoCache.Clear();
+    return sb.ToString();
+  }
+  public static string UsageJson(string pidList) {
+    var ic = CultureInfo.InvariantCulture;
+    StringBuilder sb = new StringBuilder(1024);
+    sb.Append('[');
+    bool first = true;
+    if (!string.IsNullOrEmpty(pidList)) {
+      string[] parts = pidList.Split(',');
+      for (int i = 0; i < parts.Length; i++) {
+        int pidValue;
+        if (!int.TryParse(parts[i], NumberStyles.Integer, ic, out pidValue) || pidValue <= 0) continue;
+        try {
+          using (Process p = Process.GetProcessById(pidValue)) {
+            double cpu = 0;
+            long ws = 0;
+            try { cpu = p.TotalProcessorTime.TotalSeconds; } catch {}
+            if (double.IsNaN(cpu) || double.IsInfinity(cpu) || cpu < 0) cpu = 0;
+            try { ws = p.WorkingSet64; } catch {}
+            if (ws < 0) ws = 0;
+            if (!first) sb.Append(',');
+            first = false;
+            sb.Append("{\\"pid\\":").Append(pidValue.ToString(ic));
+            sb.Append(",\\"cpuSeconds\\":").Append(cpu.ToString("R", ic));
+            sb.Append(",\\"workingSetBytes\\":").Append(ws.ToString(ic)).Append('}');
+          }
+        } catch {}
+      }
+    }
+    sb.Append(']');
+    return sb.ToString();
+  }
+  public static string CwdsJson(string pidList) {
+    var ic = CultureInfo.InvariantCulture;
+    StringBuilder sb = new StringBuilder(1024);
+    sb.Append('{');
+    bool first = true;
+    if (!string.IsNullOrEmpty(pidList)) {
+      string[] parts = pidList.Split(',');
+      for (int i = 0; i < parts.Length; i++) {
+        int pidValue;
+        if (!int.TryParse(parts[i], NumberStyles.Integer, ic, out pidValue) || pidValue <= 0) continue;
+        string cwd = "";
+        try { cwd = Get(pidValue); } catch { cwd = ""; }
+        if (!first) sb.Append(',');
+        first = false;
+        sb.Append('"').Append(pidValue.ToString(ic)).Append("\\":");
+        AppendJsonString(sb, cwd);
+      }
+    }
+    sb.Append('}');
+    return sb.ToString();
+  }
 }
 "@ -ErrorAction Stop
   $hasCwdReader = $true
 } catch { $hasCwdReader = $false }
-$processInfoCache = @{}
 while ($true) {
   $line = [Console]::In.ReadLine()
   if ($null -eq $line) { break }
   if ($line -eq 'quit') { break }
   if ($line -eq 'snapshot') {
     try {
-      $items = New-Object System.Collections.ArrayList
       if ($hasCwdReader) {
-        foreach ($p in (Get-Process)) {
-          $pidValue = [int]$p.Id
-          $created = [long]0
-          try {
-            if ($p.StartTime) { $created = ([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds() }
-          } catch {}
-          $cacheKey = "\${pidValue}:\${created}"
-          $cached = $processInfoCache[$cacheKey]
-          if ($null -eq $cached) {
-            $info = ''
-            try { $info = [AgentSplitProcCwd]::GetInfo($pidValue) } catch { $info = '' }
-            $ppidValue = 0
-            $cmdLine = ''
-            if ($info) {
-              $sep = $info.IndexOf(' ')
-              if ($sep -gt 0) {
-                [void][int]::TryParse($info.Substring(0, $sep), [ref]$ppidValue)
-                if ($sep + 1 -lt $info.Length) { $cmdLine = $info.Substring($sep + 1) }
-              } elseif ($sep -lt 0) {
-                [void][int]::TryParse($info, [ref]$ppidValue)
-              }
-            }
-            $cached = @{ ppid = $ppidValue; commandLine = $cmdLine }
-            if ($created -gt 0 -and $ppidValue -gt 0) { $processInfoCache[$cacheKey] = $cached }
-          }
-          $name = [string]$p.ProcessName
-          if ($name -and -not $name.EndsWith('.exe', [StringComparison]::OrdinalIgnoreCase)) { $name = $name + '.exe' }
-          [void]$items.Add(@{
-            pid = $pidValue
-            ppid = [int]$cached.ppid
-            name = $name
-            commandLine = [string]$cached.commandLine
-            createdAt = $created
-            cwd = ''
-          })
-        }
-        if ($processInfoCache.Count -gt 1200) { $processInfoCache.Clear() }
+        $json = [AgentSplitProcCwd]::SnapshotJson()
       } else {
+        $items = New-Object System.Collections.ArrayList
         foreach ($p in (Get-CimInstance Win32_Process)) {
-          $created = [long]0
-          if ($p.CreationDate) { $created = ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() }
-          [void]$items.Add(@{
-            pid = [int]$p.ProcessId
-            ppid = [int]$p.ParentProcessId
-            name = [string]$p.Name
-            commandLine = [string]$p.CommandLine
-            createdAt = $created
-            cwd = ''
-          })
+          try {
+            $created = [long]0
+            if ($p.CreationDate) { $created = ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() }
+            [void]$items.Add(@{
+              pid = [int]$p.ProcessId
+              ppid = [int]$p.ParentProcessId
+              name = [string]$p.Name
+              commandLine = [string]$p.CommandLine
+              createdAt = $created
+              cwd = ''
+            })
+          } finally {
+            if ($p -is [IDisposable]) { $p.Dispose() }
+          }
         }
+        $json = ConvertTo-Json -InputObject $items -Compress -Depth 3
       }
-      $json = ConvertTo-Json -InputObject $items -Compress -Depth 3
       [Console]::Out.WriteLine('@@SNAP@@' + $json)
       [Console]::Out.Flush()
     } catch {
@@ -188,21 +280,29 @@ while ($true) {
     }
   } elseif ($line.StartsWith('usage ')) {
     try {
-      $usage = New-Object System.Collections.ArrayList
-      foreach ($rawPid in $line.Substring(6).Split(',')) {
-        $pidValue = 0
-        if ([int]::TryParse($rawPid, [ref]$pidValue) -and $pidValue -gt 0) {
-          $p = Get-Process -Id $pidValue -ErrorAction SilentlyContinue
-          if ($p) {
-            [void]$usage.Add(@{
-              pid = [int]$p.Id
-              cpuSeconds = [double]$p.CPU
-              workingSetBytes = [long]$p.WorkingSet64
-            })
+      if ($hasCwdReader) {
+        $json = [AgentSplitProcCwd]::UsageJson($line.Substring(6))
+      } else {
+        $usage = New-Object System.Collections.ArrayList
+        foreach ($rawPid in $line.Substring(6).Split(',')) {
+          $pidValue = 0
+          if ([int]::TryParse($rawPid, [ref]$pidValue) -and $pidValue -gt 0) {
+            $p = Get-Process -Id $pidValue -ErrorAction SilentlyContinue
+            if ($p) {
+              try {
+                [void]$usage.Add(@{
+                  pid = [int]$p.Id
+                  cpuSeconds = [double]$p.CPU
+                  workingSetBytes = [long]$p.WorkingSet64
+                })
+              } finally {
+                $p.Dispose()
+              }
+            }
           }
         }
+        $json = ConvertTo-Json -InputObject $usage -Compress -Depth 3
       }
-      $json = ConvertTo-Json -InputObject $usage -Compress -Depth 3
       [Console]::Out.WriteLine('@@USAGE@@' + $json)
       [Console]::Out.Flush()
     } catch {
@@ -211,16 +311,11 @@ while ($true) {
     }
   } elseif ($line.StartsWith('cwds ')) {
     try {
-      $cwds = @{}
       if ($hasCwdReader) {
-        foreach ($rawPid in $line.Substring(5).Split(',')) {
-          $pidValue = 0
-          if ([int]::TryParse($rawPid, [ref]$pidValue) -and $pidValue -gt 0) {
-            try { $cwds[[string]$pidValue] = [AgentSplitProcCwd]::Get($pidValue) } catch { $cwds[[string]$pidValue] = '' }
-          }
-        }
+        $json = [AgentSplitProcCwd]::CwdsJson($line.Substring(5))
+      } else {
+        $json = '{}'
       }
-      $json = ConvertTo-Json -InputObject $cwds -Compress -Depth 3
       [Console]::Out.WriteLine('@@CWDS@@' + $json)
       [Console]::Out.Flush()
     } catch {
@@ -295,6 +390,7 @@ export class ProcessSampler {
     this.stopped = true;
     this.worker = null;
     this.workerReady = false;
+    this.workerWarmedUp = false;
     this.stdoutBuffer = '';
     this.pendingRequest = null;
     this.workerQueue = Promise.resolve();
@@ -512,7 +608,8 @@ export class ProcessSampler {
     if (this.worker && !this.worker.killed && this.workerReady) return;
     if (Date.now() < this.workerBlockedUntil) throw new Error('PowerShell worker restart backoff');
     this._killWorker();
-    const encoded = Buffer.from(POWERSHELL_SCRIPT, 'utf16le').toString('base64');
+    const compactScript = POWERSHELL_SCRIPT.replace(/^[ \t]+/gm, '').replace(/\n+/g, '\n').trim();
+    const encoded = Buffer.from(compactScript, 'utf16le').toString('base64');
     const child = spawn(
       this._powershellPath(),
       ['-NoLogo', '-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-EncodedCommand', encoded],
@@ -524,6 +621,7 @@ export class ProcessSampler {
     );
     this.worker = child;
     this.workerReady = true;
+    this.workerWarmedUp = false;
     this.stdoutBuffer = '';
     let stderrTail = '';
     child.stdout.setEncoding('utf8');
@@ -534,6 +632,7 @@ export class ProcessSampler {
     });
     child.on('error', (err) => {
       this.workerReady = false;
+      this.workerWarmedUp = false;
       this.worker = null;
       this.workerBlockedUntil = Date.now() + 10000;
       this._rejectPending(new Error(`spawn PowerShell failed: ${err.message}`));
@@ -542,6 +641,7 @@ export class ProcessSampler {
       if (this.worker === child) {
         this.worker = null;
         this.workerReady = false;
+        this.workerWarmedUp = false;
         this.workerBlockedUntil = Date.now() + 3000;
         const detail = stderrTail.trim().split(/\r?\n/).pop() || `exit ${code}`;
         this._rejectPending(new Error(`PowerShell worker exited: ${detail}`));
@@ -553,6 +653,7 @@ export class ProcessSampler {
     const worker = this.worker;
     this.worker = null;
     this.workerReady = false;
+    this.workerWarmedUp = false;
     if (!worker) return;
     try {
       worker.stdin?.write('quit\n');
@@ -592,6 +693,7 @@ export class ProcessSampler {
       if (!line.startsWith(pending.prefix)) continue;
       clearTimeout(pending.timer);
       this.pendingRequest = null;
+      this.workerWarmedUp = true;
       try {
         const payload = line.slice(pending.prefix.length);
         if (pending.prefix === '@@SNAP@@') pending.resolve(parseWindowsSnapshot(payload));
@@ -619,6 +721,8 @@ export class ProcessSampler {
           reject(new Error('PowerShell worker not available'));
           return;
         }
+        // Cold-starting the worker compiles the inline C# helper once via Add-Type.
+        const effectiveTimeout = this.workerWarmedUp ? timeoutMs : Math.max(timeoutMs, 15000);
         const timer = setTimeout(() => {
           const pending = this.pendingRequest;
           if (pending && pending.resolve === resolve) {
@@ -627,7 +731,7 @@ export class ProcessSampler {
             this._killWorker();
             reject(new Error('PowerShell request timed out'));
           }
-        }, Math.max(1000, timeoutMs));
+        }, Math.max(1000, effectiveTimeout));
         timer.unref?.();
         this.pendingRequest = { resolve, reject, timer, prefix };
         try {

@@ -14,6 +14,25 @@ const CREDENTIAL_ENTROPY = 'Embit.credentials.v1';
 const CREDENTIAL_KEY_RE = /^[A-Z_][A-Z0-9_]*$/;
 const CREDENTIAL_STORES = new Set(['file', 'windows-dpapi']);
 const RUNTIME_LAYOUTS = ['embit', 'kimi-code'];
+const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const SYNC_SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function renameSyncWithRetry(tmp, target) {
+  const delays = [20, 40, 80, 160];
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      fs.renameSync(tmp, target);
+      return;
+    } catch (err) {
+      if (!RETRYABLE_RENAME_CODES.has(err?.code) || attempt >= delays.length) throw err;
+      try {
+        Atomics.wait(SYNC_SLEEP_BUFFER, 0, 0, delays[attempt]);
+      } catch {
+        // ignore if Atomics.wait is disallowed on this thread
+      }
+    }
+  }
+}
 
 function httpError(status, message, code) {
   const err = new Error(message);
@@ -577,7 +596,7 @@ function writeCredentialStore(home, store, storage = 'file', options = {}) {
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
     fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmp, file);
+    renameSyncWithRetry(tmp, file);
   } catch (err) {
     try {
       fs.rmSync(tmp, { force: true });
@@ -940,13 +959,22 @@ export function configureEmbitProject({
   );
   if (!/\n$/.test(text)) text += '\n';
   const tmp = `${current.configFile}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmp, text, 'utf8');
   try {
-    fs.copyFileSync(current.configFile, `${current.configFile}.bak`);
-  } catch {
-    // Backup is best-effort; the atomic rename below still protects the config.
+    fs.writeFileSync(tmp, text, 'utf8');
+    try {
+      fs.copyFileSync(current.configFile, `${current.configFile}.bak`);
+    } catch {
+      // Backup is best-effort; the atomic rename below still protects the config.
+    }
+    renameSyncWithRetry(tmp, current.configFile);
+  } catch (err) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // ignore cleanup errors
+    }
+    throw err;
   }
-  fs.renameSync(tmp, current.configFile);
   return {
     ok: true,
     configFile: current.configFile,

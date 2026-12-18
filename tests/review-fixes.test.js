@@ -153,3 +153,43 @@ test('Quick Open shortcut is defined consistently on client and server', () => {
   assert.equal(CLIENT_SHORTCUTS.quickOpen, 'Ctrl+Shift+O');
   assert.equal(SERVER_SHORTCUTS.quickOpen, 'Ctrl+Shift+O');
 });
+
+test('ProcessSampler marks worker warmed up on response and handles Windows C# snapshot/usage cleanly', async () => {
+  const sampler = new ProcessSampler({ platform: 'win32', enabled: true, intervalMs: 60000 });
+  assert.equal(sampler.workerWarmedUp, false);
+  let resolved = null;
+  sampler.pendingRequest = {
+    prefix: '@@SNAP@@',
+    timer: setTimeout(() => {}, 10000),
+    resolve: (value) => {
+      resolved = value;
+    },
+    reject: () => {},
+  };
+  sampler._onWorkerStdout('@@SNAP@@[{"pid":42,"ppid":1,"name":"node.exe","commandLine":"node app.js","createdAt":123,"cwd":""}]\n');
+  assert.equal(sampler.workerWarmedUp, true);
+  assert.equal(resolved?.get(42)?.name, 'node.exe');
+  sampler.stop();
+  assert.equal(sampler.workerWarmedUp, false);
+
+  if (process.platform === 'win32') {
+    const live = new ProcessSampler({
+      platform: 'win32',
+      enabled: true,
+      intervalMs: 60000,
+      cwdNeed: (proc) => proc.pid === process.pid,
+    });
+    try {
+      const snap = await live._windowsSnapshot();
+      assert.equal(live.workerWarmedUp, true);
+      const self = snap.get(process.pid);
+      assert.ok(self, 'live Windows snapshot should include current Node process');
+      assert.ok(self.cwd.length > 0, 'C# PEB reader should populate cwd for current process');
+      const usage = await live.queryUsage([process.pid]);
+      const selfUsage = usage.get(process.pid);
+      assert.ok(selfUsage && selfUsage.memoryBytes > 0, 'C# usage query should return workingSetBytes');
+    } finally {
+      live.stop();
+    }
+  }
+});

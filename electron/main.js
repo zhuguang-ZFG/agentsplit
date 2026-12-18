@@ -674,8 +674,13 @@ async function ensureDaemonServer() {
   const { configDir, infoFile, logFile } = daemonContext();
   const existing = readDaemonInfo(infoFile);
   if (existing) {
-    if (existing.version === app.getVersion() && (await checkDaemonHealth(existing))) {
-      return existing;
+    if (existing.version === app.getVersion()) {
+      if (await checkDaemonHealth(existing, { timeoutMs: 2500 })) return existing;
+      // Give a momentarily busy live daemon one extra chance before killing active PTYs.
+      if (isProcessAlive(existing.pid)) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        if (await checkDaemonHealth(existing, { timeoutMs: 2500 })) return existing;
+      }
     }
     if (isProcessAlive(existing.pid)) {
       const stopped = await requestDaemonShutdown(existing);
@@ -750,11 +755,20 @@ async function ensureDaemonServer() {
 
 function startDaemonWatchdog() {
   if (daemonWatchdogTimer || !usedDaemon) return;
+  let consecutiveHealthFailures = 0;
   daemonWatchdogTimer = setInterval(async () => {
     if (quitting || daemonRecoveryInFlight) return;
     const { infoFile } = daemonContext();
     const info = readDaemonInfo(infoFile);
-    if (info && (await checkDaemonHealth(info, { timeoutMs: 1200 }))) return;
+    if (info && (await checkDaemonHealth(info, { timeoutMs: 2500 }))) {
+      consecutiveHealthFailures = 0;
+      return;
+    }
+    if (info && isProcessAlive(info.pid)) {
+      consecutiveHealthFailures += 1;
+      if (consecutiveHealthFailures < 3) return;
+    }
+    consecutiveHealthFailures = 0;
     daemonRecoveryInFlight = true;
     try {
       const recovered = await ensureDaemonServer();
@@ -1017,6 +1031,18 @@ function registerIpc() {
       if (!isSameOrigin(target, parsed.origin)) {
         event.preventDefault();
         if (/^https?:\/\//i.test(target)) shell.openExternal(target).catch(() => {});
+      }
+    });
+    magpiePanelWindow.webContents.on('render-process-gone', (_event, details) => {
+      const reason = details?.reason || 'unknown';
+      if (reason === 'clean-exit') return;
+      console.warn(`[agentsplit] Magpie panel renderer gone (${reason})`);
+      if (magpiePanelWindow && !magpiePanelWindow.isDestroyed()) {
+        try {
+          magpiePanelWindow.close();
+        } catch {
+          // ignore
+        }
       }
     });
     magpiePanelWindow.on('closed', () => {
@@ -1323,5 +1349,13 @@ if (gotLock) {
     if (appUrl) {
       createWindow(appUrl, appBaseUrl);
     }
+  });
+
+  app.on('child-process-gone', (_event, details) => {
+    if (quitting) return;
+    const kind = details?.type || 'unknown';
+    const reason = details?.reason || 'unknown';
+    if (reason === 'clean-exit') return;
+    console.warn(`[agentsplit] child process gone (type=${kind}, reason=${reason}, exitCode=${details?.exitCode ?? 'unknown'})`);
   });
 }
