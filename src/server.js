@@ -84,6 +84,7 @@ import {
   clearEmbitProjectCredential,
 } from './embit.js';
 import { readSettings, writeSettings } from './settings.js';
+import { ensureShellIntegrationScripts } from './shell-integration.js';
 import {
   detectCcsStatus,
   backupCcsConfig,
@@ -279,6 +280,15 @@ export async function startServer(options = {}) {
       configDir: options.configDir,
       customAgents: options.customAgents,
     });
+  if (!options.paneManager) {
+    try {
+      ensureShellIntegrationScripts(runtime.configDir);
+    } catch (err) {
+      logger.warn?.(`[agentsplit] could not write shell integration scripts: ${err?.message || err}`);
+    }
+  }
+  const settingsFile = path.join(runtime.configDir, 'settings.json');
+  const initialSettings = await readSettings(settingsFile);
   const host = options.host || env.AGENTSPLIT_HOST || '127.0.0.1';
   const loopbackOnly = isLoopbackHost(host);
   const port = Number(options.port ?? env.AGENTSPLIT_PORT ?? 4310);
@@ -306,6 +316,7 @@ export async function startServer(options = {}) {
       idleSettleMs: options.idleSettleMs,
       maxPanes: options.maxPanes,
       evalDebounceMs: options.evalDebounceMs,
+      shellAutoIntegration: initialSettings.shellAutoIntegration === true,
       paneStateFile,
     });
 
@@ -332,10 +343,8 @@ export async function startServer(options = {}) {
   let githubNotificationsCache = null;
   const githubProjectCache = new Map();
   const templateFile = path.join(runtime.configDir, 'templates.json');
-  const settingsFile = path.join(runtime.configDir, 'settings.json');
   const projectProfilesFile = path.join(runtime.configDir, 'project-profiles.json');
   const ccsImportHistoryFile = path.join(runtime.configDir, 'ccs-imports.json');
-  const initialSettings = await readSettings(settingsFile);
   const opener = options.openFile || openFileLocation;
   const magpie =
     options.magpieManager ||
@@ -391,6 +400,7 @@ export async function startServer(options = {}) {
     home: os.homedir(),
     configDir: runtime.configDir,
     shell: { label: manager.shell.label, kind: manager.shell.kind, executable: manager.shell.basename },
+    shellProfiles: manager.listShellProfiles ? manager.listShellProfiles() : [],
     maxPanes: manager.maxPanes,
     processScan: manager.sampler.enabled,
     idleSettleMs: manager.idleSettleMs,
@@ -474,6 +484,9 @@ export async function startServer(options = {}) {
           if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
             const body = await readJsonBody(req);
             const settings = await writeSettings(settingsFile, body);
+            if (Object.prototype.hasOwnProperty.call(body, 'shellAutoIntegration')) {
+              manager.shellAutoIntegration = settings.shellAutoIntegration === true;
+            }
             sendJson(res, 200, { settings });
             return;
           }
@@ -1331,10 +1344,13 @@ export async function startServer(options = {}) {
           if (method === 'POST') {
             const body = await readJsonBody(req);
             const allowedAdapters = new Set(['shell', ...runtime.catalog.byId.keys()]);
+            const allowedShellProfiles = new Set(
+              (manager.listShellProfiles ? manager.listShellProfiles() : []).map((profile) => profile.id),
+            );
             const template = await saveTemplate(
               templateFile,
               { name: body.name, layout: body.layout },
-              { allowedAdapters },
+              { allowedAdapters, allowedShellProfiles },
             );
             sendJson(res, 201, { template });
             return;
@@ -1891,6 +1907,7 @@ export async function startServer(options = {}) {
             cols: body.cols,
             rows: body.rows,
             title: body.title,
+            shellProfileId: body.shellProfileId,
             envOverrides,
           });
           sendJson(res, 201, { pane });
@@ -2040,7 +2057,7 @@ export async function startServer(options = {}) {
     const entries = Array.from(pendingOutput.values());
     pendingOutput.clear();
     for (const entry of entries) {
-      broadcast({ type: 'output', paneId: entry.paneId, data: entry.parts.join(''), seq: entry.seq });
+      broadcast({ type: 'output', paneId: entry.paneId, data: entry.data, seq: entry.seq });
     }
   };
 
@@ -2055,10 +2072,10 @@ export async function startServer(options = {}) {
     if (!hasAttachedClients()) return;
     let entry = pendingOutput.get(paneId);
     if (!entry) {
-      entry = { paneId, parts: [], chars: 0, seq };
+      entry = { paneId, data: '', chars: 0, seq };
       pendingOutput.set(paneId, entry);
     }
-    entry.parts.push(data);
+    entry.data += data;
     entry.chars += data.length;
     entry.seq = seq;
     if (entry.chars >= outputBatchMaxChars) {

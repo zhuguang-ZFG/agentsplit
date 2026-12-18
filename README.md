@@ -13,28 +13,29 @@
 
 - 桌面 App：`npm start` 或直接运行 `release/win-unpacked/AgentSplit.exe`（NSIS 安装包见 `release/`）。
 - 真实 PTY：完整 ANSI / 真彩色 / 备用屏幕 / 鼠标上报 / bracketed paste / IME，不是命令输出的假终端。
-- 终端体验：WebGL2 加速渲染（加载失败或上下文丢失时自动回退默认渲染器）、Unicode 11 宽度（CJK / emoji）、8000 行回滚搜索、可点击 `http(s)` 链接（桌面版由系统浏览器打开）。
-- 终端协议：支持 OSC 52 读写系统剪贴板（默认每次询问，可在帮助中改为始终允许/拒绝）与 Sixel / iTerm2 内联图像（`@xterm/addon-image`）；Kitty 图形协议常用静态图像子集（直接传输 PNG/RGB/RGBA、zlib 压缩、分块、存储/放置/查询）在服务端桥接为 IIP 渲染。
-- **操作与非嵌入式终端一致**：不劫持 `Ctrl+C/D/Z/R/L`、`Tab`、方向键、`Shift+Enter` 等；复制粘贴、右键菜单、中文输入、滚轮回滚按原生终端习惯工作。设置中心「终端」可配置光标样式（竖线 / 方块 / 下划线）、光标闪烁、回滚行数（1000–50000）、选中即复制与多行粘贴确认；粘贴多行（含末尾换行）内容前默认弹出预览确认，避免误执行多条命令；滚动回滚区时窗格右下角出现「↓ 滚动到底部」按钮，`Shift+PageUp/PageDown` 可按页滚动。
+- 终端体验：WebGL2 加速渲染（加载失败时回退默认渲染器；上下文丢失时立即回退 DOM 渲染器并在延迟后自动尝试重建 WebGL）、Unicode 11 宽度（CJK / emoji）、8000 行回滚搜索、可点击 `http(s)` 链接（桌面版由系统浏览器打开）；设置中心「终端」可调整字号、字体族 / 字体预览、行高（1.00–2.00）与 5 套配色主题（深色 / 午夜蓝 / Solarized Dark / 浅色 / 高对比度）以及自定义主题 JSON 导入 / 导出与恢复默认外观；浅色主题会同步调整窗格标题栏与搜索栏配色；可开启 xterm 无障碍屏幕阅读器模式。
+- 终端协议：支持 OSC 52 读写系统剪贴板（默认每次询问，可在帮助中改为始终允许/拒绝）与 Sixel / iTerm2 内联图像（`@xterm/addon-image`）；Kitty 图形协议常用静态图像子集（直接传输 PNG/RGB/RGBA、zlib 压缩、分块、存储/放置/查询）在服务端桥接为 IIP 渲染。支持 OSC 133 / 633 命令标记（Shell 集成发出 A/B/C/D 序列后）：窗格标题显示最近命令成功/失败与耗时，右侧概览标尺显示命令成功/失败/运行中标记，右键菜单 / 快捷键 / 命令面板可跳到上一条 / 下一条命令并打开命令记录弹窗查看状态、退出码与时间，点击定位命令行，支持复制命令、复制命令输出与重新执行命令；服务端在截断重连快照中附带命令摘要与起止行，避免命令历史丢失。应用启动时会把可选集成脚本写到 `<AGENTSPLIT_HOME>/shell-integration/`（PowerShell：在 `$PROFILE` 中 dot-source `agentsplit-powershell.ps1`；bash/zsh：在 rc 文件中 source `agentsplit-posix.sh`），不会自动修改 Shell 配置或强制注入。
+- **操作与非嵌入式终端一致**：不劫持 `Ctrl+C/D/Z/R/L`、`Tab`、方向键、`Shift+Enter` 等；复制粘贴、右键菜单、中文输入、滚轮回滚按原生终端习惯工作。设置中心「终端」可配置光标样式（竖线 / 方块 / 下划线）、光标闪烁、回滚行数（1000–50000）、终端响铃（BEL）窗格闪烁与窗口失焦通知、选中即复制与多行粘贴确认；粘贴多行（含末尾换行）内容前默认弹出预览确认，避免误执行多条命令；滚动回滚区时窗格右下角出现「↓ 滚动到底部」按钮，`Shift+PageUp/PageDown` 可按页滚动。
+- **Shell 类型与自动集成**：启动器选择 Shell 时可切换系统默认、PowerShell 7、Windows PowerShell、cmd、Git Bash、WSL（按本机可用性列出），选择会记住并在窗格持久化 / 布局模板中保存恢复；设置中心「终端」可开启「自动加载 PowerShell OSC 133 Shell 集成」，对之后新建的 PowerShell 窗格以 `-NoExit -Command` 加载集成脚本（不改写 `$PROFILE`）。
 - 自由分屏（最多 6 个窗格）：横/竖分屏、拖拽分隔条、拖拽窗格把手到另一窗格边缘重排或拖到中央交换位置、最大化、等分布局、重命名、重启、关闭、可限定接收窗格的广播输入。
 - 工程选择：顶栏工程切换器支持输入路径、目录浏览、最近工程、自动扫描 Git 工程，并可直接打开 GitHub 仓库（输入 `owner/repo` / HTTPS / SSH 地址克隆到本机并切换为当前工程；已登录 `gh` 可列出并克隆私有仓库，否则走 `git clone` 克隆公开仓库）；桌面版提供系统文件夹选择器。
 - **GitHub 工程概览与写操作**：在顶栏「更多」菜单 → GitHub → 工程信息查看当前工程：仓库信息与可见性、当前分支与领先/落后、未提交变更、最近提交（点击查看提交详情与 Diff，「全部历史」查看工程/文件级提交历史并按分支/作者/日期筛选）、打开的 Pull Request、打开的 Issue 与最近 Actions 运行记录；点击 PR / Issue / Actions 行在应用内查看详情（Issue 正文与评论；Actions 运行 Job / 步骤列表与失败步骤日志，支持重新运行全部或失败任务）。支持应用内新建 Issue（标题 / 正文）、发表评论、关闭 / 重新打开 Issue；PR 详情支持选择 Merge / Squash / Rebase 合并（可选删除分支，两步确认）、Checkout PR 分支到本地、草稿切换、标签（仓库标签自动补全）与审查人管理、按文件过滤 Diff、点击 Diff 行发表行内评论（`gh api` review comments）。
 - **GitHub 通知**：顶栏「更多」菜单中的 GitHub 通知显示未读数（并在「更多」按钮上显示红点）（每 90 秒及窗口回到前台时刷新，30 秒缓存可手动刷新），弹窗列出最近未读通知（仓库、类型、原因中文标签、相对时间），支持单条「标为已读」、「全部标为已读」、按标题/仓库/类型/原因过滤，以及本地静音规则（仓库 / 类型 / 原因，持久化到本地偏好并从徽标未读数扣除）；点击通知用系统浏览器打开对应 PR / Issue / Commit 页面，并可直达 GitHub 通知页；通过 `gh api notifications` 读取，未登录时给出提示。
 - **工作区变更与 Diff**：GitHub 概览弹窗同时列出当前 Git 工程未提交变更（修改 / 新增 / 删除 / 未跟踪 / 重命名 / 复制 / 冲突 / 类型变更），点击文件查看 unified diff（+/- 着色；暂存与未暂存同时存在时可切换；未跟踪文本合成新增 Diff，二进制/过长有提示）；Diff 面板可打开该文件的提交历史并查看提交详情/Diff。
-- **文件拖放 / 截图粘贴 / 文件链接**：桌面版拖放文件进窗格插入按 Shell 转义的路径；剪贴板截图在粘贴时保存为临时 PNG 并插入路径；终端输出里的 `file:line:col` 可点击，优先用 VS Code / Cursor 定位行列，否则系统默认程序打开。
+- **文件拖放 / 截图粘贴 / 文件链接**：桌面版拖放文件进窗格插入按 Shell 转义的路径；剪贴板截图在粘贴时保存为临时 PNG 并插入路径；终端输出里的 `file:line:col` 可点击（支持带空格的引号路径、`file://` URI，长路径被终端软换行拆成多行时仍可点击），优先用 VS Code / Cursor 定位行列，否则系统默认程序打开；支持 OSC 8 超链接（仅允许 `http(s)` 与 `file://`，危险协议会被拒绝）。
 - **布局模板 / 多 Agent 一键启动**：顶栏「窗格」菜单 → 布局模板把当前分屏布局、各窗格智能体与目录保存到 `<AGENTSPLIT_HOME>/templates.json`；应用时确认替换当前窗格并按模板重建多 Agent 布局（最多 6 个窗格；应用前校验智能体已安装，启动失败时尽量恢复原布局）。
 - **窗口与缩放**：顶栏「更多」菜单 → 窗口与缩放 / Magpie 提供 50%–200% 原生缩放、全屏、始终置顶、移动到下一显示器、回到主屏居中与可选全局快捷键（Ctrl+Alt+↑/↓ 缩放、Ctrl+Alt+0 重置、Ctrl+Alt+F 全屏、Ctrl+Alt+T 置顶）；窗口状态保存到 `<AGENTSPLIT_HOME>/window-state.json`。
 - **内置 Magpie 网关**：应用内嵌 [yetone/magpie](https://github.com/yetone/magpie) CLI（MIT，Windows x64 当前 v0.1.6649），启动时自动运行 `magpie serve --web=127.0.0.1:0`：在 `127.0.0.1:3425` 提供 OpenAI / Anthropic / Gemini 兼容网关，并在本机随机端口提供 Magpie 管理界面；面板可启停/刷新网关、查看模型/路由组/供应商、配额窗口与 7 天用量、打开内嵌 Magpie 管理面板（Electron 子窗口）；启动器可直接选择 Magpie 模型并调用 `magpie <agent> <model>` 切换；检测到本机已有 Magpie 网关时直接复用，不重复启动；启用 local-key 校验时支持读取 `local-key` 并提示鉴权状态。
 - **Magpie 插件支持**：内置 Magpie CLI 本身支持社区插件（`magpie plugin`）与 14 个内置插件；AgentSplit 的窗口与缩放面板新增可折叠「Magpie 插件」区域，可查看已安装社区插件（启用/停用状态、提供的 provider、安装时间）、插件供应商与内置插件状态，支持启停单个社区插件与一键 `plugin update`；安装新插件与登录插件供应商通过 Magpie 管理界面完成。
 - **本机 Agent 版本与更新检查**：侧栏工具区、启动器、设置中心与「更多 → 本机 Agent → 版本与更新…」显示已安装 Agent 的当前版本、路径、安装来源（npm 全局 / Bun / 独立安装 / PATH）；本地 `--version` 探测带超时与缓存；npm 来源查询 npm registry 最新版本，Oh My Pi / Qoder CLI 调用工具自带只读检查命令（`update --check`），其它自管工具提示在工具内更新；结果缓存 12 小时于 `<AGENTSPLIT_HOME>/agent-updates.json`，只检查不自动安装。
-- **系统通知与设置中心**：等待输入/空闲切换时发送桌面通知（可仅窗口失焦时通知、可关闭系统提示音）；点击通知会显示窗口并聚焦对应窗格；顶栏「更多」菜单 → 设置集中管理通知与提示音、终端字号（10–22）、Magpie 自动启动与后台守护进程状态。
+- **系统通知与设置中心**：等待输入/空闲切换时发送桌面通知（可仅窗口失焦时通知、可关闭系统提示音）；点击通知会显示窗口并聚焦对应窗格；顶栏「更多」菜单 → 设置集中管理通知与提示音、终端字号 / 字体 / 行高 / 配色主题、屏幕阅读器模式、Shell 自动集成、Magpie 自动启动与后台守护进程状态；所有弹窗支持 `Esc` 关闭与 `Tab` 焦点循环（焦点限制在弹窗内）。
 - **Git 工作流**：GitHub 概览内支持工作区变更暂存/全部暂存/取消暂存/丢弃（两步确认；仅有已暂存变更时不再显示无效的丢弃按钮）、按 Hunk 暂存/取消暂存（`git apply --cached [--reverse]` 写入 stdin）、填写提交信息提交已暂存变更（Enter 提交）、Amend 上次提交（两步确认，可用新信息改写或并入已暂存改动）、Stash 全部变更并在列表查看 Diff/弹出/应用/删除、推送当前分支（无上游时自动 `git push -u origin <branch>`）、分支列表/新建/切换（带脏工作区保护）、当前分支创建 PR、PR 详情内嵌审查（正文、评论、审查结论、统一 Diff、评论与提交审查），提交历史（按分支 / 作者 / 日期筛选）与提交详情（文件统计与 unified Diff）。
 - **会话持久化守护**：服务端可作为后台守护运行（`bin/agentsplit-daemon.js`），关闭桌面窗口后窗格与 Magpie 继续存活，重新打开自动连接并回放会话；设置中心可停止守护。
 - **系统托盘与快捷切换**：桌面版创建系统托盘图标，关闭主窗口时隐藏到托盘而不是退出（托盘菜单「退出 AgentSplit」才真正退出）；托盘菜单显示当前工程与窗格 / 工作 / 等待输入数量，支持显示主窗口、新建智能体 / 窗格、打开命令面板、选择工程、快速切换最近工程、设置、Magpie 管理与退出；托盘状态由渲染进程同步，托盘操作通过 IPC 触发主窗口对应动作。
 - **命令面板**：顶栏命令图标或 `Ctrl+Shift+P`（终端聚焦时同样生效）打开命令面板，支持关键词过滤与 ↑↓ / Enter / Esc 键盘操作；内置命令包括新建智能体 / 直接新建 Shell 窗格、聚焦下一个 / 上一个窗格、关闭 / 重启当前窗格、导出当前窗格日志、切换工程 / 最近工程、运行工程脚本、布局模板、GitHub 工程信息 / 通知 / 新建 Issue、Git 分支管理 / 提交历史、Magpie Provider/Profile 管理、窗口与缩放 / Magpie 网关、设置、帮助、切换侧栏、广播输入、最大化当前窗格、搜索工程文件 / 当前窗格、检查更新。
 - **工程文件树与全文搜索**：侧栏「工程文件」默认折叠（点击标题展开，状态持久化到本地偏好；`Ctrl+Shift+S` / 命令面板「搜索工程文件」会自动展开并聚焦），按层懒加载工程目录（跳过任意层级的 `node_modules`、`.git`、`release`、`dist`、隐藏临时目录，不跟随符号链接）；文件行统一为「点击打开编辑器 + 右侧 ＋ 插入绝对路径到当前终端」，右键可先在应用内预览或轻量编辑保存（带行号、目标行定位、sha256 冲突检测、重新加载磁盘版本/强制保存，可转入外部编辑器），或插入相对/绝对路径、复制绝对/相对路径、在资源管理器中显示、打开所在目录；搜索框支持文件名与文本内容搜索（优先使用 `rg`，缺失或失败时回退 Node 扫描；跳过二进制、上限 100 条结果），支持区分大小写、正则（仅内容）、包含/排除路径（支持 `*`、`**`、`?`）与文件类型过滤（筛选条件持久化到本地偏好），搜索结果同样支持点击定位行号与 ＋ 插入带行号的绝对路径（`file:line`）。
 - **运行工程脚本与端口检测**：命令面板「运行工程脚本…」读取当前工程 `package.json` 的 `scripts`，按 `packageManager` 字段或 lockfile 识别 npm / pnpm / yarn / bun；校验脚本名后在新分屏 Shell 窗格中执行 `pm run <name>`，窗格标题显示脚本名，重启与恢复窗格时保留启动命令；记录最近运行脚本并显示在脚本弹窗/命令面板；脚本窗格右键可发送 Ctrl+C 停止脚本（保留 Shell）；窗格右键「查看监听端口…」检测该窗格进程树监听的 TCP 端口（Windows `netstat -ano` / POSIX `lsof`），支持复制地址或在系统浏览器打开。
-- **自定义快捷键**：设置中心「快捷键」可修改命令面板（默认 `Ctrl+Shift+P`）、项目搜索（`Ctrl+Shift+S`）、新建窗格（`Ctrl+Shift+N`）、新建 Shell（`Ctrl+Shift+T`）、下一个/上一个窗格（`Ctrl+Shift+ArrowRight` / `Ctrl+Shift+ArrowLeft`）、窗格搜索（`Ctrl+Shift+F`）、广播输入（`Ctrl+Shift+U`）、关闭窗格（`Ctrl+Shift+X`）、重启窗格（`Ctrl+Shift+E`）、最大化窗格（`Ctrl+Shift+M`）、切换侧栏（`Ctrl+Shift+B`）；支持修饰键组合校验、冲突提示与恢复默认，保存到 `settings.json`，终端聚焦时同样生效（命令面板快捷键在输入框聚焦时也可用）。
+- **自定义快捷键**：设置中心「快捷键」可修改命令面板（默认 `Ctrl+Shift+P`）、项目搜索（`Ctrl+Shift+S`）、新建窗格（`Ctrl+Shift+N`）、新建 Shell（`Ctrl+Shift+T`）、下一个/上一个窗格（`Ctrl+Shift+ArrowRight` / `Ctrl+Shift+ArrowLeft`）、窗格搜索（`Ctrl+Shift+F`）、广播输入（`Ctrl+Shift+U`）、关闭窗格（`Ctrl+Shift+X`）、重启窗格（`Ctrl+Shift+E`）、最大化窗格（`Ctrl+Shift+M`）、切换侧栏（`Ctrl+Shift+B`）、上一条/下一条命令（`Ctrl+Shift+ArrowUp` / `Ctrl+Shift+ArrowDown`）；支持修饰键组合校验、冲突提示与恢复默认，保存到 `settings.json`，终端聚焦时同样生效（命令面板快捷键在输入框聚焦时也可用）。
 - **终端导出**：窗格右键菜单或命令面板可把完整回滚缓冲区导出为 `.log`、保留 ANSI 颜色的独立 HTML（按 xterm 单元格颜色/粗斜体/下划线/反色生成内联样式），或把会话录制屏幕帧导出为可播放/暂停/拖动进度的独立 HTML 回放（每窗格 1 秒采样，最多 300 帧 / 2 MB）；窗格搜索栏的 `⤓` 按钮导出当前搜索词的全部匹配行（含行号）。
 - **自动更新**：集成 `electron-updater`（GitHub Releases provider，仓库 `zhuguang-ZFG/agentsplit`）；安装版启动约 6 秒后自动检查更新，发现新版本发送系统通知并在设置中心「自动更新」区显示，可手动「检查更新 / 下载更新 / 重启并安装」，命令面板或托盘菜单的「检查更新…」可直接打开设置并触发检查。下载安装前会停止后台会话守护以避免文件占用；检测到从 `release/win-unpacked` 免安装目录运行时仍可检查/下载更新，但隐藏安装按钮并提示使用 NSIS 安装版；开发模式（`electron .`）与浏览器模式不执行自动更新。支持 `AGENTSPLIT_DISABLE_UPDATE_CHECK=1` 关闭启动检查、`AGENTSPLIT_UPDATE_FEED_URL` 覆盖 generic 更新源。
 - **CC Switch 迁移检测与一键导入**：检测 `~/.cc-switch`（`AGENTSPLIT_CCS_HOME` 可覆盖）、CCS 本地代理 15721 及 Claude Code / Codex / Embit 配置中的代理占用，提示受影响 Agent 并可备份 CC Switch 数据目录；设置中心「一键导入 Provider 到 Magpie」弹窗读取 `cc-switch.db` 的 Provider，预览协议 / Host / 模型（不返回 API Key），按「协议 + Base URL + Key」标记并默认跳过重复项，默认勾选其余可导入项后逐个调用 `magpie provider add`（Claude/Anthropic → `anthropic=`、Codex/Responses → `responses=`、Gemini → `gemini=`、其余 → `url=`），OAuth / 订阅 / 缺少 Key 或 Base URL 的项跳过并提示到 Magpie 管理界面登录；导入结果可「移除本次导入」回滚该批次创建的 Magpie Provider。
@@ -44,8 +45,8 @@
 - 自动识别：进程树（穿透 `node/npx/bun/python/sh -c` 等包装器）→ OSC 窗口标题 → 屏幕输出；带 [herdr](https://github.com/herdrdev/herdr) 的 23 份状态检测清单（152 条规则，含 Embit 适配）。
 - **Pi / Oh My Pi 深度适配**：内置 herdr 兼容扩展状态通道，并把 AgentSplit 自带状态扩展安装到已有 Pi/OMP 全局扩展目录（Shell 中手动运行、启动器启动都生效；已装 herdr 扩展走桥接模式补全权限/UI 阻塞，未安装走完整模式直接上报状态）；启动器显示配置、模型、扩展、凭据与状态通道状态；应用重启自动恢复窗格列表与 Pi/OMP 会话（Pi `--session` / OMP `--resume`）；OMP 在主目录自动追加 `--allow-home`；修正 `π >`（OMP）与 `π -` / `pi`（Pi）标题识别。
 - 零侵入：不修改任何现有 agent 配置或设置；仅在已存在的 Pi / OMP 扩展目录放置一个可删除的 `agentsplit-state-extension.ts`（`AGENTSPLIT_INSTALL_EXTENSIONS=0` 可关闭）。
-- 刷新 / 重连不丢会话：PTY 运行在本地服务端，输出按序号回放，不会重复写入；实时输出按约 16ms 合批发送（`AGENTSPLIT_OUTPUT_BATCH_MS` 可调，0 关闭），客户端落后超过回放缓冲时改用服务端终端屏幕的 ANSI 快照重置恢复（`snapshot: true`）。
-- **终端搜索增强**：窗格搜索支持区分大小写（Aa / `Alt+C`）、全词（W / `Alt+W`）与正则（.* / `Alt+R`），选项持久化；正则无效时在计数处提示；导出搜索结果按当前筛选条件匹配并在文件头记录选项。
+- 刷新 / 重连不丢会话：PTY 运行在本地服务端，输出按序号回放，不会重复写入；实时输出按约 16ms 合批发送（`AGENTSPLIT_OUTPUT_BATCH_MS` 可调，0 关闭），服务端 headless 终端镜像按约 12ms 合并写入并在解析完成后再执行状态检测（`AGENTSPLIT_HEADLESS_FLUSH_MS` 可调）；高吞吐输出积压超过 2MB 时自动暂停 PTY 读取施加背压（`AGENTSPLIT_HEADLESS_MAX_PENDING_CHARS` 可调），回放环同时按 256KB 字符数与 2048 分块数双重限额（`AGENTSPLIT_REPLAY_CHUNK_LIMIT` 可调），并跳过不含转义序列的 OSC / Kitty / 命令标记扫描以降低 CPU 开销；客户端终端写入队列上限 1.5MB，超限时丢弃积压并等待当前解析完成后请求服务端回放重置，避免浏览器渲染队列无限增长；客户端落后超过回放缓冲时改用服务端终端屏幕的 ANSI 快照重置恢复（`snapshot: true`）。
+- **终端搜索增强**：窗格搜索支持区分大小写（Aa / `Alt+C`）、全词（W / `Alt+W`）与正则（.* / `Alt+R`），选项持久化，并记录最近 10 条搜索历史供输入框补全；正则无效时在计数处提示；高亮上限 5000 条，达到上限时计数显示 `5000+` 与提示，避免静默截断；搜索面板打开时新输出到达后匹配高亮与计数会自动刷新且不改变滚动位置；导出搜索结果按当前筛选条件匹配并在文件头记录选项；命令面板「在所有窗格中搜索」可跨窗格搜索并点击结果跳转到对应窗格行。
 - **文件编辑器撤销/重做**：应用内轻编辑器支持撤销 / 重做按钮与 `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`（连续输入合并为一步、最多 64 步 / 4 MB 历史），有未保存修改时取消或 `Esc` 需二次确认放弃。
 
 ![AgentSplit 主界面：Shell + 自动识别的 Claude Code，等待输入状态](docs/assets/main.png)
@@ -70,6 +71,12 @@ release/win-unpacked/AgentSplit.exe
 
 ```bash
 npm run web -- --port 4310 --cwd D:/projects/my-app
+```
+
+快速质量检查（语法检查 + 非集成单元测试；完整 `npm test` 仍包含集成测试）：
+
+```bash
+npm run check
 ```
 
 首次启动会自动显示三步新手引导；默认工作目录打开一个 Shell 窗格。点击顶栏工程名或「启动 Agent」即可选择工程并启动 agent。

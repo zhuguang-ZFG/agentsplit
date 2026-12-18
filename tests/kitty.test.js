@@ -95,7 +95,7 @@ test('Kitty bridge supports stored images, placement, query and deletes', () => 
 
 test('PaneManager translates Kitty output into IIP, records replay and answers queries', () => {
   const runtime = loadRuntime({ env: process.env });
-  const manager = new PaneManager({ runtime, processScan: false, logger: { warn() {} } });
+  const manager = new PaneManager({ runtime, processScan: false, logger: { warn() {} }, headlessFlushMs: 0 });
   const pane = manager._newPaneRecord({
     id: 'p1',
     title: 'Test',
@@ -132,6 +132,29 @@ test('PaneManager translates Kitty output into IIP, records replay and answers q
   pane.deleted = true;
   manager.panes.clear();
   manager.close();
+});
+
+test('Kitty bridge delete actions remove by id and all images', () => {
+  const bridge = new KittyGraphicsBridge();
+  const png = encodePng(1, 1, Buffer.from([1, 2, 3, 255]), 4).toString('base64');
+  bridge.push(`\x1b_Ga=t,f=100,i=41;${png}\x1b\\`);
+  bridge.push(`\x1b_Ga=t,f=100,i=42;${png}\x1b\\`);
+  bridge.push('\x1b_Ga=d,d=i,i=41\x1b\\');
+  assert.match(bridge.push('\x1b_Ga=p,i=41\x1b\\').responses[0], /ENOENT/);
+  assert.match(bridge.push('\x1b_Ga=p,i=42\x1b\\').responses[0], /OK/);
+  bridge.push('\x1b_Ga=d,d=a\x1b\\');
+  assert.match(bridge.push('\x1b_Ga=p,i=42\x1b\\').responses[0], /ENOENT/);
+  assert.equal(bridge.images.size, 0);
+});
+
+test('Kitty bridge drops oversized unterminated APC payloads instead of leaking raw text', () => {
+  const bridge = new KittyGraphicsBridge({ maxPayloadBase64: 16, maxApcPending: 24 });
+  const first = bridge.push('\x1b_Gi=7,f=100,a=T;ABCDEFGHIJKLMNOP');
+  assert.equal(first.data, '');
+  assert.match(first.responses.join(''), /EFBIG/);
+  const second = bridge.push('QRSTUVWXYZ\x1b\\tail');
+  assert.equal(second.data, 'tail');
+  assert.deepEqual(bridge.push('next\x1b[31mred\x1b[0m').data, 'next\x1b[31mred\x1b[0m');
 });
 
 test('Kitty bridge rejects unsupported transports/formats and preserves unrelated output', () => {

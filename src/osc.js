@@ -9,6 +9,14 @@
  */
 const MAX_PENDING = 160 * 1024;
 const MAX_CLIPBOARD_BASE64 = 96 * 1024;
+const EMPTY_LIST = Object.freeze([]);
+const EMPTY_EVENTS = Object.freeze({
+  title: null,
+  progress: null,
+  colorQueries: EMPTY_LIST,
+  clipboardWrites: EMPTY_LIST,
+  clipboardReads: EMPTY_LIST,
+});
 
 export class OscScanner {
   constructor() {
@@ -28,9 +36,14 @@ export class OscScanner {
   * { title, progress, colorQueries, clipboardWrites, clipboardReads }
   */
   push(chunk) {
+    const incoming = chunk == null ? '' : String(chunk);
+    if (!incoming) return EMPTY_EVENTS;
+    if (!this.pending && !incoming.includes('\x1b]')) {
+      if (incoming.endsWith('\x1b')) this.pending = '\x1b';
+      return EMPTY_EVENTS;
+    }
     const result = { title: null, progress: null, colorQueries: [], clipboardWrites: [], clipboardReads: [] };
-    if (!chunk) return result;
-    let buf = this.pending + chunk;
+    let buf = this.pending + incoming;
     this.pending = '';
     let cursor = 0;
 

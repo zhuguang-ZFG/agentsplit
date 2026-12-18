@@ -53,6 +53,16 @@ test('default shortcuts cover quick shell and pane navigation', () => {
   assert.equal(DEFAULT_SHORTCUTS.closePane, 'Ctrl+Shift+X');
   assert.equal(DEFAULT_SHORTCUTS.restartPane, 'Ctrl+Shift+E');
   assert.equal(DEFAULT_SHORTCUTS.maximizePane, 'Ctrl+Shift+M');
+  assert.equal(DEFAULT_SHORTCUTS.prevCommand, 'Ctrl+Shift+ArrowUp');
+  assert.equal(DEFAULT_SHORTCUTS.nextCommand, 'Ctrl+Shift+ArrowDown');
+  assert.equal(
+    matchesShortcut({ key: 'ArrowUp', ctrlKey: true, shiftKey: true }, DEFAULT_SHORTCUTS.prevCommand),
+    true,
+  );
+  assert.equal(
+    matchesShortcut({ key: 'ArrowDown', ctrlKey: true, shiftKey: true }, DEFAULT_SHORTCUTS.nextCommand),
+    true,
+  );
   assert.equal(
     matchesShortcut({ key: 'M', ctrlKey: true, shiftKey: true }, DEFAULT_SHORTCUTS.maximizePane),
     true,

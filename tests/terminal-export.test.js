@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   findPaneSearchMatches,
+  findPaneSearchMatchRanges,
   formatPaneHtml,
   formatPaneLog,
   formatPaneSearchResults,
@@ -85,6 +86,20 @@ test('pane search supports case-sensitive, whole-word and regex options', () => 
     findPaneSearchMatches(lines, 'value=\\d+', {}).map((line) => line.number),
     [],
   );
+  // Highlight ranges use the same matching rules as the match list.
+  assert.deepEqual(findPaneSearchMatchRanges('x error y error', 'error'), [
+    { start: 2, end: 7 },
+    { start: 10, end: 15 },
+  ]);
+  assert.deepEqual(findPaneSearchMatchRanges('an error_code error', 'error', { wholeWord: true }), [
+    { start: 14, end: 19 },
+  ]);
+  assert.deepEqual(findPaneSearchMatchRanges('value=42 and value=7', 'value=\\d+', { regex: true }), [
+    { start: 0, end: 8 },
+    { start: 13, end: 20 },
+  ]);
+  assert.deepEqual(findPaneSearchMatchRanges('abc', '^', { regex: true }), []);
+  assert.deepEqual(findPaneSearchMatchRanges('abc', '[', { regex: true }), []);
   // Invalid regex returns no matches and reports an error for the UI.
   assert.deepEqual(findPaneSearchMatches(lines, '[', { regex: true }), []);
   assert.equal(validatePaneSearchQuery('[', { regex: true }).ok, false);

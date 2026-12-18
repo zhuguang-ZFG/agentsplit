@@ -15,6 +15,8 @@ export const DEFAULT_SHORTCUTS = Object.freeze({
   restartPane: 'Ctrl+Shift+E',
   maximizePane: 'Ctrl+Shift+M',
   toggleSidebar: 'Ctrl+Shift+B',
+  prevCommand: 'Ctrl+Shift+ArrowUp',
+  nextCommand: 'Ctrl+Shift+ArrowDown',
 });
 
 const SHORTCUT_ACTIONS = [
@@ -30,6 +32,8 @@ const SHORTCUT_ACTIONS = [
   'restartPane',
   'maximizePane',
   'toggleSidebar',
+  'prevCommand',
+  'nextCommand',
 ];
 const SHORTCUT_RE =
   /^(?:(?:Ctrl|Alt|Shift|Meta)\+){1,4}(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Arrow(?:Up|Down|Left|Right)|Enter|Escape|Tab|Space|Backspace|Delete|Insert)$/;
@@ -108,18 +112,90 @@ export function normalizeEmbitDefault(raw) {
 }
 
 const TERMINAL_CURSOR_STYLES = new Set(['bar', 'block', 'underline']);
+const TERMINAL_THEMES = new Set(['dark', 'midnight', 'solarized-dark', 'light', 'high-contrast', 'custom']);
+const CUSTOM_THEME_COLOR_KEYS = [
+  'background',
+  'foreground',
+  'cursor',
+  'cursorAccent',
+  'selectionBackground',
+  'selectionInactiveBackground',
+  'scrollbarSliderBackground',
+  'scrollbarSliderHoverBackground',
+  'scrollbarSliderActiveBackground',
+  'black',
+  'red',
+  'green',
+  'yellow',
+  'blue',
+  'magenta',
+  'cyan',
+  'white',
+  'brightBlack',
+  'brightRed',
+  'brightGreen',
+  'brightYellow',
+  'brightBlue',
+  'brightMagenta',
+  'brightCyan',
+  'brightWhite',
+  'searchMatchBackground',
+  'searchMatchBorder',
+  'searchOverviewRuler',
+  'searchActiveBackground',
+  'searchActiveBorder',
+  'searchActiveColorOverviewRuler',
+];
+const THEME_COLOR_RE =
+  /^(#[0-9a-f]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$/i;
+
+export function normalizeCustomTerminalTheme(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const label = typeof raw.label === 'string' ? raw.label.trim().slice(0, 60) || '自定义' : '自定义';
+  const source = raw.colors && typeof raw.colors === 'object' && !Array.isArray(raw.colors) ? raw.colors : raw;
+  const colors = {};
+  for (const key of CUSTOM_THEME_COLOR_KEYS) {
+    const value = source[key];
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (THEME_COLOR_RE.test(trimmed)) colors[key] = trimmed;
+  }
+  if (!Object.keys(colors).length) return null;
+  return { label, colors };
+}
+
+function normalizeTerminalFontFamily(value) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .trim()
+    .slice(0, 240);
+}
+
+function normalizeTerminalLineHeight(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(1, Math.min(2, Math.round(n * 100) / 100)) : 1.2;
+}
 
 export const DEFAULT_SETTINGS = Object.freeze({
   notificationsEnabled: true,
   notifyOnlyWhenUnfocused: true,
   notificationSound: true,
   terminalFontSize: 13,
+  terminalFontFamily: '',
+  terminalLineHeight: 1.2,
+  terminalTheme: 'dark',
+  terminalCustomTheme: null,
   terminalCursorStyle: 'bar',
   terminalCursorBlink: true,
+  terminalScreenReaderMode: false,
+  terminalBell: true,
+  terminalBellNotify: false,
   terminalScrollback: 8000,
   confirmMultilinePaste: true,
   copyOnSelect: false,
   magpieAutoStart: true,
+  shellAutoIntegration: false,
   shortcuts: DEFAULT_SHORTCUTS,
   embitDefault: DEFAULT_EMBIT_DEFAULT,
 });
@@ -128,6 +204,9 @@ export function normalizeSettings(raw) {
   const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const fontSize = Number(input.terminalFontSize);
   const scrollback = Number(input.terminalScrollback);
+  const customTheme = normalizeCustomTerminalTheme(input.terminalCustomTheme);
+  const themeInput = TERMINAL_THEMES.has(input.terminalTheme) ? input.terminalTheme : DEFAULT_SETTINGS.terminalTheme;
+  const terminalTheme = themeInput === 'custom' && !customTheme ? DEFAULT_SETTINGS.terminalTheme : themeInput;
   return {
     notificationsEnabled:
       input.notificationsEnabled === undefined ? DEFAULT_SETTINGS.notificationsEnabled : Boolean(input.notificationsEnabled),
@@ -142,6 +221,10 @@ export function normalizeSettings(raw) {
     terminalFontSize: Number.isFinite(fontSize)
       ? Math.max(10, Math.min(22, Math.round(fontSize)))
       : DEFAULT_SETTINGS.terminalFontSize,
+    terminalFontFamily: normalizeTerminalFontFamily(input.terminalFontFamily),
+    terminalLineHeight: normalizeTerminalLineHeight(input.terminalLineHeight),
+    terminalTheme,
+    terminalCustomTheme: customTheme,
     terminalCursorStyle: TERMINAL_CURSOR_STYLES.has(input.terminalCursorStyle)
       ? input.terminalCursorStyle
       : DEFAULT_SETTINGS.terminalCursorStyle,
@@ -149,6 +232,16 @@ export function normalizeSettings(raw) {
       input.terminalCursorBlink === undefined
         ? DEFAULT_SETTINGS.terminalCursorBlink
         : Boolean(input.terminalCursorBlink),
+    terminalScreenReaderMode:
+      input.terminalScreenReaderMode === undefined
+        ? DEFAULT_SETTINGS.terminalScreenReaderMode
+        : Boolean(input.terminalScreenReaderMode),
+    terminalBell:
+      input.terminalBell === undefined ? DEFAULT_SETTINGS.terminalBell : Boolean(input.terminalBell),
+    terminalBellNotify:
+      input.terminalBellNotify === undefined
+        ? DEFAULT_SETTINGS.terminalBellNotify
+        : Boolean(input.terminalBellNotify),
     terminalScrollback: Number.isFinite(scrollback)
       ? Math.max(1000, Math.min(50000, Math.round(scrollback)))
       : DEFAULT_SETTINGS.terminalScrollback,
@@ -160,6 +253,10 @@ export function normalizeSettings(raw) {
       input.copyOnSelect === undefined ? DEFAULT_SETTINGS.copyOnSelect : Boolean(input.copyOnSelect),
     magpieAutoStart:
       input.magpieAutoStart === undefined ? DEFAULT_SETTINGS.magpieAutoStart : Boolean(input.magpieAutoStart),
+    shellAutoIntegration:
+      input.shellAutoIntegration === undefined
+        ? DEFAULT_SETTINGS.shellAutoIntegration
+        : Boolean(input.shellAutoIntegration),
     shortcuts: normalizeShortcuts(input.shortcuts),
     embitDefault: normalizeEmbitDefault(input.embitDefault),
   };

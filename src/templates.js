@@ -23,7 +23,10 @@ function clampRatio(value) {
  * Validate and sanitize a saved layout tree. Leaves carry
  * { type:'leaf', adapterId, cwd, title }; splits carry { type:'split', dir, ratio, a, b }.
  */
-export function normalizeTemplateLayout(node, { allowedAdapters = null, depth = 0, state = { leaves: 0 } } = {}) {
+export function normalizeTemplateLayout(
+  node,
+  { allowedAdapters = null, allowedShellProfiles = null, depth = 0, state = { leaves: 0 } } = {},
+) {
   if (!node || typeof node !== 'object' || Array.isArray(node) || depth > MAX_TEMPLATE_DEPTH) {
     throw httpError(400, '模板布局不合法', 'INVALID_TEMPLATE');
   }
@@ -41,7 +44,19 @@ export function normalizeTemplateLayout(node, { allowedAdapters = null, depth = 
     }
     const cwd = typeof node.cwd === 'string' ? node.cwd.trim().slice(0, 1024) : '';
     const title = typeof node.title === 'string' ? node.title.trim().slice(0, 120) : '';
-    return { type: 'leaf', adapterId, cwd, title };
+    let shellProfileId = '';
+    if (typeof node.shellProfileId === 'string' && node.shellProfileId.trim()) {
+      shellProfileId = node.shellProfileId.trim();
+      if (!/^[A-Za-z0-9._-]{1,64}$/.test(shellProfileId)) {
+        throw httpError(400, '模板中的 Shell 类型标识不合法', 'INVALID_TEMPLATE');
+      }
+      if (allowedShellProfiles && !allowedShellProfiles.has(shellProfileId)) {
+        throw httpError(400, `模板包含未知的 Shell 类型：${shellProfileId}`, 'INVALID_TEMPLATE');
+      }
+    }
+    return shellProfileId
+      ? { type: 'leaf', adapterId, cwd, title, shellProfileId }
+      : { type: 'leaf', adapterId, cwd, title };
   }
   if (node.type === 'split') {
     if (node.dir !== 'row' && node.dir !== 'col') {
@@ -51,8 +66,8 @@ export function normalizeTemplateLayout(node, { allowedAdapters = null, depth = 
       type: 'split',
       dir: node.dir,
       ratio: clampRatio(node.ratio),
-      a: normalizeTemplateLayout(node.a, { allowedAdapters, depth: depth + 1, state }),
-      b: normalizeTemplateLayout(node.b, { allowedAdapters, depth: depth + 1, state }),
+      a: normalizeTemplateLayout(node.a, { allowedAdapters, allowedShellProfiles, depth: depth + 1, state }),
+      b: normalizeTemplateLayout(node.b, { allowedAdapters, allowedShellProfiles, depth: depth + 1, state }),
     };
   }
   throw httpError(400, '模板布局节点类型不合法', 'INVALID_TEMPLATE');
@@ -115,10 +130,10 @@ export async function listTemplates(filePath) {
 export async function saveTemplate(
   filePath,
   { name, layout } = {},
-  { allowedAdapters = null, now = Date.now(), idFactory = () => crypto.randomUUID() } = {},
+  { allowedAdapters = null, allowedShellProfiles = null, now = Date.now(), idFactory = () => crypto.randomUUID() } = {},
 ) {
   const cleanName = normalizeTemplateName(name);
-  const cleanLayout = normalizeTemplateLayout(layout, { allowedAdapters });
+  const cleanLayout = normalizeTemplateLayout(layout, { allowedAdapters, allowedShellProfiles });
   const store = await readTemplateStore(filePath);
   const existingIndex = store.templates.findIndex((item) => item.name === cleanName);
   let saved;

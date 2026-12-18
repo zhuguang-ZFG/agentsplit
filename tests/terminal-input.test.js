@@ -4,6 +4,9 @@ import {
   quoteShellPath,
   joinDroppedPaths,
   findFileLinks,
+  findWrappedFileLinks,
+  parseFileUri,
+  parseTerminalLinkUri,
   displayWidth,
   displayColumn,
   resolveFileLink,
@@ -90,6 +93,103 @@ test('findFileLinks detects path references and ignores URLs and unrelated numbe
   );
   assert.equal(links[0].start, 'error at '.length);
   assert.equal(links[0].length, 'src/app.js:12:5'.length);
+});
+
+test('findWrappedFileLinks maps a soft-wrapped link onto row segments', () => {
+  const rows = ['see /very/long/path/to/', 'project/src/lib/Compon', 'ent.tsx:42:7 for details'];
+  const segments = findWrappedFileLinks(rows);
+  assert.equal(segments.length, 3);
+  for (const segment of segments) {
+    assert.equal(segment.text, '/very/long/path/to/project/src/lib/Component.tsx:42:7');
+    assert.equal(segment.path, '/very/long/path/to/project/src/lib/Component.tsx');
+    assert.equal(segment.line, 42);
+    assert.equal(segment.column, 7);
+  }
+  assert.deepEqual(
+    segments.map(({ row, startX, endX }) => ({ row, startX, endX })),
+    [
+      { row: 0, startX: 5, endX: 23 },
+      { row: 1, startX: 1, endX: 22 },
+      { row: 2, startX: 1, endX: 12 },
+    ],
+  );
+  const single = findWrappedFileLinks(['open C:/repo/src/app.ts:12']);
+  assert.equal(single.length, 1);
+  assert.equal(single[0].row, 0);
+  assert.equal(single[0].path, 'C:/repo/src/app.ts');
+  assert.equal(single[0].line, 12);
+  assert.deepEqual(findWrappedFileLinks(['', '   ']), []);
+});
+
+test('findFileLinks detects quoted paths with spaces and file:// URIs', () => {
+  const quoted = findFileLinks('open "C:\\Program Files\\My App\\main.ts:12:3" and \'src/my file.js:7\' done');
+  assert.deepEqual(
+    quoted.map(({ text, path, line, column }) => ({ text, path, line, column })),
+    [
+      {
+        text: 'C:\\Program Files\\My App\\main.ts:12:3',
+        path: 'C:\\Program Files\\My App\\main.ts',
+        line: 12,
+        column: 3,
+      },
+      { text: 'src/my file.js:7', path: 'src/my file.js', line: 7, column: null },
+    ],
+  );
+  assert.equal(quoted[0].start, 6);
+
+  assert.deepEqual(parseFileUri('file:///C:/Program%20Files/My%20App/main.ts:12:3'), {
+    path: 'C:/Program Files/My App/main.ts',
+    line: 12,
+    column: 3,
+  });
+  assert.deepEqual(parseFileUri('file://localhost/home/me/app.js:5'), {
+    path: '/home/me/app.js',
+    line: 5,
+    column: null,
+  });
+  assert.deepEqual(parseFileUri('file://server/share/a.ts'), {
+    path: '//server/share/a.ts',
+    line: null,
+    column: null,
+  });
+  assert.equal(parseFileUri('https://example.com/a.ts'), null);
+  assert.deepEqual(parseTerminalLinkUri('https://example.com/docs?q=1'), {
+    kind: 'url',
+    url: 'https://example.com/docs?q=1',
+  });
+  assert.deepEqual(parseTerminalLinkUri('file:///C:/Users/me/My%20File.ts:9:2'), {
+    kind: 'file',
+    path: 'C:/Users/me/My File.ts',
+    line: 9,
+    column: 2,
+  });
+  assert.equal(parseTerminalLinkUri('javascript:alert(1)'), null);
+  assert.equal(parseTerminalLinkUri(''), null);
+
+  const uriLine = 'see file:///C:/Users/me/My%20File.ts:9:2 and https://example.com/a.ts:1';
+  const uriLinks = findFileLinks(uriLine);
+  assert.deepEqual(
+    uriLinks.map(({ text, path, line, column }) => ({ text, path, line, column })),
+    [
+      {
+        text: 'file:///C:/Users/me/My%20File.ts:9:2',
+        path: 'C:/Users/me/My File.ts',
+        line: 9,
+        column: 2,
+      },
+    ],
+  );
+  assert.equal(uriLinks[0].start, 4);
+
+  const wrapped = findWrappedFileLinks(['error "C:\\Program Files\\My', ' App\\main.ts:12" failed']);
+  assert.equal(wrapped.length, 2);
+  assert.deepEqual(
+    wrapped.map(({ row, text, path, line }) => ({ row, text, path, line })),
+    [
+      { row: 0, text: 'C:\\Program Files\\My App\\main.ts:12', path: 'C:\\Program Files\\My App\\main.ts', line: 12 },
+      { row: 1, text: 'C:\\Program Files\\My App\\main.ts:12', path: 'C:\\Program Files\\My App\\main.ts', line: 12 },
+    ],
+  );
 });
 
 test('findFileLinks detects bare file:line references and relative Windows paths', () => {

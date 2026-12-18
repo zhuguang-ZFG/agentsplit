@@ -19,6 +19,7 @@
     "app": "electron .",
     "web": "node bin/agentsplit.js",
     "test": "node --test --test-concurrency=1 tests/*.test.js",
+    "check": "node scripts/check.mjs",
     "fetch:magpie": "node scripts/fetch-magpie.mjs",
     "release": "node scripts/release.mjs",
     "pack": "electron-builder --dir --publish never",

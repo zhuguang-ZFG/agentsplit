@@ -76,9 +76,9 @@ function lineToAnsi(line, cols) {
   return out;
 }
 
-export function serializeTerminalSnapshot(term, { maxLines = 1000, maxChars = 256 * 1024 } = {}) {
+export function serializeTerminalSnapshotWithInfo(term, { maxLines = 1000, maxChars = 256 * 1024 } = {}) {
   const buffer = term?.buffer?.active;
-  if (!buffer) return '';
+  if (!buffer) return { data: '', startLine: 0, lineCount: 0, omitted: false };
   const cols = Math.max(1, Math.trunc(Number(term.cols) || 80));
   const rows = Math.max(1, Math.trunc(Number(term.rows) || 24));
   const lineLimit = Math.max(1, Math.min(100000, Math.trunc(Number(maxLines) || 1000)));
@@ -90,11 +90,13 @@ export function serializeTerminalSnapshot(term, { maxLines = 1000, maxChars = 25
     lines.push(line ? lineToAnsi(line, cols) : '');
   }
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-  if (!lines.length) return '';
+  if (!lines.length) return { data: '', startLine: 0, lineCount: 0, omitted: false };
 
   let omitted = false;
+  let baseStart = 0;
   if (lines.length > lineLimit) {
-    lines.splice(0, lines.length - lineLimit);
+    baseStart = lines.length - lineLimit;
+    lines.splice(0, baseStart);
     omitted = true;
   }
   let used = 0;
@@ -115,5 +117,14 @@ export function serializeTerminalSnapshot(term, { maxLines = 1000, maxChars = 25
   const cursorY = Math.max(0, Math.min(rows - 1, Number(buffer.cursorY) || 0));
   const header =
     buffer.type === 'alternate' ? '\x1b[?1049h\x1b[2J\x1b[H' : '\x1b[2J\x1b[3J\x1b[H';
-  return `${header}${RESET}${body.join('\r\n')}${RESET}\x1b[${cursorY + 1};${cursorX + 1}H`;
+  return {
+    data: `${header}${RESET}${body.join('\r\n')}${RESET}\x1b[${cursorY + 1};${cursorX + 1}H`,
+    startLine: baseStart + start,
+    lineCount: kept.length,
+    omitted,
+  };
+}
+
+export function serializeTerminalSnapshot(term, options = {}) {
+  return serializeTerminalSnapshotWithInfo(term, options).data;
 }

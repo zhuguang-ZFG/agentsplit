@@ -8,13 +8,16 @@ import { OscScanner, TERMINAL_COLOR_REPLIES } from './osc.js';
 import { detectState } from './manifest.js';
 import { selectForegroundAgent, detectAgentFromSignals, identifyProcess } from './identity.js';
 import { resolveShell, buildSpawnSpec, resolveWorkingDirectory } from './shell.js';
+import { discoverShellProfiles, findShellProfile, publicShellProfile } from './shell-profiles.js';
+import { CommandMarkScanner } from './command-marks.js';
+import { ensureShellIntegrationScripts } from './shell-integration.js';
 import { ProcessSampler } from './processes.js';
 import { discoverProjectSessions } from './sessions.js';
 import { embitNeedsInit, embitMagpieRuntimeEnv } from './embit.js';
 import { KittyGraphicsBridge } from './kitty.js';
 import { HerdrChannel } from './herdr-channel.js';
 import { ensureAgentSplitExtension, hasAgentSplitExtension } from './omp-pi.js';
-import { serializeTerminalSnapshot } from './terminal-snapshot.js';
+import { serializeTerminalSnapshotWithInfo } from './terminal-snapshot.js';
 import {
   MAX_PANES,
   DEFAULT_COLS,
@@ -27,6 +30,14 @@ import {
 } from './constants.js';
 
 const { Terminal: HeadlessTerminal } = headless;
+const EMPTY_LIST = Object.freeze([]);
+const EMPTY_OSC_EVENTS = Object.freeze({
+  title: null,
+  progress: null,
+  colorQueries: EMPTY_LIST,
+  clipboardWrites: EMPTY_LIST,
+  clipboardReads: EMPTY_LIST,
+});
 
 function httpError(status, message, code) {
   const err = new Error(message);
@@ -57,10 +68,41 @@ export class PaneManager extends EventEmitter {
     this.logger = options.logger || console;
     this.defaultCwd = path.resolve(options.cwd || this.env.AGENTSPLIT_CWD || process.cwd());
     this.shell = options.shell || resolveShell({ env: this.env, platform: this.platform });
+    this.shellProfiles =
+      Array.isArray(options.shellProfiles) && options.shellProfiles.length
+        ? options.shellProfiles
+        : discoverShellProfiles({ shell: this.shell, env: this.env, platform: this.platform });
+    this.shellAutoIntegration = options.shellAutoIntegration === true;
+    this.shellIntegrationFiles = null;
     this.maxPanes = Math.min(MAX_PANES, Math.max(1, Number(options.maxPanes || MAX_PANES)));
     this.idleSettleMs = Math.max(0, Number(options.idleSettleMs ?? this.env.AGENTSPLIT_IDLE_SETTLE_MS ?? 600));
     this.evalDebounceMs = Math.max(0, Number(options.evalDebounceMs ?? 60));
+    // Coalesce PTY output before feeding the headless mirror so high-throughput
+    // programs do not trigger one parser write per PTY read.
+    const rawHeadlessFlushMs = Number(
+      options.headlessFlushMs ?? this.env.AGENTSPLIT_HEADLESS_FLUSH_MS ?? 12,
+    );
+    this.headlessFlushMs = Number.isFinite(rawHeadlessFlushMs)
+      ? Math.max(0, Math.min(500, rawHeadlessFlushMs))
+      : 12;
+    this.headlessFlushChars = Math.max(
+      4096,
+      Number(options.headlessFlushChars ?? 256 * 1024) || 256 * 1024,
+    );
+    const rawHeadlessMaxPending = Number(
+      options.headlessMaxPendingChars ?? this.env.AGENTSPLIT_HEADLESS_MAX_PENDING_CHARS ?? 2 * 1024 * 1024,
+    );
+    this.headlessMaxPendingChars = Number.isFinite(rawHeadlessMaxPending)
+      ? Math.max(4096, Math.min(64 * 1024 * 1024, Math.round(rawHeadlessMaxPending)))
+      : 2 * 1024 * 1024;
+    this.headlessResumeWatermark = Math.floor(this.headlessMaxPendingChars / 2);
     this.replayLimit = Math.max(4096, Number(options.replayLimit || REPLAY_CHAR_LIMIT));
+    const rawReplayChunkLimit = Number(
+      options.replayChunkLimit ?? this.env.AGENTSPLIT_REPLAY_CHUNK_LIMIT ?? 2048,
+    );
+    this.replayChunkLimit = Number.isFinite(rawReplayChunkLimit)
+      ? Math.max(64, Math.min(100000, Math.round(rawReplayChunkLimit)))
+      : 2048;
     this.panes = new Map();
     this.seq = 0;
     this.shellSeq = 0;
@@ -130,6 +172,17 @@ export class PaneManager extends EventEmitter {
     return Array.from(this.panes.values()).map((pane) => this._buildMeta(pane));
   }
 
+  listShellProfiles() {
+    return this.shellProfiles.map(publicShellProfile).filter(Boolean);
+  }
+
+  resolveShellProfile(profileId) {
+    const id = typeof profileId === 'string' && profileId.trim() ? profileId.trim() : 'default';
+    const profile = findShellProfile(this.shellProfiles, id);
+    if (!profile) throw httpError(400, `未知的 Shell 类型：${id}`, 'UNKNOWN_SHELL_PROFILE');
+    return profile;
+  }
+
   getPane(paneId) {
     return this.panes.get(paneId) || null;
   }
@@ -162,7 +215,11 @@ export class PaneManager extends EventEmitter {
    */
   _rememberPaneProcessTree(pane) {
     if (!pane || !pane.rootPid) return;
-    const expiresAt = Date.now() + 15000;
+    const now = Date.now();
+    for (const [pid, expiry] of this.recentPanePids) {
+      if (expiry <= now) this.recentPanePids.delete(pid);
+    }
+    const expiresAt = now + 15000;
     this.recentPanePids.set(pane.rootPid, expiresAt);
     const snapshot = this.sampler?.snapshot;
     if (!snapshot || !snapshot.size) return;
@@ -311,6 +368,10 @@ export class PaneManager extends EventEmitter {
       requested === 'shell' && typeof input.initialCommand === 'string' && input.initialCommand.trim()
         ? input.initialCommand.trim().slice(0, 2000)
         : null;
+    const shellProfile =
+      requested === 'shell'
+        ? this.resolveShellProfile(input.shellProfileId)
+        : findShellProfile(this.shellProfiles, 'default') || this.shellProfiles[0] || null;
     const pane = this._newPaneRecord({
       id,
       title,
@@ -321,6 +382,7 @@ export class PaneManager extends EventEmitter {
       resumeSession,
       envOverrides: envOverrides && Object.keys(envOverrides).length ? envOverrides : null,
       initialCommand,
+      shellProfile,
     });
     this.panes.set(id, pane);
     try {
@@ -388,6 +450,9 @@ export class PaneManager extends EventEmitter {
       let requested = typeof entry.requestedAdapterId === 'string' ? entry.requestedAdapterId : 'shell';
       if (requested === 'shell' && resumeAgent) requested = resumeAgent;
       if (requested !== 'shell' && !this.runtime.catalog.byId.has(requested)) requested = resumeAgent || 'shell';
+      const savedProfileId = typeof entry.shellProfileId === 'string' ? entry.shellProfileId : 'default';
+      const shellProfileId =
+        requested === 'shell' && !findShellProfile(this.shellProfiles, savedProfileId) ? 'default' : savedProfileId;
       try {
         this.spawn(
           {
@@ -397,6 +462,7 @@ export class PaneManager extends EventEmitter {
             resumeSession: resumeAgent && requested === resumeAgent ? resume : null,
             initialCommand:
               requested === 'shell' && typeof entry.initialCommand === 'string' ? entry.initialCommand : null,
+            shellProfileId,
           },
           { id: entry.id },
         );
@@ -441,6 +507,7 @@ export class PaneManager extends EventEmitter {
           title: pane.title,
           cwd: pane.cwd,
           requestedAdapterId: pane.requestedAdapterId,
+          shellProfileId: pane.requestedAdapterId === 'shell' ? pane.shellProfile?.id || 'default' : null,
           resumeSession,
           initialCommand: pane.initialCommand || null,
         };
@@ -495,6 +562,7 @@ export class PaneManager extends EventEmitter {
     resumeSession = null,
     envOverrides = null,
     initialCommand = null,
+    shellProfile = null,
   }) {
     const now = Date.now();
     return {
@@ -504,6 +572,7 @@ export class PaneManager extends EventEmitter {
       cols,
       rows,
       requestedAdapterId,
+      shellProfile: shellProfile || null,
       launchCommand: null,
       initialCommand: initialCommand && typeof initialCommand === 'string' ? initialCommand.slice(0, 2000) : null,
       createdAt: now,
@@ -541,6 +610,19 @@ export class PaneManager extends EventEmitter {
       lastOutputAt: 0,
       pendingIdle: null,
       evalTimer: null,
+      headlessPending: '',
+      headlessQueue: [],
+      headlessFlushTimer: null,
+      headlessWriting: false,
+      headlessWritingChars: 0,
+      headlessPaused: false,
+      evalAfterFlush: false,
+      commandScanner: new CommandMarkScanner(),
+      commandMarks: [],
+      commandMarkSeq: 0,
+      pendingCommandMark: null,
+      activeCommandMark: null,
+      lastCommandMark: null,
       lastMetaJson: '',
     };
   }
@@ -629,7 +711,7 @@ export class PaneManager extends EventEmitter {
     let launchCommand = this._launchCommandFor(adapter, pane.cwd, pane);
     if (!launchCommand && !adapter && pane.initialCommand) launchCommand = pane.initialCommand;
     pane.launchCommand = launchCommand || null;
-    const spec = buildSpawnSpec(this.shell, launchCommand, { env: this.env });
+    const spec = this._spawnSpecForPane(pane, adapter, launchCommand);
     const term = new HeadlessTerminal({
       cols: pane.cols,
       rows: pane.rows,
@@ -720,11 +802,35 @@ export class PaneManager extends EventEmitter {
 
   // ---------------------------------------------------------------- output
 
+  _shellIntegrationScriptFiles() {
+    if (!Array.isArray(this.shellIntegrationFiles)) {
+      const result = ensureShellIntegrationScripts(this.runtime?.configDir || this.env.AGENTSPLIT_HOME);
+      this.shellIntegrationFiles = Array.isArray(result?.files) ? result.files : [];
+    }
+    return this.shellIntegrationFiles;
+  }
+
+  _spawnSpecForPane(pane, adapter, launchCommand) {
+    const effectiveShell = adapter ? this.shell : pane.shellProfile || this.shell;
+    let shellIntegration = null;
+    if (!adapter && !launchCommand && this.shellAutoIntegration && effectiveShell.kind === 'powershell') {
+      const files = this._shellIntegrationScriptFiles();
+      const scriptPath = files.find((file) => /\.ps1$/i.test(file)) || '';
+      if (scriptPath) shellIntegration = { scriptPath };
+    }
+    return buildSpawnSpec(effectiveShell, launchCommand, { env: this.env, shellIntegration });
+  }
+
   _onData(pane, data) {
     const now = Date.now();
     pane.lastOutputAt = now;
+    const hasEsc = data.includes('\x1b');
 
-    const oscEvents = pane.osc.push(data);
+    const oscPending = Boolean(pane.osc.pending);
+    const oscEvents =
+      oscPending || (hasEsc && (data.includes('\x1b]') || data.endsWith('\x1b')))
+        ? pane.osc.push(data)
+        : EMPTY_OSC_EVENTS;
     if (oscEvents.title !== null) pane.terminalTitle = oscEvents.title;
     if (oscEvents.progress !== null) pane.progress = oscEvents.progress;
     if (oscEvents.colorQueries.length && pane.proc) {
@@ -745,9 +851,20 @@ export class PaneManager extends EventEmitter {
 
     // Translate Kitty graphics APC sequences into iTerm2 inline images so the
     // renderer can display them; reply to Kitty queries over PTY input.
-    const kittyEvents = pane.kitty.push(data);
-    if (kittyEvents.responses.length && pane.proc) {
-      for (const reply of kittyEvents.responses) {
+    let displayData = data;
+    let kittyResponses = EMPTY_LIST;
+    if (
+      pane.kitty.pending ||
+      pane.kitty.transfer ||
+      pane.kitty.discardApc ||
+      (hasEsc && (data.includes('\x1b_') || data.endsWith('\x1b')))
+    ) {
+      const kittyEvents = pane.kitty.push(data);
+      displayData = kittyEvents.data;
+      kittyResponses = kittyEvents.responses || EMPTY_LIST;
+    }
+    if (kittyResponses.length && pane.proc) {
+      for (const reply of kittyResponses) {
         try {
           pane.proc.write(reply);
         } catch {
@@ -755,7 +872,6 @@ export class PaneManager extends EventEmitter {
         }
       }
     }
-    const displayData = kittyEvents.data;
     if (!displayData) {
       this._scheduleEval(pane, this.evalDebounceMs);
       return;
@@ -765,7 +881,10 @@ export class PaneManager extends EventEmitter {
     const seq = ++pane.seq;
     pane.replay.push({ seq, data: displayData });
     pane.replayChars += displayData.length;
-    while (pane.replay.length > 1 && pane.replayChars > this.replayLimit) {
+    while (
+      pane.replay.length > 1 &&
+      (pane.replayChars > this.replayLimit || pane.replay.length > this.replayChunkLimit)
+    ) {
       const dropped = pane.replay.shift();
       pane.replayChars -= dropped.data.length;
     }
@@ -776,10 +895,15 @@ export class PaneManager extends EventEmitter {
       pane.replay[0] = { seq: only.seq, data: sliced, sliced: true };
     }
 
-    try {
-      pane.term.write(displayData);
-    } catch {
-      // Terminal was disposed during shutdown.
+    if (!pane.commandScanner) pane.commandScanner = new CommandMarkScanner();
+    const displayEsc =
+      displayData === data
+        ? hasEsc && (data.includes('\x1b]') || data.endsWith('\x1b'))
+        : displayData.includes('\x1b]') || displayData.endsWith('\x1b');
+    if (!pane.commandScanner.pending && !displayEsc) {
+      this._queueHeadlessWrite(pane, displayData);
+    } else {
+      this._enqueueHeadlessOps(pane, pane.commandScanner.push(displayData));
     }
     this.emit('output', { paneId: pane.id, data: displayData, seq });
     this._scheduleEval(pane, this.evalDebounceMs);
@@ -833,14 +957,27 @@ export class PaneManager extends EventEmitter {
       // The client missed chunks that already fell out of the ring buffer.
       // Prefer a deterministic ANSI screen snapshot of the server mirror;
       // otherwise reset and replay everything still retained.
-      const snapshot = pane.term ? serializeTerminalSnapshot(pane.term) : '';
-      if (snapshot) {
+      // The mirror is written asynchronously and may lag behind the replay
+      // buffer by one coalescing window. Avoid serving a stale screen snapshot.
+      const mirrorReady =
+        !pane.headlessPending &&
+        !pane.headlessWriting &&
+        !(Array.isArray(pane.headlessQueue) && pane.headlessQueue.length);
+      const snapshot = pane.term && mirrorReady ? serializeTerminalSnapshotWithInfo(pane.term) : null;
+      if (snapshot?.data) {
+        const commandMarks = this._commandMarksForSnapshot(
+          pane,
+          snapshot.startLine,
+          snapshot.lineCount,
+          snapshot.omitted,
+        );
         return {
-          data: snapshot,
+          data: snapshot.data,
           seq,
           reset: true,
           truncated: true,
           snapshot: true,
+          ...(commandMarks.length ? { commandMarks } : {}),
         };
       }
       return {
@@ -886,6 +1023,7 @@ export class PaneManager extends EventEmitter {
     } catch {
       // PTY may have exited.
     }
+    this._flushHeadless(pane);
     try {
       pane.term?.resize(nextCols, nextRows);
     } catch {
@@ -931,6 +1069,9 @@ export class PaneManager extends EventEmitter {
         ? { ...pane.agentSession, agent: resumeAgent }
         : null;
     this._clearTimers(pane);
+    this._resetHeadless(pane);
+    this._resetCommandMarks(pane);
+    this._rememberPaneProcessTree(pane);
     const oldProc = pane.proc;
     pane.proc = null;
     pane.running = false;
@@ -1006,6 +1147,8 @@ export class PaneManager extends EventEmitter {
     pane.deleted = true;
     this._rememberPaneProcessTree(pane);
     this._clearTimers(pane);
+    this._resetHeadless(pane);
+    this._resetCommandMarks(pane);
     const proc = pane.proc;
     pane.proc = null;
     pane.running = false;
@@ -1038,6 +1181,370 @@ export class PaneManager extends EventEmitter {
     this._clearPendingIdle(pane);
     clearTimeout(pane.evalTimer);
     pane.evalTimer = null;
+    clearTimeout(pane.headlessFlushTimer);
+    pane.headlessFlushTimer = null;
+  }
+
+  _resetHeadless(pane) {
+    clearTimeout(pane.headlessFlushTimer);
+    pane.headlessFlushTimer = null;
+    pane.headlessPending = '';
+    pane.headlessQueue = [];
+    pane.headlessWriting = false;
+    pane.headlessWritingChars = 0;
+    pane.headlessPaused = false;
+    pane.evalAfterFlush = false;
+    if (pane.commandScanner) pane.commandScanner.reset();
+    else pane.commandScanner = new CommandMarkScanner();
+  }
+
+  _createCommandMarkEntry(pane) {
+    pane.commandMarkSeq = (Number(pane.commandMarkSeq) || 0) + 1;
+    return {
+      id: pane.commandMarkSeq,
+      command: '',
+      promptMarker: null,
+      commandMarker: null,
+      endMarker: null,
+      promptFallbackLine: -1,
+      commandFallbackLine: -1,
+      endFallbackLine: -1,
+      promptColumns: 0,
+      promptAt: 0,
+      startedAt: 0,
+      endedAt: 0,
+      durationMs: null,
+      exitCode: null,
+      running: false,
+      done: false,
+    };
+  }
+
+  _disposeCommandMarkEntry(entry) {
+    if (!entry) return;
+    for (const key of ['promptMarker', 'commandMarker', 'endMarker']) {
+      try {
+        entry[key]?.dispose?.();
+      } catch {
+        // ignore
+      }
+      entry[key] = null;
+    }
+  }
+
+  _resetCommandMarks(pane) {
+    if (!pane) return;
+    for (const entry of pane.commandMarks || []) this._disposeCommandMarkEntry(entry);
+    this._disposeCommandMarkEntry(pane.pendingCommandMark);
+    this._disposeCommandMarkEntry(pane.activeCommandMark);
+    pane.commandMarks = [];
+    pane.pendingCommandMark = null;
+    pane.activeCommandMark = null;
+    pane.lastCommandMark = null;
+  }
+
+  _registerCommandMarkMarker(pane, entry, markerKey, fallbackKey, offset = 0) {
+    if (entry[markerKey]) {
+      try {
+        entry[markerKey].dispose?.();
+      } catch {
+        // ignore
+      }
+    }
+    entry[markerKey] = null;
+    try {
+      if (typeof pane.term?.registerMarker === 'function') entry[markerKey] = pane.term.registerMarker(offset);
+    } catch {
+      entry[markerKey] = null;
+    }
+    try {
+      const buffer = pane.term?.buffer?.active;
+      entry[fallbackKey] = buffer ? buffer.baseY + buffer.cursorY + offset : -1;
+    } catch {
+      entry[fallbackKey] = -1;
+    }
+  }
+
+  _readCommandTextAtC(pane, entry) {
+    try {
+      const buffer = pane.term?.buffer?.active;
+      if (!buffer) return { text: '', offset: 0 };
+      const cursorLine = buffer.baseY + buffer.cursorY;
+      const promptColumns = Math.max(0, Number(entry?.promptColumns) || 0);
+      for (const offset of [0, -1]) {
+        const y = cursorLine + offset;
+        if (y < 0) continue;
+        const line = buffer.getLine(y);
+        if (!line) continue;
+        const fullText = line.translateToString(true).trim();
+        if (!fullText) continue;
+        if (promptColumns > 0) {
+          const commandText = line.translateToString(true, promptColumns).trim();
+          if (commandText) return { text: commandText.slice(0, 600), offset };
+        }
+        return { text: fullText.slice(0, 600), offset };
+      }
+    } catch {
+      // ignore text capture failures
+    }
+    return { text: '', offset: 0 };
+  }
+
+  _handleHeadlessCommandMark(pane, mark) {
+    if (!pane || pane.deleted || !pane.term || !mark) return;
+    const type = String(mark.kind || '').toUpperCase();
+    const now = Date.now();
+    try {
+      if (type === 'A') {
+        if (pane.pendingCommandMark && !pane.pendingCommandMark.running) {
+          this._disposeCommandMarkEntry(pane.pendingCommandMark);
+        }
+        const entry = this._createCommandMarkEntry(pane);
+        entry.promptAt = now;
+        this._registerCommandMarkMarker(pane, entry, 'promptMarker', 'promptFallbackLine');
+        pane.pendingCommandMark = entry;
+        return;
+      }
+      if (type === 'B') {
+        if (!pane.pendingCommandMark) {
+          const entry = this._createCommandMarkEntry(pane);
+          entry.promptAt = now;
+          this._registerCommandMarkMarker(pane, entry, 'promptMarker', 'promptFallbackLine');
+          pane.pendingCommandMark = entry;
+        }
+        try {
+          pane.pendingCommandMark.promptColumns = pane.term?.buffer?.active?.cursorX || 0;
+        } catch {
+          pane.pendingCommandMark.promptColumns = 0;
+        }
+        return;
+      }
+      if (type === 'C') {
+        const entry = pane.pendingCommandMark || (pane.pendingCommandMark = this._createCommandMarkEntry(pane));
+        if (!entry.promptMarker && entry.promptFallbackLine < 0) {
+          entry.promptAt = entry.promptAt || now;
+          this._registerCommandMarkMarker(pane, entry, 'promptMarker', 'promptFallbackLine');
+        }
+        const captured = this._readCommandTextAtC(pane, entry);
+        entry.command = captured.text;
+        entry.startedAt = now;
+        entry.running = true;
+        this._registerCommandMarkMarker(pane, entry, 'commandMarker', 'commandFallbackLine', captured.offset);
+        pane.activeCommandMark = entry;
+        return;
+      }
+      if (type === 'D') {
+        const entry = pane.activeCommandMark || pane.pendingCommandMark;
+        if (!entry) return;
+        entry.endedAt = now;
+        entry.running = false;
+        entry.done = true;
+        entry.exitCode = Number.isInteger(mark.exitCode) ? mark.exitCode : null;
+        entry.durationMs = entry.startedAt > 0 ? Math.max(0, now - entry.startedAt) : null;
+        this._registerCommandMarkMarker(pane, entry, 'endMarker', 'endFallbackLine');
+        if (!pane.commandMarks.includes(entry)) {
+          pane.commandMarks.push(entry);
+          while (pane.commandMarks.length > 100) {
+            this._disposeCommandMarkEntry(pane.commandMarks.shift());
+          }
+        }
+        pane.lastCommandMark = entry;
+        pane.pendingCommandMark = null;
+        pane.activeCommandMark = null;
+      }
+    } catch {
+      // Command marks are best-effort and must never break terminal parsing.
+    }
+  }
+
+  _commandMarkEntryLine(entry) {
+    const markerLine = (marker, fallbackKey) => {
+      if (marker) {
+        const line = Number(marker.line);
+        return Number.isFinite(line) && line >= 0 ? line : -1;
+      }
+      const fallback = Number(entry?.[fallbackKey]);
+      return Number.isFinite(fallback) && fallback >= 0 ? fallback : -1;
+    };
+    const commandLine = markerLine(entry?.commandMarker, 'commandFallbackLine');
+    if (commandLine >= 0) return commandLine;
+    return markerLine(entry?.promptMarker, 'promptFallbackLine');
+  }
+
+  _commandMarkEndLine(entry) {
+    const marker = entry?.endMarker;
+    if (marker) {
+      const line = Number(marker.line);
+      return Number.isFinite(line) && line >= 0 ? line : -1;
+    }
+    const fallback = Number(entry?.endFallbackLine);
+    return Number.isFinite(fallback) && fallback >= 0 ? fallback : -1;
+  }
+
+  _commandMarksForSnapshot(pane, startLine, lineCount, omitted) {
+    const entries = [...(pane.commandMarks || [])];
+    if (pane.activeCommandMark && !entries.includes(pane.activeCommandMark)) entries.push(pane.activeCommandMark);
+    const offset = omitted ? 1 : 0;
+    return entries.map((entry) => {
+      const line = this._commandMarkEntryLine(entry);
+      const mapped = line >= startLine && line < startLine + lineCount ? line - startLine + offset : null;
+      const endLine = this._commandMarkEndLine(entry);
+      const mappedEnd =
+        endLine >= startLine && endLine < startLine + lineCount ? endLine - startLine + offset : null;
+      return {
+        id: entry.id,
+        command: entry.command,
+        exitCode: entry.exitCode,
+        durationMs: entry.durationMs,
+        startedAt: entry.startedAt,
+        endedAt: entry.endedAt,
+        promptAt: entry.promptAt,
+        running: entry.running,
+        done: entry.done,
+        line: mapped,
+        endLine: mappedEnd,
+      };
+    });
+  }
+
+  // ---------------------------------------------------------------- headless mirror
+
+  _scheduleHeadlessFlush(pane) {
+    if (!pane || pane.deleted || !pane.term || pane.headlessWriting) return;
+    if (this.headlessFlushMs <= 0 || pane.headlessPending.length >= this.headlessFlushChars) {
+      this._flushHeadless(pane);
+      return;
+    }
+    if (pane.headlessFlushTimer) return;
+    if (!pane.headlessPending && !(Array.isArray(pane.headlessQueue) && pane.headlessQueue.length)) return;
+    pane.headlessFlushTimer = setTimeout(() => {
+      pane.headlessFlushTimer = null;
+      this._flushHeadless(pane);
+    }, this.headlessFlushMs);
+    pane.headlessFlushTimer.unref?.();
+  }
+
+  _headlessBacklogSize(pane) {
+    let total = (pane.headlessPending?.length || 0) + (pane.headlessWritingChars || 0);
+    if (Array.isArray(pane.headlessQueue)) {
+      for (const op of pane.headlessQueue) {
+        if (op?.type === 'write' && typeof op.data === 'string') total += op.data.length;
+      }
+    }
+    return total;
+  }
+
+  _updateHeadlessBackpressure(pane) {
+    if (!pane || pane.deleted) return;
+    const backlog = this._headlessBacklogSize(pane);
+    if (!pane.headlessPaused && backlog >= this.headlessMaxPendingChars) {
+      if (typeof pane.proc?.pause === 'function') {
+        try {
+          pane.proc.pause();
+          pane.headlessPaused = true;
+        } catch {
+          // ignore pause failures
+        }
+      }
+    } else if (pane.headlessPaused && backlog <= this.headlessResumeWatermark) {
+      pane.headlessPaused = false;
+      try {
+        pane.proc?.resume?.();
+      } catch {
+        // ignore resume failures
+      }
+    }
+  }
+
+  _queueHeadlessWrite(pane, data) {
+    if (!pane || pane.deleted || !pane.term || typeof data !== 'string' || !data) return;
+    pane.headlessPending += data;
+    this._updateHeadlessBackpressure(pane);
+    this._scheduleHeadlessFlush(pane);
+  }
+
+  _enqueueHeadlessOps(pane, ops) {
+    if (!pane || pane.deleted || !pane.term || !Array.isArray(ops) || !ops.length) return;
+    if (!Array.isArray(pane.headlessQueue)) pane.headlessQueue = [];
+    let hasMark = false;
+    for (const op of ops) {
+      if (!op) continue;
+      if (op.type === 'write') {
+        if (op.data) pane.headlessPending += op.data;
+      } else if (op.type === 'mark') {
+        if (pane.headlessPending) {
+          pane.headlessQueue.push({ type: 'write', data: pane.headlessPending });
+          pane.headlessPending = '';
+        }
+        pane.headlessQueue.push({ type: 'mark', mark: op.mark });
+        hasMark = true;
+      }
+    }
+    this._updateHeadlessBackpressure(pane);
+    if (hasMark) this._flushHeadless(pane);
+    else this._scheduleHeadlessFlush(pane);
+  }
+
+  _flushHeadless(pane) {
+    if (!pane || pane.deleted) return;
+    if (pane.headlessFlushTimer) {
+      clearTimeout(pane.headlessFlushTimer);
+      pane.headlessFlushTimer = null;
+    }
+    if (pane.headlessWriting) return;
+    this._drainHeadless(pane);
+  }
+
+  _drainHeadless(pane) {
+    if (!pane || pane.deleted || pane.headlessWriting) return;
+    const term = pane.term;
+    if (!term) {
+      pane.headlessPending = '';
+      pane.headlessQueue = [];
+      return;
+    }
+    if (!Array.isArray(pane.headlessQueue)) pane.headlessQueue = [];
+    if (pane.headlessPending) {
+      pane.headlessQueue.push({ type: 'write', data: pane.headlessPending });
+      pane.headlessPending = '';
+    }
+    while (pane.headlessQueue.length) {
+      const op = pane.headlessQueue.shift();
+      if (!op) continue;
+      if (op.type === 'mark') {
+        this._handleHeadlessCommandMark(pane, op.mark);
+        continue;
+      }
+      if (typeof op.data !== 'string' || !op.data) continue;
+      pane.headlessWriting = true;
+      pane.headlessWritingChars = op.data.length;
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        if (pane.term !== term) return;
+        pane.headlessWriting = false;
+        pane.headlessWritingChars = 0;
+        if (pane.deleted) return;
+        this._updateHeadlessBackpressure(pane);
+        this._drainHeadless(pane);
+      };
+      try {
+        term.write(op.data, finish);
+      } catch {
+        if (pane.term === term) {
+          pane.headlessWriting = false;
+          pane.headlessWritingChars = 0;
+        }
+        continue;
+      }
+      return;
+    }
+    this._updateHeadlessBackpressure(pane);
+    if (pane.evalAfterFlush) {
+      pane.evalAfterFlush = false;
+      this._evaluatePane(pane);
+    }
   }
 
   // ---------------------------------------------------------------- detection
@@ -1046,6 +1553,16 @@ export class PaneManager extends EventEmitter {
     if (pane.deleted || pane.evalTimer) return;
     pane.evalTimer = setTimeout(() => {
       pane.evalTimer = null;
+      if (pane.deleted) return;
+      if (
+        pane.headlessPending ||
+        pane.headlessWriting ||
+        (Array.isArray(pane.headlessQueue) && pane.headlessQueue.length)
+      ) {
+        pane.evalAfterFlush = true;
+        this._flushHeadless(pane);
+        return;
+      }
       this._evaluatePane(pane);
     }, Math.max(0, delay));
     pane.evalTimer.unref?.();
@@ -1317,7 +1834,14 @@ export class PaneManager extends EventEmitter {
     pane.agentSession = null;
     pane.resumeSession = null;
     pane.reportProcessSeen = false;
+    // Parse any buffered output before marking the pane exited so later
+    // replay snapshots include the final screen.
+    const scannerOps = pane.commandScanner?.flush?.() || [];
+    if (scannerOps.length) this._enqueueHeadlessOps(pane, scannerOps);
+    this._flushHeadless(pane);
     this._clearTimers(pane);
+    pane.evalAfterFlush = false;
+    pane.headlessPaused = false;
     this._setStatus(pane, 'exited', 'none', null, false);
     this._emitPane(pane);
   }
@@ -1371,7 +1895,12 @@ export class PaneManager extends EventEmitter {
       terminalTitle: pane.terminalTitle,
       progress: pane.progress,
       stateChangedAt: pane.stateChangedAt,
-      shell: { label: this.shell.label, kind: this.shell.kind },
+      shellProfileId: pane.shellProfile?.id || 'default',
+      shell: {
+        label: pane.shellProfile?.label || this.shell.label,
+        kind: pane.shellProfile?.kind || this.shell.kind,
+        profileId: pane.shellProfile?.id || 'default',
+      },
     };
   }
 

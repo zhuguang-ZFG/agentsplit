@@ -87,7 +87,7 @@ function quotePosix(value) {
  * "claude" or a full custom launch string; null means an interactive shell.
  * After an agent exits, the shell stays open so the pane is still usable.
  */
-export function buildSpawnSpec(shell, launchCommand = null, { env = process.env } = {}) {
+export function buildSpawnSpec(shell, launchCommand = null, { env = process.env, shellIntegration = null } = {}) {
   const command = launchCommand ? String(launchCommand).trim() : '';
   if (shell.kind === 'cmd') {
     return {
@@ -99,11 +99,22 @@ export function buildSpawnSpec(shell, launchCommand = null, { env = process.env 
     if (!command) {
       const args = ['-NoLogo'];
       if (env.AGENTSPLIT_SHELL_NO_PROFILE === '1') args.push('-NoProfile');
+      if (shellIntegration?.scriptPath) {
+        const scriptPath = String(shellIntegration.scriptPath).replace(/[\r\n]/g, '').replace(/'/g, "''");
+        args.push('-NoExit', '-Command', `. '${scriptPath}'`);
+      }
       return { file: shell.executable, args };
     }
     return {
       file: shell.executable,
       args: ['-NoLogo', '-NoProfile', '-NoExit', '-Command', command],
+    };
+  }
+  if (shell.kind === 'wsl') {
+    if (!command) return { file: shell.executable, args: [] };
+    return {
+      file: shell.executable,
+      args: ['--', 'bash', '-lc', `${command}; exec bash -l`],
     };
   }
   // POSIX-like shells (also Git Bash on Windows).

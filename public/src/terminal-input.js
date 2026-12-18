@@ -75,10 +75,81 @@ function isUrlContext(lineText, start) {
   return false;
 }
 
+function decodeUriPath(text) {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * Parse a file:// URI (including percent-encoded spaces and optional :line:column)
+ * into a local filesystem path.
+ */
+export function parseFileUri(uri) {
+  const raw = String(uri ?? '').trim();
+  const prefix = /^file:\/\//i.exec(raw);
+  if (!prefix) return null;
+  const rest = raw.slice(prefix[0].length);
+  if (!rest) return null;
+  let host = '';
+  let pathPart = '';
+  if (rest.startsWith('/') || rest.startsWith('\\')) {
+    pathPart = rest;
+  } else {
+    const slash = rest.search(/[\\/]/);
+    if (slash === -1) {
+      host = rest;
+      pathPart = '';
+    } else {
+      host = rest.slice(0, slash);
+      pathPart = rest.slice(slash);
+    }
+  }
+  let decoded = decodeUriPath(pathPart);
+  if (/^[A-Za-z]:$/.test(host)) {
+    decoded = `${host}${decoded}`;
+  } else if (host && host.toLowerCase() !== 'localhost') {
+    decoded = `//${host}${decoded}`;
+  }
+  if (!decoded) return null;
+  if (/^\/[A-Za-z]:[\\/]/.test(decoded)) decoded = decoded.slice(1);
+  const { path: pathText, line, column } = splitTarget(decoded);
+  if (!pathText) return null;
+  return { path: pathText, line, column };
+}
+
+/** Classify an OSC 8 hyperlink URI into an allowed external or file target. */
+export function parseTerminalLinkUri(uri) {
+  const raw = String(uri ?? '').trim();
+  if (!raw) return null;
+  if (/^https?:\/\//i.test(raw)) return { kind: 'url', url: raw };
+  if (/^file:\/\//i.test(raw)) {
+    const parsed = parseFileUri(raw);
+    if (!parsed?.path) return null;
+    return { kind: 'file', path: parsed.path, line: parsed.line, column: parsed.column };
+  }
+  return null;
+}
+
+function parseQuotedFileTarget(inner) {
+  const raw = String(inner ?? '');
+  const trimmed = raw.trim();
+  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return null;
+  if (trimmed.includes('://')) return null;
+  const { path: pathText, line, column } = splitTarget(trimmed);
+  if (!pathText) return null;
+  if (!hasExtension(pathText) && line === null) return null;
+  if (!/[\\/]/.test(pathText) && !(hasExtension(pathText) && line !== null)) return null;
+  return { raw: trimmed, path: pathText, line, column };
+}
+
 /**
  * Find clickable file references in a terminal line:
- * absolute/relative paths with separators (optional :line[:column]) and bare
- * `file.ext:line[:column]` references. URLs are ignored.
+ * absolute/relative paths with separators (optional :line[:column]),
+ * quoted paths containing spaces, file:// URIs and bare
+ * `file.ext:line[:column]` references. Other URLs are ignored.
  */
 export function findFileLinks(lineText) {
   const text = String(lineText ?? '');
@@ -87,8 +158,8 @@ export function findFileLinks(lineText) {
   const occupied = [];
 
   const overlaps = (start, end) => occupied.some((range) => start < range.end && end > range.start);
-  const pushMatch = (raw, start, pathText, line, column) => {
-    if (isUrlContext(text, start) || pathText.includes('://')) return;
+  const pushMatch = (raw, start, pathText, line, column, { allowUri = false } = {}) => {
+    if (!allowUri && (isUrlContext(text, start) || pathText.includes('://'))) return;
     const end = start + raw.length;
     if (overlaps(start, end)) return;
     occupied.push({ start, end });
@@ -102,8 +173,29 @@ export function findFileLinks(lineText) {
     });
   };
 
-  const pathRe = /(?:[A-Za-z]:[\\/]|\/|~[\\/]|\.{1,2}[\\/])?(?:[A-Za-z0-9_.@+-]+[\\/])+[A-Za-z0-9_.@+-]+(?::\d+){0,2}/g;
   let match;
+  const fileUriRe = /file:\/\/[^\s<>"'`]+/gi;
+  while ((match = fileUriRe.exec(text))) {
+    let raw = match[0];
+    let endIndex = raw.length;
+    while (endIndex > 7 && /[)\],.;]/.test(raw[endIndex - 1])) endIndex -= 1;
+    raw = raw.slice(0, endIndex);
+    if (raw.length <= 7) continue;
+    const parsed = parseFileUri(raw);
+    if (!parsed) continue;
+    pushMatch(raw, match.index, parsed.path, parsed.line, parsed.column, { allowUri: true });
+  }
+
+  const quotedRe = /["']([^"'\r\n]{1,500})["']/g;
+  while ((match = quotedRe.exec(text))) {
+    const inner = match[1];
+    const parsed = parseQuotedFileTarget(inner);
+    if (!parsed) continue;
+    const leading = inner.length - inner.trimStart().length;
+    pushMatch(parsed.raw, match.index + 1 + leading, parsed.path, parsed.line, parsed.column);
+  }
+
+  const pathRe = /(?:[A-Za-z]:[\\/]|\/|~[\\/]|\.{1,2}[\\/])?(?:[A-Za-z0-9_.@+-]+[\\/])+[A-Za-z0-9_.@+-]+(?::\d+){0,2}/g;
   while ((match = pathRe.exec(text))) {
     const raw = match[0];
     const start = match.index;
@@ -126,6 +218,51 @@ export function findFileLinks(lineText) {
 
   found.sort((a, b) => a.start - b.start);
   return found;
+}
+
+/**
+ * Find file links in a logical terminal line assembled from soft-wrapped rows.
+ * Returns one segment per buffer row so each xterm link range stays on one row,
+ * while path/line/column still point at the full logical reference.
+ */
+export function findWrappedFileLinks(rowTexts) {
+  const rows = Array.isArray(rowTexts) ? rowTexts.map((text) => String(text ?? '')) : [];
+  if (!rows.length) return [];
+  const logical = rows.join('');
+  if (!logical) return [];
+  const matches = findFileLinks(logical);
+  if (!matches.length) return [];
+  const rowRanges = [];
+  let offset = 0;
+  for (let index = 0; index < rows.length; index += 1) {
+    const text = rows[index];
+    rowRanges.push({ index, start: offset, end: offset + text.length, text });
+    offset += text.length;
+  }
+  const segments = [];
+  for (const item of matches) {
+    const start = item.start;
+    const end = start + item.length;
+    for (const row of rowRanges) {
+      const segStart = Math.max(start, row.start);
+      const segEnd = Math.min(end, row.end);
+      if (segStart >= segEnd) continue;
+      const localStart = segStart - row.start;
+      const localEnd = segEnd - row.start;
+      const startX = displayColumn(row.text, localStart) + 1;
+      const width = displayWidth(row.text.slice(localStart, localEnd));
+      segments.push({
+        row: row.index,
+        startX,
+        endX: startX + Math.max(0, width - 1),
+        text: item.text,
+        path: item.path,
+        line: item.line,
+        column: item.column,
+      });
+    }
+  }
+  return segments;
 }
 
 function charWidth(cp) {

@@ -25,6 +25,30 @@ test('normalizeTemplateLayout validates nodes, clamps ratios and enforces pane a
   assert.deepEqual(layout.a, { type: 'leaf', adapterId: 'claude', cwd: '/proj', title: 'A' });
   assert.deepEqual(layout.b, { type: 'leaf', adapterId: 'shell', cwd: '', title: '' });
 
+  const withShellProfile = normalizeTemplateLayout(
+    { type: 'leaf', adapterId: 'shell', shellProfileId: 'git-bash' },
+    { allowedShellProfiles: new Set(['default', 'git-bash']) },
+  );
+  assert.deepEqual(withShellProfile, {
+    type: 'leaf',
+    adapterId: 'shell',
+    cwd: '',
+    title: '',
+    shellProfileId: 'git-bash',
+  });
+  assert.throws(
+    () =>
+      normalizeTemplateLayout(
+        { type: 'leaf', adapterId: 'shell', shellProfileId: 'wsl' },
+        { allowedShellProfiles: new Set(['default']) },
+      ),
+    (err) => err.status === 400 && /未知的 Shell 类型/.test(err.message),
+  );
+  assert.throws(
+    () => normalizeTemplateLayout({ type: 'leaf', adapterId: 'shell', shellProfileId: 'bad id!' }),
+    (err) => err.status === 400 && err.code === 'INVALID_TEMPLATE',
+  );
+
   const clamped = normalizeTemplateLayout({ type: 'split', dir: 'col', ratio: 0.01, a: { type: 'leaf' }, b: { type: 'leaf' } });
   assert.equal(clamped.ratio, 0.12);
   assert.equal(clamped.a.adapterId, 'shell');

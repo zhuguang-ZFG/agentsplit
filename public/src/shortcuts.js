@@ -11,6 +11,8 @@ export const DEFAULT_SHORTCUTS = Object.freeze({
   restartPane: 'Ctrl+Shift+E',
   maximizePane: 'Ctrl+Shift+M',
   toggleSidebar: 'Ctrl+Shift+B',
+  prevCommand: 'Ctrl+Shift+ArrowUp',
+  nextCommand: 'Ctrl+Shift+ArrowDown',
 });
 
 export const SHORTCUT_DEFS = [
@@ -26,6 +28,8 @@ export const SHORTCUT_DEFS = [
   { id: 'restartPane', label: '重启窗格', hint: '重启当前聚焦窗格' },
   { id: 'maximizePane', label: '最大化窗格', hint: '最大化 / 还原当前窗格' },
   { id: 'toggleSidebar', label: '切换侧栏', hint: '显示 / 隐藏侧栏' },
+  { id: 'prevCommand', label: '上一条命令', hint: '按 OSC 133 命令标记定位上一条命令' },
+  { id: 'nextCommand', label: '下一条命令', hint: '按 OSC 133 命令标记定位下一条命令' },
 ];
 
 const MODIFIER_ALIASES = {

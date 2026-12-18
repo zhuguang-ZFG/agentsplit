@@ -24,7 +24,6 @@ const APC_START = '\x1b_';
 const APC_END = '\x1b\\';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-const MAX_APC_PENDING = 12 * 1024 * 1024;
 const MAX_PIXELS = 4 * 1024 * 1024;
 const MAX_PNG_BYTES = 8 * 1024 * 1024;
 const MAX_PAYLOAD_BASE64 = 12 * 1024 * 1024;
@@ -111,12 +110,14 @@ export class KittyGraphicsBridge {
     this.maxPayloadBase64 = options.maxPayloadBase64 ?? MAX_PAYLOAD_BASE64;
     this.maxStoredBytes = options.maxStoredBytes ?? MAX_STORED_BYTES;
     this.maxStoredImages = options.maxStoredImages ?? MAX_STORED_IMAGES;
+    this.maxApcPending = options.maxApcPending ?? this.maxPayloadBase64 + 64 * 1024;
     this.images = new Map();
     this.imageNumbers = new Map();
     this.storedBytes = 0;
     this.nextId = 1;
     this.transfer = null;
     this.pending = '';
+    this.discardApc = false;
   }
 
   reset() {
@@ -126,6 +127,7 @@ export class KittyGraphicsBridge {
     this.nextId = 1;
     this.transfer = null;
     this.pending = '';
+    this.discardApc = false;
   }
 
   /**
@@ -134,9 +136,20 @@ export class KittyGraphicsBridge {
    *   - responses: raw terminal replies to write back to the PTY
    */
   push(chunk) {
-    const out = [];
     const responses = [];
-    const text = this.pending + (chunk == null ? '' : String(chunk));
+    let text = chunk == null ? '' : String(chunk);
+    if (!text) return { data: '', responses };
+    if (!this.discardApc && !this.pending && !this.transfer && !text.includes(APC_START) && !text.endsWith('\x1b')) {
+      return { data: text, responses };
+    }
+    const out = [];
+    if (this.discardApc) {
+      const end = text.indexOf(APC_END);
+      if (end === -1) return { data: '', responses };
+      text = text.slice(end + APC_END.length);
+      this.discardApc = false;
+    }
+    text = this.pending + text;
     this.pending = '';
     let cursor = 0;
 
@@ -166,7 +179,18 @@ export class KittyGraphicsBridge {
       if (end === -1) {
         out.push(text.slice(cursor, start));
         const rest = text.slice(start);
-        if (rest.length <= MAX_APC_PENDING) this.pending = rest;
+        if (rest.length <= this.maxApcPending) {
+          this.pending = rest;
+        } else {
+          // Drop the oversized/incomplete APC instead of leaking its payload
+          // into the visible terminal as raw text.
+          this.discardApc = true;
+          const semi = rest.indexOf(';', 3);
+          if (semi !== -1) {
+            const control = parseControl(rest.slice(3, semi));
+            if (control.i) this._reply(control, false, 'EFBIG:Image data too large', responses);
+          }
+        }
         break;
       }
       out.push(text.slice(cursor, start));
@@ -363,18 +387,16 @@ export class KittyGraphicsBridge {
   }
 
   _delete(control) {
-    const scope = control.d || 'a';
+    const scope = String(control.d || 'a');
     if (scope === 'a' || scope === 'A') {
-      if (scope === 'A') {
-        this.images.clear();
-        this.imageNumbers.clear();
-        this.storedBytes = 0;
-      }
+      this.images.clear();
+      this.imageNumbers.clear();
+      this.storedBytes = 0;
       return;
     }
-    if (scope.toLowerCase() === 'i') {
+    if (scope === 'i' || scope === 'I') {
       const id = positiveInt(control.i);
-      if (id && scope === 'I') this._removeImage(id);
+      if (id) this._removeImage(id);
     }
   }
 

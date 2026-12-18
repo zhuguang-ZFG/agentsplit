@@ -65,7 +65,7 @@ function isWholeWordMatch(text, index, length) {
   );
 }
 
-export function findPaneSearchMatches(lines, query, options = {}) {
+export function findPaneSearchMatchRanges(text, query, options = {}) {
   const raw = String(query ?? '');
   if (!raw.trim()) return [];
   const opts = normalizePaneSearchOptions(options);
@@ -76,19 +76,27 @@ export function findPaneSearchMatches(lines, query, options = {}) {
   } catch {
     return [];
   }
-  return normalizeLines(lines).filter((line) => {
-    pattern.lastIndex = 0;
-    let match;
-    while ((match = pattern.exec(line.text)) !== null) {
-      if (match[0].length === 0) {
-        pattern.lastIndex += 1;
-        if (pattern.lastIndex > line.text.length) return false;
-        continue;
-      }
-      if (!opts.wholeWord || isWholeWordMatch(line.text, match.index, match[0].length)) return true;
+  const line = String(text ?? '');
+  const ranges = [];
+  let match;
+  while ((match = pattern.exec(line)) !== null) {
+    if (match[0].length === 0) {
+      pattern.lastIndex += 1;
+      if (pattern.lastIndex > line.length) break;
+      continue;
     }
-    return false;
-  });
+    if (!opts.wholeWord || isWholeWordMatch(line, match.index, match[0].length)) {
+      ranges.push({ start: match.index, end: match.index + match[0].length });
+    }
+    if (pattern.lastIndex === match.index) pattern.lastIndex += 1;
+  }
+  return ranges;
+}
+
+export function findPaneSearchMatches(lines, query, options = {}) {
+  const raw = String(query ?? '');
+  if (!raw.trim()) return [];
+  return normalizeLines(lines).filter((line) => findPaneSearchMatchRanges(line.text, raw, options).length > 0);
 }
 
 function exportHeader({ title, projectPath, exportedAt }) {

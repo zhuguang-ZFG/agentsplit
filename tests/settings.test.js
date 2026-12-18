@@ -26,12 +26,20 @@ test('normalizeSettings fills defaults, clamps font size and coerces booleans', 
     notifyOnlyWhenUnfocused: false,
     notificationSound: false,
     terminalFontSize: 22,
+    terminalFontFamily: '',
+    terminalLineHeight: 1.2,
+    terminalTheme: 'dark',
+    terminalCustomTheme: null,
     terminalCursorStyle: 'bar',
     terminalCursorBlink: true,
+    terminalScreenReaderMode: false,
+    terminalBell: true,
+    terminalBellNotify: false,
     terminalScrollback: 8000,
     confirmMultilinePaste: true,
     copyOnSelect: false,
     magpieAutoStart: false,
+    shellAutoIntegration: false,
     shortcuts: DEFAULT_SHORTCUTS,
     embitDefault: DEFAULT_EMBIT_DEFAULT,
   });
@@ -70,6 +78,37 @@ test('normalizeSettings fills defaults, clamps font size and coerces booleans', 
   assert.equal(normalizeSettings(null).notificationSound, true);
   assert.equal(normalizeSettings({ terminalFontSize: 2 }).terminalFontSize, 10);
   assert.equal(normalizeSettings({ terminalFontSize: 'bad' }).terminalFontSize, 13);
+  assert.equal(normalizeSettings({ terminalFontFamily: '  JetBrains Mono\n  ' }).terminalFontFamily, 'JetBrains Mono');
+  assert.equal(normalizeSettings({ terminalFontFamily: 123 }).terminalFontFamily, '');
+  assert.equal(normalizeSettings({ terminalLineHeight: 0.5 }).terminalLineHeight, 1);
+  assert.equal(normalizeSettings({ terminalLineHeight: 9 }).terminalLineHeight, 2);
+  assert.equal(normalizeSettings({ terminalLineHeight: 1.45 }).terminalLineHeight, 1.45);
+  assert.equal(normalizeSettings({ terminalLineHeight: 'bad' }).terminalLineHeight, 1.2);
+  assert.equal(normalizeSettings({ terminalTheme: 'solarized-dark' }).terminalTheme, 'solarized-dark');
+  assert.equal(normalizeSettings({ terminalTheme: 'bogus' }).terminalTheme, 'dark');
+  const customTheme = normalizeSettings({
+    terminalTheme: 'custom',
+    terminalCustomTheme: {
+      label: ' My Theme ',
+      colors: {
+        background: '#ffffff',
+        foreground: '#111111',
+        red: 'javascript:alert(1)',
+        unknown: '#000000',
+        searchMatchBackground: '#ffee00',
+      },
+    },
+  });
+  assert.equal(customTheme.terminalTheme, 'custom');
+  assert.deepEqual(customTheme.terminalCustomTheme, {
+    label: 'My Theme',
+    colors: { background: '#ffffff', foreground: '#111111', searchMatchBackground: '#ffee00' },
+  });
+  assert.equal(normalizeSettings({ terminalTheme: 'custom' }).terminalTheme, 'dark');
+  assert.equal(
+    normalizeSettings({ terminalTheme: 'custom', terminalCustomTheme: { colors: { red: 'not-a-color' } } }).terminalTheme,
+    'dark',
+  );
   assert.equal(normalizeSettings({ terminalCursorStyle: 'block' }).terminalCursorStyle, 'block');
   assert.equal(normalizeSettings({ terminalCursorStyle: 'bogus' }).terminalCursorStyle, 'bar');
   assert.equal(normalizeSettings({ terminalCursorBlink: 0 }).terminalCursorBlink, false);
@@ -78,6 +117,12 @@ test('normalizeSettings fills defaults, clamps font size and coerces booleans', 
   assert.equal(normalizeSettings({ terminalScrollback: 'bad' }).terminalScrollback, 8000);
   assert.equal(normalizeSettings({ confirmMultilinePaste: 0 }).confirmMultilinePaste, false);
   assert.equal(normalizeSettings({ copyOnSelect: 1 }).copyOnSelect, true);
+  assert.equal(normalizeSettings({ shellAutoIntegration: 1 }).shellAutoIntegration, true);
+  assert.equal(normalizeSettings({ shellAutoIntegration: 0 }).shellAutoIntegration, false);
+  assert.equal(normalizeSettings({ terminalScreenReaderMode: 1 }).terminalScreenReaderMode, true);
+  assert.equal(normalizeSettings({ terminalScreenReaderMode: 0 }).terminalScreenReaderMode, false);
+  assert.equal(normalizeSettings({ terminalBell: 0 }).terminalBell, false);
+  assert.equal(normalizeSettings({ terminalBellNotify: 1 }).terminalBellNotify, true);
   const withShortcuts = normalizeSettings({
     shortcuts: { commandPalette: 'ctrl+alt+p', projectSearch: 'bad', extra: 'Ctrl+K' },
   });

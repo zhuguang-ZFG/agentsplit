@@ -23,9 +23,8 @@ import {
 } from '/src/api.js';
 import {
   joinDroppedPaths,
-  findFileLinks,
-  displayColumn,
-  displayWidth,
+  findWrappedFileLinks,
+  parseTerminalLinkUri,
   resolveFileLink,
   isMultilinePasteText,
   summarizePasteText,
@@ -37,8 +36,10 @@ import {
   normalizeShortcut,
   normalizeShortcutMap,
 } from '/src/shortcuts.js';
+import { filterCommandPalette } from '/src/command-palette.js';
 import {
   findPaneSearchMatches,
+  findPaneSearchMatchRanges,
   formatPaneHtml,
   formatPaneLog,
   formatPaneSearchResults,
@@ -54,12 +55,19 @@ const RECENT_KEY = 'agentsplit.recent.v1';
 const FONT_KEY = 'agentsplit.font.v1';
 const OSC52_KEY = 'agentsplit.osc52.v1';
 const BROWSER_ZOOM_KEY = 'agentsplit.zoom.v1';
+const SHELL_PROFILE_KEY = 'agentsplit.shellProfile.v1';
 const RECENT_SCRIPTS_KEY = 'agentsplit.scripts.recent.v1';
 const NOTIFY_MUTE_KEY = 'agentsplit.notify-mute.v1';
 const ONBOARDING_KEY = 'agentsplit.onboarding.v1';
 const RECENT_AGENTS_KEY = 'agentsplit.agents.recent.v1';
 const FAVORITE_AGENTS_KEY = 'agentsplit.agents.fav.v1';
+const SEARCH_HISTORY_KEY = 'agentsplit.searchHistory.v1';
 const OSC52_QUEUE_LIMIT = 8;
+const TERMINAL_INPUT_CHUNK_CHARS = 128 * 1024;
+const SEARCH_HISTORY_LIMIT = 10;
+const TERMINAL_SEARCH_HIGHLIGHT_LIMIT = 5000;
+const ALL_PANES_SEARCH_LIMIT = 300;
+const MAX_CLIENT_WRITE_BACKLOG = 1536 * 1024;
 
 const STATUS_TEXT = {
   working: '工作中',
@@ -95,47 +103,401 @@ const RULE_HINTS = {
   braille_spinner_working: '生成中',
 };
 
-const TERMINAL_THEME = {
-  background: '#0b0f16',
-  foreground: '#e6edf3',
-  cursor: '#58a6ff',
-  cursorAccent: '#0b0f16',
-  selectionBackground: 'rgba(56, 189, 248, 0.28)',
-  selectionInactiveBackground: 'rgba(148, 163, 184, 0.2)',
-  scrollbarSliderBackground: 'rgba(148, 163, 184, 0.25)',
-  scrollbarSliderHoverBackground: 'rgba(148, 163, 184, 0.45)',
-  scrollbarSliderActiveBackground: 'rgba(148, 163, 184, 0.6)',
-  black: '#484f58',
-  red: '#ff7b72',
-  green: '#3fb950',
-  yellow: '#d29922',
-  blue: '#58a6ff',
-  magenta: '#bc8cff',
-  cyan: '#39c5cf',
-  white: '#b1bac4',
-  brightBlack: '#6e7681',
-  brightRed: '#ffa198',
-  brightGreen: '#56d364',
-  brightYellow: '#e3b341',
-  brightBlue: '#79c0ff',
-  brightMagenta: '#d2a8ff',
-  brightCyan: '#56d4dd',
-  brightWhite: '#f0f6fc',
+const TERMINAL_THEMES = {
+  dark: {
+    label: '深色（默认）',
+    background: '#0b0f16',
+    theme: {
+      background: '#0b0f16',
+      foreground: '#e6edf3',
+      cursor: '#58a6ff',
+      cursorAccent: '#0b0f16',
+      selectionBackground: 'rgba(56, 189, 248, 0.28)',
+      selectionInactiveBackground: 'rgba(148, 163, 184, 0.2)',
+      scrollbarSliderBackground: 'rgba(148, 163, 184, 0.25)',
+      scrollbarSliderHoverBackground: 'rgba(148, 163, 184, 0.45)',
+      scrollbarSliderActiveBackground: 'rgba(148, 163, 184, 0.6)',
+      black: '#484f58',
+      red: '#ff7b72',
+      green: '#3fb950',
+      yellow: '#d29922',
+      blue: '#58a6ff',
+      magenta: '#bc8cff',
+      cyan: '#39c5cf',
+      white: '#b1bac4',
+      brightBlack: '#6e7681',
+      brightRed: '#ffa198',
+      brightGreen: '#56d364',
+      brightYellow: '#e3b341',
+      brightBlue: '#79c0ff',
+      brightMagenta: '#d2a8ff',
+      brightCyan: '#56d4dd',
+      brightWhite: '#f0f6fc',
+    },
+    search: {
+      matchBackground: '#3b4a5f',
+      matchBorder: '#6b7f99',
+      matchOverviewRuler: '#6b7f99',
+      activeMatchBackground: '#b45309',
+      activeMatchBorder: '#fbbf24',
+      activeMatchColorOverviewRuler: '#fbbf24',
+    },
+  },
+  midnight: {
+    label: '午夜蓝',
+    background: '#080b12',
+    theme: {
+      background: '#080b12',
+      foreground: '#dbe7f3',
+      cursor: '#7aa2f7',
+      cursorAccent: '#080b12',
+      selectionBackground: 'rgba(122, 162, 247, 0.3)',
+      selectionInactiveBackground: 'rgba(122, 162, 247, 0.16)',
+      scrollbarSliderBackground: 'rgba(122, 162, 247, 0.22)',
+      scrollbarSliderHoverBackground: 'rgba(122, 162, 247, 0.4)',
+      scrollbarSliderActiveBackground: 'rgba(122, 162, 247, 0.58)',
+      black: '#15161e',
+      red: '#f7768e',
+      green: '#9ece6a',
+      yellow: '#e0af68',
+      blue: '#7aa2f7',
+      magenta: '#bb9af7',
+      cyan: '#7dcfff',
+      white: '#a9b1d6',
+      brightBlack: '#414868',
+      brightRed: '#ff899d',
+      brightGreen: '#b4ec85',
+      brightYellow: '#f2c67f',
+      brightBlue: '#9ab8ff',
+      brightMagenta: '#d2b2ff',
+      brightCyan: '#a3e4ff',
+      brightWhite: '#e6edf3',
+    },
+    search: {
+      matchBackground: '#2a3550',
+      matchBorder: '#4c5f87',
+      matchOverviewRuler: '#4c5f87',
+      activeMatchBackground: '#8a5a00',
+      activeMatchBorder: '#ffcc66',
+      activeMatchColorOverviewRuler: '#ffcc66',
+    },
+  },
+  'solarized-dark': {
+    label: 'Solarized Dark',
+    background: '#002b36',
+    theme: {
+      background: '#002b36',
+      foreground: '#93a1a1',
+      cursor: '#b58900',
+      cursorAccent: '#002b36',
+      selectionBackground: 'rgba(147, 161, 161, 0.28)',
+      selectionInactiveBackground: 'rgba(147, 161, 161, 0.16)',
+      scrollbarSliderBackground: 'rgba(147, 161, 161, 0.24)',
+      scrollbarSliderHoverBackground: 'rgba(147, 161, 161, 0.42)',
+      scrollbarSliderActiveBackground: 'rgba(147, 161, 161, 0.6)',
+      black: '#073642',
+      red: '#dc322f',
+      green: '#859900',
+      yellow: '#b58900',
+      blue: '#268bd2',
+      magenta: '#d33682',
+      cyan: '#2aa198',
+      white: '#eee8d5',
+      brightBlack: '#586e75',
+      brightRed: '#ff6b68',
+      brightGreen: '#b5d54d',
+      brightYellow: '#f0c44a',
+      brightBlue: '#5bb1ee',
+      brightMagenta: '#f06fa8',
+      brightCyan: '#5bc9bf',
+      brightWhite: '#fdf6e3',
+    },
+    search: {
+      matchBackground: '#0a4a57',
+      matchBorder: '#3f8f99',
+      matchOverviewRuler: '#3f8f99',
+      activeMatchBackground: '#8f6a00',
+      activeMatchBorder: '#ffd75f',
+      activeMatchColorOverviewRuler: '#ffd75f',
+    },
+  },
+  light: {
+    label: '浅色',
+    background: '#fbfbf8',
+    theme: {
+      background: '#fbfbf8',
+      foreground: '#1f2933',
+      cursor: '#0969da',
+      cursorAccent: '#fbfbf8',
+      selectionBackground: 'rgba(9, 105, 218, 0.2)',
+      selectionInactiveBackground: 'rgba(9, 105, 218, 0.11)',
+      scrollbarSliderBackground: 'rgba(15, 23, 42, 0.2)',
+      scrollbarSliderHoverBackground: 'rgba(15, 23, 42, 0.34)',
+      scrollbarSliderActiveBackground: 'rgba(15, 23, 42, 0.48)',
+      black: '#24292f',
+      red: '#cf222e',
+      green: '#116329',
+      yellow: '#9a6700',
+      blue: '#0969da',
+      magenta: '#8250df',
+      cyan: '#1b7c83',
+      white: '#6e7781',
+      brightBlack: '#57606a',
+      brightRed: '#a40e26',
+      brightGreen: '#1a7f37',
+      brightYellow: '#7d4e00',
+      brightBlue: '#218bff',
+      brightMagenta: '#a475f9',
+      brightCyan: '#3192aa',
+      brightWhite: '#8c959f',
+    },
+    search: {
+      matchBackground: '#ffe58a',
+      matchBorder: '#c99a00',
+      matchOverviewRuler: '#c99a00',
+      activeMatchBackground: '#ffb347',
+      activeMatchBorder: '#b45309',
+      activeMatchColorOverviewRuler: '#b45309',
+    },
+  },
+  'high-contrast': {
+    label: '高对比度',
+    background: '#000000',
+    theme: {
+      background: '#000000',
+      foreground: '#ffffff',
+      cursor: '#ffd400',
+      cursorAccent: '#000000',
+      selectionBackground: 'rgba(0, 170, 255, 0.38)',
+      selectionInactiveBackground: 'rgba(0, 170, 255, 0.22)',
+      scrollbarSliderBackground: 'rgba(255, 255, 255, 0.28)',
+      scrollbarSliderHoverBackground: 'rgba(255, 255, 255, 0.48)',
+      scrollbarSliderActiveBackground: 'rgba(255, 255, 255, 0.68)',
+      black: '#000000',
+      red: '#ff5f5f',
+      green: '#00ff7f',
+      yellow: '#ffff00',
+      blue: '#4da6ff',
+      magenta: '#ff66ff',
+      cyan: '#00ffff',
+      white: '#ffffff',
+      brightBlack: '#8a8a8a',
+      brightRed: '#ff9a9a',
+      brightGreen: '#7dffb0',
+      brightYellow: '#ffff80',
+      brightBlue: '#8cc8ff',
+      brightMagenta: '#ffb3ff',
+      brightCyan: '#80ffff',
+      brightWhite: '#ffffff',
+    },
+    search: {
+      matchBackground: '#1e4e8c',
+      matchBorder: '#7cc4ff',
+      matchOverviewRuler: '#7cc4ff',
+      activeMatchBackground: '#8f6a00',
+      activeMatchBorder: '#ffff00',
+      activeMatchColorOverviewRuler: '#ffff00',
+    },
+  },
 };
 
 const FONT_FAMILY =
   "'CaskaydiaCove Nerd Font Mono', 'CaskaydiaCove NF Mono', 'JetBrainsMono Nerd Font', 'FiraCode Nerd Font', 'MesloLGS NF', 'Cascadia Mono', 'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Courier New', monospace";
 
-const TERMINAL_SEARCH_OPTIONS = {
-  decorations: {
-    matchBackground: '#3b4a5f',
-    matchBorder: '#6b7f99',
-    matchOverviewRuler: '#6b7f99',
-    activeMatchBackground: '#b45309',
-    activeMatchBorder: '#fbbf24',
-    activeMatchColorOverviewRuler: '#fbbf24',
-  },
+const COMMAND_MARK_LIMIT = 100;
+const MAX_WRAPPED_LINK_ROWS = 200;
+const WEBGL_RECOVERY_DELAYS = [1200, 3000, 6000, 12000, 30000];
+const CUSTOM_THEME_COLOR_KEYS = [
+  'background',
+  'foreground',
+  'cursor',
+  'cursorAccent',
+  'selectionBackground',
+  'selectionInactiveBackground',
+  'scrollbarSliderBackground',
+  'scrollbarSliderHoverBackground',
+  'scrollbarSliderActiveBackground',
+  'black',
+  'red',
+  'green',
+  'yellow',
+  'blue',
+  'magenta',
+  'cyan',
+  'white',
+  'brightBlack',
+  'brightRed',
+  'brightGreen',
+  'brightYellow',
+  'brightBlue',
+  'brightMagenta',
+  'brightCyan',
+  'brightWhite',
+  'searchMatchBackground',
+  'searchMatchBorder',
+  'searchOverviewRuler',
+  'searchActiveBackground',
+  'searchActiveBorder',
+  'searchActiveColorOverviewRuler',
+];
+const CUSTOM_THEME_SEARCH_MAP = {
+  searchMatchBackground: 'matchBackground',
+  searchMatchBorder: 'matchBorder',
+  searchOverviewRuler: 'matchOverviewRuler',
+  searchActiveBackground: 'activeMatchBackground',
+  searchActiveBorder: 'activeMatchBorder',
+  searchActiveColorOverviewRuler: 'activeMatchColorOverviewRuler',
 };
+const THEME_COLOR_RE =
+  /^(#[0-9a-f]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$/i;
+
+function normalizeTerminalTheme(value) {
+  return value === 'custom' || Object.prototype.hasOwnProperty.call(TERMINAL_THEMES, value) ? value : 'dark';
+}
+
+function normalizeCustomTerminalThemeClient(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const label = typeof raw.label === 'string' ? raw.label.trim().slice(0, 60) || '自定义' : '自定义';
+  const source = raw.colors && typeof raw.colors === 'object' && !Array.isArray(raw.colors) ? raw.colors : raw;
+  const colors = {};
+  for (const key of CUSTOM_THEME_COLOR_KEYS) {
+    const value = source[key];
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (THEME_COLOR_RE.test(trimmed)) colors[key] = trimmed;
+  }
+  if (!Object.keys(colors).length) return null;
+  return { label, colors };
+}
+
+function parseThemeColorRgb(value) {
+  const text = String(value || '').trim();
+  const hex = /^#([0-9a-f]{3,8})$/i.exec(text);
+  if (hex) {
+    const digits = hex[1];
+    if (digits.length === 3 || digits.length === 4) {
+      return [
+        parseInt(digits[0] + digits[0], 16),
+        parseInt(digits[1] + digits[1], 16),
+        parseInt(digits[2] + digits[2], 16),
+      ];
+    }
+    if (digits.length === 6 || digits.length === 8) {
+      return [
+        parseInt(digits.slice(0, 2), 16),
+        parseInt(digits.slice(2, 4), 16),
+        parseInt(digits.slice(4, 6), 16),
+      ];
+    }
+    return null;
+  }
+  const rgb = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i.exec(text);
+  if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  return null;
+}
+
+function isLightColor(value) {
+  const rgb = parseThemeColorRgb(value);
+  if (!rgb) return false;
+  return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] > 150;
+}
+
+function parseCustomThemeJson(text) {
+  try {
+    return normalizeCustomTerminalThemeClient(JSON.parse(String(text ?? '').trim()));
+  } catch {
+    return null;
+  }
+}
+
+function detectInstalledFontNames(names) {
+  const found = [];
+  try {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return found;
+    const sample = 'mmmmmmmmmmlliWQ@';
+    ctx.font = '72px monospace';
+    const baseline = ctx.measureText(sample).width;
+    for (const name of names) {
+      try {
+        ctx.font = `72px "${String(name).replace(/"/g, '\\"')}", monospace`;
+        if (Math.abs(ctx.measureText(sample).width - baseline) > 0.5) found.push(name);
+      } catch {
+        // ignore individual font probe failures
+      }
+    }
+  } catch {
+    // font probing is optional
+  }
+  return found;
+}
+
+function themeConfigToJson(config) {
+  const colors = {};
+  for (const key of CUSTOM_THEME_COLOR_KEYS) {
+    const searchKey = CUSTOM_THEME_SEARCH_MAP[key];
+    if (searchKey) {
+      if (config.search?.[searchKey]) colors[key] = config.search[searchKey];
+    } else if (config.theme?.[key] !== undefined) {
+      colors[key] = config.theme[key];
+    }
+  }
+  return JSON.stringify({ label: config.label || '自定义', colors }, null, 2);
+}
+
+function normalizeTerminalFontFamily(value) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .trim()
+    .slice(0, 240);
+}
+
+function clampTerminalLineHeight(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(1, Math.min(2, Math.round(n * 100) / 100)) : 1.2;
+}
+
+function terminalThemeConfig(themeId = state.settings?.terminalTheme) {
+  const id = normalizeTerminalTheme(themeId);
+  if (id === 'custom') {
+    const custom = normalizeCustomTerminalThemeClient(state.settings?.terminalCustomTheme);
+    if (custom) {
+      const colors = custom.colors;
+      const background = colors.background || TERMINAL_THEMES.dark.background;
+      const light = isLightColor(background);
+      const base = light ? TERMINAL_THEMES.light : TERMINAL_THEMES.dark;
+      const theme = { ...base.theme, ...colors };
+      for (const key of Object.keys(CUSTOM_THEME_SEARCH_MAP)) delete theme[key];
+      const search = { ...base.search };
+      for (const [customKey, searchKey] of Object.entries(CUSTOM_THEME_SEARCH_MAP)) {
+        if (colors[customKey]) search[searchKey] = colors[customKey];
+      }
+      return {
+        id: 'custom',
+        label: custom.label || '自定义',
+        background,
+        theme,
+        search,
+        isLight: light,
+      };
+    }
+    const fallback = TERMINAL_THEMES.dark;
+    return { ...fallback, id: 'dark', isLight: false };
+  }
+  const key = Object.prototype.hasOwnProperty.call(TERMINAL_THEMES, id) ? id : 'dark';
+  const config = TERMINAL_THEMES[key];
+  return { ...config, id: key, isLight: isLightColor(config.background) };
+}
+
+function terminalFontFamily() {
+  return normalizeTerminalFontFamily(state.settings?.terminalFontFamily) || FONT_FAMILY;
+}
+
+function terminalSearchOptions() {
+  return { decorations: { ...terminalThemeConfig().search } };
+}
 
 const ICON = {
   splitRight:
@@ -179,6 +541,8 @@ const state = {
   configDir: '',
   maxPanes: 6,
   shell: { label: 'Shell', kind: 'unknown', executable: '' },
+  shellProfiles: [],
+  lastShellProfileId: 'default',
   shellAdapter: {
     id: 'shell',
     name: 'Shell',
@@ -206,6 +570,7 @@ const state = {
   broadcast: false,
   broadcastTargets: [],
   wsState: 'idle',
+  outputResyncInProgress: false,
   terminal: new Map(),
   paneEls: new Map(),
   lastSeq: new Map(),
@@ -215,6 +580,7 @@ const state = {
   recentCwds: [],
   recentAgents: [],
   favoriteAgents: [],
+  searchHistory: [],
   fontSize: 13,
   browserZoom: 1,
   osc52Mode: 'ask',
@@ -228,12 +594,20 @@ const state = {
     notifyOnlyWhenUnfocused: true,
     notificationSound: true,
     terminalFontSize: 13,
+    terminalFontFamily: '',
+    terminalLineHeight: 1.2,
+    terminalTheme: 'dark',
+    terminalCustomTheme: null,
     terminalCursorStyle: 'bar',
     terminalCursorBlink: true,
+    terminalScreenReaderMode: false,
+    terminalBell: true,
+    terminalBellNotify: false,
     terminalScrollback: 8000,
     confirmMultilinePaste: true,
     copyOnSelect: false,
     magpieAutoStart: true,
+    shellAutoIntegration: false,
     shortcuts: { ...DEFAULT_SHORTCUTS },
     embitDefault: {
       model: '',
@@ -302,6 +676,7 @@ let updateStatusSync = null;
 let updateNotifiedVersion = null;
 let projectSearchTimer = null;
 let modalAgentStatusSync = null;
+let modalCommandMarksSync = null;
 
 // ------------------------------------------------------------------ helpers
 
@@ -478,8 +853,24 @@ function loadPrefs() {
     // ignore
   }
   try {
+    const history = JSON.parse(localStorage.getItem(SEARCH_HISTORY_KEY) || '[]');
+    if (Array.isArray(history)) {
+      state.searchHistory = uniqueStrings(
+        history.filter((item) => typeof item === 'string' && item.trim().length > 0 && item.length <= 300),
+      ).slice(0, SEARCH_HISTORY_LIMIT);
+    }
+  } catch {
+    // ignore
+  }
+  try {
     const font = Number(localStorage.getItem(FONT_KEY));
     if (Number.isFinite(font) && font >= 10 && font <= 22) state.fontSize = font;
+  } catch {
+    // ignore
+  }
+  try {
+    const shellProfile = localStorage.getItem(SHELL_PROFILE_KEY);
+    if (shellProfile && /^[A-Za-z0-9._-]{1,64}$/.test(shellProfile)) state.lastShellProfileId = shellProfile;
   } catch {
     // ignore
   }
@@ -532,6 +923,7 @@ function savePrefsNow() {
       }),
     );
     localStorage.setItem(RECENT_KEY, JSON.stringify(state.recentCwds.slice(0, 8)));
+    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify((state.searchHistory || []).slice(0, SEARCH_HISTORY_LIMIT)));
   } catch {
     // storage may be unavailable
   }
@@ -552,20 +944,44 @@ function clampTerminalScrollback(value) {
   return Number.isFinite(n) ? Math.max(1000, Math.min(50000, Math.round(n))) : 8000;
 }
 
-function applyTerminalOptions() {
+function applyTerminalOptions({ themeChanged = false } = {}) {
   const cursorStyle = normalizeTerminalCursorStyle(state.settings?.terminalCursorStyle);
   const cursorBlink = state.settings?.terminalCursorBlink !== false;
   const scrollback = clampTerminalScrollback(state.settings?.terminalScrollback);
+  const fontFamily = terminalFontFamily();
+  const lineHeight = clampTerminalLineHeight(state.settings?.terminalLineHeight);
+  const themeId = normalizeTerminalTheme(state.settings?.terminalTheme);
+  const themeConfig = terminalThemeConfig(themeId);
   for (const view of state.terminal.values()) {
     if (!view?.term) continue;
     try {
       view.term.options.fontSize = state.fontSize;
+      view.term.options.fontFamily = fontFamily;
+      view.term.options.lineHeight = lineHeight;
       view.term.options.cursorStyle = cursorStyle;
       view.term.options.cursorBlink = cursorBlink && view.paneId === state.focusedPaneId;
+      view.term.options.screenReaderMode = state.settings?.terminalScreenReaderMode === true;
       view.term.options.scrollback = scrollback;
+      view.term.options.theme = themeConfig.theme;
+      if (view.paneEl) {
+        view.paneEl.style.setProperty('--terminal-bg', themeConfig.background);
+        view.paneEl.dataset.terminalTheme = themeConfig.id;
+        view.paneEl.dataset.terminalThemeTone = themeConfig.isLight ? 'light' : 'dark';
+      }
       view.fitDirty = true;
     } catch {
       // ignore
+    }
+  }
+  if (themeChanged) {
+    for (const view of state.terminal.values()) {
+      if (!view?.term || !view.searchInput?.value || !view.searchEl || view.searchEl.hidden) continue;
+      try {
+        view.searchAddon?.clearDecorations();
+      } catch {
+        // ignore
+      }
+      runPaneSearch(view, { incremental: false });
     }
   }
   scheduleFitAll();
@@ -602,24 +1018,43 @@ function applySettings(raw) {
     notifyOnlyWhenUnfocused: raw.notifyOnlyWhenUnfocused !== false,
     notificationSound: raw.notificationSound !== false,
     terminalFontSize: Number.isFinite(size) ? Math.max(10, Math.min(22, Math.round(size))) : 13,
+    terminalFontFamily: normalizeTerminalFontFamily(raw.terminalFontFamily),
+    terminalLineHeight: clampTerminalLineHeight(raw.terminalLineHeight),
+    terminalTheme: normalizeTerminalTheme(raw.terminalTheme),
+    terminalCustomTheme: normalizeCustomTerminalThemeClient(raw.terminalCustomTheme),
     terminalCursorStyle: normalizeTerminalCursorStyle(raw.terminalCursorStyle),
     terminalCursorBlink: raw.terminalCursorBlink !== false,
+    terminalScreenReaderMode: raw.terminalScreenReaderMode === true,
+    terminalBell: raw.terminalBell !== false,
+    terminalBellNotify: raw.terminalBellNotify === true,
     terminalScrollback: clampTerminalScrollback(raw.terminalScrollback),
     confirmMultilinePaste: raw.confirmMultilinePaste !== false,
     copyOnSelect: raw.copyOnSelect === true,
     magpieAutoStart: raw.magpieAutoStart !== false,
+    shellAutoIntegration: raw.shellAutoIntegration === true,
     shortcuts: normalizeShortcutMap(raw.shortcuts),
     embitDefault: normalizeEmbitDefaultClient(raw.embitDefault),
   };
   const prev = state.settings || {};
+  const prevCustomSignature = JSON.stringify(normalizeCustomTerminalThemeClient(prev.terminalCustomTheme));
+  const nextCustomSignature = JSON.stringify(next.terminalCustomTheme);
   const appearanceChanged =
     Number(state.fontSize) !== next.terminalFontSize ||
+    normalizeTerminalFontFamily(prev.terminalFontFamily) !== next.terminalFontFamily ||
+    clampTerminalLineHeight(prev.terminalLineHeight) !== next.terminalLineHeight ||
+    normalizeTerminalTheme(prev.terminalTheme) !== next.terminalTheme ||
+    prevCustomSignature !== nextCustomSignature ||
     prev.terminalCursorStyle !== next.terminalCursorStyle ||
     prev.terminalCursorBlink !== next.terminalCursorBlink ||
+    prev.terminalScreenReaderMode !== next.terminalScreenReaderMode ||
     prev.terminalScrollback !== next.terminalScrollback;
+  const themeChanged =
+    prev.terminalTheme !== undefined &&
+    (normalizeTerminalTheme(prev.terminalTheme) !== next.terminalTheme ||
+      prevCustomSignature !== nextCustomSignature);
   state.settings = next;
   state.fontSize = next.terminalFontSize;
-  if (appearanceChanged) applyTerminalOptions();
+  if (appearanceChanged) applyTerminalOptions({ themeChanged });
 }
 
 async function loadSettings() {
@@ -1280,13 +1715,14 @@ function createPaneView(paneId) {
   const paneEl = document.createElement('section');
   paneEl.className = 'pane';
   paneEl.dataset.paneId = paneId;
+  const searchHistoryId = `pane-search-history-${String(paneId).replace(/[^A-Za-z0-9_-]/g, '_')}`;
   paneEl.innerHTML = `
     <header class="pane-header" data-role="header"></header>
     <div class="pane-body">
       <div class="terminal-wrap"><div class="terminal-host" data-role="host"></div></div>
       <button class="pane-scroll-bottom" data-role="scroll-bottom" type="button" title="滚动到底部" aria-label="滚动到底部" hidden>↓</button>
       <div class="pane-search" data-role="search" hidden>
-        <input class="pane-search-input" data-role="search-input" type="text" placeholder="在终端中搜索" spellcheck="false" autocomplete="off" aria-label="在终端中搜索" />
+        <input class="pane-search-input" data-role="search-input" type="text" list="${searchHistoryId}" placeholder="在终端中搜索" spellcheck="false" autocomplete="off" aria-label="在终端中搜索" />
         <button class="pane-search-btn pane-search-toggle" type="button" data-search-toggle="caseSensitive" title="区分大小写 (Alt+C)" aria-label="区分大小写" aria-pressed="false">Aa</button>
         <button class="pane-search-btn pane-search-toggle" type="button" data-search-toggle="wholeWord" title="全词匹配 (Alt+W)" aria-label="全词匹配" aria-pressed="false">W</button>
         <button class="pane-search-btn pane-search-toggle" type="button" data-search-toggle="regex" title="正则表达式 (Alt+R)" aria-label="正则表达式" aria-pressed="false">.*</button>
@@ -1295,6 +1731,7 @@ function createPaneView(paneId) {
         <button class="pane-search-btn" type="button" data-search-action="next" title="下一个 (Enter)" aria-label="下一个">↓</button>
         <button class="pane-search-btn" type="button" data-search-action="export" title="导出搜索结果" aria-label="导出搜索结果">⤓</button>
         <button class="pane-search-btn" type="button" data-search-action="close" title="关闭 (Esc)" aria-label="关闭搜索">✕</button>
+        <datalist id="${searchHistoryId}" data-role="search-history"></datalist>
       </div>
       <div class="pane-exit" data-role="exit" hidden></div>
     </div>`;
@@ -1305,6 +1742,7 @@ function createPaneView(paneId) {
   const searchEl = paneEl.querySelector('[data-role="search"]');
   const searchInput = paneEl.querySelector('[data-role="search-input"]');
   const searchCount = paneEl.querySelector('[data-role="search-count"]');
+  const searchHistoryEl = paneEl.querySelector('[data-role="search-history"]');
   const view = {
     paneId,
     paneEl,
@@ -1314,12 +1752,27 @@ function createPaneView(paneId) {
     searchEl,
     searchInput,
     searchCount,
+    searchHistoryEl,
     searchAddon: null,
+    bellDisposable: null,
+    writeBacklog: '',
+    terminalWriting: false,
     searchResults: null,
     searchInvalidRegex: null,
     searchResultsDisposable: null,
     searchDebounceTimer: null,
     webgl: null,
+    webglRecoveryTimer: null,
+    webglHealthyTimer: null,
+    webglRecoveryAttempts: 0,
+    webglContextLostHandler: null,
+    commandMarks: [],
+    commandMarkSeq: 0,
+    commandMarkEpoch: 0,
+    pendingCommandMark: null,
+    activeCommandMark: null,
+    lastCommandMark: null,
+    oscMarkDisposables: [],
     term: null,
     fit: null,
     ro: null,
@@ -1351,6 +1804,7 @@ function createPaneView(paneId) {
   state.terminal.set(paneId, view);
   state.paneEls.set(paneId, paneEl);
   syncPaneSearchToggles(view);
+  refreshSearchHistoryDatalists();
 
   host.addEventListener(
     'keydown',
@@ -1692,9 +2146,25 @@ function snapshotPaneText(view) {
   return lines.join('\n');
 }
 
+function snapshotVisiblePaneText(view) {
+  const term = view?.term;
+  const buffer = term?.buffer?.active;
+  if (!term || !buffer) return '';
+  const rows = Math.max(1, Number(term.rows) || 24);
+  const viewportY = Math.max(0, Number(buffer.viewportY) || 0);
+  const end = Math.min(viewportY + rows, buffer.length);
+  const lines = [];
+  for (let i = viewportY; i < end; i++) {
+    const line = buffer.getLine(i);
+    lines.push(line ? line.translateToString(true) : '');
+  }
+  while (lines.length && !lines[lines.length - 1]) lines.pop();
+  return lines.join('\n');
+}
+
 function capturePaneFrame(view) {
   if (!view?.term || view.disposed || view.recordLimited) return false;
-  const text = snapshotPaneText(view);
+  const text = snapshotVisiblePaneText(view);
   if (!view.recordFrames.length) {
     view.recordStart = Date.now();
     view.recordFrames.push({ t: 0, text });
@@ -1710,6 +2180,10 @@ function capturePaneFrame(view) {
   if (view.recordFrames.length >= 300 || view.recordChars + text.length > 2 * 1024 * 1024) {
     view.recordLimited = true;
     view.recordDirty = false;
+    if (view.recordTimer) {
+      clearInterval(view.recordTimer);
+      view.recordTimer = null;
+    }
     return false;
   }
   view.recordFrames.push({ t: Math.max(0, Date.now() - view.recordStart), text });
@@ -1889,19 +2363,730 @@ function updatePaneScrollBottom(view) {
   view.scrollBottomEl.hidden = !scrolledUp;
 }
 
+function scheduleWebglRecovery(view) {
+  if (!view || view.disposed || !view.term) return;
+  const attempt = Math.max(0, Number(view.webglRecoveryAttempts) || 0);
+  const delay = WEBGL_RECOVERY_DELAYS[Math.min(attempt, WEBGL_RECOVERY_DELAYS.length - 1)];
+  view.webglRecoveryAttempts = attempt + 1;
+  clearTimeout(view.webglRecoveryTimer);
+  view.webglRecoveryTimer = setTimeout(() => {
+    view.webglRecoveryTimer = null;
+    if (view.disposed || !view.term || view.webgl) return;
+    loadWebglForView(view, { retryOnFailure: true });
+  }, delay);
+}
+
+function loadWebglForView(view, { retryOnFailure = false } = {}) {
+  if (!view?.term || view.disposed || view.webgl) return Boolean(view?.webgl);
+  const WebglCtor = window.WebglAddon?.WebglAddon || window.WebglAddon;
+  if (!WebglCtor) return false;
+  try {
+    const webgl = new WebglCtor();
+    let contextLost = false;
+    webgl.onContextLoss(() => {
+      if (contextLost) return;
+      contextLost = true;
+      if (view.webgl !== webgl) {
+        try {
+          webgl.dispose();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      view.webgl = null;
+      clearTimeout(view.webglHealthyTimer);
+      view.webglHealthyTimer = null;
+      // Disposing restores xterm's DOM renderer; the PTY keeps running.
+      try {
+        webgl.dispose();
+      } catch {
+        // ignore
+      }
+      if (!view.disposed) scheduleWebglRecovery(view);
+    });
+    view.webgl = webgl;
+    try {
+      view.term.loadAddon(webgl);
+    } catch (err) {
+      if (view.webgl === webgl) view.webgl = null;
+      throw err;
+    }
+    if (view.webgl !== webgl) return false;
+    clearTimeout(view.webglHealthyTimer);
+    view.webglHealthyTimer = setTimeout(() => {
+      view.webglHealthyTimer = null;
+      if (view.webgl === webgl) view.webglRecoveryAttempts = 0;
+    }, 10000);
+    try {
+      view.term.refresh?.(0, view.term.rows - 1);
+    } catch {
+      // ignore refresh failures during recovery
+    }
+    return true;
+  } catch {
+    view.webgl = null;
+    if (retryOnFailure) scheduleWebglRecovery(view);
+    return false;
+  }
+}
+
+function formatCommandDuration(ms) {
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value < 0) return '—';
+  if (value < 1000) return `${Math.round(value)} ms`;
+  if (value < 60000) return `${(value / 1000).toFixed(value < 10000 ? 2 : 1)} s`;
+  const minutes = Math.floor(value / 60000);
+  const seconds = Math.round((value % 60000) / 1000);
+  return `${minutes}m ${seconds}s`;
+}
+
+function disposeCommandMarker(marker) {
+  if (!marker) return;
+  try {
+    marker.dispose?.();
+  } catch {
+    // ignore
+  }
+}
+
+function disposeCommandMarkEntry(entry) {
+  if (!entry) return;
+  disposeCommandMarker(entry.promptMarker);
+  disposeCommandMarker(entry.commandMarker);
+  disposeCommandMarker(entry.endMarker);
+  try {
+    entry.decoration?.dispose?.();
+  } catch {
+    // ignore
+  }
+  entry.promptMarker = null;
+  entry.commandMarker = null;
+  entry.endMarker = null;
+  entry.decoration = null;
+}
+
+function disposeCommandMarkRecords(view) {
+  if (!view) return;
+  for (const entry of view.commandMarks || []) disposeCommandMarkEntry(entry);
+  disposeCommandMarkEntry(view.pendingCommandMark);
+  disposeCommandMarkEntry(view.activeCommandMark);
+  view.pendingCommandMark = null;
+  view.activeCommandMark = null;
+}
+
+function resetCommandMarkRecords(view) {
+  if (!view) return;
+  view.commandMarkEpoch = (Number(view.commandMarkEpoch) || 0) + 1;
+  disposeCommandMarkRecords(view);
+  view.commandMarks = [];
+  view.lastCommandMark = null;
+  try {
+    modalCommandMarksSync?.();
+  } catch {
+    // ignore modal refresh errors
+  }
+}
+
+function restoreCommandMarksFromSnapshot(view, marks) {
+  if (!view?.term || !Array.isArray(marks) || !marks.length) return;
+  try {
+    const buffer = view.term.buffer.active;
+    const cursorLine = buffer.baseY + buffer.cursorY;
+    for (const raw of marks) {
+      if (!raw || typeof raw !== 'object') continue;
+      const entry = createCommandMarkEntry(view);
+      entry.command = String(raw.command || '').slice(0, 600);
+      entry.startedAt = Number(raw.startedAt) || 0;
+      entry.endedAt = Number(raw.endedAt) || 0;
+      entry.durationMs = Number.isFinite(Number(raw.durationMs)) && raw.durationMs !== null
+        ? Math.max(0, Number(raw.durationMs))
+        : null;
+      entry.exitCode = Number.isInteger(raw.exitCode) ? raw.exitCode : null;
+      entry.running = raw.running === true;
+      entry.done = raw.done !== false;
+      entry.promptAt = Number(raw.promptAt) || entry.startedAt || 0;
+      if (Number.isInteger(raw.line) && raw.line >= 0) {
+        entry.commandFallbackLine = raw.line;
+        try {
+          if (typeof view.term.registerMarker === 'function') {
+            entry.commandMarker = view.term.registerMarker(raw.line - cursorLine);
+          }
+        } catch {
+          entry.commandMarker = null;
+        }
+      }
+      if (Number.isInteger(raw.endLine) && raw.endLine >= 0) {
+        entry.endFallbackLine = raw.endLine;
+        try {
+          if (typeof view.term.registerMarker === 'function') {
+            entry.endMarker = view.term.registerMarker(raw.endLine - cursorLine);
+          }
+        } catch {
+          entry.endMarker = null;
+        }
+      }
+      updateCommandMarkDecoration(view, entry);
+      view.commandMarks.push(entry);
+    }
+    while (view.commandMarks.length > COMMAND_MARK_LIMIT) disposeCommandMarkEntry(view.commandMarks.shift());
+    view.lastCommandMark = [...view.commandMarks].reverse().find((entry) => !entry.running) || null;
+    updatePaneUI(view.paneId);
+    try {
+      modalCommandMarksSync?.();
+    } catch {
+      // ignore modal refresh errors
+    }
+  } catch {
+    // Snapshot mark restoration is best-effort.
+  }
+}
+
+function createCommandMarkEntry(view) {
+  view.commandMarkSeq = (Number(view.commandMarkSeq) || 0) + 1;
+  return {
+    id: view.commandMarkSeq,
+    command: '',
+    promptMarker: null,
+    commandMarker: null,
+    endMarker: null,
+    promptFallbackLine: -1,
+    commandFallbackLine: -1,
+    endFallbackLine: -1,
+    promptAt: 0,
+    startedAt: 0,
+    endedAt: 0,
+    durationMs: null,
+    exitCode: null,
+    running: false,
+    done: false,
+    promptColumns: 0,
+    decoration: null,
+  };
+}
+
+function currentTerminalBufferLine(view) {
+  try {
+    const buffer = view?.term?.buffer?.active;
+    return buffer ? buffer.baseY + buffer.cursorY : -1;
+  } catch {
+    return -1;
+  }
+}
+
+function registerCommandMarkMarker(view, entry, markerKey, fallbackKey, offset = 0) {
+  if (entry[markerKey]) disposeCommandMarker(entry[markerKey]);
+  entry[markerKey] = null;
+  try {
+    if (typeof view.term?.registerMarker === 'function') entry[markerKey] = view.term.registerMarker(offset);
+  } catch {
+    entry[markerKey] = null;
+  }
+  const line = currentTerminalBufferLine(view);
+  entry[fallbackKey] = line >= 0 ? line + offset : -1;
+}
+
+function markerLineFor(entry, markerKey, fallbackKey) {
+  const marker = entry?.[markerKey];
+  if (marker) {
+    const line = Number(marker.line);
+    return Number.isFinite(line) && line >= 0 ? line : -1;
+  }
+  const fallback = Number(entry?.[fallbackKey]);
+  return Number.isFinite(fallback) && fallback >= 0 ? fallback : -1;
+}
+
+function commandMarkLine(entry) {
+  const commandLine = markerLineFor(entry, 'commandMarker', 'commandFallbackLine');
+  if (commandLine >= 0) return commandLine;
+  return markerLineFor(entry, 'promptMarker', 'promptFallbackLine');
+}
+
+function commandMarkEndLine(entry) {
+  return markerLineFor(entry, 'endMarker', 'endFallbackLine');
+}
+
+function updateCommandMarkDecoration(view, entry) {
+  if (!view?.term || !entry) return;
+  if (entry.decoration) {
+    try {
+      entry.decoration.dispose?.();
+    } catch {
+      // ignore
+    }
+    entry.decoration = null;
+  }
+  if (typeof view.term.registerDecoration !== 'function') return;
+  const marker = entry.commandMarker || entry.promptMarker;
+  if (!marker || Number(marker.line) < 0) return;
+  const color = entry.running
+    ? '#58a6ff'
+    : entry.exitCode === 0
+      ? '#3fb950'
+      : Number.isFinite(entry.exitCode)
+        ? '#f85149'
+        : '#8b949e';
+  try {
+    entry.decoration = view.term.registerDecoration({
+      marker,
+      overviewRulerOptions: { color, position: 'right' },
+    });
+  } catch {
+    entry.decoration = null;
+  }
+}
+
+function collectCommandOutput(view, entry) {
+  const startLine = commandMarkLine(entry);
+  const endLine = commandMarkEndLine(entry);
+  if (startLine < 0 || endLine <= startLine) return '';
+  try {
+    const buffer = view?.term?.buffer?.active;
+    if (!buffer) return '';
+    const lines = [];
+    let total = 0;
+    for (let y = startLine + 1; y < endLine && lines.length < 500; y += 1) {
+      const text = buffer.getLine(y)?.translateToString(true) ?? '';
+      if (total + text.length > 128 * 1024) break;
+      lines.push(text);
+      total += text.length + 1;
+    }
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    return lines.join('\n');
+  } catch {
+    return '';
+  }
+}
+
+function commandMarkRecords(view) {
+  if (!view) return [];
+  const records = [];
+  const seen = new Set();
+  for (const entry of [...(view.commandMarks || []), view.activeCommandMark]) {
+    if (!entry || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    const line = commandMarkLine(entry);
+    if (line >= 0) records.push({ entry, line });
+  }
+  records.sort((a, b) => a.line - b.line || a.entry.id - b.entry.id);
+  return records;
+}
+
+function readCommandTextAtC(view, entry) {
+  try {
+    const buffer = view.term?.buffer?.active;
+    if (!buffer) return { text: '', offset: 0 };
+    const cursorLine = buffer.baseY + buffer.cursorY;
+    const promptColumns = Math.max(0, Number(entry?.promptColumns) || 0);
+    for (const offset of [0, -1]) {
+      const y = cursorLine + offset;
+      if (y < 0) continue;
+      const line = buffer.getLine(y);
+      if (!line) continue;
+      const fullText = line.translateToString(true).trim();
+      if (!fullText) continue;
+      if (promptColumns > 0) {
+        const commandText = line.translateToString(true, promptColumns).trim();
+        if (commandText) return { text: commandText.slice(0, 600), offset };
+      }
+      return { text: fullText.slice(0, 600), offset };
+    }
+  } catch {
+    // ignore text capture failures
+  }
+  return { text: '', offset: 0 };
+}
+
+function handleCommandMarkOsc(view, rawData) {
+  if (!view?.term || view.disposed) return;
+  const parts = String(rawData || '').split(';');
+  const type = String(parts[0] || '').trim().toUpperCase();
+  if (!type) return;
+  const now = Date.now();
+  try {
+    if (type === 'A') {
+      if (view.pendingCommandMark && !view.pendingCommandMark.running) {
+        disposeCommandMarkEntry(view.pendingCommandMark);
+      }
+      const entry = createCommandMarkEntry(view);
+      entry.promptAt = now;
+      registerCommandMarkMarker(view, entry, 'promptMarker', 'promptFallbackLine');
+      view.pendingCommandMark = entry;
+      return;
+    }
+    if (type === 'B') {
+      if (!view.pendingCommandMark) {
+        const entry = createCommandMarkEntry(view);
+        entry.promptAt = now;
+        registerCommandMarkMarker(view, entry, 'promptMarker', 'promptFallbackLine');
+        view.pendingCommandMark = entry;
+      }
+      try {
+        view.pendingCommandMark.promptColumns = view.term?.buffer?.active?.cursorX || 0;
+      } catch {
+        view.pendingCommandMark.promptColumns = 0;
+      }
+      return;
+    }
+    if (type === 'C') {
+      const entry = view.pendingCommandMark || (view.pendingCommandMark = createCommandMarkEntry(view));
+      if (!entry.promptMarker && entry.promptFallbackLine < 0) {
+        entry.promptAt = entry.promptAt || now;
+        registerCommandMarkMarker(view, entry, 'promptMarker', 'promptFallbackLine');
+      }
+      const captured = readCommandTextAtC(view, entry);
+      entry.command = captured.text;
+      entry.startedAt = now;
+      entry.running = true;
+      registerCommandMarkMarker(view, entry, 'commandMarker', 'commandFallbackLine', captured.offset);
+      updateCommandMarkDecoration(view, entry);
+      view.activeCommandMark = entry;
+      updatePaneUI(view.paneId);
+      try {
+        modalCommandMarksSync?.();
+      } catch {
+        // ignore modal refresh errors
+      }
+      return;
+    }
+    if (type === 'D') {
+      const entry = view.activeCommandMark || view.pendingCommandMark;
+      if (!entry) return;
+      const codeText = String(parts[1] ?? '').trim();
+      const exitCode = /^-?\d+$/.test(codeText) ? Number(codeText) : null;
+      entry.endedAt = now;
+      entry.running = false;
+      entry.done = true;
+      entry.exitCode = exitCode;
+      entry.durationMs = entry.startedAt > 0 ? Math.max(0, now - entry.startedAt) : null;
+      registerCommandMarkMarker(view, entry, 'endMarker', 'endFallbackLine');
+      updateCommandMarkDecoration(view, entry);
+      if (!view.commandMarks.includes(entry)) {
+        view.commandMarks.push(entry);
+        while (view.commandMarks.length > COMMAND_MARK_LIMIT) {
+          disposeCommandMarkEntry(view.commandMarks.shift());
+        }
+      }
+      view.lastCommandMark = entry;
+      view.pendingCommandMark = null;
+      view.activeCommandMark = null;
+      updatePaneUI(view.paneId);
+      try {
+        modalCommandMarksSync?.();
+      } catch {
+        // ignore modal refresh errors
+      }
+    }
+  } catch {
+    // Command marks are best-effort; never break terminal parsing.
+  }
+}
+
+function registerCommandMarkHandlers(term, view) {
+  const parser = term?.parser;
+  if (!parser || typeof parser.registerOscHandler !== 'function') return;
+  for (const ident of [133, 633]) {
+    try {
+      const disposable = parser.registerOscHandler(ident, (data) => {
+        handleCommandMarkOsc(view, data);
+        return true;
+      });
+      if (disposable) view.oscMarkDisposables.push(disposable);
+    } catch {
+      // OSC 133 command marks are optional.
+    }
+  }
+}
+
+function commandMarkStatusLabel(entry) {
+  if (!entry) return '';
+  if (entry.running) return '运行中';
+  if (entry.exitCode === 0) return '成功';
+  if (Number.isFinite(entry.exitCode)) return `失败 · 退出码 ${entry.exitCode}`;
+  return '已完成';
+}
+
+function commandMarkStatusClass(entry) {
+  if (entry?.running) return 'is-running';
+  if (entry?.exitCode === 0) return 'is-ok';
+  if (Number.isFinite(entry?.exitCode)) return 'is-fail';
+  return 'is-neutral';
+}
+
+function commandMarkTooltip(entry) {
+  if (!entry) return '';
+  return [
+    `最近命令：${commandMarkStatusLabel(entry)}`,
+    entry.durationMs != null ? `耗时：${formatCommandDuration(entry.durationMs)}` : '',
+    entry.command ? `命令：${entry.command}` : '',
+    '点击查看命令记录',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function scrollToCommandMark(view, entry) {
+  if (!view?.term || !entry) return false;
+  const line = commandMarkLine(entry);
+  if (line < 0) return false;
+  try {
+    view.term.scrollToLine(line);
+  } catch {
+    return false;
+  }
+  updatePaneScrollBottom(view);
+  flashPanes([view.paneId]);
+  return true;
+}
+
+function jumpToAdjacentCommandMark(view, direction) {
+  if (!view?.term) return false;
+  const records = commandMarkRecords(view);
+  if (!records.length) {
+    showToast({
+      tone: 'info',
+      title: '当前窗格没有命令标记',
+      text: 'Shell 集成发出 OSC 133（A/B/C/D）序列后会自动记录命令。',
+      timeout: 2600,
+    });
+    return false;
+  }
+  const buffer = view.term.buffer?.active;
+  const atBottom = Boolean(buffer && buffer.viewportY >= buffer.baseY);
+  const reference = buffer ? (atBottom ? buffer.baseY + buffer.cursorY : buffer.viewportY) : 0;
+  let target = null;
+  if (direction < 0) {
+    for (let i = records.length - 1; i >= 0; i -= 1) {
+      if (records[i].line < reference) {
+        target = records[i];
+        break;
+      }
+    }
+    if (!target) {
+      showToast({ tone: 'info', title: '已经是第一条命令', timeout: 1800 });
+      return false;
+    }
+  } else {
+    if (atBottom) {
+      showToast({ tone: 'info', title: '已经是最后一条命令', timeout: 1800 });
+      return false;
+    }
+    target = records.find((record) => record.line > reference) || null;
+    if (!target) {
+      showToast({ tone: 'info', title: '已经是最后一条命令', timeout: 1800 });
+      return false;
+    }
+  }
+  if (!scrollToCommandMark(view, target.entry)) return false;
+  focusTerminal(view.paneId);
+  return true;
+}
+
+function shellIntegrationDirText() {
+  const base = String(state.configDir || '').replace(/[\\/]+$/, '');
+  if (!base) return '';
+  const sep = state.platform === 'win32' || base.includes('\\') ? '\\' : '/';
+  return `${base}${sep}shell-integration`;
+}
+
+function commandMarkEntryById(view, id) {
+  const wanted = Number(id);
+  if (!Number.isInteger(wanted)) return null;
+  return (
+    [...(view?.commandMarks || []), view?.activeCommandMark].find((entry) => entry && entry.id === wanted) || null
+  );
+}
+
+function commandMarkCurrentDuration(entry) {
+  if (!entry) return null;
+  if (entry.running && entry.startedAt > 0) return Math.max(0, Date.now() - entry.startedAt);
+  return entry.durationMs;
+}
+
+function openCommandMarksModal(paneId) {
+  const meta = state.panes.get(paneId);
+  const view = state.terminal.get(paneId);
+  if (!meta || !view?.term) return;
+  const integrationDir = shellIntegrationDirText();
+  const scriptHint = integrationDir
+    ? `<br /><span class="command-marks-hint">可选集成脚本：<code>${esc(integrationDir)}</code>（agentsplit-powershell.ps1 / agentsplit-posix.sh）；在 Shell 配置中 dot-source 后重启 Shell 即可发出序列。</span>`
+    : '';
+  const html = `
+    ${modalHeader('命令记录', `窗格：${meta.title || paneId} · OSC 133 命令标记`)}
+    <div class="modal-body">
+      <div class="command-marks-list" id="command-marks-list"></div>
+    </div>
+    <div class="modal-foot">
+      <span class="window-hint">点击命令跳转到对应位置 · 最多保留最近 ${COMMAND_MARK_LIMIT} 条</span>
+      <span class="foot-spacer"></span>
+      <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
+    </div>`;
+  let render = () => {};
+  let tickTimer = null;
+  const stopTimer = () => {
+    if (tickTimer) {
+      clearInterval(tickTimer);
+      tickTimer = null;
+    }
+  };
+  openModal({
+    html,
+    onClose: () => {
+      stopTimer();
+      if (modalCommandMarksSync === render) modalCommandMarksSync = null;
+    },
+    onMount(modal, close) {
+      const listEl = modal.querySelector('#command-marks-list');
+      const syncTimer = (entries) => {
+        stopTimer();
+        if (!entries.some((entry) => entry.running)) return;
+        tickTimer = setInterval(() => {
+          if (!modal.isConnected) {
+            stopTimer();
+            return;
+          }
+          render();
+        }, 1000);
+      };
+      render = () => {
+        if (!modal.isConnected || !listEl) return;
+        const all = [...(view.commandMarks || [])];
+        if (view.activeCommandMark && !all.includes(view.activeCommandMark)) all.push(view.activeCommandMark);
+        const entries = all.slice().reverse();
+        syncTimer(entries);
+        if (!entries.length) {
+          listEl.innerHTML = `<div class="command-marks-empty">当前窗格还没有 OSC 133 命令标记。<br />当 Shell 集成在提示符与命令前后输出 OSC 133（A/B/C/D）序列后，这里会显示每条命令的状态、退出码和耗时，并支持跳转定位。${scriptHint}</div>`;
+          return;
+        }
+        const paneRunning = Boolean(state.panes.get(paneId)?.running);
+        listEl.innerHTML = entries
+          .map((entry) => {
+            const canJump = commandMarkLine(entry) >= 0;
+            const canCopy = Boolean(entry.command);
+            const canCopyOutput = !entry.running && commandMarkEndLine(entry) > commandMarkLine(entry);
+            const canRerun = canCopy && !entry.running && paneRunning;
+            const duration = commandMarkCurrentDuration(entry);
+            const jumpTitle = canJump
+              ? entry.command || ''
+              : '该命令已滑出当前回滚缓冲区，无法跳转';
+            return `
+          <div class="command-mark-row ${commandMarkStatusClass(entry)} ${canJump ? '' : 'is-stale'}">
+            <button class="command-mark-main" type="button" data-command-mark-id="${entry.id}" ${canJump ? '' : 'disabled'} title="${esc(jumpTitle)}">
+              <span class="command-mark-status">${esc(commandMarkStatusLabel(entry))}</span>
+              <span class="command-mark-duration">${esc(formatCommandDuration(duration))}</span>
+              <span class="command-mark-text">${esc(entry.command || '（未捕获命令文本）')}</span>
+              <span class="command-mark-time">${esc(formatLocalTimestamp(entry.endedAt || entry.startedAt || entry.promptAt))}</span>
+            </button>
+            <span class="command-mark-actions">
+              <button class="btn btn-mini command-mark-action" type="button" data-command-mark-copy="${entry.id}" ${canCopy ? '' : 'disabled'} title="复制命令文本">复制</button>
+              <button class="btn btn-mini command-mark-action" type="button" data-command-mark-output="${entry.id}" ${canCopyOutput ? '' : 'disabled'} title="复制该命令在回滚缓冲区中的输出">输出</button>
+              <button class="btn btn-mini command-mark-action" type="button" data-command-mark-rerun="${entry.id}" ${canRerun ? '' : 'disabled'} title="在当前窗格重新执行该命令">重跑</button>
+            </span>
+          </div>`;
+          })
+          .join('');
+      };
+      modalCommandMarksSync = render;
+      render();
+      listEl.addEventListener('click', (event) => {
+        const outputBtn = event.target.closest('[data-command-mark-output]');
+        if (outputBtn) {
+          const entry = commandMarkEntryById(view, outputBtn.dataset.commandMarkOutput);
+          const output = collectCommandOutput(view, entry);
+          if (!output) {
+            showToast({
+              tone: 'info',
+              title: '没有可复制的输出',
+              text: '命令输出为空或已滑出当前回滚缓冲区。',
+              timeout: 2600,
+            });
+            return;
+          }
+          Promise.resolve(writeClipboard(output))
+            .then((ok) => {
+              if (ok) {
+                showToast({
+                  tone: 'success',
+                  title: '已复制命令输出',
+                  text: `${output.split('\n').length} 行 · ${output.replace(/\s+/g, ' ').slice(0, 100)}`,
+                  timeout: 2600,
+                });
+              } else {
+                showToast({ tone: 'error', title: '复制失败', text: '无法写入系统剪贴板' });
+              }
+            })
+            .catch(() => {});
+          return;
+        }
+        const copyBtn = event.target.closest('[data-command-mark-copy]');
+        if (copyBtn) {
+          const entry = commandMarkEntryById(view, copyBtn.dataset.commandMarkCopy);
+          if (!entry?.command) return;
+          Promise.resolve(writeClipboard(entry.command))
+            .then((ok) => {
+              if (ok) {
+                showToast({
+                  tone: 'success',
+                  title: '已复制命令',
+                  text: entry.command.slice(0, 120),
+                  timeout: 2200,
+                });
+              } else {
+                showToast({ tone: 'error', title: '复制失败', text: '无法写入系统剪贴板' });
+              }
+            })
+            .catch(() => {});
+          return;
+        }
+        const rerunBtn = event.target.closest('[data-command-mark-rerun]');
+        if (rerunBtn) {
+          const entry = commandMarkEntryById(view, rerunBtn.dataset.commandMarkRerun);
+          if (!entry?.command) return;
+          const paneMeta = state.panes.get(paneId);
+          if (!paneMeta?.running) {
+            showToast({ tone: 'warning', title: '窗格进程已退出', text: '请先重启窗格再执行命令。' });
+            return;
+          }
+          if (modalCommandMarksSync === render) modalCommandMarksSync = null;
+          close({ restoreFocus: false });
+          focusTerminal(paneId);
+          sendTerminalInput(paneId, `${entry.command}\r`);
+          return;
+        }
+        const jumpBtn = event.target.closest('[data-command-mark-id]');
+        if (!jumpBtn) return;
+        const entry = commandMarkEntryById(view, jumpBtn.dataset.commandMarkId);
+        if (!entry) return;
+        if (modalCommandMarksSync === render) modalCommandMarksSync = null;
+        close({ restoreFocus: false });
+        if (scrollToCommandMark(view, entry)) focusTerminal(paneId);
+      });
+    },
+  });
+}
+
 function openTerminalForView(view) {
   if (view.term) return;
+  const themeId = normalizeTerminalTheme(state.settings?.terminalTheme);
+  const themeConfig = terminalThemeConfig(themeId);
+  if (view.paneEl) {
+    view.paneEl.style.setProperty('--terminal-bg', themeConfig.background);
+    view.paneEl.dataset.terminalTheme = themeConfig.id;
+    view.paneEl.dataset.terminalThemeTone = themeConfig.isLight ? 'light' : 'dark';
+  }
   const term = new window.Terminal({
     cols: 80,
     rows: 24,
     cursorBlink: state.settings?.terminalCursorBlink !== false,
     cursorStyle: normalizeTerminalCursorStyle(state.settings?.terminalCursorStyle),
     cursorInactiveStyle: 'outline',
-    fontFamily: FONT_FAMILY,
+    screenReaderMode: state.settings?.terminalScreenReaderMode === true,
+    overviewRuler: { width: 8 },
+    fontFamily: terminalFontFamily(),
     fontSize: state.fontSize,
     fontWeight: '400',
     fontWeightBold: '600',
-    lineHeight: 1.2,
+    lineHeight: clampTerminalLineHeight(state.settings?.terminalLineHeight),
     letterSpacing: 0,
     scrollback: clampTerminalScrollback(state.settings?.terminalScrollback),
     smoothScrollDuration: 0,
@@ -1909,7 +3094,13 @@ function openTerminalForView(view) {
     allowTransparency: false,
     allowProposedApi: true,
     windowsPty: state.platform === 'win32' ? { backend: 'conpty', buildNumber: 22000 } : undefined,
-    theme: TERMINAL_THEME,
+    theme: themeConfig.theme,
+    linkHandler: {
+      activate(event, uri) {
+        event?.preventDefault?.();
+        handleOsc8Link(view, uri);
+      },
+    },
   });
   const FitCtor = window.FitAddon?.FitAddon || window.FitAddon;
   const fit = new FitCtor();
@@ -1926,26 +3117,27 @@ function openTerminalForView(view) {
   view.term = term;
   view.fit = fit;
   term.open(view.host);
-
-  const WebglCtor = window.WebglAddon?.WebglAddon || window.WebglAddon;
-  if (WebglCtor) {
-    try {
-      const webgl = new WebglCtor();
-      webgl.onContextLoss(() => {
-        // Disposing restores xterm's default renderer; the session keeps running.
-        try {
-          webgl.dispose();
-        } catch {
-          // ignore
-        }
-        view.webgl = null;
-      });
-      term.loadAddon(webgl);
-      view.webgl = webgl;
-    } catch {
+  if (!view.webglContextLostHandler) {
+    view.webglContextLostHandler = (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLCanvasElement) || target.classList.contains('xterm-link-layer')) return;
+      const webgl = view.webgl;
+      if (!webgl || view.disposed) return;
+      event.preventDefault?.();
       view.webgl = null;
-    }
+      clearTimeout(view.webglHealthyTimer);
+      view.webglHealthyTimer = null;
+      try {
+        webgl.dispose();
+      } catch {
+        // ignore
+      }
+      if (!view.disposed) scheduleWebglRecovery(view);
+    };
+    view.host.addEventListener('webglcontextlost', view.webglContextLostHandler, true);
   }
+
+  loadWebglForView(view);
   const ImageCtor = window.ImageAddon?.ImageAddon || window.ImageAddon;
   if (ImageCtor) {
     try {
@@ -1970,7 +3162,7 @@ function openTerminalForView(view) {
   const SearchCtor = window.SearchAddon?.SearchAddon || window.SearchAddon;
   if (SearchCtor) {
     try {
-      const searchAddon = new SearchCtor();
+      const searchAddon = new SearchCtor({ highlightLimit: TERMINAL_SEARCH_HIGHLIGHT_LIMIT });
       term.loadAddon(searchAddon);
       view.searchAddon = searchAddon;
       view.searchResultsDisposable = searchAddon.onDidChangeResults((event) => {
@@ -1998,7 +3190,11 @@ function openTerminalForView(view) {
 
   term.onData((data) => onTerminalData(view.paneId, data));
   term.attachCustomKeyEventHandler((event) => handleTerminalKey(view, event));
+  if (typeof term.onBell === 'function') {
+    view.bellDisposable = term.onBell(() => handleTerminalBell(view));
+  }
   registerFileLinkProvider(term, view);
+  registerCommandMarkHandlers(term, view);
   if (typeof term.onScroll === 'function') {
     view.scrollDisposable = term.onScroll(() => updatePaneScrollBottom(view));
   }
@@ -2008,17 +3204,21 @@ function openTerminalForView(view) {
   if (typeof term.onSelectionChange === 'function') {
     view.selectionDisposable = term.onSelectionChange(() => {
       if (state.settings?.copyOnSelect !== true) return;
+      const immediate = view.term.getSelection?.() || '';
+      if (!immediate) {
+        clearTimeout(view.copyOnSelectTimer);
+        view.copyOnSelectTimer = null;
+        view.lastAutoCopied = '';
+        return;
+      }
       clearTimeout(view.copyOnSelectTimer);
       view.copyOnSelectTimer = setTimeout(() => {
         view.copyOnSelectTimer = null;
         if (view.disposed || !view.term) return;
+        if (state.settings?.copyOnSelect !== true) return;
         if (view.searchEl && !view.searchEl.hidden) return;
         const selection = view.term.getSelection?.() || '';
-        if (!selection) {
-          view.lastAutoCopied = '';
-          return;
-        }
-        if (selection === view.lastAutoCopied) return;
+        if (!selection || selection === view.lastAutoCopied) return;
         view.lastAutoCopied = selection;
         writeClipboard(selection);
       }, 120);
@@ -2053,10 +3253,27 @@ function disposeView(paneId) {
   view.recordTimer = null;
   clearTimeout(view.searchDebounceTimer);
   view.searchDebounceTimer = null;
+  clearTimeout(view.webglRecoveryTimer);
+  view.webglRecoveryTimer = null;
+  clearTimeout(view.webglHealthyTimer);
+  view.webglHealthyTimer = null;
+  if (view.webglContextLostHandler) {
+    view.host?.removeEventListener('webglcontextlost', view.webglContextLostHandler, true);
+    view.webglContextLostHandler = null;
+  }
   clearTimeout(view.flashTimer);
   view.flashTimer = null;
   clearTimeout(view.copyOnSelectTimer);
   view.copyOnSelectTimer = null;
+  for (const disposable of view.oscMarkDisposables || []) {
+    try {
+      disposable?.dispose?.();
+    } catch {
+      // ignore
+    }
+  }
+  view.oscMarkDisposables = [];
+  disposeCommandMarkRecords(view);
   try {
     view.scrollDisposable?.dispose();
   } catch {
@@ -2078,6 +3295,11 @@ function disposeView(paneId) {
     // ignore
   }
   try {
+    view.bellDisposable?.dispose?.();
+  } catch {
+    // ignore
+  }
+  try {
     view.linkProviderDisposable?.dispose?.();
   } catch {
     // ignore
@@ -2089,6 +3311,28 @@ function disposeView(paneId) {
   }
   view.term = null;
   view.paneEl.remove();
+}
+
+function refreshSearchHistoryDatalists() {
+  const optionsHtml = (state.searchHistory || [])
+    .map((query) => `<option value="${esc(query)}"></option>`)
+    .join('');
+  for (const view of state.terminal.values()) {
+    if (view.searchHistoryEl) view.searchHistoryEl.innerHTML = optionsHtml;
+  }
+}
+
+function rememberSearchQuery(query) {
+  const clean = String(query || '').trim();
+  if (!clean || clean.length > 300) return;
+  const next = [clean, ...(state.searchHistory || []).filter((item) => item !== clean)].slice(
+    0,
+    SEARCH_HISTORY_LIMIT,
+  );
+  if (next.join('\u0001') === (state.searchHistory || []).join('\u0001')) return;
+  state.searchHistory = next;
+  savePrefsDebounced();
+  refreshSearchHistoryDatalists();
 }
 
 function syncPaneSearchToggles(view) {
@@ -2151,7 +3395,8 @@ function runPaneSearch(view, { previous = false, incremental = false } = {}) {
     return;
   }
   view.searchInvalidRegex = null;
-  const options = { ...TERMINAL_SEARCH_OPTIONS, ...state.paneSearch, incremental: Boolean(incremental) };
+  if (!incremental) rememberSearchQuery(query);
+  const options = { ...terminalSearchOptions(), ...state.paneSearch, incremental: Boolean(incremental) };
   try {
     const found = previous
       ? view.searchAddon.findPrevious(query, options)
@@ -2190,8 +3435,12 @@ function updatePaneSearchCount(view) {
     return;
   }
   view.searchCount.classList.remove('is-empty');
+  const capped = results.resultCount >= TERMINAL_SEARCH_HIGHLIGHT_LIMIT;
   const index = results.resultIndex >= 0 ? results.resultIndex + 1 : '…';
-  view.searchCount.textContent = `${index}/${results.resultCount}`;
+  view.searchCount.textContent = `${index}/${results.resultCount}${capped ? '+' : ''}`;
+  if (capped) {
+    view.searchCount.title = `已达到搜索高亮上限（${TERMINAL_SEARCH_HIGHLIGHT_LIMIT} 条），实际匹配可能更多`;
+  }
 }
 
 function openPaneSearch(paneId) {
@@ -2215,6 +3464,7 @@ function openPaneSearch(paneId) {
 
 function closePaneSearch(view) {
   if (!view?.searchEl) return;
+  if (view.searchInput?.value) rememberSearchQuery(view.searchInput.value);
   clearTimeout(view.searchDebounceTimer);
   view.searchDebounceTimer = null;
   view.searchEl.hidden = true;
@@ -2231,17 +3481,229 @@ function closePaneSearch(view) {
   focusTerminal(view.paneId);
 }
 
+function renderSearchHighlightHtml(text, query, options) {
+  const line = String(text ?? '');
+  const ranges = findPaneSearchMatchRanges(line, query, options);
+  if (!ranges.length) return esc(line);
+  let html = '';
+  let cursor = 0;
+  for (const range of ranges) {
+    if (range.start > cursor) html += esc(line.slice(cursor, range.start));
+    html += `<mark class="all-search-mark">${esc(line.slice(range.start, range.end))}</mark>`;
+    cursor = range.end;
+  }
+  if (cursor < line.length) html += esc(line.slice(cursor));
+  return html;
+}
+
+function openAllPanesSearchModal(initialQuery = '') {
+  const html = `
+    ${modalHeader('所有窗格搜索', `在 ${state.panes.size} 个窗格的回滚缓冲区中搜索`)}
+    <div class="modal-body">
+      <div class="all-search-toolbar">
+        <input class="text-input" id="all-panes-search-input" type="text" list="all-panes-search-history" placeholder="输入关键词或正则，搜索所有窗格…" autocomplete="off" spellcheck="false" value="${esc(initialQuery)}" autofocus />
+        <datalist id="all-panes-search-history">
+          ${(state.searchHistory || []).map((query) => `<option value="${esc(query)}"></option>`).join('')}
+        </datalist>
+        <div class="all-search-options">
+          <label><input type="checkbox" id="all-search-case" ${state.paneSearch.caseSensitive ? 'checked' : ''} /> 区分大小写</label>
+          <label><input type="checkbox" id="all-search-whole" ${state.paneSearch.wholeWord ? 'checked' : ''} /> 全词</label>
+          <label><input type="checkbox" id="all-search-regex" ${state.paneSearch.regex ? 'checked' : ''} /> 正则</label>
+        </div>
+      </div>
+      <div class="all-search-summary window-hint" id="all-panes-search-summary">输入关键词开始搜索所有窗格。</div>
+      <div class="all-search-results" id="all-panes-search-results"></div>
+    </div>
+    <div class="modal-foot">
+      <span class="window-hint">点击结果跳转到对应窗格与行 · 最多显示 ${ALL_PANES_SEARCH_LIMIT} 条 · Esc 关闭</span>
+      <span class="foot-spacer"></span>
+      <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
+    </div>`;
+  let lastQuery = initialQuery;
+  openModal({
+    html,
+    onClose: () => {
+      if (lastQuery && lastQuery.trim()) rememberSearchQuery(lastQuery);
+    },
+    onMount(modal, close) {
+      const inputEl = modal.querySelector('#all-panes-search-input');
+      const summaryEl = modal.querySelector('#all-panes-search-summary');
+      const resultsEl = modal.querySelector('#all-panes-search-results');
+      const caseEl = modal.querySelector('#all-search-case');
+      const wholeEl = modal.querySelector('#all-search-whole');
+      const regexEl = modal.querySelector('#all-search-regex');
+      let timer = null;
+      const options = () => ({
+        caseSensitive: Boolean(caseEl.checked),
+        wholeWord: Boolean(wholeEl.checked),
+        regex: Boolean(regexEl.checked),
+      });
+      const syncOptions = () => {
+        state.paneSearch = { ...state.paneSearch, ...options() };
+        savePrefsDebounced();
+        for (const paneView of state.terminal.values()) syncPaneSearchToggles(paneView);
+      };
+      const renderResults = () => {
+        if (!modal.isConnected) return;
+        const query = String(inputEl.value || '');
+        lastQuery = query;
+        if (!query.trim()) {
+          summaryEl.textContent = '输入关键词开始搜索所有窗格。';
+          resultsEl.innerHTML = '';
+          return;
+        }
+        const searchOptions = options();
+        const validation = validatePaneSearchQuery(query, searchOptions);
+        if (!validation.ok) {
+          summaryEl.textContent = `正则表达式不合法：${validation.error || '请检查语法'}`;
+          resultsEl.innerHTML = '';
+          return;
+        }
+        const items = [];
+        let total = 0;
+        let truncated = false;
+        for (const [paneId, meta] of state.panes.entries()) {
+          const view = state.terminal.get(paneId);
+          if (!view?.term) continue;
+          const lines = collectPaneBufferLines(view);
+          const matches = findPaneSearchMatches(lines, query, searchOptions);
+          total += matches.length;
+          for (const line of matches) {
+            if (items.length >= ALL_PANES_SEARCH_LIMIT) {
+              truncated = true;
+              break;
+            }
+            items.push({
+              paneId,
+              paneTitle: meta.title || paneId,
+              paneLabel: meta.agent?.name || meta.shell?.label || 'Shell',
+              lineNumber: line.number,
+              lineText: line.text,
+            });
+          }
+          if (items.length >= ALL_PANES_SEARCH_LIMIT) {
+            truncated = true;
+            break;
+          }
+        }
+        if (!total) {
+          summaryEl.textContent = '没有找到匹配结果。';
+          resultsEl.innerHTML = '';
+          return;
+        }
+        summaryEl.textContent = `共找到 ${total} 行匹配${truncated ? `，仅显示前 ${items.length} 条` : ''}。`;
+        resultsEl.innerHTML = items
+          .map(
+            (item) => `
+          <button class="all-search-result" type="button" data-all-search-pane="${esc(item.paneId)}" data-all-search-line="${item.lineNumber}">
+            <span class="all-search-result-meta">
+              <span class="all-search-pane">${esc(item.paneTitle)}</span>
+              <span class="all-search-agent">${esc(item.paneLabel)}</span>
+              <span class="all-search-line">L${item.lineNumber}</span>
+            </span>
+            <span class="all-search-text">${item.lineText.trim() ? renderSearchHighlightHtml(item.lineText.trim(), query, searchOptions) : '（空行）'}</span>
+          </button>`,
+          )
+          .join('');
+      };
+      const scheduleSearch = (delay = 120) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          timer = null;
+          renderResults();
+        }, delay);
+      };
+      inputEl.addEventListener('input', () => scheduleSearch());
+      inputEl.addEventListener('keydown', (event) => {
+        if (event.isComposing) return;
+        if (event.key === 'ArrowDown') {
+          const firstResult = resultsEl.querySelector('.all-search-result');
+          if (firstResult) {
+            event.preventDefault();
+            firstResult.focus();
+          }
+          return;
+        }
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          rememberSearchQuery(inputEl.value);
+          clearTimeout(timer);
+          timer = null;
+          renderResults();
+        }
+      });
+      resultsEl.addEventListener('keydown', (event) => {
+        const current = event.target.closest('.all-search-result');
+        if (!current) return;
+        const buttons = Array.from(resultsEl.querySelectorAll('.all-search-result'));
+        const index = buttons.indexOf(current);
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          buttons[Math.min(buttons.length - 1, index + 1)]?.focus();
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          if (index <= 0) inputEl.focus();
+          else buttons[index - 1]?.focus();
+        }
+      });
+      for (const checkbox of [caseEl, wholeEl, regexEl]) {
+        checkbox.addEventListener('change', () => {
+          syncOptions();
+          clearTimeout(timer);
+          timer = null;
+          renderResults();
+        });
+      }
+      resultsEl.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-all-search-pane]');
+        if (!button) return;
+        const paneId = button.dataset.allSearchPane;
+        const view = state.terminal.get(paneId);
+        if (!view?.term) return;
+        const lineNumber = Math.max(0, Number(button.dataset.allSearchLine || 1) - 1);
+        if (inputEl.value) rememberSearchQuery(inputEl.value);
+        clearTimeout(timer);
+        close({ restoreFocus: false });
+        focusPaneById(paneId, { focusTerminal: false });
+        try {
+          view.term.scrollToLine(lineNumber);
+        } catch {
+          // ignore
+        }
+        updatePaneScrollBottom(view);
+        flashPanes([paneId]);
+        focusTerminal(paneId);
+      });
+      renderResults();
+      inputEl.focus();
+    },
+  });
+}
+
 function applyReplayToView(view, msg) {
   if (!view?.term) return;
+  const restoreMarks = msg.snapshot && Array.isArray(msg.commandMarks) ? msg.commandMarks : null;
   if (msg.reset || msg.truncated) {
+    view.writeBacklog = '';
     try {
       view.term.reset();
     } catch {
       // ignore
     }
+    resetCommandMarkRecords(view);
     markPaneRecordDirty(view);
   }
-  if (msg.data) view.term.write(msg.data, () => markPaneRecordDirty(view));
+  const markEpoch = Number(view.commandMarkEpoch) || 0;
+  if (msg.data) {
+    view.term.write(msg.data, () => {
+      if (!view.disposed && markEpoch === (Number(view.commandMarkEpoch) || 0) && restoreMarks) {
+        restoreCommandMarksFromSnapshot(view, restoreMarks);
+      }
+      markPaneRecordDirty(view);
+    });
+  } else if (restoreMarks) {
+    restoreCommandMarksFromSnapshot(view, restoreMarks);
+  }
   if (Number.isFinite(msg.seq)) {
     const prev = state.lastSeq.get(view.paneId);
     state.lastSeq.set(view.paneId, Math.max(Number.isFinite(prev) ? prev : -1, msg.seq));
@@ -2261,7 +3723,7 @@ function flushPendingForView(view) {
   const chunks = state.pendingData.get(view.paneId);
   if (chunks && chunks.length) {
     state.pendingData.delete(view.paneId);
-    for (const chunk of chunks) view.term.write(chunk, () => markPaneRecordDirty(view));
+    for (const chunk of chunks) queueTerminalOutput(view, chunk);
   }
 }
 
@@ -2347,28 +3809,47 @@ function registerFileLinkProvider(term, view) {
     view.linkProviderDisposable = term.registerLinkProvider({
       provideLinks(bufferLineNumber, callback) {
         try {
-          const line = term.buffer.active.getLine(bufferLineNumber - 1);
-          const text = line ? line.translateToString(true) : '';
-          const matches = findFileLinks(text);
-          if (!matches.length) {
+          const buffer = term.buffer.active;
+          const targetIndex = bufferLineNumber - 1;
+          const targetLine = buffer.getLine(targetIndex);
+          if (!targetLine) {
+            callback(undefined);
+            return;
+          }
+          let startIndex = targetIndex;
+          for (let step = 0; step < MAX_WRAPPED_LINK_ROWS && startIndex > 0; step += 1) {
+            if (!buffer.getLine(startIndex)?.isWrapped) break;
+            startIndex -= 1;
+          }
+          let endIndex = targetIndex;
+          for (let step = 0; step < MAX_WRAPPED_LINK_ROWS; step += 1) {
+            const nextLine = buffer.getLine(endIndex + 1);
+            if (!nextLine?.isWrapped) break;
+            endIndex += 1;
+          }
+          const rowTexts = [];
+          for (let index = startIndex; index <= endIndex; index += 1) {
+            const line = buffer.getLine(index);
+            rowTexts.push(line ? line.translateToString(index === endIndex) : '');
+          }
+          const targetRow = targetIndex - startIndex;
+          const segments = findWrappedFileLinks(rowTexts).filter((segment) => segment.row === targetRow);
+          if (!segments.length) {
             callback(undefined);
             return;
           }
           callback(
-            matches.map((item) => {
-              const startX = displayColumn(text, item.start) + 1;
-              return {
-                range: {
-                  start: { x: startX, y: bufferLineNumber },
-                  end: { x: startX + displayWidth(item.text), y: bufferLineNumber },
-                },
-                text: item.text,
-                activate() {
-                  openTerminalFileLink(view.paneId, item);
-                },
-                decorations: { pointerCursor: true, underline: true },
-              };
-            }),
+            segments.map((segment) => ({
+              range: {
+                start: { x: segment.startX, y: bufferLineNumber },
+                end: { x: segment.endX, y: bufferLineNumber },
+              },
+              text: segment.text,
+              activate() {
+                openTerminalFileLink(view.paneId, segment);
+              },
+              decorations: { pointerCursor: true, underline: true },
+            })),
           );
         } catch {
           callback(undefined);
@@ -2378,6 +3859,30 @@ function registerFileLinkProvider(term, view) {
   } catch {
     // File links are optional.
   }
+}
+
+function handleOsc8Link(view, uri) {
+  const raw = String(uri || '').trim();
+  const parsed = parseTerminalLinkUri(raw);
+  if (parsed?.kind === 'url') {
+    openExternal(parsed.url);
+    return;
+  }
+  if (parsed?.kind === 'file') {
+    openTerminalFileLink(view.paneId, {
+      path: parsed.path,
+      line: parsed.line || 1,
+      column: parsed.column || 1,
+      text: raw,
+    });
+    return;
+  }
+  showToast({
+    tone: 'warning',
+    title: raw ? '不支持的链接协议或无效链接' : '无效链接',
+    text: `仅支持 http(s) 与 file:// 链接：${raw.slice(0, 120)}`,
+    timeout: 3200,
+  });
 }
 
 async function openTerminalFileLink(paneId, link) {
@@ -2560,6 +4065,17 @@ async function pasteIntoPane(paneId) {
   focusTerminal(paneId);
 }
 
+function sendTerminalInput(paneId, data) {
+  if (!socket || !data) return;
+  if (data.length <= TERMINAL_INPUT_CHUNK_CHARS) {
+    socket.send({ type: 'input', paneId, data });
+    return;
+  }
+  for (let offset = 0; offset < data.length; offset += TERMINAL_INPUT_CHUNK_CHARS) {
+    socket.send({ type: 'input', paneId, data: data.slice(offset, offset + TERMINAL_INPUT_CHUNK_CHARS) });
+  }
+}
+
 function onTerminalData(paneId, data) {
   if (!data) return;
   const view = state.terminal.get(paneId);
@@ -2574,12 +4090,97 @@ function onTerminalData(paneId, data) {
       state.broadcast = false;
       updateBroadcastUI();
     } else if (targets.includes(paneId)) {
-      for (const id of targets) socket?.send({ type: 'input', paneId: id, data });
+      for (const id of targets) sendTerminalInput(id, data);
       flashPanes(targets);
       return;
     }
   }
-  socket?.send({ type: 'input', paneId, data });
+  sendTerminalInput(paneId, data);
+}
+
+function flushTerminalOutput(view) {
+  if (!view || view.disposed || !view.term || view.terminalWriting) return;
+  const data = view.writeBacklog || '';
+  if (!data) return;
+  view.writeBacklog = '';
+  view.terminalWriting = true;
+  const term = view.term;
+  try {
+    term.write(data, () => {
+      view.terminalWriting = false;
+      if (view.disposed || view.term !== term) return;
+      markPaneRecordDirty(view);
+      flushTerminalOutput(view);
+    });
+  } catch {
+    view.terminalWriting = false;
+  }
+}
+
+function queueTerminalOutput(view, data) {
+  if (!view?.term || view.disposed || typeof data !== 'string' || !data) return;
+  if (state.outputResyncInProgress) return;
+  view.writeBacklog = (view.writeBacklog || '') + data;
+  if (view.writeBacklog.length > MAX_CLIENT_WRITE_BACKLOG) {
+    triggerClientOutputResync();
+    return;
+  }
+  flushTerminalOutput(view);
+}
+
+function triggerClientOutputResync() {
+  if (state.outputResyncInProgress) return;
+  state.outputResyncInProgress = true;
+  for (const view of state.terminal.values()) {
+    if (view) view.writeBacklog = '';
+  }
+  let attempts = 0;
+  const send = () => {
+    if (!socket || state.wsState !== 'open') {
+      state.outputResyncInProgress = false;
+      return;
+    }
+    try {
+      socket.send({ type: 'attach', seqs: {} });
+    } catch {
+      state.outputResyncInProgress = false;
+    }
+  };
+  const waitForIdle = () => {
+    let busy = false;
+    for (const view of state.terminal.values()) {
+      if (view && !view.disposed && view.terminalWriting) {
+        busy = true;
+        break;
+      }
+    }
+    if (busy && attempts < 200) {
+      attempts += 1;
+      setTimeout(waitForIdle, 20);
+    } else {
+      send();
+    }
+  };
+  waitForIdle();
+}
+
+function handleTerminalBell(view) {
+  if (!view || view.disposed) return;
+  const settings = state.settings || {};
+  if (settings.terminalBell === false) return;
+  flashPanes([view.paneId]);
+  if (settings.terminalBellNotify !== true) return;
+  if (settings.notificationsEnabled === false) return;
+  if (!document.hidden && document.hasFocus()) return;
+  const now = Date.now();
+  if (now - (view.lastBellNotifyAt || 0) < 3000) return;
+  view.lastBellNotifyAt = now;
+  const meta = state.panes.get(view.paneId);
+  notifySystem('终端响铃', `${meta?.title || '终端窗格'} 发出终端提示音`, {
+    paneId: view.paneId,
+    force: true,
+    sound: settings.notificationSound !== false,
+  });
 }
 
 function flashPanes(ids) {
@@ -2968,6 +4569,7 @@ function updatePaneUI(paneId) {
   const full = atPaneLimit();
   const isMax = state.maximizedPaneId === paneId;
   const sourceHint = meta.agent ? SOURCE_TEXT[meta.agent.source] || '自动' : '未识别到 agent';
+  const commandMark = view.activeCommandMark || view.lastCommandMark;
   const headerKey = [
     meta.title,
     meta.cwd,
@@ -2985,12 +4587,27 @@ function updatePaneUI(paneId) {
     full,
     isMax,
     state.maxPanes,
+    commandMark
+      ? `${commandMark.id}\u0002${commandMark.running ? 'running' : commandMark.exitCode ?? 'unknown'}\u0002${commandMark.durationMs ?? ''}\u0002${commandMark.command}`
+      : '',
   ].join('\u0001');
   if (view.lastHeaderKey !== headerKey) {
     view.lastHeaderKey = headerKey;
     const badge = meta.agent
       ? `<button class="agent-badge ${meta.agent.source === 'manual' ? 'is-manual' : ''}" type="button" data-pane-action="override" style="--badge-color:${esc(meta.agent.color)}" title="识别来源：${esc(sourceHint)}。点击可手动指定智能体">${esc(meta.agent.glyph)} ${esc(meta.agent.name)}</button>`
       : `<button class="agent-badge is-shell" type="button" data-pane-action="override" title="当前未识别到 agent，点击可手动指定">${esc(meta.shell?.label || 'Shell')}</button>`;
+    const commandGlyph = commandMark
+      ? commandMark.running
+        ? '…'
+        : commandMark.exitCode === 0
+          ? '✓'
+          : Number.isFinite(commandMark.exitCode)
+            ? '✗'
+            : '•'
+      : '';
+    const commandBadge = commandMark
+      ? `<button class="pane-cmd-badge ${commandMarkStatusClass(commandMark)}" type="button" data-pane-action="command-history" title="${esc(commandMarkTooltip(commandMark))}">${commandGlyph}${commandMark.durationMs != null ? ` ${esc(formatCommandDuration(commandMark.durationMs))}` : commandMark.running ? ' 运行中' : ''}</button>`
+      : '';
 
     view.headerEl.innerHTML = `
       <div class="pane-heading">
@@ -3000,6 +4617,7 @@ function updatePaneUI(paneId) {
         ${badge}
       </div>
       <div class="pane-actions">
+        ${commandBadge}
         <span class="status-pill ${status.cls}" title="${esc(status.hint)}"><i class="status-dot"></i><span class="status-text">${esc(status.label)}</span></span>
         <button class="pane-btn" type="button" data-pane-action="split-right" title="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向右分屏'}" ${full ? 'disabled' : ''}>${ICON.splitRight}</button>
         <button class="pane-btn" type="button" data-pane-action="split-down" title="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向下分屏'}" ${full ? 'disabled' : ''}>${ICON.splitDown}</button>
@@ -3498,6 +5116,11 @@ function handleAppShortcut(event) {
     } else if (action === 'maximizePane') {
       if (focusedPaneId) toggleMaximize(focusedPaneId);
     } else if (action === 'toggleSidebar') toggleSidebar();
+    else if (action === 'prevCommand') {
+      if (focusedPaneId) jumpToAdjacentCommandMark(state.terminal.get(focusedPaneId), -1);
+    } else if (action === 'nextCommand') {
+      if (focusedPaneId) jumpToAdjacentCommandMark(state.terminal.get(focusedPaneId), 1);
+    }
     return true;
   }
   return false;
@@ -4300,6 +5923,10 @@ function handlePaneAction(action, paneId) {
     case 'restart':
       restartPane(paneId);
       break;
+    case 'command-history':
+      setFocus(paneId, { focusTerminal: false });
+      openCommandMarksModal(paneId);
+      break;
     default:
       break;
   }
@@ -4316,7 +5943,11 @@ async function spawnSplit(dir, targetPaneId = null) {
   try {
     const { pane } = await apiFetch('/api/panes', {
       method: 'POST',
-      body: { adapterId: 'shell', cwd: focused?.cwd || state.projectPath || state.defaultCwd },
+      body: {
+        adapterId: 'shell',
+        cwd: focused?.cwd || state.projectPath || state.defaultCwd,
+        shellProfileId: state.lastShellProfileId || 'default',
+      },
     });
     state.pendingSpawn = null;
     if (state.panes.has(pane.id)) {
@@ -4383,11 +6014,13 @@ async function restartPane(paneId) {
   const view = state.terminal.get(paneId);
   // Reset immediately for a responsive feel; the server also emits pane-reset.
   if (view?.term) {
+    view.writeBacklog = '';
     try {
       view.term.reset();
     } catch {
       // ignore
     }
+    resetCommandMarkRecords(view);
   }
   clearPendingForPane(paneId);
   try {
@@ -4465,12 +6098,17 @@ function openContextMenu(paneId, x, y) {
   const scrolledUp = Boolean(buffer && buffer.viewportY < buffer.baseY);
   const isMax = state.maximizedPaneId === paneId;
   const isScriptPane = Boolean(state.panes.get(paneId)?.scriptCommand);
+  const commandMarkCount = commandMarkRecords(view).length;
   els.contextMenu.innerHTML = `
     <button class="menu-item" type="button" data-menu-action="copy" ${hasSelection ? '' : 'disabled'}>复制<span class="shortcut">Ctrl+Shift+C</span></button>
     <button class="menu-item" type="button" data-menu-action="paste">粘贴<span class="shortcut">Ctrl+V</span></button>
     <button class="menu-item" type="button" data-menu-action="select-all">全选<span class="shortcut">Ctrl+Shift+A</span></button>
     ${scrolledUp ? '<button class="menu-item" type="button" data-menu-action="scroll-bottom">滚动到底部</button>' : ''}
     <button class="menu-item" type="button" data-menu-action="clear-terminal">清空终端视图</button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" type="button" data-menu-action="command-prev" ${commandMarkCount ? '' : 'disabled'}>上一条命令</button>
+    <button class="menu-item" type="button" data-menu-action="command-next" ${commandMarkCount ? '' : 'disabled'}>下一条命令</button>
+    <button class="menu-item" type="button" data-menu-action="command-history">命令记录…${commandMarkCount ? `<span class="shortcut">${commandMarkCount} 条</span>` : ''}</button>
     <div class="menu-sep"></div>
     <button class="menu-item" type="button" data-menu-action="rename">重命名窗格</button>
     <button class="menu-item" type="button" data-menu-action="maximize">${isMax ? '还原窗格' : '最大化窗格'}</button>
@@ -4741,6 +6379,15 @@ function handleContextMenuAction(action) {
       if (view) view.recordDirty = true;
       focusTerminal(paneId);
       break;
+    case 'command-prev':
+      if (view) jumpToAdjacentCommandMark(view, -1);
+      break;
+    case 'command-next':
+      if (view) jumpToAdjacentCommandMark(view, 1);
+      break;
+    case 'command-history':
+      openCommandMarksModal(paneId);
+      break;
     case 'rename':
       openRenameModal(paneId);
       break;
@@ -4778,11 +6425,25 @@ function handleContextMenuAction(action) {
 
 // ------------------------------------------------------------------ modal framework
 
+function getModalFocusableElements(modal) {
+  if (!modal) return [];
+  const selector =
+    'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
+  return Array.from(modal.querySelectorAll(selector)).filter((element) => {
+    if (element.hidden || element.closest('[hidden]')) return false;
+    const style = window.getComputedStyle(element);
+    return style.display !== 'none' && style.visibility !== 'hidden';
+  });
+}
+
 function openModal({ html, small = false, onMount, onClose, onBeforeClose }) {
   closeModal({ restoreFocus: false, silent: true });
+  modalCommandMarksSync = null;
   els.modalRoot.innerHTML = `<div class="modal-backdrop" data-modal-backdrop><div class="modal ${small ? 'modal-sm' : ''}" role="dialog" aria-modal="true">${html}</div></div>`;
   const backdrop = els.modalRoot.firstElementChild;
   const modal = backdrop.querySelector('.modal');
+  const titleText = modal.querySelector('.modal-title')?.textContent?.trim();
+  if (titleText) modal.setAttribute('aria-label', titleText);
   modalState = { modal, onClose, onBeforeClose };
   onMount?.(modal, closeModal);
   modal.querySelector('.modal-body')?.scrollTo(0, 0);
@@ -5101,13 +6762,14 @@ function openHelpModal() {
             <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd></td><td>有选区时复制；无选区时照常发送 SIGINT（中断进程）</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>Insert</kbd></td><td>复制选中文本到系统剪贴板</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>V</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> / <kbd>Shift</kbd>+<kbd>Insert</kbd></td><td>粘贴（支持 bracketed paste、多行与中文）</td></tr>
-            <tr><td>鼠标右键</td><td>复制、粘贴、全选、滚动到底部（向上滚动时）、清空终端视图、重命名、最大化、指定智能体、导出回滚日志、关闭窗格</td></tr>
+            <tr><td>鼠标右键</td><td>复制、粘贴、全选、滚动到底部（向上滚动时）、清空终端视图、上一条/下一条命令、命令记录、重命名、最大化、指定智能体、导出回滚日志、关闭窗格</td></tr>
             <tr><td>鼠标中键</td><td>粘贴剪贴板内容</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd></td><td>全选当前终端缓冲区</td></tr>
-            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭；搜索栏 Aa / W / .* 按钮或 Alt+C / Alt+W / Alt+R 切换区分大小写、全词、正则，可导出当前筛选结果）</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭；搜索历史自动补全；高亮上限 5000 条并提示；Aa / W / .* 或 Alt+C / Alt+W / Alt+R 切换选项，可导出当前筛选结果；命令面板「在所有窗格中搜索」支持跨窗格搜索）</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd></td><td>打开命令面板：快速切换工程、启动窗格、打开模板 / GitHub / Magpie / 设置，或切换侧栏 / 广播 / 最大化 / 搜索（可在设置中心「快捷键」中自定义）</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>ArrowLeft/Right</kbd></td><td>直接新建 Shell 窗格 / 在窗格间循环聚焦（均可在设置中心自定义）</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd> / <kbd>M</kbd> / <kbd>E</kbd> / <kbd>X</kbd></td><td>广播输入 / 最大化 / 重启当前窗格 / 关闭当前窗格（可在设置中心自定义）</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd></td><td>按 OSC 133 命令标记跳到上一条 / 下一条命令（可在设置中心「快捷键」中自定义）</td></tr>
             <tr><td>其余按键</td><td>原样送入 PTY：<kbd>Ctrl</kbd>+<kbd>D</kbd>、<kbd>Ctrl</kbd>+<kbd>Z</kbd>、<kbd>Tab</kbd>、方向键、<kbd>Shift</kbd>+<kbd>Enter</kbd>、<kbd>Esc</kbd>、IME 组合输入等均不被应用劫持</td></tr>
           </tbody>
         </table>
@@ -5120,7 +6782,7 @@ function openHelpModal() {
           <li>工程选择窗口的「GitHub 仓库」页：输入 <code>https://github.com/owner/repo</code>、<code>git@github.com:owner/repo.git</code> 或 <code>owner/repo</code>，克隆到指定目录（默认 <code>~/projects</code>）并切换为当前工程；已登录 GitHub CLI（<code>gh</code>）时可直接从「我的 GitHub 仓库」选择并克隆私有仓库，未登录时走 <code>git clone</code> 克隆公开仓库。</li>
           <li><strong>「更多」菜单 → GitHub → 工程信息</strong>：查看当前工程的 GitHub 概览——仓库信息、当前分支与领先/落后、未提交变更、最近提交（点击查看提交详情与 Diff，「全部历史」可查看文件级历史）、打开的 Pull Request、打开的 Issue 与最近 Actions 运行记录；Actions 详情支持重新运行全部或失败任务；PR 详情支持切换草稿状态、添加/移除标签与请求审查人。聚焦到其他工程目录的窗格时，顶部工程上下文会自动跟随。</li>
           <li><strong>工作区变更与 Diff</strong>：概览弹窗顶部列出当前工程未提交变更（修改 / 新增 / 删除 / 未跟踪 / 重命名 / 冲突）；点击文件行查看 unified diff（新增/删除行着色），可按 Hunk 暂存/取消暂存（未跟踪文件需整文件暂存），同时存在暂存与未暂存变更时可切换查看；支持全部暂存、填写提交信息提交、Amend 上次提交、Stash 全部变更并在列表查看 Diff / 弹出 / 应用 / 删除、推送当前分支（没有上游时自动执行 <code>git push -u origin &lt;branch&gt;</code>），Diff 面板可查看该文件的提交历史。</li>
-          <li><strong>文件拖放 / 截图粘贴 / 文件链接</strong>：把文件拖进窗格会插入按当前 Shell 转义的本地路径（桌面版；浏览器模式无法读取本地路径）；剪贴板里的截图在 Ctrl+V / 粘贴时保存为临时 PNG 并插入路径；终端里的 <code>file:line:col</code> 可点击，优先用 VS Code/Cursor 定位行打开（<code>AGENTSPLIT_EDITOR</code> 可覆盖），否则用系统默认程序打开。</li>
+          <li><strong>文件拖放 / 截图粘贴 / 文件链接</strong>：把文件拖进窗格会插入按当前 Shell 转义的本地路径（桌面版；浏览器模式无法读取本地路径）；剪贴板里的截图在 Ctrl+V / 粘贴时保存为临时 PNG 并插入路径；终端里的 <code>file:line:col</code> 可点击（支持带空格的引号路径、<code>file://</code> URI 与软换行长路径），优先用 VS Code/Cursor 定位行打开（<code>AGENTSPLIT_EDITOR</code> 可覆盖），否则用系统默认程序打开；支持 OSC 8 超链接且仅允许 <code>http(s)</code> / <code>file://</code> 协议。</li>
           <li><strong>布局模板</strong>：顶栏「窗格」菜单或命令面板 → 布局模板，把当前分屏布局、各窗格智能体与目录保存为模板（存储在 <code>&lt;AGENTSPLIT_HOME&gt;/templates.json</code>）；应用模板会确认后关闭当前窗格，并按保存的布局与智能体一键重建多 Agent 工作区。</li>
           <li><strong>窗口与缩放 / 内置 Magpie 网关</strong>：「更多」菜单 → 窗口与缩放 / Magpie 打开窗口面板——界面/终端原生缩放（50%–200%）、全屏、始终置顶、移动到下一显示器、回到主屏居中、可选全局快捷键（Ctrl+Alt+↑/↓ 缩放、Ctrl+Alt+0 重置、Ctrl+Alt+F 全屏、Ctrl+Alt+T 置顶）；窗口状态保存到 <code>&lt;AGENTSPLIT_HOME&gt;/window-state.json</code>。面板同时管理内置 yetone/magpie 网关：自动/手动启动与停止、查看网关地址与模型列表、打开 Magpie 管理界面；检测到已有外部 Magpie 网关时直接复用，不重复启动。</li>
           <li><strong>命令面板与系统托盘</strong>：顶栏命令图标或 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 打开命令面板（↑↓ 选择、Enter 执行、Esc 关闭），可快速切换最近工程、启动智能体、打开模板 / GitHub / Magpie 管理 / 设置等。桌面版关闭主窗口会隐藏到系统托盘（不结束守护与窗格）；托盘菜单可显示主窗口、新建窗格、打开命令面板、选择工程、快速切换最近工程、打开设置 / Magpie 管理，或退出应用。</li>
@@ -5131,8 +6793,10 @@ function openHelpModal() {
           <li><strong>GitHub 写操作</strong>：GitHub 概览内可直接新建 Issue；Issue 详情可发表评论、关闭 / 重新打开；PR 详情可切换草稿、管理标签（仓库标签自动补全）与请求审查人、按文件过滤 Diff、点击 Diff 行发表行内评论，并可选择 Merge / Squash / Rebase 合并（可选删除分支）或 Checkout 到本地；GitHub 通知支持单条标为已读、按类型/仓库/原因过滤及本地静音规则。</li>
           <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 3 秒自动扫描该工程内正在运行的 agent。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID / PPID、工作目录、终端类型、启动时间、识别依据、父进程链（含 PID）与命令行，并复制 PID、命令行或诊断信息。侧栏标题旁 ↻ 可立即刷新；「诊断」打开分析定位诊断（进程扫描健康度状态标记、快照进程数 / 耗时、缺 cwd 候选统计、近期排除 PID、带识别依据的当前会话列表）；也可从命令面板搜索「诊断」或「刷新当前工程 Agent 扫描」。扫描异常时侧栏会提示已回退到窗格 / 标题识别，点击警告可直接打开诊断。仅展示位置，不嵌入、不接管外部进程。</li>
           <li>每个窗格标题栏提供：拖动把手（拖到另一窗格中央交换位置，拖到边缘则移动到对应方向重新分屏）、向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例（双击等分，聚焦分隔条后可用方向键微调），顶栏「窗格」菜单提供等分全部窗格。</li>
+          <li><strong>Shell 类型</strong>：启动器选择 Shell 时可在系统默认、PowerShell 7、Windows PowerShell、cmd、Git Bash、WSL（按本机可用性列出）之间切换；每个 Shell 窗格的类型会随窗格状态和布局模板保存与恢复，快捷键新建 Shell 使用上次选择。</li>
           <li><strong>终端导出</strong>：窗格右键菜单或命令面板可把完整回滚缓冲区导出为 <code>.log</code>、带 ANSI 颜色的独立 HTML，或把当前会话录制帧导出为可播放/拖动进度的 HTML 回放；窗格搜索栏的 <kbd>⤓</kbd> 按钮可导出当前搜索词的全部匹配行。</li>
           <li>双击窗格标题可重命名；点击智能体徽标可手动指定 agent 或恢复自动识别。</li>
+          <li><strong>无障碍与终端响铃</strong>：弹窗支持 <code>Esc</code> 关闭与 <code>Tab</code> / <code>Shift+Tab</code> 焦点循环；设置中心「终端」可开启「屏幕阅读器模式」，启用 xterm 无障碍文本层供辅助技术读取终端内容；终端 BEL 默认闪烁窗格，可选择在窗口失焦时发送响铃通知（3 秒内最多一次）；WebGL 上下文丢失时立即回退 DOM 渲染器，随后自动尝试重建。</li>
           <li><strong>文件编辑器撤销/重做</strong>：文件预览的编辑模式支持撤销 / 重做按钮与 <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>（连续输入会合并为一步），有未保存修改时按 Esc 或点取消会先要求确认放弃。</li>
           <li><strong>广播输入范围</strong>：顶栏「窗格」菜单 → 广播输入…，先勾选接收窗格再开启；只有从已选中的窗格输入时才会广播到选中的目标，从其他窗格输入仍只发送到当前窗格。开启后顶部横幅会列出接收范围的窗格名称，可随时「调整范围」或关闭；终端的自动应答（如光标位置回复）不会广播。</li>
           <li>最多同时打开 6 个窗格。关闭窗格会结束其中的进程；agent 运行中关闭前会二次确认。</li>
@@ -5152,6 +6816,8 @@ function openHelpModal() {
         <h3>终端协议</h3>
         <ul>
           <li>支持 OSC 52 读写系统剪贴板（默认每次询问）与 Sixel / iTerm2 内联图像；Kitty 常用静态子集经桥接转换为 IIP（Windows ConPTY 可能过滤 APC/DCS 与 OSC 52 查询）。</li>
+          <li>支持 OSC 8 超链接：仅允许 <code>http(s)</code> 与 <code>file://</code>，<code>file://</code> 可带行号列号并复用本地文件打开逻辑，其它协议会提示不支持。</li>
+          <li>支持 OSC 133 / 633 命令标记：Shell 集成发出 A/B/C/D 序列后，窗格标题显示最近命令成功/失败与耗时，终端右侧概览标尺显示命令成功 / 失败 / 运行中标记，右键 / 快捷键 / 命令面板可跳转命令并打开命令记录（支持复制命令、复制命令输出与重新执行，运行中实时显示耗时；断线重连使用服务端快照时保留命令摘要与起止行）。可选集成脚本位于 <code>&lt;AGENTSPLIT_HOME&gt;/shell-integration/</code>（PowerShell dot-source <code>agentsplit-powershell.ps1</code>；bash/zsh source <code>agentsplit-posix.sh</code>），不会自动修改 Shell 配置；设置中心「终端」可开启「自动加载 PowerShell OSC 133 Shell 集成」，对之后新建的 PowerShell 窗格以 <code>-NoExit -Command</code> 加载脚本。</li>
         </ul>
         <label class="form-label" for="osc52-mode"><span>OSC 52 剪贴板访问</span></label>
         <select id="osc52-mode" class="text-input">
@@ -6435,6 +8101,52 @@ function buildPaletteCommands() {
       },
     },
     {
+      id: 'search-all-panes',
+      title: '在所有窗格中搜索',
+      hint: '搜索所有窗格回滚缓冲区并统一查看结果',
+      keywords: 'search all panes global find 搜索 所有 窗格',
+      run: () => openAllPanesSearchModal(state.terminal.get(paneId)?.searchInput?.value || ''),
+    },
+    {
+      id: 'command-prev',
+      title: '跳到上一条命令',
+      hint: '按 OSC 133 命令标记定位上一条命令',
+      keywords: 'command previous shell integration osc 133 上一条 命令 跳转',
+      run: () => {
+        if (!paneId) {
+          showToast({ tone: 'warning', title: '当前没有窗格', text: '先启动一个终端窗格。' });
+          return;
+        }
+        jumpToAdjacentCommandMark(state.terminal.get(paneId), -1);
+      },
+    },
+    {
+      id: 'command-next',
+      title: '跳到下一条命令',
+      hint: '按 OSC 133 命令标记定位下一条命令',
+      keywords: 'command next shell integration osc 133 下一条 命令 跳转',
+      run: () => {
+        if (!paneId) {
+          showToast({ tone: 'warning', title: '当前没有窗格', text: '先启动一个终端窗格。' });
+          return;
+        }
+        jumpToAdjacentCommandMark(state.terminal.get(paneId), 1);
+      },
+    },
+    {
+      id: 'command-history',
+      title: '查看当前窗格命令记录',
+      hint: '显示命令状态、退出码与耗时，点击可跳转定位',
+      keywords: 'command history marks osc 133 命令 记录 历史 状态 耗时',
+      run: () => {
+        if (!paneId) {
+          showToast({ tone: 'warning', title: '当前没有窗格', text: '先启动一个终端窗格。' });
+          return;
+        }
+        openCommandMarksModal(paneId);
+      },
+    },
+    {
       id: 'export-pane-log',
       title: '导出当前窗格回滚日志',
       hint: paneId ? '把终端回滚缓冲区导出为 .log 文件' : '当前没有窗格',
@@ -6550,19 +8262,7 @@ function openCommandPalette() {
       const commands = buildPaletteCommands();
       let visible = commands;
       let selected = 0;
-      const filter = (query) => {
-        const tokens = String(query || '')
-          .toLowerCase()
-          .split(/\s+/)
-          .filter(Boolean);
-        if (!tokens.length) return commands.slice(0, 30);
-        return commands
-          .filter((item) => {
-            const haystack = `${item.title} ${item.hint} ${item.keywords}`.toLowerCase();
-            return tokens.every((token) => haystack.includes(token));
-          })
-          .slice(0, 30);
-      };
+      const filter = (query) => filterCommandPalette(commands, query, 30);
       const render = () => {
         if (!modal.isConnected) return;
         if (!visible.length) {
@@ -8907,9 +10607,36 @@ function openSettingsModal(options = {}) {
       <section class="settings-section" id="settings-section-terminal">
         <h3 class="settings-title">终端与 Magpie</h3>
         <div class="settings-grid">
+          <div class="settings-grid-wide">
+            <label class="form-label" for="settings-font-family"><span>终端字体</span><span class="hint">留空使用内置 Nerd Font 字体栈；未安装字体会自动回退</span></label>
+            <input class="text-input" id="settings-font-family" type="text" list="settings-font-family-presets" value="${esc(state.settings.terminalFontFamily || '')}" placeholder="例如：JetBrains Mono, Cascadia Code, monospace" spellcheck="false" autocomplete="off" />
+            <datalist id="settings-font-family-presets">
+              <option value="'JetBrains Mono', 'Cascadia Code', Consolas, monospace"></option>
+              <option value="'Cascadia Mono', 'Cascadia Code', Consolas, monospace"></option>
+              <option value="'CaskaydiaCove Nerd Font Mono', 'JetBrainsMono Nerd Font', monospace"></option>
+              <option value="'Fira Code', Consolas, monospace"></option>
+            </datalist>
+            <div class="font-preview" id="settings-font-preview">AgentSplit 终端字体预览 — The quick brown fox 0123456789</div>
+          </div>
           <div>
             <label class="form-label" for="settings-font-size"><span>终端字号</span><span class="hint">10–22 px</span></label>
             <input class="text-input settings-input-narrow" id="settings-font-size" type="number" min="10" max="22" step="1" value="${esc(state.settings.terminalFontSize)}" />
+          </div>
+          <div>
+            <label class="form-label" for="settings-line-height"><span>行高</span><span class="hint">1.00–2.00</span></label>
+            <input class="text-input settings-input-narrow" id="settings-line-height" type="number" min="1" max="2" step="0.05" value="${esc(clampTerminalLineHeight(state.settings.terminalLineHeight))}" />
+          </div>
+          <div>
+            <label class="form-label" for="settings-theme"><span>配色主题</span></label>
+            <select class="text-input" id="settings-theme">
+              ${Object.entries(TERMINAL_THEMES)
+                .map(
+                  ([id, config]) =>
+                    `<option value="${esc(id)}" ${normalizeTerminalTheme(state.settings.terminalTheme) === id ? 'selected' : ''}>${esc(config.label)}</option>`,
+                )
+                .join('')}
+              <option value="custom" ${normalizeTerminalTheme(state.settings.terminalTheme) === 'custom' ? 'selected' : ''}>自定义主题…</option>
+            </select>
           </div>
           <div>
             <label class="form-label" for="settings-cursor-style"><span>光标样式</span></label>
@@ -8923,12 +10650,31 @@ function openSettingsModal(options = {}) {
             <label class="form-label" for="settings-scrollback"><span>回滚行数</span><span class="hint">1000–50000</span></label>
             <input class="text-input" id="settings-scrollback" type="number" min="1000" max="50000" step="500" value="${esc(clampTerminalScrollback(state.settings.terminalScrollback))}" />
           </div>
+          <div class="settings-grid-wide">
+            <label class="form-label" for="settings-theme-json"><span>自定义主题 JSON</span><span class="hint">颜色键与可选 label；未填写的键沿用对应深浅基础主题</span></label>
+            <textarea class="text-input settings-theme-json" id="settings-theme-json" rows="5" spellcheck="false"></textarea>
+            <div class="config-actions">
+              <button class="btn btn-mini" type="button" id="settings-theme-load">从当前主题填充</button>
+              <button class="btn btn-primary btn-mini" type="button" id="settings-theme-apply">应用自定义主题</button>
+              <button class="btn btn-mini" type="button" id="settings-theme-export">导出当前主题</button>
+              <span class="window-hint" id="settings-theme-hint"></span>
+            </div>
+          </div>
         </div>
+        <div class="window-hint">浅色主题会同步调整窗格标题栏与搜索栏；自定义主题可粘贴 JSON 后点击应用。</div>
         <label class="settings-check"><input type="checkbox" id="settings-cursor-blink" ${state.settings.terminalCursorBlink !== false ? 'checked' : ''} /><span>光标闪烁（仅聚焦窗格）</span></label>
+        <label class="settings-check"><input type="checkbox" id="settings-screen-reader-mode" ${state.settings.terminalScreenReaderMode ? 'checked' : ''} /><span>屏幕阅读器模式（启用 xterm 无障碍文本层，便于辅助技术读取终端内容）</span></label>
+        <label class="settings-check"><input type="checkbox" id="settings-terminal-bell" ${state.settings.terminalBell !== false ? 'checked' : ''} /><span>终端响铃（BEL）时闪烁窗格</span></label>
+        <label class="settings-check"><input type="checkbox" id="settings-terminal-bell-notify" ${state.settings.terminalBellNotify === true ? 'checked' : ''} /><span>窗口失焦时发送终端响铃系统通知（3 秒内最多一次）</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-copy-on-select" ${state.settings.copyOnSelect === true ? 'checked' : ''} /><span>选中文本后自动复制到剪贴板</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-confirm-paste" ${state.settings.confirmMultilinePaste !== false ? 'checked' : ''} /><span>粘贴多行内容前确认（防止误执行多条命令）</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-magpie-autostart" ${state.settings.magpieAutoStart ? 'checked' : ''} /><span>启动 AgentSplit 时自动启动内置 Magpie 网关</span></label>
-        <div class="window-hint">终端外观设置立即生效；Magpie 自动启动修改在下次启动 AgentSplit（含后台守护重启）时生效。</div>
+        <label class="settings-check"><input type="checkbox" id="settings-shell-auto-integration" ${state.settings.shellAutoIntegration ? 'checked' : ''} /><span>自动加载 PowerShell OSC 133 Shell 集成（新开的 PowerShell 窗格生效）</span></label>
+        <div class="window-hint">终端外观设置立即生效；Shell 自动集成仅对随后新建的 PowerShell Shell 窗格生效（不改写 $PROFILE）；Magpie 自动启动修改在下次启动 AgentSplit（含后台守护重启）时生效。</div>
+        <div class="config-actions">
+          <button class="btn btn-mini" type="button" id="settings-terminal-reset">恢复默认外观</button>
+          <span class="window-hint">重置字体、字号、行高、光标样式与主题，不影响 Shell 类型与快捷键。</span>
+        </div>
       </section>
       <section class="settings-section" id="settings-section-embit">
         <h3 class="settings-title">Embit 配置（当前工程）</h3>
@@ -9009,12 +10755,27 @@ function openSettingsModal(options = {}) {
       const notifyHint = modal.querySelector('#settings-notify-hint');
       const testNotifyBtn = modal.querySelector('#settings-test-notify');
       const fontSizeEl = modal.querySelector('#settings-font-size');
+      const fontFamilyEl = modal.querySelector('#settings-font-family');
+      const fontPreviewEl = modal.querySelector('#settings-font-preview');
+      const fontPresetsEl = modal.querySelector('#settings-font-family-presets');
+      const lineHeightEl = modal.querySelector('#settings-line-height');
+      const themeEl = modal.querySelector('#settings-theme');
+      const themeJsonEl = modal.querySelector('#settings-theme-json');
+      const themeLoadBtn = modal.querySelector('#settings-theme-load');
+      const themeApplyBtn = modal.querySelector('#settings-theme-apply');
+      const themeExportBtn = modal.querySelector('#settings-theme-export');
+      const themeHintEl = modal.querySelector('#settings-theme-hint');
+      const terminalResetBtn = modal.querySelector('#settings-terminal-reset');
       const cursorStyleEl = modal.querySelector('#settings-cursor-style');
       const cursorBlinkEl = modal.querySelector('#settings-cursor-blink');
+      const screenReaderModeEl = modal.querySelector('#settings-screen-reader-mode');
+      const terminalBellEl = modal.querySelector('#settings-terminal-bell');
+      const terminalBellNotifyEl = modal.querySelector('#settings-terminal-bell-notify');
       const scrollbackEl = modal.querySelector('#settings-scrollback');
       const copyOnSelectEl = modal.querySelector('#settings-copy-on-select');
       const confirmPasteEl = modal.querySelector('#settings-confirm-paste');
       const magpieAutoEl = modal.querySelector('#settings-magpie-autostart');
+      const shellAutoIntegrationEl = modal.querySelector('#settings-shell-auto-integration');
       const embitBody = modal.querySelector('#settings-embit-body');
       const ccsBody = modal.querySelector('#settings-ccs-body');
       const agentsBodyEl = modal.querySelector('#settings-agents-body');
@@ -9027,12 +10788,47 @@ function openSettingsModal(options = {}) {
       const daemonHint = modal.querySelector('#settings-daemon-hint');
       const persist = async (patch, message = '已保存') => {
         try {
-          await saveSettings(patch);
+          const next = await saveSettings(patch);
           showToast({ tone: 'success', title: message, timeout: 2200 });
+          return next;
         } catch (err) {
           showToast({ tone: 'error', title: '保存设置失败', text: err?.message || '未知错误' });
+          return null;
         }
       };
+      const syncFontPreview = () => {
+        if (!fontPreviewEl) return;
+        fontPreviewEl.style.fontFamily = normalizeTerminalFontFamily(fontFamilyEl.value) || FONT_FAMILY;
+      };
+      if (fontPresetsEl) {
+        const candidates = [
+          'JetBrains Mono',
+          'Cascadia Code',
+          'Cascadia Mono',
+          'Fira Code',
+          'CaskaydiaCove Nerd Font Mono',
+          'MesloLGS NF',
+          'Consolas',
+          'Courier New',
+          'Victor Mono',
+          'Hack',
+          'Source Code Pro',
+          'Ubuntu Mono',
+        ];
+        for (const name of detectInstalledFontNames(candidates)) {
+          const option = document.createElement('option');
+          option.value = `'${name}', monospace`;
+          fontPresetsEl.appendChild(option);
+        }
+      }
+      if (themeJsonEl) {
+        const selected = normalizeTerminalTheme(themeEl.value);
+        themeJsonEl.value =
+          selected === 'custom' && state.settings.terminalCustomTheme
+            ? JSON.stringify(state.settings.terminalCustomTheme, null, 2)
+            : themeConfigToJson(terminalThemeConfig(selected));
+      }
+      syncFontPreview();
       notificationsEl.addEventListener('change', async () => {
         if (
           notificationsEl.checked &&
@@ -9059,8 +10855,108 @@ function openSettingsModal(options = {}) {
         fontSizeEl.value = String(value);
         persist({ terminalFontSize: value });
       });
+      fontFamilyEl.addEventListener('input', syncFontPreview);
+      fontFamilyEl.addEventListener('change', () => {
+        const value = normalizeTerminalFontFamily(fontFamilyEl.value);
+        fontFamilyEl.value = value;
+        syncFontPreview();
+        persist({ terminalFontFamily: value });
+      });
+      lineHeightEl.addEventListener('change', () => {
+        const value = clampTerminalLineHeight(lineHeightEl.value);
+        lineHeightEl.value = String(value);
+        persist({ terminalLineHeight: value });
+      });
+      themeEl.addEventListener('change', async () => {
+        const value = normalizeTerminalTheme(themeEl.value);
+        if (value === 'custom') {
+          const parsed = parseCustomThemeJson(themeJsonEl?.value || '');
+          if (!parsed) {
+            if (themeHintEl) themeHintEl.textContent = 'JSON 无效：至少包含一个合法颜色键（如 background、foreground、red）。';
+            const previous = normalizeTerminalTheme(state.settings.terminalTheme);
+            themeEl.value = previous === 'custom' ? 'dark' : previous;
+            return;
+          }
+          if (themeHintEl) themeHintEl.textContent = '';
+          const next = await persist({ terminalTheme: 'custom', terminalCustomTheme: parsed }, '已应用自定义主题');
+          if (next && themeJsonEl) themeJsonEl.value = JSON.stringify(parsed, null, 2);
+          return;
+        }
+        if (themeHintEl) themeHintEl.textContent = '';
+        const next = await persist({ terminalTheme: value });
+        if (next && themeJsonEl) themeJsonEl.value = themeConfigToJson(terminalThemeConfig(value));
+      });
+      themeLoadBtn?.addEventListener('click', () => {
+        const value = normalizeTerminalTheme(themeEl.value);
+        if (!themeJsonEl) return;
+        themeJsonEl.value = themeConfigToJson(terminalThemeConfig(value));
+        if (themeHintEl) themeHintEl.textContent = '已填充当前主题 JSON；可修改颜色后点击“应用自定义主题”。';
+      });
+      themeApplyBtn?.addEventListener('click', async () => {
+        const parsed = parseCustomThemeJson(themeJsonEl?.value || '');
+        if (!parsed) {
+          if (themeHintEl) themeHintEl.textContent = 'JSON 无效或没有任何合法颜色键。';
+          showToast({ tone: 'error', title: '无法应用自定义主题', text: '请检查 JSON 与颜色值格式，例如 "#0b0f16" 或 "rgba(56, 189, 248, 0.28)"' });
+          return;
+        }
+        themeEl.value = 'custom';
+        const next = await persist({ terminalTheme: 'custom', terminalCustomTheme: parsed }, '已应用自定义主题');
+        if (next) {
+          if (themeJsonEl) themeJsonEl.value = JSON.stringify(parsed, null, 2);
+          if (themeHintEl) themeHintEl.textContent = `已应用自定义主题「${parsed.label}」`;
+        }
+      });
+      themeExportBtn?.addEventListener('click', async () => {
+        const content = String(themeJsonEl?.value || '').trim() || themeConfigToJson(terminalThemeConfig(themeEl.value));
+        const parsed = parseCustomThemeJson(content);
+        const label = parsed?.label || normalizeTerminalTheme(themeEl.value);
+        const defaultName = sanitizeExportFilename(`agentsplit-theme-${label}`, '.json');
+        try {
+          const result = await saveTextFile({ title: '导出终端主题', defaultName, content });
+          if (result?.canceled) return;
+          showToast({
+            tone: 'success',
+            title: '已导出终端主题',
+            text: result?.downloaded ? `${result.path}（已下载）` : result?.path || defaultName,
+            timeout: 3400,
+          });
+        } catch (err) {
+          showToast({ tone: 'error', title: '导出主题失败', text: err?.message || '未知错误' });
+        }
+      });
+      terminalResetBtn?.addEventListener('click', async () => {
+        const next = await persist(
+          {
+            terminalFontFamily: '',
+            terminalFontSize: 13,
+            terminalLineHeight: 1.2,
+            terminalCursorStyle: 'bar',
+            terminalTheme: 'dark',
+            terminalCustomTheme: null,
+          },
+          '已恢复默认终端外观',
+        );
+        if (!next) return;
+        fontFamilyEl.value = '';
+        fontSizeEl.value = '13';
+        lineHeightEl.value = '1.2';
+        cursorStyleEl.value = 'bar';
+        themeEl.value = 'dark';
+        if (themeJsonEl) themeJsonEl.value = themeConfigToJson(terminalThemeConfig('dark'));
+        if (themeHintEl) themeHintEl.textContent = '';
+        syncFontPreview();
+      });
       cursorStyleEl.addEventListener('change', () => persist({ terminalCursorStyle: cursorStyleEl.value }));
       cursorBlinkEl.addEventListener('change', () => persist({ terminalCursorBlink: cursorBlinkEl.checked }));
+      screenReaderModeEl.addEventListener('change', () =>
+        persist({ terminalScreenReaderMode: screenReaderModeEl.checked }, '屏幕阅读器模式已更新'),
+      );
+      terminalBellEl.addEventListener('change', () =>
+        persist({ terminalBell: terminalBellEl.checked }, '终端响铃设置已更新'),
+      );
+      terminalBellNotifyEl.addEventListener('change', () =>
+        persist({ terminalBellNotify: terminalBellNotifyEl.checked }, '终端响铃通知设置已更新'),
+      );
       scrollbackEl.addEventListener('change', () => {
         const value = clampTerminalScrollback(scrollbackEl.value);
         scrollbackEl.value = String(value);
@@ -9069,6 +10965,9 @@ function openSettingsModal(options = {}) {
       copyOnSelectEl.addEventListener('change', () => persist({ copyOnSelect: copyOnSelectEl.checked }));
       confirmPasteEl.addEventListener('change', () => persist({ confirmMultilinePaste: confirmPasteEl.checked }));
       magpieAutoEl.addEventListener('change', () => persist({ magpieAutoStart: magpieAutoEl.checked }));
+      shellAutoIntegrationEl.addEventListener('change', () =>
+        persist({ shellAutoIntegration: shellAutoIntegrationEl.checked }, 'Shell 集成设置已保存（新窗格生效）'),
+      );
       const saveShortcuts = async (shortcuts, message = '快捷键已保存') => {
         try {
           await saveSettings({ shortcuts });
@@ -10355,12 +12254,18 @@ function captureTemplateLayout() {
     if (node.type === 'leaf') {
       const meta = state.panes.get(node.paneId);
       if (!meta) return null;
-      return {
+      const adapterId = meta.requestedAdapterId || meta.agent?.id || 'shell';
+      const leafNode = {
         type: 'leaf',
-        adapterId: meta.requestedAdapterId || meta.agent?.id || 'shell',
+        adapterId,
         cwd: meta.cwd || '',
         title: meta.title || '',
       };
+      if (adapterId === 'shell') {
+        const profileId = meta.shellProfileId || meta.shell?.profileId || '';
+        if (profileId && profileId !== 'default') leafNode.shellProfileId = profileId;
+      }
+      return leafNode;
     }
     const a = visit(node.a);
     const b = visit(node.b);
@@ -10406,14 +12311,29 @@ function summarizeTemplate(template) {
   return {
     count: leaves.length,
     adapterIds: leaves.map((item) => item.adapterId || 'shell'),
-    text: leaves.map((item) => templateAdapterName(item.adapterId)).join(' + '),
+    text: leaves
+      .map((item) => {
+        const base = templateAdapterName(item.adapterId);
+        if ((item.adapterId || 'shell') === 'shell' && item.shellProfileId) {
+          const label = shellProfileLabel(item.shellProfileId);
+          return label ? `${base} · ${label}` : base;
+        }
+        return base;
+      })
+      .join(' + '),
   };
 }
 
 function validateTemplateAdapters(specs) {
+  const profiles = availableShellProfiles();
   for (const spec of specs) {
     const adapterId = spec.adapterId || 'shell';
-    if (adapterId === 'shell') continue;
+    if (adapterId === 'shell') {
+      if (spec.shellProfileId && !profiles.some((profile) => profile.id === spec.shellProfileId)) {
+        throw new Error(`模板中的 Shell 类型「${spec.shellProfileId}」当前不可用，无法应用模板`);
+      }
+      continue;
+    }
     const adapter = state.adapterMap.get(adapterId);
     if (!adapter) throw new Error(`模板包含未知智能体：${adapterId}`);
     if (!adapter.installed) {
@@ -10452,9 +12372,13 @@ async function spawnTemplatePanes(specs) {
       let lastErr = null;
       for (const cwd of candidates) {
         try {
+          const body = { adapterId: spec.adapterId || 'shell', cwd, title: spec.title || undefined };
+          if ((spec.adapterId || 'shell') === 'shell' && spec.shellProfileId) {
+            body.shellProfileId = spec.shellProfileId;
+          }
           const res = await apiFetch('/api/panes', {
             method: 'POST',
-            body: { adapterId: spec.adapterId || 'shell', cwd, title: spec.title || undefined },
+            body,
           });
           pane = res.pane;
           break;
@@ -12016,6 +13940,36 @@ function toggleFavoriteAgent(agentId) {
   }
 }
 
+function availableShellProfiles() {
+  const list = Array.isArray(state.shellProfiles)
+    ? state.shellProfiles.filter((profile) => profile && profile.id && profile.available !== false)
+    : [];
+  if (list.length) return list;
+  return [
+    {
+      id: 'default',
+      label: state.shell?.label || 'Shell',
+      kind: state.shell?.kind || 'posix',
+      command: state.shell?.executable || '',
+      available: true,
+      isDefault: true,
+    },
+  ];
+}
+
+function shellProfileLabel(profileId) {
+  if (!profileId) return '';
+  return availableShellProfiles().find((profile) => profile.id === profileId)?.label || profileId;
+}
+
+function saveShellProfilePref() {
+  try {
+    localStorage.setItem(SHELL_PROFILE_KEY, state.lastShellProfileId || 'default');
+  } catch {
+    // storage may be unavailable
+  }
+}
+
 function openLaunchModal(preselectId, options = {}) {
   if (atPaneLimit()) {
     showToast({ tone: 'warning', title: '已达到窗格上限', text: `最多同时打开 ${state.maxPanes} 个窗格，请先关闭一个窗格。` });
@@ -12041,6 +13995,10 @@ function openLaunchModal(preselectId, options = {}) {
   const cwdDefault = options.cwd || state.projectPath || focused?.cwd || state.defaultCwd || '';
   const suggestions = uniqueStrings([state.projectPath, ...state.recentCwds, state.defaultCwd].filter(Boolean)).slice(0, 6);
   let placement = options.placement === 'col' ? 'col' : 'row';
+  const shellProfiles = availableShellProfiles();
+  let selectedShellProfileId = shellProfiles.some((profile) => profile.id === state.lastShellProfileId)
+    ? state.lastShellProfileId
+    : shellProfiles[0]?.id || 'default';
 
   const renderCard = (tool) => {
     const disabled = !tool.installed;
@@ -12093,12 +14051,24 @@ function openLaunchModal(preselectId, options = {}) {
           <span class="window-hint">点击 ☆ 收藏常用工具</span>
         </div>
         <div id="launch-tools"></div>
-        <details class="more-tools" id="launch-more-tools" hidden>
-          <summary id="launch-more-summary">更多内置工具</summary>
-          <div class="tool-grid is-secondary" id="launch-tools-more"></div>
-        </details>
+         <details class="more-tools" id="launch-more-tools" hidden>
+           <summary id="launch-more-summary">更多内置工具</summary>
+           <div class="tool-grid is-secondary" id="launch-tools-more"></div>
+         </details>
 
-        <label class="form-label" for="launch-cwd"><span>工程目录</span><span class="hint">当前工程：${esc(projectNameOf(cwdDefault))}</span></label>
+         <div id="launch-shell-profile-box" hidden>
+           <label class="form-label" for="launch-shell-profile"><span>Shell 类型</span><span class="hint">仅对 Shell 窗格生效</span></label>
+           <select class="text-input" id="launch-shell-profile">
+             ${shellProfiles
+               .map(
+                 (profile) =>
+                   `<option value="${esc(profile.id)}" ${profile.id === selectedShellProfileId ? 'selected' : ''}>${esc(profile.isDefault ? `默认（${profile.label}）` : profile.label)}${profile.command ? ` · ${esc(profile.command)}` : ''}</option>`,
+               )
+               .join('')}
+           </select>
+         </div>
+
+         <label class="form-label" for="launch-cwd"><span>工程目录</span><span class="hint">当前工程：${esc(projectNameOf(cwdDefault))}</span></label>
         <div class="cwd-row">
           <input class="text-input" id="launch-cwd" type="text" value="${esc(cwdDefault)}" spellcheck="false" autocomplete="off" placeholder="例如 D:\\projects\\app" />
           <button class="btn" type="button" id="launch-pick-project" title="选择本机工程文件夹">选择工程…</button>
@@ -12149,12 +14119,25 @@ function openLaunchModal(preselectId, options = {}) {
       const submitBtn = modal.querySelector('#launch-submit');
       const suggestionsEl = modal.querySelector('#launch-cwd-suggestions');
       const placementEl = modal.querySelector('#launch-placement');
+      const shellProfileBox = modal.querySelector('#launch-shell-profile-box');
+      const shellProfileSelect = modal.querySelector('#launch-shell-profile');
       const agentStatusEl = modal.querySelector('#launch-agent-status');
       const magpieBox = modal.querySelector('#launch-magpie');
       const magpieSelect = modal.querySelector('#launch-magpie-model');
       const magpieHint = modal.querySelector('#launch-magpie-hint');
       let launchMagpieInfo = null;
       let launchMagpieSeq = 0;
+      const renderShellProfileBox = () => {
+        if (!shellProfileBox || !shellProfileSelect) return;
+        const isShell = selectedTool === 'shell';
+        shellProfileBox.hidden = !isShell;
+        if (isShell) {
+          if (!Array.from(shellProfileSelect.options).some((option) => option.value === selectedShellProfileId)) {
+            selectedShellProfileId = shellProfileSelect.options[0]?.value || 'default';
+          }
+          shellProfileSelect.value = selectedShellProfileId;
+        }
+      };
       const renderToolCards = () => {
         const query = String(searchInput?.value || '').trim().toLowerCase();
         const matches = (tool) => {
@@ -12302,8 +14285,14 @@ function openLaunchModal(preselectId, options = {}) {
         if (!card || card.disabled) return;
         selectedTool = card.dataset.toolId;
         modal.querySelectorAll('.tool-card').forEach((el) => el.classList.toggle('is-selected', el === card));
+        renderShellProfileBox();
         refreshAgentInsight();
         renderLaunchMagpie();
+      });
+      shellProfileSelect?.addEventListener('change', () => {
+        selectedShellProfileId = shellProfileSelect.value || 'default';
+        state.lastShellProfileId = selectedShellProfileId;
+        saveShellProfilePref();
       });
       searchInput?.addEventListener('input', renderToolCards);
       searchInput?.addEventListener('keydown', (event) => {
@@ -12323,6 +14312,7 @@ function openLaunchModal(preselectId, options = {}) {
         if (AGENT_INSIGHT_ENDPOINTS[selectedTool]) scheduleAgentInsight();
       });
       renderToolCards();
+      renderShellProfileBox();
       refreshAgentInsight();
       loadLaunchMagpie();
       placementEl.addEventListener('click', (event) => {
@@ -12367,6 +14357,12 @@ function openLaunchModal(preselectId, options = {}) {
             });
           }
           const paneBody = { adapterId: selectedTool, cwd };
+          if (selectedTool === 'shell') {
+            const profileId = shellProfileSelect?.value || selectedShellProfileId || 'default';
+            paneBody.shellProfileId = profileId;
+            state.lastShellProfileId = profileId;
+            saveShellProfilePref();
+          }
           if (chosenMagpieModel && selectedTool === 'embit') paneBody.magpieModel = chosenMagpieModel;
           const { pane } = await apiFetch('/api/panes', {
             method: 'POST',
@@ -12409,6 +14405,7 @@ function startSocket() {
     },
     onMessage: (message) => handleSocketMessage(message),
     onClose: () => {
+      state.outputResyncInProgress = false;
       if (state.hadOpen && !reconnectToastShown) {
         reconnectToastShown = true;
         showToast({ tone: 'warning', title: '与本地服务的连接已断开', text: '正在自动重连；窗格进程仍在服务端运行。', timeout: 3500 });
@@ -12451,6 +14448,7 @@ function handleSocketMessage(message) {
       break;
     }
     case 'sync': {
+      state.outputResyncInProgress = false;
       applySnapshot(message.panes || []);
       scheduleSessionsRefresh(300);
       break;
@@ -12471,13 +14469,14 @@ function handleSocketMessage(message) {
     }
     case 'output': {
       if (!message.paneId || typeof message.data !== 'string') break;
+      if (state.outputResyncInProgress) break;
       if (Number.isFinite(message.seq)) {
         const prev = state.lastSeq.get(message.paneId);
         state.lastSeq.set(message.paneId, Math.max(Number.isFinite(prev) ? prev : -1, message.seq));
       }
       const view = state.terminal.get(message.paneId);
       if (view?.term) {
-        view.term.write(message.data, () => markPaneRecordDirty(view));
+        queueTerminalOutput(view, message.data);
       } else {
         const list = state.pendingData.get(message.paneId) || [];
         list.push(message.data);
@@ -12514,11 +14513,13 @@ function handleSocketMessage(message) {
       const view = state.terminal.get(message.paneId);
       clearPendingForPane(message.paneId);
       if (view?.term) {
+        view.writeBacklog = '';
         try {
           view.term.reset();
         } catch {
           // ignore
         }
+        resetCommandMarkRecords(view);
         view.recordDirty = true;
       }
       scheduleSessionsRefresh(350);
@@ -12582,6 +14583,11 @@ function applyInitialState(data) {
   state.maxPanes = Number(data.maxPanes) || 6;
   state.shell = data.shell || state.shell;
   state.shellAdapter = data.shellAdapter || state.shellAdapter;
+  state.shellProfiles = Array.isArray(data.shellProfiles) ? data.shellProfiles : [];
+  if (state.shellProfiles.length && !state.shellProfiles.some((profile) => profile.id === state.lastShellProfileId)) {
+    state.lastShellProfileId = 'default';
+    saveShellProfilePref();
+  }
   state.adapters = Array.isArray(data.adapters) ? data.adapters : [];
   state.adapterMap = new Map(state.adapters.map((a) => [a.id, a]));
   state.adapterMap.set('shell', state.shellAdapter);
@@ -12936,6 +14942,31 @@ function bindGlobalListeners() {
   window.addEventListener('keydown', (event) => {
     if (event.isComposing || event.keyCode === 229) return;
     if (event.defaultPrevented) return;
+    if (event.key === 'Tab' && modalState?.modal) {
+      const focusable = getModalFocusableElements(modalState.modal);
+      if (!focusable.length) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!modalState.modal.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+        return;
+      }
+      if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
+    }
     if (handleAppShortcut(event)) return;
     if (event.key === 'Escape') {
       if (els.appMenu && !els.appMenu.hidden) {
