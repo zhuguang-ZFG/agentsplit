@@ -539,7 +539,13 @@ async function main() {
     );
     await waitForEval(cdp, `document.querySelectorAll('#quick-open-list .command-item').length`, (n) => n > 0, 5000, 'Quick Open result for editor');
     await evaluate(cdp, `document.querySelector('#quick-open-list .command-item')?.click()`);
-    await waitForEval(cdp, `Boolean(document.getElementById('file-preview-edit'))`, Boolean, 5000, 'file preview modal');
+    await waitForEval(
+      cdp,
+      `(() => { const button = document.getElementById('file-preview-edit'); return Boolean(button && !button.hidden); })()`,
+      Boolean,
+      5000,
+      'file preview modal editable',
+    );
     await evaluate(cdp, `document.getElementById('file-preview-edit')?.click()`);
     await waitForEval(cdp, `Boolean(document.getElementById('file-edit-content'))`, Boolean, 4000, 'file editor mode');
     await evaluate(
