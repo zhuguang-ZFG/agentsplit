@@ -6642,7 +6642,9 @@ async function spawnSplit(dir, targetPaneId = null) {
     } else {
       insertPane(pane, { targetId, dir });
     }
-    focusTerminal(pane.id);
+    // A project switch can complete while the spawn request is in flight; do
+    // not steal focus for a pane that now lives in a background project.
+    if (paneBelongsToProject(pane)) focusTerminal(pane.id);
   } catch (err) {
     state.pendingSpawn = null;
     showToast({ tone: 'error', title: '打开窗格失败', text: err.message });

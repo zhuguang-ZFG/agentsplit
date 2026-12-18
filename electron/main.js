@@ -675,11 +675,13 @@ async function ensureDaemonServer() {
   const existing = readDaemonInfo(infoFile);
   if (existing) {
     if (existing.version === app.getVersion()) {
-      if (await checkDaemonHealth(existing, { timeoutMs: 2500 })) return existing;
-      // Give a momentarily busy live daemon one extra chance before killing active PTYs.
-      if (isProcessAlive(existing.pid)) {
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        if (await checkDaemonHealth(existing, { timeoutMs: 2500 })) return existing;
+      // A live daemon can briefly miss a health probe while under heavy
+      // multi-pane load. Retry with a grace period before shutting it down,
+      // otherwise every transient probe failure kills all active PTYs.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (await checkDaemonHealth(existing, { timeoutMs: 3000 })) return existing;
+        if (!isProcessAlive(existing.pid) || attempt === 2) break;
+        await new Promise((resolve) => setTimeout(resolve, 500));
       }
     }
     if (isProcessAlive(existing.pid)) {
@@ -760,7 +762,7 @@ function startDaemonWatchdog() {
     if (quitting || daemonRecoveryInFlight) return;
     const { infoFile } = daemonContext();
     const info = readDaemonInfo(infoFile);
-    if (info && (await checkDaemonHealth(info, { timeoutMs: 2500 }))) {
+    if (info && (await checkDaemonHealth(info, { timeoutMs: 3000 }))) {
       consecutiveHealthFailures = 0;
       return;
     }

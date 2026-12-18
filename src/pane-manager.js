@@ -676,6 +676,9 @@ export class PaneManager extends EventEmitter {
       statusRule: null,
       statusVisible: false,
       lastOutputAt: 0,
+      lastInputAt: 0,
+      exitedAt: 0,
+      quickExitRetried: false,
       pendingIdle: null,
       evalTimer: null,
       headlessPending: '',
@@ -869,7 +872,8 @@ export class PaneManager extends EventEmitter {
       scrollback: 1000,
       allowProposedApi: true,
     });
-    let proc;
+    let proc = null;
+    let spawnError = null;
     try {
       const childEnv = {
         ...this.env,
@@ -910,13 +914,27 @@ export class PaneManager extends EventEmitter {
         delete childEnv.HERDR_SOCKET_PATH;
         delete childEnv.HERDR_PANE_ID;
       }
-      proc = pty.spawn(spec.file, spec.args, {
-        name: 'xterm-256color',
-        cols: pane.cols,
-        rows: pane.rows,
-        cwd: pane.cwd,
-        env: childEnv,
-      });
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          proc = pty.spawn(spec.file, spec.args, {
+            name: 'xterm-256color',
+            cols: pane.cols,
+            rows: pane.rows,
+            cwd: pane.cwd,
+            env: childEnv,
+          });
+          spawnError = null;
+          break;
+        } catch (err) {
+          spawnError = err;
+          if (attempt < 2) {
+            this.logger?.warn?.(
+              `[agentsplit] PTY spawn failed for ${pane.id} (attempt ${attempt + 1}/3): ${err?.message || err}; retrying`,
+            );
+          }
+        }
+      }
+      if (!proc) throw spawnError;
     } catch (err) {
       term.dispose();
       throw err;
@@ -926,6 +944,7 @@ export class PaneManager extends EventEmitter {
     pane.rootPid = proc.pid;
     pane.running = true;
     pane.exitCode = null;
+    pane.exitedAt = 0;
     pane.startedAt = Date.now();
     pane.processInfo = null;
 
@@ -1044,9 +1063,11 @@ export class PaneManager extends EventEmitter {
     } catch {
       return false;
     }
-    // Keep pane.projectPath unchanged: the pane remains part of its original
-    // workspace even if the user cd's elsewhere inside the shell. The updated
-    // cwd still drives relative file links, new splits and persisted state.
+    // Legacy panes without project ownership inherit their original directory
+    // before cwd changes, so moving directories cannot detach them from the
+    // workspace. Explicit projectPath ownership is preserved; the updated cwd
+    // still drives relative file links, new splits and persisted state.
+    if (!pane.projectPath) pane.projectPath = pane.cwd;
     pane.cwd = resolved;
     this._emitPane(pane);
     this._scheduleEval(pane, 40);
@@ -1243,6 +1264,7 @@ export class PaneManager extends EventEmitter {
     const pane = this.panes.get(paneId);
     if (!pane || pane.deleted || !pane.running || !pane.proc) return false;
     if (typeof data !== 'string' || data.length === 0) return false;
+    pane.lastInputAt = Date.now();
     try {
       pane.proc.write(data);
       return true;
@@ -1322,6 +1344,9 @@ export class PaneManager extends EventEmitter {
     pane.proc = null;
     pane.running = false;
     pane.exitCode = null;
+    pane.exitedAt = 0;
+    pane.lastInputAt = 0;
+    if (!auto) pane.quickExitRetried = false;
     if (oldProc) {
       try {
         oldProc.kill();
@@ -2107,6 +2132,8 @@ export class PaneManager extends EventEmitter {
     pane.proc = null;
     pane.running = false;
     pane.exitCode = Number.isInteger(event?.exitCode) ? event.exitCode : event?.signal ?? -1;
+    pane.exitedAt = Date.now();
+    const uptimeMs = pane.startedAt ? Math.max(0, pane.exitedAt - pane.startedAt) : 0;
     pane.processInfo = null;
     pane.agentReport = null;
     pane.agentSession = null;
@@ -2120,6 +2147,28 @@ export class PaneManager extends EventEmitter {
     this._clearTimers(pane);
     pane.evalAfterFlush = false;
     pane.headlessPaused = false;
+    const exitSummary = `pane ${pane.id} exited (code=${pane.exitCode}, uptime=${Math.round(uptimeMs)}ms, adapter=${pane.requestedAdapterId}, project=${pane.projectPath || '-'})`;
+    if (pane.exitCode !== 0) this.logger?.warn?.(`[agentsplit] ${exitSummary}`);
+    else this.logger?.log?.(`[agentsplit] ${exitSummary}`);
+    const quickShellExit =
+      !pane.deleted &&
+      pane.requestedAdapterId === 'shell' &&
+      !pane.launchCommand &&
+      !pane.initialCommand &&
+      !pane.lastInputAt &&
+      !pane.quickExitRetried;
+    if (quickShellExit) {
+      pane.quickExitRetried = true;
+      this.logger?.warn?.(
+        `[agentsplit] shell pane ${pane.id} exited without any input (code=${pane.exitCode}, ${Math.round(uptimeMs)}ms); retrying once`,
+      );
+      try {
+        this.restart(pane.id, { auto: true });
+      } catch (err) {
+        this.logger?.warn?.(`[agentsplit] immediate-exit retry failed for ${pane.id}: ${err?.message || err}`);
+      }
+      return;
+    }
     this._setStatus(pane, 'exited', 'none', null, false);
     this._emitPane(pane);
     this._scheduleAutoRestart(pane);
