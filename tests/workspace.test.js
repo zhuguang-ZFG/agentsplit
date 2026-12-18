@@ -71,9 +71,10 @@ test('discoverProjects finds git repos at depth 1 and 2 and skips ignored/hidden
     const paths = result.projects.map((p) => p.path);
     assert.ok(paths.includes(path.join(home, 'alpha')));
     assert.ok(paths.includes(path.join(home, 'group', 'beta')));
+    const ignoredAppData = path.join(home, 'AppData');
     assert.ok(!paths.some((p) => p.includes('node_modules')));
     assert.ok(!paths.some((p) => p.includes('.hidden-repo')));
-    assert.ok(!paths.some((p) => p.includes('AppData')));
+    assert.ok(!paths.some((p) => p === ignoredAppData || p.startsWith(`${ignoredAppData}${path.sep}`)));
     for (const project of result.projects) {
       assert.equal(project.isGit, true);
       assert.ok(project.name.length > 0);

@@ -439,7 +439,7 @@ function detectOmpVersion(executable) {
 /** Read-only Pi installation/model/extension readiness for the launch UI. */
 export function describePi(executablePath, cwd, env = process.env) {
   const projectPath = path.resolve(cwd || '.');
-  if (!executablePath) return { installed: false, id: 'pi', name: 'Pi', projectPath };
+  if (!executablePath) return { installed: false, id: 'pi', name: 'Pi', projectPath, herdrExtension: false };
   const executable = path.resolve(executablePath);
   const configDir = configDirFor('pi', env);
   const candidateAgentDirs = [configDir, path.dirname(path.dirname(executable))];
@@ -508,7 +508,7 @@ function configuredExtensionCount(configDir, configured) {
 /** Read-only Oh My Pi installation/model/extension readiness for the launch UI. */
 export function describeOmp(executablePath, cwd, env = process.env) {
   const projectPath = path.resolve(cwd || '.');
-  if (!executablePath) return { installed: false, id: 'omp', name: 'Oh My Pi', projectPath };
+  if (!executablePath) return { installed: false, id: 'omp', name: 'Oh My Pi', projectPath, herdrExtension: false };
   const executable = path.resolve(executablePath);
   const configDir = configDirFor('omp', env);
   const configFile = path.join(configDir, 'config.yml');

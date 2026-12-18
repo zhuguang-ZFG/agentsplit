@@ -703,7 +703,7 @@ export function copyEmbitProjectCredential({
 export function describeEmbit(agentExecutable, cwd, env = process.env, options = {}) {
   const projectPath = path.resolve(cwd || '.');
   if (!agentExecutable) {
-    return { installed: false, name: 'Embit', projectPath };
+    return { installed: false, name: 'Embit', projectPath, initialized: false };
   }
   const executable = path.resolve(agentExecutable);
   const agentRoot = resolveEmbitRoot(executable) || path.dirname(executable);
