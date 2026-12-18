@@ -12,6 +12,11 @@ import {
   magpiePluginsList,
   setMagpiePluginState,
   updateMagpiePlugins,
+  installMagpiePlugin,
+  removeMagpiePlugin,
+  setMagpiePluginAutoUpdate,
+  testAllMagpieProviders,
+  redactMagpieLogLine,
   listMagpieProviders,
   addMagpieProvider,
   updateMagpieProvider,
@@ -22,6 +27,7 @@ import {
   getProjectProfileBinding,
   setProjectProfileBinding,
   applyProjectProfileBinding,
+  renameProjectProfileBindings,
   parseMagpieModels,
   probeMagpieGateway,
   readBundledVersion,
@@ -817,6 +823,12 @@ test('profile actions and project profile binding persist and apply via magpie u
         ['rm', 'home'],
       ],
     );
+    await magpieProfileAction({ action: 'rename', name: 'work', newName: 'work2', env, run });
+    assert.deepEqual(calls.at(-1).args, ['rename', 'work', 'work2']);
+    await assert.rejects(
+      magpieProfileAction({ action: 'rename', name: 'work', newName: 'work', env, run }),
+      (err) => err.code === 'INVALID_PROFILE_NAME',
+    );
     await assert.rejects(
       magpieProfileAction({ action: 'rm', name: '-bad', env, run }),
       (err) => err.code === 'INVALID_PROFILE_NAME',
@@ -836,15 +848,255 @@ test('profile actions and project profile binding persist and apply via magpie u
     setProjectProfileBinding(file, projectPath, 'work', { platform: 'win32' });
     const bound = getProjectProfileBinding(file, projectPath.toUpperCase(), { platform: 'win32' });
     assert.equal(bound.profile, 'work');
+    renameProjectProfileBindings(file, 'work', 'work2');
+    assert.equal(getProjectProfileBinding(file, projectPath, { platform: 'win32' }).profile, 'work2');
     const other = path.join(root, 'Other');
     assert.equal(getProjectProfileBinding(file, other, { platform: 'win32' }), null);
     const applied = await applyProjectProfileBinding({ file, projectPath, env, run, platform: 'win32' });
     assert.equal(applied.applied, true);
-    assert.equal(applied.profile, 'work');
+    assert.equal(applied.profile, 'work2');
+    renameProjectProfileBindings(file, 'work2', 'work');
     setProjectProfileBinding(file, projectPath, null, { platform: 'win32' });
     assert.equal(getProjectProfileBinding(file, projectPath, { platform: 'win32' }), null);
     const none = await applyProjectProfileBinding({ file, projectPath, env, run, platform: 'win32' });
     assert.equal(none.applied, false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('redactMagpieLogLine strips tokens and API keys from log output', () => {
+  assert.equal(
+    redactMagpieLogLine('web http://127.0.0.1:60001/?k=secret-token&x=1'),
+    'web http://127.0.0.1:60001/?k=<redacted>&x=1',
+  );
+  assert.equal(redactMagpieLogLine('Authorization: Bearer abc.def-123'), 'Authorization: Bearer <redacted>');
+  assert.equal(redactMagpieLogLine('key sk-1234567890abcdef'), 'key <redacted>');
+  assert.equal(redactMagpieLogLine('api_key: "super-secret-value"'), 'api_key: "<redacted>"');
+  assert.equal(redactMagpieLogLine('embit_abcdefghijklmnop'), '<redacted>');
+});
+
+test('manager writes redacted persistent logs, caches probes, and exposes logs', async () => {
+  const root = makeTempDir();
+  try {
+    const exe = path.join(root, 'magpie.exe');
+    fs.writeFileSync(exe, '');
+    const logFile = path.join(root, 'config', 'magpie.log');
+    const gateway = makeGateway();
+    let child = null;
+    const manager = createMagpieManager({
+      env: { AGENTSPLIT_MAGPIE: exe },
+      platform: 'win32',
+      arch: 'x64',
+      repoRoot: path.join(root, 'empty'),
+      fetchImpl: gateway.fetchImpl,
+      logFile,
+      probeCacheMs: 5000,
+      spawn: () => {
+        child = makeFakeChild(9999);
+        queueMicrotask(() => {
+          gateway.state.reachable = true;
+          child.stdout.write('● magpie web on http://127.0.0.1:60003/?k=web-secret\n');
+          child.stderr.write('Authorization: Bearer bearer-secret sk-1234567890abcdef\n');
+        });
+        const originalKill = child.kill;
+        child.kill = (signal) => {
+          gateway.state.reachable = false;
+          return originalKill(signal);
+        };
+        return child;
+      },
+      timeoutMs: 1000,
+    });
+    const first = await manager.status();
+    assert.equal(first.running, false);
+    assert.equal(manager.setAutoStart(true), true);
+    const started = await manager.start();
+    assert.equal(started.running, true);
+    assert.equal(started.logFile, logFile);
+    const cached = await manager.status();
+    assert.equal(cached.probeCached, true);
+    const logText = fs.readFileSync(logFile, 'utf8');
+    assert.match(logText, /magpie web on http:\/\/127\.0\.0\.1:60003\/\?k=<redacted>/);
+    assert.equal(logText.includes('web-secret'), false);
+    assert.equal(logText.includes('bearer-secret'), false);
+    assert.equal(logText.includes('sk-1234567890abcdef'), false);
+    const loaded = manager.getLogs({ lines: 100 });
+    assert.equal(loaded.logFile, logFile);
+    assert.ok(loaded.lines.some((line) => line.includes('magpie web on')));
+    await manager.stop();
+    manager.dispose();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('manager auto-restarts a healthy managed gateway after an unexpected exit', async () => {
+  const root = makeTempDir();
+  try {
+    const exe = path.join(root, 'magpie.exe');
+    fs.writeFileSync(exe, '');
+    const gateway = makeGateway();
+    const children = [];
+    const spawn = () => {
+      const child = makeFakeChild(7000 + children.length);
+      children.push(child);
+      queueMicrotask(() => {
+        gateway.state.reachable = true;
+      });
+      const originalKill = child.kill;
+      child.kill = (signal) => {
+        gateway.state.reachable = false;
+        return originalKill(signal);
+      };
+      return child;
+    };
+    const manager = createMagpieManager({
+      env: { AGENTSPLIT_MAGPIE: exe },
+      platform: 'win32',
+      arch: 'x64',
+      repoRoot: path.join(root, 'empty'),
+      fetchImpl: gateway.fetchImpl,
+      spawn,
+      restartDelaysMs: [20, 40],
+      maxRestartAttempts: 3,
+      timeoutMs: 1000,
+    });
+    const started = await manager.start();
+    assert.equal(started.managed, true);
+    assert.equal(children.length, 1);
+    gateway.state.reachable = false;
+    children[0].emit('exit', 1, null);
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && children.length < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    assert.equal(children.length, 2);
+    const restarted = await manager.status();
+    assert.equal(restarted.managed, true);
+    assert.equal(restarted.restartCount, 1);
+    assert.ok(restarted.logs.some((line) => line.includes('自动重启')));
+    await manager.stop();
+    manager.dispose();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('manager stops auto-restarting after the retry limit during a crash loop', async () => {
+  const root = makeTempDir();
+  try {
+    const exe = path.join(root, 'magpie.exe');
+    fs.writeFileSync(exe, '');
+    const gateway = makeGateway();
+    const children = [];
+    const spawn = () => {
+      const child = makeFakeChild(7400 + children.length);
+      children.push(child);
+      gateway.state.reachable = true;
+      queueMicrotask(() => {
+        child.stdout.write('● magpie web on http://127.0.0.1:60004/?k=test\n');
+      });
+      const originalKill = child.kill;
+      child.kill = (signal) => {
+        gateway.state.reachable = false;
+        return originalKill(signal);
+      };
+      setTimeout(() => {
+        gateway.state.reachable = false;
+        child.emit('exit', 1, null);
+      }, 80);
+      return child;
+    };
+    const manager = createMagpieManager({
+      env: { AGENTSPLIT_MAGPIE: exe },
+      platform: 'win32',
+      arch: 'x64',
+      repoRoot: path.join(root, 'empty'),
+      fetchImpl: gateway.fetchImpl,
+      spawn,
+      restartDelaysMs: [10, 10, 10],
+      maxRestartAttempts: 2,
+      timeoutMs: 300,
+    });
+    await manager.start();
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && children.length < 3) {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    let finalStatus = await manager.status();
+    while (Date.now() < deadline && (finalStatus.running || finalStatus.restartCount < 2)) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      finalStatus = await manager.status();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    finalStatus = await manager.status();
+    assert.equal(children.length, 3);
+    assert.equal(finalStatus.restartCount, 2);
+    assert.equal(finalStatus.running, false);
+    assert.match(finalStatus.error, /退出码 1|自动重启/);
+    manager.dispose();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('plugin install/remove/autoupdate helpers validate and invoke Magpie CLI', async () => {
+  const root = makeTempDir();
+  try {
+    const exe = path.join(root, 'magpie.exe');
+    fs.writeFileSync(exe, '');
+    const calls = [];
+    const run = async (command, args) => {
+      calls.push(args);
+      return { stdout: `ok ${args.join(' ')}`, stderr: '' };
+    };
+    const env = { AGENTSPLIT_MAGPIE: exe };
+    const installed = await installMagpiePlugin({ spec: 'npm:my-plugin', env, run });
+    assert.equal(installed.ok, true);
+    assert.deepEqual(calls.at(-1), ['plugin', 'add', 'npm:my-plugin']);
+    const removed = await removeMagpiePlugin({ spec: 'my-plugin', env, run });
+    assert.equal(removed.ok, true);
+    assert.deepEqual(calls.at(-1), ['plugin', 'rm', 'my-plugin']);
+    const auto = await setMagpiePluginAutoUpdate({ spec: 'my-plugin', mode: 'on', env, run });
+    assert.equal(auto.mode, 'on');
+    assert.deepEqual(calls.at(-1), ['plugin', 'autoupdate', 'my-plugin', 'on']);
+    await assert.rejects(() => installMagpiePlugin({ spec: '--bad', env, run }), /不合法/);
+    await assert.rejects(() => setMagpiePluginAutoUpdate({ spec: 'foo', mode: 'bogus', env, run }), /自动更新/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('testAllMagpieProviders aggregates OK/failed provider tests', async () => {
+  const root = makeTempDir();
+  try {
+    const xdg = path.join(root, 'xdg');
+    fs.mkdirSync(path.join(xdg, 'magpie'), { recursive: true });
+    fs.writeFileSync(
+      path.join(xdg, 'magpie', 'providers.json'),
+      JSON.stringify({
+        providers: [
+          { id: 'p-ok', name: 'OK', chat: 'https://ok.example/v1', key: 'k1', models: ['m1'] },
+          { id: 'p-bad', name: 'Bad', chat: 'https://bad.example/v1', key: 'k2', models: ['m2'] },
+        ],
+      }),
+    );
+    const exe = path.join(root, 'magpie.exe');
+    fs.writeFileSync(exe, '');
+    const env = { AGENTSPLIT_MAGPIE: exe, XDG_CONFIG_HOME: xdg };
+    const run = async (_command, args) => {
+      assert.deepEqual(args.slice(0, 2), ['provider', 'test']);
+      if (args[2] === 'p-bad') throw Object.assign(new Error('boom'), { stderr: 'failed network' });
+      return { stdout: '✓ chat ok', stderr: '' };
+    };
+    const result = await testAllMagpieProviders({ env, run });
+    assert.equal(result.total, 2);
+    assert.equal(result.passed, 1);
+    assert.equal(result.failed, 1);
+    assert.equal(result.ok, false);
+    assert.equal(result.results.find((item) => item.id === 'p-ok').ok, true);
+    assert.equal(result.results.find((item) => item.id === 'p-bad').ok, false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

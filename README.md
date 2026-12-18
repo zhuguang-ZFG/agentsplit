@@ -27,8 +27,8 @@
 - **文件拖放 / 截图粘贴 / 文件链接**：桌面版拖放文件进窗格插入按 Shell 转义的路径；剪贴板截图在粘贴时保存为临时 PNG 并插入路径；终端输出里的 `file:line:col` 可点击（支持带空格的引号路径、`file://` URI，长路径被终端软换行拆成多行时仍可点击），优先用 VS Code / Cursor 定位行列，否则系统默认程序打开；支持 OSC 8 超链接（仅允许 `http(s)` 与 `file://`，危险协议会被拒绝）。
 - **布局模板 / 多 Agent 一键启动**：顶栏「窗格」菜单 → 布局模板把当前分屏布局、各窗格智能体与目录保存到 `<AGENTSPLIT_HOME>/templates.json`；应用时确认替换当前窗格并按模板重建多 Agent 布局（最多 6 个窗格；应用前校验智能体已安装，启动失败时尽量恢复原布局）。
 - **窗口与缩放**：顶栏「更多」菜单 → 窗口与缩放 / Magpie 提供 50%–200% 原生缩放、全屏、始终置顶、移动到下一显示器、回到主屏居中与可选全局快捷键（Ctrl+Alt+↑/↓ 缩放、Ctrl+Alt+0 重置、Ctrl+Alt+F 全屏、Ctrl+Alt+T 置顶）；窗口状态保存到 `<AGENTSPLIT_HOME>/window-state.json`。
-- **内置 Magpie 网关**：应用内嵌 [yetone/magpie](https://github.com/yetone/magpie) CLI（MIT，Windows x64 当前 v0.1.6649），启动时自动运行 `magpie serve --web=127.0.0.1:0`：在 `127.0.0.1:3425` 提供 OpenAI / Anthropic / Gemini 兼容网关，并在本机随机端口提供 Magpie 管理界面；面板可启停/刷新网关、查看模型/路由组/供应商、配额窗口与 7 天用量、打开内嵌 Magpie 管理面板（Electron 子窗口）；启动器可直接选择 Magpie 模型并调用 `magpie <agent> <model>` 切换；检测到本机已有 Magpie 网关时直接复用，不重复启动；启用 local-key 校验时支持读取 `local-key` 并提示鉴权状态。
-- **Magpie 插件支持**：内置 Magpie CLI 本身支持社区插件（`magpie plugin`）与 14 个内置插件；AgentSplit 的窗口与缩放面板新增可折叠「Magpie 插件」区域，可查看已安装社区插件（启用/停用状态、提供的 provider、安装时间）、插件供应商与内置插件状态，支持启停单个社区插件与一键 `plugin update`；安装新插件与登录插件供应商通过 Magpie 管理界面完成。
+- **内置 Magpie 网关**：应用内嵌 [yetone/magpie](https://github.com/yetone/magpie) CLI（MIT，当前 v0.1.6649，随包提供 Windows / macOS / Linux 对应架构二进制），启动时自动运行 `magpie serve --web=127.0.0.1:0`：在 `127.0.0.1:3425` 提供 OpenAI / Anthropic / Gemini 兼容网关，并在本机随机端口提供 Magpie 管理界面；面板可启停/刷新网关、查看模型/路由组/供应商、配额窗口与 today/7d/30d/all 用量（60 秒自动刷新与更新时间）、查看脱敏日志、打开内嵌 Magpie 管理面板（Electron 子窗口）；托管进程异常退出会自动重启（指数退避，连续失败 3 次后停止），健康探测带短缓存；启动器可直接选择 Magpie 模型并调用 `magpie <agent> <model>` 切换；检测到本机已有 Magpie 网关时直接复用，不重复启动；启用 local-key 校验时支持读取 `local-key` 并提示鉴权状态；设置中的 Magpie 自动启动即时生效。
+- **Magpie 插件与管理**：内置 Magpie CLI 本身支持社区插件（`magpie plugin`）与 14 个内置插件；AgentSplit 的窗口与缩放面板新增可折叠「Magpie 插件」区域，可查看已安装社区插件（启用/停用状态、提供的 provider、安装时间）、插件供应商与内置插件状态，支持安装 / 卸载指定 spec、启停单个社区插件与一键 `plugin update`；Provider 管理支持单个测试、全部测试与结果摘要；Profile 支持保存、应用、绑定当前工程、重命名与删除；日志脱敏后持久化到配置目录 `magpie.log`（1 MB 轮转，重启后仍可查看/导出）。
 - **本机 Agent 版本与更新检查**：侧栏工具区、启动器、设置中心与「更多 → 本机 Agent → 版本与更新…」显示已安装 Agent 的当前版本、路径、安装来源（npm 全局 / Bun / 独立安装 / PATH）；本地 `--version` 探测带超时与缓存；npm 来源查询 npm registry 最新版本，Oh My Pi / Qoder CLI 调用工具自带只读检查命令（`update --check`），其它自管工具提示在工具内更新；结果缓存 12 小时于 `<AGENTSPLIT_HOME>/agent-updates.json`，只检查不自动安装。
 - **系统通知与设置中心**：等待输入/空闲切换时发送桌面通知（可仅窗口失焦时通知、可关闭系统提示音）；点击通知会显示窗口并聚焦对应窗格；顶栏「更多」菜单 → 设置集中管理通知与提示音、终端字号 / 字体 / 行高 / 配色主题、屏幕阅读器模式、Shell 自动集成、窗格异常自动重启（仅非零退出码，连续 3 次后停止）、Magpie 自动启动与后台守护进程状态；所有弹窗支持 `Esc` 关闭与 `Tab` 焦点循环（焦点限制在弹窗内）。
 - **Git 工作流**：GitHub 概览内支持工作区变更暂存/全部暂存/取消暂存/丢弃（两步确认；仅有已暂存变更时不再显示无效的丢弃按钮）、按 Hunk 暂存/取消暂存（`git apply --cached [--reverse]` 写入 stdin）、填写提交信息提交已暂存变更（Enter 提交）、Amend 上次提交（两步确认，可用新信息改写或并入已暂存改动）、Stash 全部变更并在列表查看 Diff/弹出/应用/删除、推送当前分支（无上游时自动 `git push -u origin <branch>`）、分支列表/新建/切换（带脏工作区保护）、当前分支创建 PR、PR 详情内嵌审查（正文、评论、审查结论、统一 Diff、评论与提交审查），提交历史（按分支 / 作者 / 日期筛选）与提交详情（文件统计与 unified Diff）。
@@ -178,10 +178,10 @@ npm run release -- --build --publish # 一步构建、校验并发布
 
 ## 内置 Magpie 网关
 
-- **捆绑**：`assets/magpie/win32-x64/magpie.exe`（来自 [yetone/magpie-releases](https://github.com/yetone/magpie-releases) `v0.1.6649`，SHA256 `5d2f287f1db6a3b60437fcfcfff52d075d29804b0bfeff9644c481234c784c96`，MIT，许可证见 `assets/magpie/LICENSE`，版本与校验见 `assets/magpie/version.json`）。打包后位于 `resources/magpie/win32-x64/magpie.exe`（electron-builder `extraResources`，不进入 asar）。
+- **捆绑**：[yetone/magpie-releases](https://github.com/yetone/magpie-releases) `v0.1.6649` 的 win32 / darwin / linux（x64 与 arm64）CLI 可通过 `npm run fetch:magpie` 按当前平台下载并校验 SHA256（元数据见 `assets/magpie/version.json`，MIT，许可证见 `assets/magpie/LICENSE`）。下载后位于 `assets/magpie/<platform>-<arch>/magpie(.exe)`，打包后由 electron-builder `extraResources` 放入 `resources/magpie/`（不进入 asar）；Windows/macOS/Linux CI 与 Release 构建均会执行下载步骤。
 - **解析顺序**：`AGENTSPLIT_MAGPIE` 覆盖 → 打包资源目录 → 仓库 `assets/magpie/<platform>-<arch>` → PATH `magpie`。
 - **自动启动**：桌面版与 `npm run web` 启动时自动执行 `magpie serve --web=127.0.0.1:0`（网关默认 `127.0.0.1:3425`，管理页面随机端口；`AGENTSPLIT_MAGPIE_AUTOSTART=0` 关闭自动启动，`AGENTSPLIT_MAGPIE_WEB=0` 仅启动网关，`AGENTSPLIT_MAGPIE_WEB_ADDR` 自定义管理页面地址，`AGENTSPLIT_MAGPIE_URL` / `MAGPIE_ADDR` 改变探测地址）。通过 `GET /v1/models` 探测：若本机已有 Magpie 网关则在运行，直接复用而不重复启动；AgentSplit 只停止自己启动的子进程，服务关闭 / 应用退出时一并结束。探测 key 依次取 `AGENTSPLIT_MAGPIE_KEY` / `MAGPIE_API_KEY` / `MAGPIE_KEY` → Magpie 的 `local-key` 文件（`~/.config/magpie/local-key` 等）→ 默认 `magpie`；返回 401/403 时标记 `authRequired`，启动接口返回 403 `MAGPIE_AUTH_REQUIRED` 并提示设置 key，不会重复拉起进程。
-- **面板**：窗口面板中的「内置 Magpie 网关」显示运行状态/PID、内置版本与可执行文件路径、网关地址、模型/路由组/供应商数量与模型列表；提供启动网关、停止网关、刷新、打开 Magpie 管理界面（解析进程日志中 `magpie web on http://.../?k=...` 链接，状态接口需鉴权，日志中的 `k` 会脱敏）以及失败日志。
+- **面板**：窗口面板中的「内置 Magpie 网关」显示运行状态/PID、内置版本与可执行文件路径、网关地址、模型/路由组/供应商数量与模型列表、自动重启次数与探测耗时；提供启动网关、停止网关、刷新、查看日志（复制/导出）、打开 Magpie 管理界面（解析进程日志中 `magpie web on http://.../?k=...` 链接，状态接口需鉴权，日志中的 `k`/Bearer/API Key 会脱敏）以及失败日志；配额支持 today / 7d / 30d / all 切换与手动/60 秒自动刷新。
 - **配置与用途**：provider / 套餐池 / 路由组 / Agent 配置文件改写仍由 Magpie 自己管理——在「Magpie 管理界面」或 CLI（如 `magpie provider add deepseek sk-…`、`magpie claude deepseek/deepseek-chat`）中配置后，各 Agent 通过 `http://127.0.0.1:3425` 使用统一网关。
 
 ## 自动识别与状态
@@ -336,7 +336,7 @@ flowchart LR
 | `src/templates.js` | 布局模板校验与 `<AGENTSPLIT_HOME>/templates.json` 读写 |
 | `public/src/terminal-input.js` | Shell 路径转义、`file:line:col` 检测、显示列宽与相对路径解析 |
 | `src/window-state.js` | 缩放钳制、窗口状态归一化、可见性/多显示器循环/居中计算 |
-| `src/magpie.js` | 内置/外部 Magpie CLI 解析、`serve --web` 网关进程生命周期、`/v1/models` 探测、Web 管理链接解析与日志脱敏 |
+| `src/magpie.js` | 内置/外部 Magpie CLI 解析、`serve --web` 网关进程生命周期、异常自动重启与探测缓存、持久化脱敏日志、Provider/Profile/插件/配额管理 |
 | `src/sessions.js` | 当前工程运行会话发现：本应用窗格映射 + 外部进程工作目录过滤 + 终端类型推断 + 去重 |
 | `src/processes.js` | Windows 常驻 PowerShell 采样器：原生 PEB 读取 command line / parent PID / cwd，PID+启动时间缓存与 WMI 降级，CPU/内存 usage 查询；POSIX `ps`/`/proc`/`lsof` |
 | `src/snippets.js` | 命令片段校验、<AGENTSPLIT_HOME>/snippets.json 原子读写与增删改 |
@@ -375,7 +375,8 @@ flowchart LR
 | `POST` | `/api/files/open` | `{ path, line?, column? }`：打开已存在文件并定位行列（VS Code/Cursor `--goto` 或系统默认程序） |
 | `POST` | `/api/files/reveal` | `{ path, mode?: "reveal"|"openDir" }`：在系统文件管理器中显示文件/打开所在目录（Windows `explorer /select,`、macOS `open -R`、Linux `xdg-open`） |
 | `POST` | `/api/clipboard/image` | `{ dataUrl }` 或 base64 PNG（≤ 8 MB）：保存到临时目录并返回 `{ path, bytes }` |
-| `GET` | `/api/magpie/status` | 内置/外部 Magpie 网关状态：`{ available, bundled, version, executable, url, webUrl, running, managed, pid, starting, autoStart, error, models, logs }` |
+| `GET` | `/api/magpie/status` | 内置/外部 Magpie 网关状态：`{ available, bundled, version, executable, url, webUrl, running, managed, pid, starting, autoStart, autoRestart, restartCount, lastExit, error, models, logs, logFile, lastProbeAt, lastProbeMs, probeCached }` |
+| `GET` | `/api/magpie/logs?lines=` | 最近脱敏后的 Magpie 内存/持久化日志（最多 400 行，默认 200），返回 `{ lines, logFile }` |
 | `POST` | `/api/magpie/start` | 启动内置 Magpie 网关（`magpie serve --web=...`，等待 `/v1/models` 就绪；已有网关直接复用；无二进制返回 400 `MAGPIE_UNAVAILABLE`） |
 | `POST` | `/api/magpie/stop` | 停止由 AgentSplit 启动的 Magpie 子进程（外部网关不处理，返回 `external: true`） |
 | `GET` / `PUT` | `/api/settings` | 读取 / 更新设置（通知、终端字号、Shell 自动集成、窗格异常自动重启、Magpie 自动启动；并发 PUT 在服务端串行写入；`PUT`/`PATCH`/`POST` 均可）
@@ -386,11 +387,11 @@ flowchart LR
 | `GET` | `/api/magpie/quota` / `/api/magpie/usage` | 读取 Magpie 配额窗口与用量文本（调用 `magpie quota --json` / `magpie usage`） |
 | `POST` | `/api/magpie/select-model` | `{ agent, model }`：调用 `magpie <agent> <model>` 切换模型；`agent=embit` 时同步 Embit 项目配置 |
 | `GET` | `/api/magpie/plugins` | 列出 Magpie 社区插件（启用/加载状态、提供的 provider）、插件供应商与内置插件状态 |
-| `POST` | `/api/magpie/plugin` | `{ action: "on" | "off", spec }` 启停社区插件，或 `{ action: "update" }` 更新全部插件 |
+| `POST` | `/api/magpie/plugin` | `{ action: "on" | "off" | "add" | "rm", spec }` 启停 / 安装 / 卸载社区插件，`{ action: "autoupdate", spec, mode }` 设置插件自动更新，或 `{ action: "update" }` 更新全部插件 |
 | `GET` | `/api/magpie/providers` | 列出 Magpie `providers.json` 中的自定义 API Provider（脱敏，不返回 Key） |
-| `POST` | `/api/magpie/provider` | `{ action: "add" | "update" | "remove" | "test", ... }`：新增 / 编辑 / 删除 / 测试 API Provider；Key 经 stdin 写入 |
+| `POST` | `/api/magpie/provider` | `{ action: "add" | "update" | "remove" | "test" | "test-all", ... }`：新增 / 编辑 / 删除 / 测试单个 API Provider 或并发批量测试；Key 经 stdin 写入 |
 | `GET` | `/api/magpie/profiles?path=` | 列出 Magpie Profile 及当前工程绑定的 Profile |
-| `POST` | `/api/magpie/profile` | `{ action: "save" | "use" | "rm", name }` 或 `{ action: "bind" | "unbind", name?, path }` |
+| `POST` | `/api/magpie/profile` | `{ action: "save" | "use" | "rm", name }`、`{ action: "rename", name, newName }` 或 `{ action: "bind" | "unbind", name?, path }` |
 | `POST` | `/api/magpie/profile/apply` | `{ path }`：应用当前工程绑定的 Profile（`magpie use`） |
 | `GET` | `/api/ccs/status?path=` | CC Switch 数据目录、15721 代理、受影响 Agent 配置检测结果与迁移步骤 |
 | `POST` | `/api/ccs/backup` | 备份 CC Switch 数据目录到 `<AGENTSPLIT_HOME>/backups/ccs-*` |
@@ -551,7 +552,7 @@ npm run test:ui           # Electron/CDP 冒烟：启动、弹窗保护、Quick 
 - 应用退出会结束由应用直接启动的窗格进程；桌面版关闭主窗口默认隐藏到系统托盘，需从托盘菜单「退出 AgentSplit」或设置中心的「停止后台守护并退出应用」真正退出；启用后台守护进程后，守护与其窗格在窗口关闭后继续运行，重新打开应用会自动连接；守护状态保存在 `<AGENTSPLIT_HOME>/daemon.json`。
 - 自动更新依赖 GitHub Release 中的 `latest.yml` / `latest-mac.yml` / `latest-linux.yml`、安装包与 `.blockmap` 资产；Windows NSIS 安装包默认未签名（配置 `CSC_LINK` / `CSC_KEY_PASSWORD` 可启用签名），macOS 公证/签名与 Linux 签名需另行配置证书；未签名时更新安装可能出现系统未知发布者/安全提示。Windows 自动更新已验证，macOS/Linux 更新链路随跨平台构建产物发布但尚未在真实已安装的 macOS/Linux 桌面上完成升级验证。
 - 跨平台 CI 在 Ubuntu 24.04 / macOS 上运行完整 `npm test`、Electron UI smoke（Linux 使用 xvfb）并构建 AppImage / deb / dmg / zip；Windows 专属行为（ConPTY、PEB、Clink AutoRun、Win 安装包静默安装等）仍主要在 Windows 上验证，zsh/fish 运行时脚本测试在缺少对应可执行文件时跳过。
-- 跨平台安装包未内置 Magpie CLI 二进制（`assets/magpie/version.json` 目前仅提供 `win32-x64`），macOS/Linux 上 Magpie 面板会提示未捆绑并可设置 `AGENTSPLIT_MAGPIE` 指向外部可执行文件。
+- 跨平台安装包通过 `npm run fetch:magpie` 下载并校验对应平台的 Magpie CLI（win32/darwin/linux 的 x64 与 arm64）；离线环境或下载失败时仍可设置 `AGENTSPLIT_MAGPIE` 指向外部可执行文件。Magpie 自动重启仅在托管进程曾经健康启动后触发，外部已有网关仍只复用、不接管停止。
 - 按工程工作区快照保存/恢复窗格描述符（目录、Agent、Shell 类型、启动命令与 Pi/OMP/Embit 会话引用）及布局，但切换工程时不会把不同工程的窗格同时常驻后台；恢复快照属于重建窗格，不保留旧窗格的实时进程内存状态（Pi/OMP/Embit 通过会话参数继续会话）。
 - 外部会话发现依赖进程工作目录：以其他用户 / 管理员身份运行、无法读取 PEB 或 `/proc` 的进程会被跳过（不猜测归属）；Windows 上已区分原生 x64 与 WOW64 / 32 位目标（PEB64 / PEB32 偏移），但未来系统结构变化仍可能影响读取（失败时仅退化为 `cwd` 为空，可在「诊断」中查看缺 cwd 候选数量）。
 - 内置状态扩展默认安装到已存在的 Pi/OMP 全局扩展目录，手动在 Shell 中运行也会生效；若设置 `AGENTSPLIT_INSTALL_EXTENSIONS=0`、启动时对应 agent 配置目录尚不存在，或用户以 `--no-extensions` 启动 agent，则回退到已有 herdr 扩展/屏幕规则（Oh My Pi 无内置屏幕清单时仅识别身份）。真实 Pi TUI 的 UI 提示阻塞态已用临时提示扩展验证（无需付费模型）；权限系统/工具审批链路由本地 socket 事件模拟与桥接单测覆盖，未使用付费模型触发完整模型工具调用。

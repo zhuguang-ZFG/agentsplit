@@ -11357,7 +11357,7 @@ function openSettingsModal(options = {}) {
         <label class="settings-check"><input type="checkbox" id="settings-magpie-autostart" ${state.settings.magpieAutoStart ? 'checked' : ''} /><span>启动 AgentSplit 时自动启动内置 Magpie 网关</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-shell-auto-integration" ${state.settings.shellAutoIntegration ? 'checked' : ''} /><span>自动加载 Shell OSC 133 集成（PowerShell / Bash / Zsh / Fish / Git Bash，新开窗格生效）</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-auto-restart-panes" ${state.settings.autoRestartPanes ? 'checked' : ''} /><span>窗格异常退出时自动重启（仅非零退出码；连续失败 3 次后停止自动重启）</span></label>
-        <div class="window-hint">终端外观设置立即生效；Shell 自动集成仅对随后新建的匹配 Shell 窗格生效（不改写用户 profile；Bash 使用临时 --rcfile，Zsh 使用临时 ZDOTDIR，Fish 使用临时 --init-command）；cmd/Clink 优先通过已安装的 Clink 启动并写入独立的 <code>agentsplit-osc133.lua</code>（不覆盖用户脚本）；窗格异常自动重启可随时在设置中关闭。</div>
+        <div class="window-hint">终端外观设置立即生效；Shell 自动集成仅对随后新建的匹配 Shell 窗格生效（不改写用户 profile；Bash 使用临时 --rcfile，Zsh 使用临时 ZDOTDIR，Fish 使用临时 --init-command）；cmd/Clink 优先通过已安装的 Clink 启动并写入独立的 <code>agentsplit-osc133.lua</code>（不覆盖用户脚本）；窗格异常自动重启与 Magpie 自动启动修改即时生效。</div>
         <div class="config-actions">
           <button class="btn btn-mini" type="button" id="settings-terminal-reset">恢复默认外观</button>
           <span class="window-hint">重置字体、字号、行高、光标样式与主题，不影响 Shell 类型与快捷键。</span>
@@ -12671,10 +12671,12 @@ function openMagpieManageModal() {
           <h3 class="settings-title">API Provider</h3>
           <div class="config-actions">
             <button class="btn btn-primary btn-mini" type="button" id="mp-add-btn">新增 Provider</button>
+            <button class="btn btn-mini" type="button" id="mp-test-all-btn">全部测试</button>
             <button class="btn btn-mini" type="button" id="mp-refresh-btn">刷新</button>
           </div>
         </div>
         <div class="window-hint">仅管理 API Provider；Kiro / Cursor 等插件订阅见插件区或 Magpie 管理界面。</div>
+        <div class="window-hint" id="mp-test-summary"></div>
         <div id="mp-list" class="magpie-plugins-body"><div class="magpie-hint">正在读取 Provider…</div></div>
         <form id="mp-form" class="settings-grid" hidden>
           <div>
@@ -12747,6 +12749,8 @@ function openMagpieManageModal() {
       const formCancelBtn = modal.querySelector('#mp-form-cancel');
       const addBtn = modal.querySelector('#mp-add-btn');
       const refreshProviderBtn = modal.querySelector('#mp-refresh-btn');
+      const testAllBtn = modal.querySelector('#mp-test-all-btn');
+      const testSummaryEl = modal.querySelector('#mp-test-summary');
       const profileSummaryEl = modal.querySelector('#mprof-summary');
       const profileListEl = modal.querySelector('#mprof-list');
       const profileNameEl = modal.querySelector('#mprof-new-name');
@@ -12755,6 +12759,7 @@ function openMagpieManageModal() {
       const applyBoundBtn = modal.querySelector('#mprof-apply-bound');
       const profileHintEl = modal.querySelector('#mprof-hint');
       let providers = [];
+      const providerTestResults = new Map();
       let editingId = null;
       let deleteArmed = null;
       let profileInfo = null;
@@ -12776,7 +12781,7 @@ function openMagpieManageModal() {
           <div class="magpie-plugin-row">
             <div class="magpie-plugin-main">
               <div class="magpie-plugin-name">${esc(provider.name)}<span class="magpie-badge">${esc((provider.protocols || [provider.protocol]).join(' / '))}</span></div>
-              <div class="magpie-plugin-meta">${esc(provider.id)} · ${esc(provider.baseUrl || '')}${provider.modelCount ? ` · ${provider.modelCount} 个模型` : ''} · ${provider.hasKey ? '已设置 Key' : '无 Key'}</div>
+              <div class="magpie-plugin-meta">${esc(provider.id)} · ${esc(provider.baseUrl || '')}${provider.modelCount ? ` · ${provider.modelCount} 个模型` : ''} · ${provider.hasKey ? '已设置 Key' : '无 Key'}${providerTestResults.has(provider.id) ? ` · 测试${providerTestResults.get(provider.id).ok ? '通过' : '失败'}` : ''}</div>
             </div>
             <div class="config-actions">
               <button class="btn btn-mini" type="button" data-mp-action="test" data-mp-id="${esc(provider.id)}">测试</button>
@@ -12838,6 +12843,8 @@ function openMagpieManageModal() {
           button.disabled = true;
           try {
             const result = await apiFetch('/api/magpie/provider', { method: 'POST', body: { action: 'test', id } });
+            providerTestResults.set(id, { ok: Boolean(result?.ok), output: String(result?.output || '') });
+            renderProviders();
             showToast({
               tone: result?.ok ? 'success' : 'warning',
               title: result?.ok ? 'Provider 测试通过' : 'Provider 测试失败',
@@ -12845,6 +12852,8 @@ function openMagpieManageModal() {
               timeout: 4200,
             });
           } catch (err) {
+            providerTestResults.set(id, { ok: false, output: err?.message || '测试失败' });
+            renderProviders();
             showToast({ tone: 'error', title: '测试 Provider 失败', text: err?.message || '未知错误' });
           } finally {
             button.disabled = false;
@@ -12905,6 +12914,39 @@ function openMagpieManageModal() {
       addBtn.addEventListener('click', () => openProviderForm(null));
       formCancelBtn.addEventListener('click', closeProviderForm);
       refreshProviderBtn.addEventListener('click', () => loadProviders());
+      testAllBtn?.addEventListener('click', async () => {
+        if (!providers.length) {
+          showToast({ tone: 'info', title: '暂无 Provider 可测试', timeout: 2400 });
+          return;
+        }
+        testAllBtn.disabled = true;
+        if (testSummaryEl) testSummaryEl.textContent = `正在测试 ${providers.length} 个 Provider…`;
+        try {
+          const result = await apiFetch('/api/magpie/provider', { method: 'POST', body: { action: 'test-all' } });
+          if (result?.error) {
+            if (testSummaryEl) testSummaryEl.textContent = result.error;
+            showToast({ tone: 'error', title: '批量测试 Provider 失败', text: result.error, timeout: 4200 });
+            return;
+          }
+          for (const item of result?.results || []) {
+            if (item?.id) providerTestResults.set(item.id, { ok: Boolean(item.ok), output: String(item.output || '') });
+          }
+          renderProviders();
+          const summary = `测试完成：通过 ${result?.passed ?? 0} / ${result?.total ?? providers.length}${result?.failed ? `，失败 ${result.failed}` : ''}`;
+          if (testSummaryEl) testSummaryEl.textContent = summary;
+          showToast({
+            tone: result?.failed ? 'warning' : 'success',
+            title: result?.failed ? '部分 Provider 测试失败' : '全部 Provider 测试通过',
+            text: summary,
+            timeout: 4200,
+          });
+        } catch (err) {
+          if (testSummaryEl) testSummaryEl.textContent = err?.message || '批量测试失败';
+          showToast({ tone: 'error', title: '批量测试 Provider 失败', text: err?.message || '未知错误' });
+        } finally {
+          testAllBtn.disabled = false;
+        }
+      });
       const renderProfiles = () => {
         if (!modal.isConnected) return;
         const profiles = Array.isArray(profileInfo?.profiles) ? profileInfo.profiles : [];
@@ -12926,6 +12968,7 @@ function openMagpieManageModal() {
             <div class="config-actions">
               <button class="btn btn-mini" type="button" data-mprof-action="use" data-mprof-name="${esc(item.name)}">应用</button>
               <button class="btn btn-mini" type="button" data-mprof-action="bind" data-mprof-name="${esc(item.name)}">绑定当前工程</button>
+              <button class="btn btn-mini" type="button" data-mprof-action="rename" data-mprof-name="${esc(item.name)}">重命名</button>
               ${bound === item.name ? `<button class="btn btn-mini" type="button" data-mprof-action="unbind">解绑</button>` : ''}
               <button class="btn ${profileDeleteArmed === item.name ? 'btn-danger is-armed' : ''} btn-mini" type="button" data-mprof-action="rm" data-mprof-name="${esc(item.name)}">${profileDeleteArmed === item.name ? '确认删除' : '删除'}</button>
             </div>
@@ -12970,6 +13013,26 @@ function openMagpieManageModal() {
         if (!button) return;
         const action = button.dataset.mprofAction;
         const name = button.dataset.mprofName || '';
+        if (action === 'rename') {
+          const nextName = window.prompt('新的 Profile 名称', name)?.trim();
+          if (!nextName || nextName === name) return;
+          button.disabled = true;
+          try {
+            const boundBefore = profileInfo?.boundProfile === name;
+            await apiFetch('/api/magpie/profile', {
+              method: 'POST',
+              body: { action: 'rename', name, newName: nextName },
+            });
+            if (boundBefore) state.lastProfileProjectKey = null;
+            profileHintEl.textContent = `已重命名 Profile：${name} → ${nextName}`;
+            showToast({ tone: 'success', title: 'Profile 已重命名', text: nextName, timeout: 2800 });
+            await loadProfiles();
+          } catch (err) {
+            button.disabled = false;
+            profileHintEl.textContent = err?.message || '重命名 Profile 失败';
+          }
+          return;
+        }
         if (action === 'rm') {
           if (profileDeleteArmed !== name) {
             profileDeleteArmed = name;
@@ -13509,8 +13572,78 @@ async function getWindowUiSnapshot() {
   }
 }
 
+function openMagpieLogsModal() {
+  const html = `
+    ${modalHeader('Magpie 日志', '显示脱敏后的网关日志（最多 300 行）；持久化日志位于配置目录的 magpie.log')}
+    <div class="modal-body">
+      <div class="magpie-plugin-toolbar">
+        <button class="btn btn-mini" type="button" id="magpie-logs-refresh">刷新</button>
+        <span class="window-hint" id="magpie-logs-path"></span>
+      </div>
+      <pre class="magpie-log-view" id="magpie-logs-content">正在读取日志…</pre>
+      <div class="form-error" id="magpie-logs-error" hidden></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-mini" type="button" id="magpie-logs-copy">复制日志</button>
+      <button class="btn btn-mini" type="button" id="magpie-logs-download">导出日志</button>
+      <span class="foot-spacer"></span>
+      <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
+    </div>`;
+  openModal({
+    html,
+    onMount(modal) {
+      const contentEl = modal.querySelector('#magpie-logs-content');
+      const pathEl = modal.querySelector('#magpie-logs-path');
+      const errorEl = modal.querySelector('#magpie-logs-error');
+      const refreshBtn = modal.querySelector('#magpie-logs-refresh');
+      const copyBtn = modal.querySelector('#magpie-logs-copy');
+      const downloadBtn = modal.querySelector('#magpie-logs-download');
+      let currentLines = [];
+      const load = async () => {
+        refreshBtn.disabled = true;
+        errorEl.hidden = true;
+        try {
+          const data = await apiFetch('/api/magpie/logs?lines=300');
+          if (!modal.isConnected) return;
+          currentLines = Array.isArray(data?.lines) ? data.lines : [];
+          pathEl.textContent = data?.logFile ? `文件：${data.logFile}` : '当前仅内存日志';
+          contentEl.textContent = currentLines.length ? currentLines.join('\n') : '暂无 Magpie 日志。';
+        } catch (err) {
+          if (!modal.isConnected) return;
+          errorEl.textContent = err?.message || '读取 Magpie 日志失败';
+          errorEl.hidden = false;
+        } finally {
+          refreshBtn.disabled = false;
+        }
+      };
+      refreshBtn.addEventListener('click', load);
+      copyBtn.addEventListener('click', async () => {
+        const ok = await writeClipboard(currentLines.join('\n'));
+        showToast({
+          tone: ok === false ? 'warning' : 'success',
+          title: ok === false ? '复制日志失败' : '已复制 Magpie 日志',
+          timeout: 2200,
+        });
+      });
+      downloadBtn.addEventListener('click', async () => {
+        try {
+          await saveTextFile({
+            title: '导出 Magpie 日志',
+            defaultName: `agentsplit-magpie-${exportTimestamp(new Date())}.log`,
+            content: currentLines.join('\n'),
+          });
+        } catch (err) {
+          showToast({ tone: 'error', title: '导出 Magpie 日志失败', text: err?.message || '未知错误' });
+        }
+      });
+      load();
+    },
+  });
+}
+
 function openWindowModal() {
   const desktop = desktopWindowApi();
+  let magpieAutoRefreshTimer = null;
   const html = `
     ${modalHeader('窗口与缩放', '缩放界面与终端、全屏、始终置顶、多显示器、全局快捷键与内置 Magpie 网关')}
     <div class="modal-body">
@@ -13554,16 +13687,30 @@ function openWindowModal() {
           <button class="btn btn-mini" type="button" id="magpie-stop" hidden>停止网关</button>
           <button class="btn btn-mini" type="button" id="magpie-open" hidden>打开 Magpie 管理界面</button>
           <button class="btn btn-mini" type="button" id="magpie-manage" hidden>Provider / Profile 管理</button>
+          <button class="btn btn-mini" type="button" id="magpie-logs">查看日志</button>
+        </div>
+        <div class="magpie-plugin-toolbar">
+          <label class="window-hint" for="magpie-usage-range">用量范围</label>
+          <select class="text-input settings-input-narrow" id="magpie-usage-range">
+            <option value="today">今天</option>
+            <option value="7d" selected>7 天</option>
+            <option value="30d">30 天</option>
+            <option value="all">全部</option>
+          </select>
+          <button class="btn btn-mini" type="button" id="magpie-quota-refresh">刷新配额</button>
+          <span class="window-hint" id="magpie-quota-meta"></span>
         </div>
         <div id="magpie-quota" class="magpie-quota"></div>
-        <div class="window-hint">AgentSplit 内置 yetone/magpie CLI（MIT）：启动后在 127.0.0.1:3425 提供 OpenAI / Anthropic / Gemini 兼容网关，并在本机随机端口提供 Magpie 管理界面；检测到本机已有 Magpie 网关时直接复用，不重复启动。</div>
+        <div class="window-hint">AgentSplit 内置 yetone/magpie CLI（MIT）：启动后在 127.0.0.1:3425 提供 OpenAI / Anthropic / Gemini 兼容网关，并在本机随机端口提供 Magpie 管理界面；检测到本机已有 Magpie 网关时直接复用，不重复启动。托管进程异常退出会自动重启（连续失败 3 次后停止），日志脱敏后写入配置目录的 <code>magpie.log</code>。</div>
         <details class="magpie-plugin-section" id="magpie-plugins-section">
           <summary><span>Magpie 插件</span><span class="gh-count" id="magpie-plugins-count">…</span></summary>
           <div class="magpie-plugin-toolbar">
+            <input class="text-input" id="magpie-plugin-spec" type="text" placeholder="插件名 / npm:包名 / github:owner/repo / 本地路径" spellcheck="false" autocomplete="off" />
+            <button class="btn btn-primary btn-mini" type="button" id="magpie-plugin-install">安装插件</button>
             <button class="btn btn-mini" type="button" id="magpie-plugins-refresh">刷新</button>
             <button class="btn btn-mini" type="button" id="magpie-plugins-update">更新全部</button>
-            <span class="window-hint">安装 / 登录新插件请打开 Magpie 管理界面</span>
           </div>
+          <div class="window-hint">登录插件供应商或管理订阅请打开 Magpie 管理界面；可在此安装 / 卸载社区插件。</div>
           <div id="magpie-plugins-body" class="magpie-plugins-body"><div class="magpie-hint">展开后读取插件列表…</div></div>
         </details>
       </section>
@@ -13576,6 +13723,8 @@ function openWindowModal() {
     html,
     onClose: () => {
       windowModalSync = null;
+      clearInterval(magpieAutoRefreshTimer);
+      magpieAutoRefreshTimer = null;
     },
     onMount(modal) {
       const errorEl = modal.querySelector('#window-error');
@@ -13593,12 +13742,18 @@ function openWindowModal() {
       const magpieOpenBtn = modal.querySelector('#magpie-open');
       const magpieManageBtn = modal.querySelector('#magpie-manage');
       const magpieRefreshBtn = modal.querySelector('#magpie-refresh');
+      const magpieLogsBtn = modal.querySelector('#magpie-logs');
       const magpieQuotaEl = modal.querySelector('#magpie-quota');
+      const magpieUsageRangeEl = modal.querySelector('#magpie-usage-range');
+      const magpieQuotaRefreshBtn = modal.querySelector('#magpie-quota-refresh');
+      const magpieQuotaMetaEl = modal.querySelector('#magpie-quota-meta');
       const pluginsSection = modal.querySelector('#magpie-plugins-section');
       const pluginsCountEl = modal.querySelector('#magpie-plugins-count');
       const pluginsBodyEl = modal.querySelector('#magpie-plugins-body');
       const pluginsRefreshBtn = modal.querySelector('#magpie-plugins-refresh');
       const pluginsUpdateBtn = modal.querySelector('#magpie-plugins-update');
+      const pluginSpecInput = modal.querySelector('#magpie-plugin-spec');
+      const pluginInstallBtn = modal.querySelector('#magpie-plugin-install');
       let current = null;
       let magpieInfo = null;
       let magpiePollTimer = null;
@@ -13711,6 +13866,12 @@ function openWindowModal() {
               );
             }
           }
+          const meta = [];
+          if (status.autoRestart && status.running) meta.push('异常退出自动重启');
+          if (status.autoStart) meta.push('开机自动启动');
+          if (Number(status.restartCount) > 0) meta.push(`已自动重启 ${status.restartCount} 次`);
+          if (status.lastProbeMs) meta.push(`探测 ${status.lastProbeMs}ms${status.probeCached ? '（缓存）' : ''}`);
+          if (meta.length) lines.push(`<div class="magpie-hint">${esc(meta.join(' · '))}</div>`);
           if (status.error && !status.running) {
             lines.push(`<div class="magpie-line is-error">${esc(status.error)}</div>`);
           }
@@ -13812,18 +13973,25 @@ function openWindowModal() {
       };
       const loadMagpieQuota = async () => {
         const seq = ++magpieQuotaSeq;
+        const range = ['today', '7d', '30d', 'all'].includes(magpieUsageRangeEl?.value) ? magpieUsageRangeEl.value : '7d';
+        if (magpieQuotaMetaEl) magpieQuotaMetaEl.textContent = '正在读取…';
         try {
           const [quotaRes, usageRes] = await Promise.allSettled([
             apiFetch('/api/magpie/quota'),
-            apiFetch('/api/magpie/usage?range=7d'),
+            apiFetch(`/api/magpie/usage?range=${encodeURIComponent(range)}`),
           ]);
           if (seq !== magpieQuotaSeq || !modal.isConnected) return;
           renderMagpieQuota(
             quotaRes.status === 'fulfilled' ? quotaRes.value : { entries: [], error: quotaRes.reason?.message || '读取配额失败' },
             usageRes.status === 'fulfilled' ? usageRes.value : null,
           );
+          if (magpieQuotaMetaEl) {
+            const stale = quotaRes.status !== 'fulfilled' || usageRes.status !== 'fulfilled';
+            magpieQuotaMetaEl.textContent = `${stale ? '部分数据获取失败 · ' : ''}更新于 ${new Date().toLocaleTimeString()}`;
+          }
         } catch (err) {
           if (seq !== magpieQuotaSeq || !modal.isConnected) return;
+          if (magpieQuotaMetaEl) magpieQuotaMetaEl.textContent = '刷新失败';
           magpieQuotaEl.innerHTML = `<div class="magpie-line is-error">${esc(err?.message || '读取 Magpie 配额失败')}</div>`;
         }
       };
@@ -13927,7 +14095,10 @@ function openWindowModal() {
                   <div class="magpie-plugin-name" title="${esc(plugin.spec)}">${esc(plugin.spec)}</div>
                   <div class="magpie-plugin-meta">${plugin.enabled ? '已启用' : '已停用'}${plugin.loaded ? ' · 已加载' : ''}${(plugin.provides || []).length ? ` · 提供 ${plugin.provides.map(esc).join(', ')}` : ''}${plugin.addedAt ? ` · 安装于 ${esc(formatRelativeTime(plugin.addedAt))}` : ''}</div>
                 </div>
-                <button class="btn btn-mini" type="button" data-plugin-action="${plugin.enabled ? 'off' : 'on'}" data-plugin-spec="${esc(plugin.spec)}">${plugin.enabled ? '停用' : '启用'}</button>
+                <div class="config-actions">
+                  <button class="btn btn-mini" type="button" data-plugin-action="${plugin.enabled ? 'off' : 'on'}" data-plugin-spec="${esc(plugin.spec)}">${plugin.enabled ? '停用' : '启用'}</button>
+                  <button class="btn btn-danger btn-mini" type="button" data-plugin-action="rm" data-plugin-spec="${esc(plugin.spec)}">卸载</button>
+                </div>
               </div>`,
               )
               .join(''),
@@ -13982,6 +14153,31 @@ function openWindowModal() {
         if (pluginsSection.open && !pluginsLoaded) loadPlugins();
       });
       pluginsRefreshBtn.addEventListener('click', () => loadPlugins());
+      pluginInstallBtn?.addEventListener('click', async () => {
+        const spec = pluginSpecInput?.value.trim() || '';
+        if (!spec) {
+          pluginSpecInput?.focus();
+          showToast({ tone: 'warning', title: '请输入要安装的插件名称或来源', timeout: 2600 });
+          return;
+        }
+        pluginInstallBtn.disabled = true;
+        try {
+          await apiFetch('/api/magpie/plugin', { method: 'POST', body: { action: 'add', spec } });
+          pluginSpecInput.value = '';
+          showToast({ tone: 'success', title: 'Magpie 插件已安装', text: spec, timeout: 3200 });
+          await loadPlugins();
+        } catch (err) {
+          showToast({ tone: 'error', title: '安装 Magpie 插件失败', text: err?.message || '未知错误', timeout: 4200 });
+        } finally {
+          pluginInstallBtn.disabled = false;
+        }
+      });
+      pluginSpecInput?.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          pluginInstallBtn?.click();
+        }
+      });
       pluginsUpdateBtn.addEventListener('click', async () => {
         pluginsUpdateBtn.disabled = true;
         try {
@@ -13999,12 +14195,13 @@ function openWindowModal() {
         if (!button) return;
         const action = button.dataset.pluginAction;
         const spec = button.dataset.pluginSpec;
+        if (action === 'rm' && !window.confirm(`卸载 Magpie 插件「${spec}」？`)) return;
         button.disabled = true;
         try {
           await apiFetch('/api/magpie/plugin', { method: 'POST', body: { action, spec } });
           showToast({
             tone: 'success',
-            title: action === 'on' ? '插件已启用' : '插件已停用',
+            title: action === 'on' ? '插件已启用' : action === 'off' ? '插件已停用' : '插件已卸载',
             text: spec,
             timeout: 2600,
           });
@@ -14019,6 +14216,9 @@ function openWindowModal() {
         loadMagpieQuota();
         if (pluginsSection.open) loadPlugins();
       });
+      magpieQuotaRefreshBtn?.addEventListener('click', () => loadMagpieQuota());
+      magpieUsageRangeEl?.addEventListener('change', () => loadMagpieQuota());
+      magpieLogsBtn?.addEventListener('click', () => openMagpieLogsModal());
       magpieStartBtn.addEventListener('click', async () => {
         magpieStartBtn.disabled = true;
         magpieStartBtn.textContent = '启动中…';
@@ -14076,6 +14276,12 @@ function openWindowModal() {
       refreshState();
       loadMagpie();
       loadMagpieQuota();
+      clearInterval(magpieAutoRefreshTimer);
+      magpieAutoRefreshTimer = setInterval(() => {
+        if (!modal.isConnected) return;
+        loadMagpie();
+        loadMagpieQuota();
+      }, 60000);
     },
   });
 }

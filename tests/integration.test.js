@@ -1768,7 +1768,7 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     const badPluginRes = await fetch(`${handle.baseUrl}/api/magpie/plugin`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ action: 'rm', spec: 'foo' }),
+      body: JSON.stringify({ action: 'bogus', spec: 'foo' }),
     });
     assert.equal(badPluginRes.status, 400);
 

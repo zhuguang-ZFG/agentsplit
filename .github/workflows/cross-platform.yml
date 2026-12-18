@@ -54,6 +54,11 @@ jobs:
         env:
           NODE_OPTIONS: ''
 
+      - name: Fetch bundled Magpie CLI
+        run: npm run fetch:magpie
+        env:
+          NODE_OPTIONS: ''
+
       - name: Build unpacked application
         run: |
           mkdir -p assets/magpie

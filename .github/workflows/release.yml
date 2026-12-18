@@ -70,6 +70,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Fetch bundled Magpie CLI
+        run: npm run fetch:magpie
+        env:
+          NODE_OPTIONS: ''
+
       - name: Build macOS installers
         run: npm run dist:mac
         env:
@@ -96,6 +101,11 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Fetch bundled Magpie CLI
+        run: npm run fetch:magpie
+        env:
+          NODE_OPTIONS: ''
 
       - name: Build Linux installers
         run: npm run dist:linux

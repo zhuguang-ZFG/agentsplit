@@ -74,6 +74,11 @@ import {
   getProjectProfileBinding,
   setProjectProfileBinding,
   applyProjectProfileBinding,
+  renameProjectProfileBindings,
+  testAllMagpieProviders,
+  installMagpiePlugin,
+  removeMagpiePlugin,
+  setMagpiePluginAutoUpdate,
 } from './magpie.js';
 import {
   describeEmbit,
@@ -374,6 +379,8 @@ export async function startServer(options = {}) {
       fetchImpl: options.magpieFetch,
       spawn: options.magpieSpawn,
       timeoutMs: options.magpieTimeoutMs,
+      logFile: path.join(runtime.configDir, 'magpie.log'),
+      autoStart: env.AGENTSPLIT_MAGPIE_AUTOSTART === '0' ? false : initialSettings.magpieAutoStart !== false,
     });
   const agentVersions =
     options.agentVersions ||
@@ -508,6 +515,11 @@ export async function startServer(options = {}) {
               }
               if (Object.prototype.hasOwnProperty.call(body, 'autoRestartPanes')) {
                 manager.autoRestartPanes = settings.autoRestartPanes === true;
+              }
+              if (Object.prototype.hasOwnProperty.call(body, 'magpieAutoStart')) {
+                const enabled = settings.magpieAutoStart !== false;
+                magpie.setAutoStart?.(enabled);
+                if (enabled) magpie.autoStart?.().catch(() => {});
               }
               return settings;
             };
@@ -1540,6 +1552,18 @@ export async function startServer(options = {}) {
           sendJson(res, 201, result);
           return;
         }
+        if (pathname === '/api/magpie/logs') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          sendJson(
+            res,
+            200,
+            magpie.getLogs ? magpie.getLogs({ lines: Number(url.searchParams.get('lines') || 200) }) : { lines: [], logFile: null },
+          );
+          return;
+        }
         if (pathname === '/api/magpie/status') {
           if (method !== 'GET') {
             sendJson(res, 405, { error: '不支持的请求方法' });
@@ -1648,6 +1672,8 @@ export async function startServer(options = {}) {
               });
             } else if (action === 'test') {
               data = await testMagpieProvider({ id: body.id, env, run: options.magpieCliRun });
+            } else if (action === 'test-all') {
+              data = await testAllMagpieProviders({ env, home: os.homedir(), run: options.magpieCliRun });
             } else {
               sendJson(res, 400, { error: '不支持的 Provider 操作', code: 'INVALID_PROVIDER_ACTION' });
               return;
@@ -1702,16 +1728,20 @@ export async function startServer(options = {}) {
               }
               return;
             }
-            if (!['save', 'use', 'rm'].includes(action)) {
+            if (!['save', 'use', 'rm', 'rename'].includes(action)) {
               sendJson(res, 400, { error: '不支持的 Profile 操作', code: 'INVALID_PROFILE_ACTION' });
               return;
             }
             const data = await magpieProfileAction({
               action,
               name: body.name,
+              newName: body.newName,
               env,
               run: options.magpieCliRun,
             });
+            if (action === 'rename') {
+              renameProjectProfileBindings(projectProfilesFile, body.name, body.newName);
+            }
             sendJson(res, 200, data);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Profile 操作失败', code: err?.code });
@@ -1761,6 +1791,16 @@ export async function startServer(options = {}) {
                 res,
                 200,
                 await setMagpiePluginState({ action, spec: body.spec, env, run: options.magpieCliRun }),
+              );
+            } else if (action === 'add') {
+              sendJson(res, 200, await installMagpiePlugin({ spec: body.spec, env, run: options.magpieCliRun }));
+            } else if (action === 'rm') {
+              sendJson(res, 200, await removeMagpiePlugin({ spec: body.spec, env, run: options.magpieCliRun }));
+            } else if (action === 'autoupdate') {
+              sendJson(
+                res,
+                200,
+                await setMagpiePluginAutoUpdate({ spec: body.spec, mode: body.mode, env, run: options.magpieCliRun }),
               );
             } else {
               sendJson(res, 400, { error: '不支持的插件操作', code: 'INVALID_PLUGIN_ACTION' });

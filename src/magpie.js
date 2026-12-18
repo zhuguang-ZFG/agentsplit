@@ -9,8 +9,24 @@ import { findExecutable } from './catalog.js';
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(MODULE_DIR, '..');
 const DEFAULT_URL = 'http://127.0.0.1:3425';
-const LOG_LIMIT = 60;
+const LOG_LIMIT = 400;
 const PROBE_TIMEOUT_MS = 1500;
+const MAX_MAGPIE_LOG_BYTES = 1024 * 1024;
+const MAGPIE_PLUGIN_SPEC_RE = /^[A-Za-z0-9@./][A-Za-z0-9@._/:%~+-]{0,200}$/;
+
+/** Redact tokens and keys from Magpie output before exposing or persisting logs. */
+export function redactMagpieLogLine(value) {
+  let text = String(value ?? '');
+  text = text.replace(/([?&](?:k|key|token|api[_-]?key|apikey)=)[^&\s]+/gi, '$1<redacted>');
+  text = text.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1<redacted>');
+  text = text.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '<redacted>');
+  text = text.replace(/\bembit_[A-Za-z0-9_-]{8,}\b/g, '<redacted>');
+  text = text.replace(
+    /((?:api[_-]?key|access[_-]?token|secret|password)\s*[:=]\s*["']?)[^\s"',;]+/gi,
+    '$1<redacted>',
+  );
+  return text.slice(0, 600);
+}
 
 function httpError(status, message, code) {
   const err = new Error(message);
@@ -444,6 +460,66 @@ export async function setMagpiePluginState({
   }
 }
 
+function cleanPluginSpec(spec) {
+  const cleanSpec = String(spec || '').trim();
+  if (!cleanSpec || cleanSpec.startsWith('-') || !MAGPIE_PLUGIN_SPEC_RE.test(cleanSpec)) {
+    throw httpError(400, '插件名称或来源不合法', 'INVALID_PLUGIN');
+  }
+  return cleanSpec;
+}
+
+/** Install a community/plugin package (`magpie plugin add <spec>`). */
+export async function installMagpiePlugin({ spec, env = process.env, executable, run = cliRun, timeoutMs = 120000 } = {}) {
+  const cleanSpec = cleanPluginSpec(spec);
+  const exe = resolveCliExecutable(env, executable);
+  if (!exe) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
+  try {
+    const { stdout } = await run(exe, ['plugin', 'add', cleanSpec], {
+      env: { ...env, NO_COLOR: '1' },
+      timeout: timeoutMs,
+    });
+    return { ok: true, action: 'add', spec: cleanSpec, output: scrubProviderOutput(String(stdout || '')).slice(0, 2000) };
+  } catch (err) {
+    throw httpError(502, `安装 Magpie 插件失败：${providerFailureText(err)}`, 'MAGPIE_PLUGIN_INSTALL_FAILED');
+  }
+}
+
+/** Remove an installed Magpie plugin (`magpie plugin rm <name>`). */
+export async function removeMagpiePlugin({ spec, env = process.env, executable, run = cliRun, timeoutMs = 120000 } = {}) {
+  const cleanSpec = cleanPluginSpec(spec);
+  const exe = resolveCliExecutable(env, executable);
+  if (!exe) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
+  try {
+    const { stdout } = await run(exe, ['plugin', 'rm', cleanSpec], {
+      env: { ...env, NO_COLOR: '1' },
+      timeout: timeoutMs,
+    });
+    return { ok: true, action: 'rm', spec: cleanSpec, output: scrubProviderOutput(String(stdout || '')).slice(0, 2000) };
+  } catch (err) {
+    throw httpError(502, `卸载 Magpie 插件失败：${providerFailureText(err)}`, 'MAGPIE_PLUGIN_REMOVE_FAILED');
+  }
+}
+
+/** Set or query a plugin's auto-update mode (`magpie plugin autoupdate <name> [on|off|default]`). */
+export async function setMagpiePluginAutoUpdate({ spec, mode, env = process.env, executable, run = cliRun, timeoutMs = 60000 } = {}) {
+  const cleanSpec = cleanPluginSpec(spec);
+  const cleanMode = String(mode || '').trim();
+  if (!['on', 'off', 'default'].includes(cleanMode)) {
+    throw httpError(400, '不支持的插件自动更新选项', 'INVALID_PLUGIN_AUTOUPDATE');
+  }
+  const exe = resolveCliExecutable(env, executable);
+  if (!exe) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
+  try {
+    const { stdout } = await run(exe, ['plugin', 'autoupdate', cleanSpec, cleanMode], {
+      env: { ...env, NO_COLOR: '1' },
+      timeout: timeoutMs,
+    });
+    return { ok: true, spec: cleanSpec, mode: cleanMode, output: scrubProviderOutput(String(stdout || '')).slice(0, 1000) };
+  } catch (err) {
+    throw httpError(502, `设置插件自动更新失败：${providerFailureText(err)}`, 'MAGPIE_PLUGIN_AUTOUPDATE_FAILED');
+  }
+}
+
 /** Update every installed Magpie community plugin. */
 export async function updateMagpiePlugins({ env = process.env, executable, run = cliRun, timeoutMs = 120000 } = {}) {
   const exe = resolveCliExecutable(env, executable);
@@ -574,7 +650,7 @@ function publicProviderRecord(record) {
 }
 
 function scrubProviderOutput(text) {
-  return String(text || '')
+  return redactMagpieLogLine(text)
     .replace(/\b(key|api_key|apiKey)=([^\s'"<>]+)/gi, '$1=<redacted>')
     .trim();
 }
@@ -775,6 +851,47 @@ export async function testMagpieProvider({
   return { ok, id: cleanId, output };
 }
 
+/** Test every configured API provider with bounded concurrency. */
+export async function testAllMagpieProviders({
+  env = process.env,
+  home = env.USERPROFILE || env.HOME || os.homedir(),
+  run = cliRun,
+  timeoutMs = 60000,
+  concurrency = 2,
+} = {}) {
+  const exe = resolveCliExecutable(env, null);
+  if (!exe) {
+    return { ok: false, passed: 0, failed: 0, total: 0, results: [], error: '未找到内置 Magpie 可执行文件' };
+  }
+  const { providers } = listMagpieProviders({ env, home });
+  const results = new Array(providers.length);
+  let cursor = 0;
+  const workerCount = Math.max(1, Math.min(Number(concurrency) || 2, providers.length || 1));
+  const worker = async () => {
+    for (;;) {
+      const index = cursor++;
+      if (index >= providers.length) return;
+      const provider = providers[index];
+      try {
+        const result = await testMagpieProvider({ id: provider.id, env, run, timeoutMs });
+        results[index] = { id: provider.id, name: provider.name, ok: result.ok, output: result.output };
+      } catch (err) {
+        results[index] = {
+          id: provider.id,
+          name: provider.name,
+          ok: false,
+          output: err?.message || '测试失败',
+          error: err?.message || '测试失败',
+        };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  const passed = results.filter((item) => item?.ok).length;
+  const failed = results.length - passed;
+  return { ok: failed === 0, passed, failed, total: results.length, results, error: null };
+}
+
 function readMagpieProfilesFile(env, home) {
   const dir = resolveMagpieConfigDir({ env, home });
   const file = path.join(dir, 'profiles.json');
@@ -807,23 +924,29 @@ function cleanProfileName(value) {
   return name;
 }
 
-/** Save, apply or remove a Magpie profile (`magpie save/use/rm`). */
+/** Save, apply, remove or rename a Magpie profile (`magpie save/use/rm/rename`). */
 export async function magpieProfileAction({
   action,
   name,
+  newName,
   env = process.env,
   run = cliRun,
   timeoutMs = 60000,
 } = {}) {
   const cleanAction = String(action || '').trim();
-  if (!['save', 'use', 'rm'].includes(cleanAction)) {
+  if (!['save', 'use', 'rm', 'rename'].includes(cleanAction)) {
     throw httpError(400, '不支持的 Profile 操作', 'INVALID_PROFILE_ACTION');
   }
   const cleanName = cleanProfileName(name);
+  const cleanNewName = cleanAction === 'rename' ? cleanProfileName(newName) : '';
+  if (cleanAction === 'rename' && cleanNewName === cleanName) {
+    throw httpError(400, '新旧 Profile 名称不能相同', 'INVALID_PROFILE_NAME');
+  }
   const exe = resolveCliExecutable(env, null);
   if (!exe) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
   try {
-    const result = await run(exe, [cleanAction, cleanName], {
+    const args = cleanAction === 'rename' ? ['rename', cleanName, cleanNewName] : [cleanAction, cleanName];
+    const result = await run(exe, args, {
       env: { ...env, NO_COLOR: '1' },
       timeout: timeoutMs,
     });
@@ -831,6 +954,7 @@ export async function magpieProfileAction({
       ok: true,
       action: cleanAction,
       name: cleanName,
+      ...(cleanAction === 'rename' ? { newName: cleanNewName } : {}),
       output: scrubProviderOutput(`${result?.stdout || ''}\n${result?.stderr || ''}`).slice(0, 2000),
     };
   } catch (err) {
@@ -859,6 +983,24 @@ function writeProjectProfileStore(file, bindings) {
   const tmp = `${file}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify({ bindings }, null, 2)}\n`, 'utf8');
   fs.renameSync(tmp, file);
+}
+
+/** Update all project bindings that reference a renamed profile. */
+export function renameProjectProfileBindings(file, oldName, newName) {
+  const cleanOld = cleanProfileName(oldName);
+  const cleanNew = cleanProfileName(newName);
+  const { bindings } = readProjectProfileStore(file);
+  let changed = 0;
+  const now = Date.now();
+  for (const entry of Object.values(bindings)) {
+    if (entry && typeof entry === 'object' && entry.profile === cleanOld) {
+      entry.profile = cleanNew;
+      entry.updatedAt = now;
+      changed += 1;
+    }
+  }
+  if (changed) writeProjectProfileStore(file, bindings);
+  return { changed };
 }
 
 /** Read the profile bound to a project path. */
@@ -987,6 +1129,12 @@ export function createMagpieManager({
   fetchImpl = globalThis.fetch,
   spawn = nodeSpawn,
   timeoutMs = 12000,
+  logFile = '',
+  autoStart: autoStartOption,
+  autoRestart: autoRestartOption,
+  restartDelaysMs = [1000, 3000, 8000],
+  maxRestartAttempts = 3,
+  probeCacheMs = 800,
 } = {}) {
   const url = resolveMagpieUrl(env);
   let child = null;
@@ -996,22 +1144,68 @@ export function createMagpieManager({
   let logs = [];
   let startingPromise = null;
   let disposed = false;
+  let stopping = false;
+  let managedHealthy = false;
+  let startedAt = 0;
+  let lastExit = null;
+  let restartTimer = null;
+  let restartAttempts = 0;
+  let restartCount = 0;
+  let probeCache = null;
+  let lastProbeAt = 0;
+  let lastProbeMs = 0;
+  let lastProbeCached = false;
+  let autoStartEnabled =
+    autoStartOption !== undefined ? Boolean(autoStartOption) : env.AGENTSPLIT_MAGPIE_AUTOSTART !== '0';
+  let autoRestartEnabled =
+    autoRestartOption !== undefined ? Boolean(autoRestartOption) : env.AGENTSPLIT_MAGPIE_AUTO_RESTART !== '0';
+  const logPath = logFile ? path.resolve(logFile) : '';
+  const restartDelays = (Array.isArray(restartDelaysMs) ? restartDelaysMs : [])
+    .map((value) => Number(value))
+    .filter((value) => Number.isFinite(value) && value >= 0);
+  const retryDelays = restartDelays.length ? restartDelays : [1000, 3000, 8000];
+  const retryLimit = Math.max(0, Number(maxRestartAttempts) || 0);
 
   const resolveExecutable = () => resolveMagpieExecutable({ env, platform, arch, resourcesPath, repoRoot });
+  const writeLogFile = (line) => {
+    if (!logPath) return;
+    try {
+      fs.mkdirSync(path.dirname(logPath), { recursive: true });
+      try {
+        if (fs.statSync(logPath).size > MAX_MAGPIE_LOG_BYTES) {
+          try {
+            fs.rmSync(`${logPath}.1`, { force: true });
+          } catch {
+            // ignore
+          }
+          fs.renameSync(logPath, `${logPath}.1`);
+        }
+      } catch {
+        // file does not exist yet
+      }
+      fs.appendFileSync(logPath, `${new Date().toISOString()} ${line}\n`, 'utf8');
+    } catch {
+      // logging must never break gateway lifecycle
+    }
+  };
   const appendLog = (chunk) => {
     for (const rawLine of String(chunk || '').split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line) continue;
       const match = /magpie web on (https?:\/\/\S+)/i.exec(line);
       if (match) webUrl = match[1];
-      const safeLine = line.replace(/([?&]k=)[^&\s]+/i, '$1<redacted>');
-      logs.push(safeLine.slice(0, 400));
+      const safeLine = redactMagpieLogLine(line);
+      logs.push(safeLine);
       if (logs.length > LOG_LIMIT) logs = logs.slice(-LOG_LIMIT);
+      writeLogFile(safeLine);
     }
   };
-
-  const probe = (timeout = PROBE_TIMEOUT_MS) =>
-    probeMagpieGateway({
+  const invalidateProbe = () => {
+    probeCache = null;
+  };
+  const probeFresh = async (timeout = PROBE_TIMEOUT_MS) => {
+    const started = Date.now();
+    const result = await probeMagpieGateway({
       url,
       fetchImpl,
       // Only attach the local Magpie key file/default to loopback gateways.
@@ -1019,10 +1213,24 @@ export function createMagpieManager({
       apiKey: isLocalUrl(url) ? resolveMagpieApiKey({ env }) : explicitMagpieApiKey(env),
       timeoutMs: timeout,
     });
+    lastProbeAt = Date.now();
+    lastProbeMs = Math.max(0, lastProbeAt - started);
+    probeCache = { at: lastProbeAt, result };
+    return result;
+  };
+  const probe = async (timeout = PROBE_TIMEOUT_MS, { cache = true } = {}) => {
+    if (cache && probeCache && Date.now() - probeCache.at < Math.max(0, probeCacheMs)) {
+      lastProbeCached = true;
+      return { ...probeCache.result, cached: true };
+    }
+    lastProbeCached = false;
+    return probeFresh(timeout);
+  };
 
   async function status({ skipProbe = false } = {}) {
     const executable = resolveExecutable();
-    const gateway = skipProbe ? null : await probe();
+    lastProbeCached = false;
+    const gateway = skipProbe ? null : await probe(PROBE_TIMEOUT_MS, { cache: !startingPromise });
     const running = gateway ? gateway.reachable : Boolean(child);
     if (running) lastError = null;
     const managed = Boolean(child) && running;
@@ -1039,19 +1247,29 @@ export function createMagpieManager({
       managed,
       pid: child?.pid ?? null,
       starting: Boolean(startingPromise),
-      autoStart: env.AGENTSPLIT_MAGPIE_AUTOSTART !== '0',
+      autoStart: autoStartEnabled,
+      autoRestart: autoRestartEnabled,
+      restartCount,
+      lastExit,
       authRequired: Boolean(gateway?.authRequired),
       error: running ? null : lastError || probeError || null,
       models: gateway?.models || { count: 0, groups: [], providers: [], sample: [] },
       logs: logs.slice(-12),
+      logFile: logPath || null,
+      lastProbeAt: lastProbeAt || null,
+      lastProbeMs: lastProbeMs || 0,
+      probeCached: lastProbeCached,
     };
   }
 
   async function doStart(waitMs) {
     if (disposed) throw httpError(503, 'AgentSplit 正在关闭，无法启动 Magpie', 'MAGPIE_DISPOSED');
     lastError = null;
-    const initial = await probe();
-    if (initial.reachable) return status();
+    const initial = await probeFresh();
+    if (initial.reachable) {
+      if (!child) managedHealthy = false;
+      return status();
+    }
     if (initial.authRequired) {
       lastError =
         '检测到 Magpie 网关但访问被拒绝（401/403）：请设置 AGENTSPLIT_MAGPIE_KEY 或 MAGPIE_API_KEY，或关闭 Magpie 的「Require a key on this computer」';
@@ -1070,7 +1288,7 @@ export function createMagpieManager({
     if (child) {
       const deadline = Date.now() + Math.max(1000, waitMs);
       while (Date.now() < deadline) {
-        if ((await probe(1000)).reachable) return status();
+        if ((await probe(1000, { cache: false })).reachable) return status();
         if (!child) break;
         await delay(200);
       }
@@ -1088,9 +1306,11 @@ export function createMagpieManager({
           // keep env as-is
         }
       }
-      logs = [];
       webUrl = null;
       exitCode = null;
+      lastExit = null;
+      managedHealthy = false;
+      startedAt = 0;
       let spawned;
       try {
         spawned = spawn(executable.path, args, {
@@ -1103,6 +1323,7 @@ export function createMagpieManager({
         throw httpError(500, lastError, 'MAGPIE_START_FAILED');
       }
       child = spawned;
+      invalidateProbe();
       spawned.stdout?.on?.('data', (data) => appendLog(data));
       spawned.stderr?.on?.('data', (data) => appendLog(data));
       spawned.on?.('error', (err) => {
@@ -1111,20 +1332,35 @@ export function createMagpieManager({
       });
       spawned.on?.('exit', (code, signal) => {
         exitCode = code ?? null;
-        if (code !== 0 && code !== null && !lastError) {
-          lastError = `Magpie 已退出（退出码 ${code}${signal ? `，${signal}` : ''}）`;
+        lastExit = { code: code ?? null, signal: signal ?? null, at: Date.now() };
+        const wasCurrent = child === spawned;
+        if (wasCurrent) child = null;
+        invalidateProbe();
+        if (!wasCurrent) return;
+        const wasHealthy = managedHealthy;
+        managedHealthy = false;
+        if (disposed || stopping) return;
+        const exitLabel = code === null || code === undefined ? '信号退出' : `退出码 ${code}`;
+        lastError = `Magpie 已退出（${exitLabel}${signal ? `，${signal}` : ''}）`;
+        appendLog(lastError);
+        if (wasHealthy) {
+          if (startedAt && Date.now() - startedAt >= 30000) restartAttempts = 0;
+          scheduleRestart(lastError);
         }
-        if (child === spawned) child = null;
       });
     }
 
     const deadline = Date.now() + Math.max(1000, waitMs);
     while (Date.now() < deadline) {
-      const current = await probe(1000);
+      const current = await probe(1000, { cache: false });
       if (current.reachable) {
         if (child && String(env.AGENTSPLIT_MAGPIE_WEB ?? '1') !== '0' && !webUrl) {
           const webDeadline = Date.now() + 800;
           while (Date.now() < webDeadline && !webUrl && child) await delay(50);
+        }
+        if (child) {
+          managedHealthy = true;
+          startedAt = Date.now();
         }
         return status();
       }
@@ -1148,17 +1384,69 @@ export function createMagpieManager({
     throw httpError(502, lastError, 'MAGPIE_START_FAILED');
   }
 
-  function start({ waitMs = timeoutMs } = {}) {
+  function clearRestartTimer() {
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+  }
+
+  function scheduleRestart(reason) {
+    if (!autoRestartEnabled || disposed || stopping || restartTimer || child || startingPromise) return;
+    if (restartAttempts >= retryLimit) {
+      appendLog(`Magpie 自动重启已达上限（${retryLimit} 次），请手动启动`);
+      return;
+    }
+    const index = Math.min(restartAttempts, retryDelays.length - 1);
+    const delayMs = retryDelays[index];
+    appendLog(`Magpie 将在 ${delayMs}ms 后自动重启（${restartAttempts + 1}/${retryLimit}）：${reason || ''}`.trim());
+    restartTimer = setTimeout(async () => {
+      restartTimer = null;
+      if (disposed || stopping || !autoRestartEnabled || child || startingPromise) return;
+      restartAttempts += 1;
+      restartCount += 1;
+      try {
+        const result = await beginStart(timeoutMs, { manual: false });
+        if (result?.running && result?.managed) {
+          managedHealthy = true;
+          appendLog('Magpie 自动重启成功');
+        } else if (result?.running) {
+          managedHealthy = false;
+        } else {
+          throw new Error(result?.error || 'Magpie 启动后未运行');
+        }
+      } catch (err) {
+        lastError = `Magpie 自动重启失败：${err?.message || err}`;
+        appendLog(lastError);
+        scheduleRestart(lastError);
+      }
+    }, delayMs);
+    restartTimer.unref?.();
+  }
+
+  function beginStart(waitMs, { manual = false } = {}) {
     if (startingPromise) return startingPromise;
+    if (manual) {
+      clearRestartTimer();
+      stopping = false;
+      restartAttempts = 0;
+    }
     startingPromise = doStart(waitMs).finally(() => {
       startingPromise = null;
     });
     return startingPromise;
   }
 
+  function start({ waitMs = timeoutMs } = {}) {
+    return beginStart(waitMs, { manual: true });
+  }
+
   async function stop() {
+    clearRestartTimer();
+    stopping = true;
     if (!child) {
       const snapshot = await status();
+      stopping = false;
       if (snapshot.running) return { ...snapshot, external: true };
       return snapshot;
     }
@@ -1187,17 +1475,19 @@ export function createMagpieManager({
       }
     });
     if (child === proc) child = null;
+    managedHealthy = false;
     for (let i = 0; i < 12; i++) {
-      const current = await probe(500);
+      const current = await probe(500, { cache: false });
       if (!current.reachable) break;
       await delay(150);
     }
+    stopping = false;
     lastError = null;
     return status();
   }
 
   async function autoStart() {
-    if (env.AGENTSPLIT_MAGPIE_AUTOSTART === '0') return status();
+    if (!autoStartEnabled) return status();
     try {
       return await start({ waitMs: timeoutMs });
     } catch (err) {
@@ -1207,8 +1497,47 @@ export function createMagpieManager({
     }
   }
 
+  function setAutoStart(enabled) {
+    autoStartEnabled = Boolean(enabled);
+    return autoStartEnabled;
+  }
+
+  function readPersistedLogTail(count) {
+    if (!logPath) return [];
+    try {
+      const stat = fs.statSync(logPath);
+      if (!stat.isFile() || stat.size <= 0) return [];
+      const maxBytes = 256 * 1024;
+      const start = Math.max(0, stat.size - maxBytes);
+      const length = Math.min(stat.size, maxBytes);
+      const buffer = Buffer.alloc(length);
+      const fd = fs.openSync(logPath, 'r');
+      try {
+        fs.readSync(fd, buffer, 0, length, start);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const text = buffer.toString('utf8');
+      const rows = text.split(/\r?\n/).filter(Boolean);
+      if (start > 0 && rows.length) rows.shift();
+      return rows.slice(-count).map((line) => redactMagpieLogLine(line));
+    } catch {
+      return [];
+    }
+  }
+
+  function getLogs({ lines = 200 } = {}) {
+    const count = Math.max(1, Math.min(LOG_LIMIT, Number(lines) || 200));
+    const persisted = readPersistedLogTail(count);
+    return { lines: persisted.length ? persisted : logs.slice(-count), logFile: logPath || null };
+  }
+
   function dispose() {
     disposed = true;
+    stopping = true;
+    clearRestartTimer();
+    invalidateProbe();
+    managedHealthy = false;
     if (child) {
       try {
         child.kill();
@@ -1225,6 +1554,8 @@ export function createMagpieManager({
     start,
     stop,
     autoStart,
+    setAutoStart,
+    getLogs,
     dispose,
   };
 }

@@ -8,8 +8,13 @@ dist/
 .DS_Store
 Thumbs.db
 
-# Bundled Magpie CLI binary is downloaded by `npm run fetch:magpie`
+# Bundled Magpie CLI binaries are downloaded by `npm run fetch:magpie`
 assets/magpie/win32-x64/
+assets/magpie/win32-arm64/
+assets/magpie/darwin-x64/
+assets/magpie/darwin-arm64/
+assets/magpie/linux-x64/
+assets/magpie/linux-arm64/
 
 # Test runtime artifacts
 tests/fixtures/.ext.pid

@@ -30,9 +30,15 @@ if (fs.existsSync(target)) {
 }
 
 const version = String(meta.version || '').replace(/^v/i, '');
-const assetName = platformKey === 'win32-x64'
-  ? `magpie-cli-windows-amd64.exe`
-  : path.basename(relativeBinary);
+const assetNames = {
+  'win32-x64': 'magpie-cli-windows-amd64.exe',
+  'win32-arm64': 'magpie-cli-windows-arm64.exe',
+  'darwin-x64': 'magpie-cli-darwin-amd64',
+  'darwin-arm64': 'magpie-cli-darwin-arm64',
+  'linux-x64': 'magpie-cli-linux-amd64',
+  'linux-arm64': 'magpie-cli-linux-arm64',
+};
+const assetName = assetNames[platformKey] || path.basename(relativeBinary);
 const url = `https://github.com/yetone/magpie-releases/releases/download/v${version}/${assetName}`;
 console.log(`Downloading ${url}`);
 const response = await fetch(url, { redirect: 'follow' });
@@ -49,5 +55,6 @@ if (actual !== expected) {
 fs.mkdirSync(path.dirname(target), { recursive: true });
 const tmp = `${target}.download`;
 fs.writeFileSync(tmp, buffer);
+if (process.platform !== 'win32') fs.chmodSync(tmp, 0o755);
 fs.renameSync(tmp, target);
 console.log(`Saved Magpie ${meta.version} to ${target}`);

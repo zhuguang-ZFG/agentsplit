@@ -360,6 +360,22 @@ async function main() {
     await evaluate(cdp, `document.querySelector('.modal [data-modal-close]')?.click()`);
     await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'settings modal closed again');
 
+    // Magpie status window and redacted logs modal.
+    await evaluate(cdp, `document.getElementById('app-menu-btn').click()`);
+    await wait(120);
+    await evaluate(cdp, `document.querySelector('[data-app-action="window"]')?.click()`);
+    await waitForEval(cdp, `Boolean(document.getElementById('magpie-logs'))`, Boolean, 5000, 'Magpie window modal');
+    await evaluate(cdp, `document.getElementById('magpie-logs')?.click()`);
+    await waitForEval(
+      cdp,
+      `document.getElementById('magpie-logs-content')?.textContent || ''`,
+      (text) => Boolean(text) && !String(text).includes('正在读取日志'),
+      5000,
+      'Magpie logs modal loaded',
+    );
+    await evaluate(cdp, `document.querySelector('.modal-foot [data-modal-close]')?.click()`);
+    await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'Magpie logs modal closed');
+
     // Command snippet create, palette search and insertion into the focused pane.
     await evaluate(cdp, `document.getElementById('command-btn').click()`);
     await waitForEval(cdp, `Boolean(document.getElementById('command-input'))`, Boolean, 4000, 'command palette');
@@ -696,7 +712,7 @@ async function main() {
     }
 
     if (cdp.errors.length) throw new Error(`page exceptions: ${cdp.errors.slice(0, 3).join(' | ')}`);
-    console.log(`UI smoke passed: boot, modal guard, Quick Open, client modules, workspace prefs, settings persistence, snippets, project switching, file editor guard, multiline paste, reconnect queue=${wentOffline ? 'verified' : 'offline-emulation-unavailable'}, no page exceptions.`);
+    console.log(`UI smoke passed: boot, modal guard, Quick Open, client modules, workspace prefs, settings persistence, Magpie logs, snippets, project switching, file editor guard, multiline paste, reconnect queue=${wentOffline ? 'verified' : 'offline-emulation-unavailable'}, no page exceptions.`);
   } finally {
     try {
       cdp?.ws?.close();
