@@ -95,7 +95,7 @@ import {
   importCcsProviders,
   rollbackCcsImport,
 } from './ccs.js';
-import { describeOmp, describePi } from './omp-pi.js';
+import { describeOmpAsync, describePi } from './omp-pi.js';
 import { resolveWorkingDirectory } from './shell.js';
 import { listProjectTree, readProjectFile, searchProjectFiles, writeProjectFile } from './project-files.js';
 import { readProjectScripts, resolveProjectScript } from './project-scripts.js';
@@ -338,6 +338,7 @@ export async function startServer(options = {}) {
     }
   }
   manager.start();
+  manager.setClientPresence?.(false);
 
   const serverId = crypto.randomUUID();
   const clients = new Set();
@@ -1763,7 +1764,7 @@ export async function startServer(options = {}) {
               agentId === 'embit'
                 ? describeEmbit(executable, target, env)
                 : agentId === 'omp'
-                  ? describeOmp(executable, target, env)
+                  ? await describeOmpAsync(executable, target, env)
                   : describePi(executable, target, env);
             sendJson(res, 200, info);
           } catch (err) {
@@ -2180,10 +2181,14 @@ export async function startServer(options = {}) {
     });
     ws.on('close', () => {
       clients.delete(ws);
-      if (!hasAttachedClients()) clearPendingOutput();
+      if (!hasAttachedClients()) {
+        clearPendingOutput();
+        manager.setClientPresence?.(false);
+      }
     });
     ws.on('error', () => {
       clients.delete(ws);
+      if (!hasAttachedClients()) manager.setClientPresence?.(false);
     });
 
     const send = (message) => {
@@ -2217,6 +2222,7 @@ export async function startServer(options = {}) {
         // replays, otherwise the new client would receive them twice.
         flushPendingOutput();
         ws.attached = true;
+        manager.setClientPresence?.(true);
         const seqs = msg.seqs && typeof msg.seqs === 'object' ? msg.seqs : {};
         const panes = manager.listPanes();
         for (const pane of panes) {

@@ -14,9 +14,9 @@
 - 桌面 App：`npm start` 或直接运行 `release/win-unpacked/AgentSplit.exe`（NSIS 安装包见 `release/`）。
 - 真实 PTY：完整 ANSI / 真彩色 / 备用屏幕 / 鼠标上报 / bracketed paste / IME，不是命令输出的假终端。
 - 终端体验：WebGL2 加速渲染（加载失败时回退默认渲染器；上下文丢失时立即回退 DOM 渲染器并在延迟后自动尝试重建 WebGL）、Unicode 11 宽度（CJK / emoji）、8000 行回滚搜索、可点击 `http(s)` 链接（桌面版由系统浏览器打开）；设置中心「终端」可调整字号、字体族 / 字体预览、行高（1.00–2.00）与 5 套配色主题（深色 / 午夜蓝 / Solarized Dark / 浅色 / 高对比度）以及自定义主题 JSON 导入 / 导出与恢复默认外观；浅色主题会同步调整窗格标题栏与搜索栏配色；可开启 xterm 无障碍屏幕阅读器模式。
-- 终端协议：支持 OSC 52 读写系统剪贴板（默认每次询问，可在帮助中改为始终允许/拒绝）与 Sixel / iTerm2 内联图像（`@xterm/addon-image`）；Kitty 图形协议常用静态图像子集（直接传输 PNG/RGB/RGBA、zlib 压缩、分块、存储/放置/查询）在服务端桥接为 IIP 渲染。支持 OSC 133 / 633 命令标记（Shell 集成发出 A/B/C/D 序列后）：窗格标题显示最近命令成功/失败与耗时，右侧概览标尺显示命令成功/失败/运行中标记，右键菜单 / 快捷键 / 命令面板可跳到上一条 / 下一条命令并打开命令记录弹窗查看状态、退出码与时间，点击定位命令行，支持复制命令、复制命令输出与重新执行命令；服务端在截断重连快照中附带命令摘要与起止行，避免命令历史丢失。应用启动时会把可选集成脚本写到 `<AGENTSPLIT_HOME>/shell-integration/`（PowerShell：在 `$PROFILE` 中 dot-source `agentsplit-powershell.ps1`；bash/zsh：在 rc 文件中 source `agentsplit-posix.sh`），不会自动修改 Shell 配置或强制注入。
+- 终端协议：支持 OSC 52 读写系统剪贴板（默认每次询问，可在帮助中改为始终允许/拒绝）与 Sixel / iTerm2 内联图像（`@xterm/addon-image`）；Kitty 图形协议常用静态图像子集（直接传输 PNG/RGB/RGBA、zlib 压缩、分块、存储/放置/查询）在服务端桥接为 IIP 渲染。支持 OSC 133 / 633 命令标记（Shell 集成发出 A/B/C/D 序列后）：窗格标题显示最近命令成功/失败与耗时，右侧概览标尺显示命令成功/失败/运行中标记，右键菜单 / 快捷键 / 命令面板可跳到上一条 / 下一条命令并打开命令记录弹窗查看状态、退出码与时间，点击定位命令行，支持复制命令、复制命令输出与重新执行命令；服务端在截断重连快照中附带命令摘要与起止行，避免命令历史丢失。应用启动时会把集成脚本与引导文件写到 `<AGENTSPLIT_HOME>/shell-integration/`，默认不修改用户 Shell profile；设置中心「终端」可开启自动加载，对新开的 PowerShell（`-NoExit -Command`）、Bash / Git Bash（临时 `--rcfile`）、Zsh（临时 `ZDOTDIR`）窗格生效，cmd/Clink 可使用生成目录中的 `agentsplit-clink.lua`。
 - **操作与非嵌入式终端一致**：不劫持 `Ctrl+C/D/Z/R/L`、`Tab`、方向键、`Shift+Enter` 等；复制粘贴、右键菜单、中文输入、滚轮回滚按原生终端习惯工作。设置中心「终端」可配置光标样式（竖线 / 方块 / 下划线）、光标闪烁、回滚行数（1000–50000）、终端响铃（BEL）窗格闪烁与窗口失焦通知、选中即复制与多行粘贴确认；粘贴多行（含末尾换行）内容前默认弹出预览确认，避免误执行多条命令；滚动回滚区时窗格右下角出现「↓ 滚动到底部」按钮，`Shift+PageUp/PageDown` 可按页滚动。
-- **Shell 类型与自动集成**：启动器选择 Shell 时可切换系统默认、PowerShell 7、Windows PowerShell、cmd、Git Bash、WSL（按本机可用性列出），选择会记住并在窗格持久化 / 布局模板中保存恢复；设置中心「终端」可开启「自动加载 PowerShell OSC 133 Shell 集成」，对之后新建的 PowerShell 窗格以 `-NoExit -Command` 加载集成脚本（不改写 `$PROFILE`）。
+- **Shell 类型与自动集成**：启动器选择 Shell 时可切换系统默认、PowerShell 7、Windows PowerShell、cmd、Git Bash、WSL（按本机可用性列出），选择会记住并在窗格持久化 / 布局模板中保存恢复；设置中心「终端」可开启「自动加载 Shell OSC 133 集成」，对之后新建的 PowerShell 窗格以 `-NoExit -Command` 加载脚本，对 Bash / Git Bash 使用临时 `--rcfile`、对 Zsh 使用临时 `ZDOTDIR` 引导脚本（均先加载用户原有 profile 再加载集成，不改写用户配置）；cmd/Clink 提供 `agentsplit-clink.lua` 可选脚本。
 - 自由分屏（最多 6 个窗格）：横/竖分屏、拖拽分隔条、拖拽窗格把手到另一窗格边缘重排或拖到中央交换位置、最大化、等分布局、重命名、重启、关闭、可限定接收窗格的广播输入。
 - 工程选择：顶栏工程切换器支持输入路径、目录浏览、最近工程、自动扫描 Git 工程，并可直接打开 GitHub 仓库（输入 `owner/repo` / HTTPS / SSH 地址克隆到本机并切换为当前工程；已登录 `gh` 可列出并克隆私有仓库，否则走 `git clone` 克隆公开仓库）；桌面版提供系统文件夹选择器。
 - **GitHub 工程概览与写操作**：在顶栏「更多」菜单 → GitHub → 工程信息查看当前工程：仓库信息与可见性、当前分支与领先/落后、未提交变更、最近提交（点击查看提交详情与 Diff，「全部历史」查看工程/文件级提交历史并按分支/作者/日期筛选）、打开的 Pull Request、打开的 Issue 与最近 Actions 运行记录；点击 PR / Issue / Actions 行在应用内查看详情（Issue 正文与评论；Actions 运行 Job / 步骤列表与失败步骤日志，支持重新运行全部或失败任务）。支持应用内新建 Issue（标题 / 正文）、发表评论、关闭 / 重新打开 Issue；PR 详情支持选择 Merge / Squash / Rebase 合并（可选删除分支，两步确认）、Checkout PR 分支到本地、草稿切换、标签（仓库标签自动补全）与审查人管理、按文件过滤 Diff、点击 Diff 行发表行内评论（`gh api` review comments）。
@@ -57,7 +57,7 @@
 
 ## 快速开始
 
-环境：Node.js ≥ 22（开发与运行）；Windows 10 1809+ / macOS / Linux。
+环境：Node.js ≥ 22（开发与运行）；Windows 10 1809+ / macOS / Linux。当前 NSIS 安装包与自动更新发布链路为 Windows；macOS / Linux 可通过 `npm run pack:mac` / `npm run pack:linux` 构建本机未签名包（需对应平台环境验证）。
 
 ```bash
 npm install
@@ -485,6 +485,7 @@ flowchart LR
 
 ```bash
 npm test                  # 单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作/行内评论 + 工程文件树/搜索过滤/预览编辑 + 工程脚本/端口 + 快捷键 + 变更/Diff/Hunk/提交/推送/Amend/Stash/提交历史筛选/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
+npm run test:ui           # Electron/CDP 浏览器冒烟：启动、弹窗保护快捷键、Esc 关闭、客户端模块加载与控制台异常检查
 ```
 
 - 清单引擎：23 份 herdr 清单全部编译（152 条规则），Claude/Codex/Gemini/OpenCode/Embit 状态 fixture，本地覆盖/非法覆盖回退，正则翻译。

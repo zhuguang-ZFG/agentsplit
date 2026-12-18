@@ -86,19 +86,35 @@ while ($true) {
       foreach ($p in (Get-CimInstance Win32_Process)) {
         $created = [long]0
         if ($p.CreationDate) { $created = ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() }
-        $cwd = ''
-        if ($hasCwdReader) { try { $cwd = [AgentSplitProcCwd]::Get([int]$p.ProcessId) } catch { $cwd = '' } }
         [void]$items.Add(@{
           pid = [int]$p.ProcessId
           ppid = [int]$p.ParentProcessId
           name = [string]$p.Name
           commandLine = [string]$p.CommandLine
           createdAt = $created
-          cwd = $cwd
+          cwd = ''
         })
       }
       $json = ConvertTo-Json -InputObject $items -Compress -Depth 3
       [Console]::Out.WriteLine('@@SNAP@@' + $json)
+      [Console]::Out.Flush()
+    } catch {
+      [Console]::Out.WriteLine('@@ERR@@' + $_.Exception.Message)
+      [Console]::Out.Flush()
+    }
+  } elseif ($line.StartsWith('cwds ')) {
+    try {
+      $cwds = @{}
+      if ($hasCwdReader) {
+        foreach ($rawPid in $line.Substring(5).Split(',')) {
+          $pidValue = 0
+          if ([int]::TryParse($rawPid, [ref]$pidValue) -and $pidValue -gt 0) {
+            try { $cwds[[string]$pidValue] = [AgentSplitProcCwd]::Get($pidValue) } catch { $cwds[[string]$pidValue] = '' }
+          }
+        }
+      }
+      $json = ConvertTo-Json -InputObject $cwds -Compress -Depth 3
+      [Console]::Out.WriteLine('@@CWDS@@' + $json)
       [Console]::Out.Flush()
     } catch {
       [Console]::Out.WriteLine('@@ERR@@' + $_.Exception.Message)
@@ -159,6 +175,10 @@ export class ProcessSampler {
     this.env = options.env || process.env;
     this.enabled = options.enabled !== false;
     this.onSnapshot = options.onSnapshot || null;
+    this.cwdNeed = typeof options.cwdNeed === 'function' ? options.cwdNeed : () => true;
+    this.cwdCache = new Map();
+    this.maxCwdCache = Math.max(100, Number(options.maxCwdCache || 2000));
+    this.suspended = false;
     this.snapshot = new Map();
     this.updatedAt = 0;
     this.timer = null;
@@ -181,7 +201,7 @@ export class ProcessSampler {
   start() {
     if (this.stopped) {
       this.stopped = false;
-      if (this.enabled) {
+      if (this.enabled && !this.suspended) {
         this._runTick();
         this.timer = setInterval(() => this._runTick(), this.intervalMs);
         this.timer.unref?.();
@@ -190,10 +210,29 @@ export class ProcessSampler {
     return this;
   }
 
+  /** Pause periodic scans while no UI client is attached; explicit refreshes still run. */
+  setSuspended(suspended) {
+    const next = Boolean(suspended);
+    if (this.suspended === next) return;
+    this.suspended = next;
+    if (this.suspended) {
+      clearInterval(this.timer);
+      this.timer = null;
+      return;
+    }
+    if (!this.stopped && this.enabled) {
+      clearInterval(this.timer);
+      this._runTick();
+      this.timer = setInterval(() => this._runTick(), this.intervalMs);
+      this.timer.unref?.();
+    }
+  }
+
   stop() {
     this.stopped = true;
     clearInterval(this.timer);
     this.timer = null;
+    this.cwdCache.clear();
     this._killWorker();
     if (this.pendingRequest) {
       clearTimeout(this.pendingRequest.timer);
@@ -223,6 +262,8 @@ export class ProcessSampler {
       enabled,
       healthy: enabled && !errorAfterSuccess && Boolean(this.lastSuccessAt) && !stale,
       running: !this.stopped,
+      suspended: this.suspended,
+      cwdCacheSize: this.cwdCache.size,
       mode: this.platform === 'win32' ? 'powershell-worker' : 'ps',
       intervalMs: this.intervalMs,
       lastSuccessAt: this.lastSuccessAt || null,
@@ -326,7 +367,7 @@ export class ProcessSampler {
   }
 
   _runTick() {
-    if (this.stopped || this.inFlight) return;
+    if (this.stopped || this.inFlight || this.suspended) return;
     // Fire and forget; inFlight guards overlap.
     this.refreshNow().catch(() => {});
   }
@@ -432,23 +473,29 @@ export class ProcessSampler {
       if (!line) continue;
       const pending = this.pendingRequest;
       if (!pending) continue;
-      if (line.startsWith('@@SNAP@@')) {
+      if (line.startsWith('@@ERR@@')) {
         clearTimeout(pending.timer);
         this.pendingRequest = null;
-        try {
-          pending.resolve(parseWindowsSnapshot(line.slice('@@SNAP@@'.length)));
-        } catch (err) {
-          pending.reject(new Error(`bad process snapshot: ${err.message}`));
+        pending.reject(new Error(line.slice('@@ERR@@'.length) || 'PowerShell request error'));
+        continue;
+      }
+      if (!line.startsWith(pending.prefix)) continue;
+      clearTimeout(pending.timer);
+      this.pendingRequest = null;
+      try {
+        const payload = line.slice(pending.prefix.length);
+        if (pending.prefix === '@@SNAP@@') pending.resolve(parseWindowsSnapshot(payload));
+        else {
+          const parsed = JSON.parse(payload || '{}');
+          pending.resolve(parsed && typeof parsed === 'object' ? parsed : {});
         }
-      } else if (line.startsWith('@@ERR@@')) {
-        clearTimeout(pending.timer);
-        this.pendingRequest = null;
-        pending.reject(new Error(line.slice('@@ERR@@'.length) || 'PowerShell snapshot error'));
+      } catch (err) {
+        pending.reject(new Error(`bad process payload: ${err.message}`));
       }
     }
   }
 
-  _windowsSnapshot() {
+  _workerRequest(command, prefix, timeoutMs = 5000) {
     return new Promise((resolve, reject) => {
       try {
         this._ensureWorker();
@@ -462,17 +509,18 @@ export class ProcessSampler {
         return;
       }
       const timer = setTimeout(() => {
-        if (this.pendingRequest) {
+        const pending = this.pendingRequest;
+        if (pending && pending.resolve === resolve) {
           this.pendingRequest = null;
           this.workerBlockedUntil = Date.now() + 5000;
           this._killWorker();
-          reject(new Error('PowerShell snapshot timed out'));
+          reject(new Error('PowerShell request timed out'));
         }
-      }, 5000);
+      }, Math.max(1000, timeoutMs));
       timer.unref?.();
-      this.pendingRequest = { resolve, reject, timer };
+      this.pendingRequest = { resolve, reject, timer, prefix };
       try {
-        worker.stdin.write('snapshot\n');
+        worker.stdin.write(`${command}\n`);
       } catch (err) {
         clearTimeout(timer);
         this.pendingRequest = null;
@@ -480,6 +528,50 @@ export class ProcessSampler {
         reject(new Error(`PowerShell stdin write failed: ${err.message}`));
       }
     });
+  }
+
+  async _windowsSnapshot() {
+    const map = await this._workerRequest('snapshot', '@@SNAP@@', 5000);
+    if (!map?.size) return map;
+    const missing = [];
+    const cacheKeys = new Map();
+    for (const proc of map.values()) {
+      let needed = false;
+      try {
+        needed = Boolean(this.cwdNeed(proc));
+      } catch {
+        needed = false;
+      }
+      if (!needed) continue;
+      const key = `${proc.pid}:${proc.createdAt || 0}`;
+      if (this.cwdCache.has(key)) {
+        proc.cwd = this.cwdCache.get(key) || '';
+      } else {
+        missing.push(proc);
+        cacheKeys.set(proc.pid, key);
+      }
+    }
+    for (let offset = 0; offset < missing.length; offset += 200) {
+      const batch = missing.slice(offset, offset + 200);
+      let result = null;
+      try {
+        result = await this._workerRequest(`cwds ${batch.map((proc) => proc.pid).join(',')}`, '@@CWDS@@', 5000);
+      } catch {
+        result = null;
+      }
+      for (const proc of batch) {
+        const cwd = result && typeof result[String(proc.pid)] === 'string' ? result[String(proc.pid)] : '';
+        proc.cwd = cwd;
+        const key = cacheKeys.get(proc.pid);
+        if (!key) continue;
+        this.cwdCache.set(key, cwd);
+        if (this.cwdCache.size > this.maxCwdCache) {
+          const oldest = this.cwdCache.keys().next().value;
+          if (oldest !== undefined) this.cwdCache.delete(oldest);
+        }
+      }
+    }
+    return map;
   }
 
   _posixSnapshot() {

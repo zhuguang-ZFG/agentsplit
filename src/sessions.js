@@ -26,7 +26,7 @@ export function isPathInsideProject(childPath, projectPath, { platform = process
   }
   const rel = pathImpl.relative(resolvedParent, resolvedChild);
   if (rel === '') return true;
-  return !rel.startsWith('..') && !pathImpl.isAbsolute(rel);
+  return rel !== '..' && !rel.startsWith('..' + pathImpl.sep) && !pathImpl.isAbsolute(rel);
 }
 
 const TERMINAL_RULES = [

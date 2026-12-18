@@ -41,6 +41,11 @@ jobs:
         env:
           NODE_OPTIONS: ''
 
+      - name: Run UI smoke
+        run: npm run test:ui
+        env:
+          NODE_OPTIONS: ''
+
       - name: Build, verify and publish GitHub Release
         run: node scripts/release.mjs --build --publish
         env:

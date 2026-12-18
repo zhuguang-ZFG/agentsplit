@@ -144,6 +144,14 @@ export class PaneManager extends EventEmitter {
         intervalMs: Number(options.processIntervalMs || this.env.AGENTSPLIT_PROCESS_INTERVAL_MS || 2500),
         enabled: scanEnabled,
         logger: this.logger,
+        // Only read PEB cwd for processes that can be an agent candidate.
+        cwdNeed: (proc) => {
+          try {
+            return Boolean(identifyProcess(proc, this.runtime.catalog.index));
+          } catch {
+            return false;
+          }
+        },
       });
       this.ownsSampler = true;
     }
@@ -164,6 +172,10 @@ export class PaneManager extends EventEmitter {
   start() {
     if (!this.closed) this.sampler.start();
     return this;
+  }
+
+  setClientPresence(active) {
+    if (this.ownsSampler) this.sampler.setSuspended?.(!active);
   }
 
   close() {
@@ -844,6 +856,11 @@ export class PaneManager extends EventEmitter {
           if (typeof value === 'string') childEnv[key] = value;
         }
       }
+      if (spec.env && typeof spec.env === 'object') {
+        for (const [key, value] of Object.entries(spec.env)) {
+          if (typeof value === 'string') childEnv[key] = value;
+        }
+      }
       if (adapter?.id === 'embit' && adapter.executablePath) {
         try {
           const extra = embitMagpieRuntimeEnv(adapter.executablePath, pane.cwd, this.env);
@@ -913,18 +930,54 @@ export class PaneManager extends EventEmitter {
   _shellIntegrationScriptFiles() {
     if (!Array.isArray(this.shellIntegrationFiles)) {
       const result = ensureShellIntegrationScripts(this.runtime?.configDir || this.env.AGENTSPLIT_HOME);
+      this.shellIntegrationInfo = result;
       this.shellIntegrationFiles = Array.isArray(result?.files) ? result.files : [];
     }
     return this.shellIntegrationFiles;
   }
 
+  _shellIntegrationInfo() {
+    if (!this.shellIntegrationInfo) {
+      this.shellIntegrationInfo = ensureShellIntegrationScripts(this.runtime?.configDir || this.env.AGENTSPLIT_HOME);
+      if (!Array.isArray(this.shellIntegrationFiles)) {
+        this.shellIntegrationFiles = Array.isArray(this.shellIntegrationInfo?.files)
+          ? this.shellIntegrationInfo.files
+          : [];
+      }
+    }
+    return this.shellIntegrationInfo;
+  }
+
   _spawnSpecForPane(pane, adapter, launchCommand) {
     const effectiveShell = adapter ? this.shell : pane.shellProfile || this.shell;
     let shellIntegration = null;
-    if (!adapter && !launchCommand && this.shellAutoIntegration && effectiveShell.kind === 'powershell') {
-      const files = this._shellIntegrationScriptFiles();
-      const scriptPath = files.find((file) => /\.ps1$/i.test(file)) || '';
-      if (scriptPath) shellIntegration = { scriptPath };
+    if (!adapter && !launchCommand && this.shellAutoIntegration) {
+      if (effectiveShell.kind === 'powershell') {
+        const files = this._shellIntegrationScriptFiles();
+        const scriptPath = files.find((file) => /\.ps1$/i.test(file)) || '';
+        if (scriptPath) shellIntegration = { scriptPath };
+      } else if (effectiveShell.kind === 'posix') {
+        const files = this._shellIntegrationScriptFiles();
+        const info = this._shellIntegrationInfo();
+        const scriptPath = files.find((file) => /agentsplit-posix\.sh$/i.test(file)) || '';
+        const shellName = String(effectiveShell.basename || path.basename(effectiveShell.executable || ''))
+          .toLowerCase()
+          .replace(/\.(exe|cmd|bat|com)$/i, '');
+        const posixPath = (value) => String(value || '').replace(/\\/g, '/');
+        if (shellName === 'bash' && info.bashBootstrap && scriptPath) {
+          shellIntegration = {
+            kind: 'bash',
+            scriptPath: posixPath(scriptPath),
+            bootstrapPath: posixPath(info.bashBootstrap),
+          };
+        } else if (shellName === 'zsh' && info.zshDir && scriptPath) {
+          shellIntegration = {
+            kind: 'zsh',
+            scriptPath: posixPath(scriptPath),
+            zdotdir: posixPath(info.zshDir),
+          };
+        }
+      }
     }
     return buildSpawnSpec(effectiveShell, launchCommand, { env: this.env, shellIntegration });
   }

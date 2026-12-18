@@ -23,6 +23,9 @@
     "fetch:magpie": "node scripts/fetch-magpie.mjs",
     "release": "node scripts/release.mjs",
     "pack": "electron-builder --dir --publish never",
+    "pack:mac": "electron-builder --mac --dir --publish never",
+    "pack:linux": "electron-builder --linux --dir --publish never",
+    "test:ui": "node scripts/ui-smoke.mjs",
     "dist": "electron-builder --win nsis --publish never"
   },
   "engines": {
@@ -93,6 +96,20 @@
             "x64"
           ]
         }
+      ]
+    },
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "linux": {
+      "category": "Development",
+      "target": [
+        "AppImage",
+        "deb"
       ]
     },
     "nsis": {

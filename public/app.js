@@ -29,6 +29,8 @@ import {
   isMultilinePasteText,
   summarizePasteText,
 } from '/src/terminal-input.js';
+import { TerminalInputQueue, splitTerminalInput } from '/src/terminal-input-queue.js';
+import { PendingOutputStore } from '/src/pending-output.js';
 import {
   DEFAULT_SHORTCUTS,
   SHORTCUT_DEFS,
@@ -574,7 +576,7 @@ const state = {
   terminal: new Map(),
   paneEls: new Map(),
   lastSeq: new Map(),
-  pendingData: new Map(),
+  pendingData: new PendingOutputStore({ maxChars: 1024 * 1024 }),
   pendingReplay: new Map(),
   prevStatus: new Map(),
   recentCwds: [],
@@ -677,6 +679,8 @@ let updateNotifiedVersion = null;
 let projectSearchTimer = null;
 let modalAgentStatusSync = null;
 let modalCommandMarksSync = null;
+let pendingInputNoticeAt = 0;
+const inputQueue = new TerminalInputQueue({ maxChunkChars: TERMINAL_INPUT_CHUNK_CHARS });
 
 // ------------------------------------------------------------------ helpers
 
@@ -1582,7 +1586,7 @@ function openSessionsDiagnosticsModal() {
           ? `${formatLocalTimestamp(scanStatus.lastSnapshotAt)} · ${scanStatus.snapshotProcesses ?? '—'} 个进程 · 耗时 ${scanStatus.lastDurationMs ?? '—'}ms`
           : '—';
         const scannerText = scanStatus
-          ? `${scanStatus.enabled ? '已启用' : '未启用'} · ${scanStatus.mode || '—'} · 间隔 ${scanStatus.intervalMs || '—'}ms`
+          ? `${scanStatus.enabled ? (scanStatus.suspended ? '已暂停（无前台连接）' : '已启用') : '未启用'} · ${scanStatus.mode || '—'} · 间隔 ${scanStatus.intervalMs || '—'}ms · cwd 缓存 ${scanStatus.cwdCacheSize ?? '—'}`
           : '—';
         const scanDetailText = diagnostics
           ? `耗时 ${diagnostics.durationMs}ms · ${diagnostics.scanRefreshed ? '本次已刷新快照' : '复用最近快照'} · 快照 ${diagnostics.snapshotProcesses} 进程`
@@ -2910,7 +2914,7 @@ function openCommandMarksModal(paneId) {
   if (!meta || !view?.term) return;
   const integrationDir = shellIntegrationDirText();
   const scriptHint = integrationDir
-    ? `<br /><span class="command-marks-hint">可选集成脚本：<code>${esc(integrationDir)}</code>（agentsplit-powershell.ps1 / agentsplit-posix.sh）；在 Shell 配置中 dot-source 后重启 Shell 即可发出序列。</span>`
+    ? `<br /><span class="command-marks-hint">可选集成脚本：<code>${esc(integrationDir)}</code>（PowerShell / Bash / Zsh / Git Bash / Clink）；可在设置中心「终端」开启对应 Shell 的自动集成，也可以手动 source/dot-source 后重启 Shell。</span>`
     : '';
   const html = `
     ${modalHeader('命令记录', `窗格：${meta.title || paneId} · OSC 133 命令标记`)}
@@ -3723,16 +3727,14 @@ function flushPendingForView(view) {
     state.pendingReplay.delete(view.paneId);
     applyReplayToView(view, replay);
   }
-  const chunks = state.pendingData.get(view.paneId);
-  if (chunks && chunks.length) {
-    state.pendingData.delete(view.paneId);
-    for (const chunk of chunks) queueTerminalOutput(view, chunk);
-  }
+  const chunks = state.pendingData.takeChunks(view.paneId);
+  for (const chunk of chunks) queueTerminalOutput(view, chunk);
 }
 
 function clearPendingForPane(paneId) {
   state.pendingData.delete(paneId);
   state.pendingReplay.delete(paneId);
+  inputQueue.delete(paneId);
 }
 
 function handleTerminalKey(view, event) {
@@ -4068,14 +4070,49 @@ async function pasteIntoPane(paneId) {
   focusTerminal(paneId);
 }
 
+function notifyPendingInput(dropped = 0) {
+  const now = Date.now();
+  if (now - pendingInputNoticeAt < 3000) return;
+  pendingInputNoticeAt = now;
+  showToast({
+    tone: dropped > 0 ? 'warning' : 'info',
+    title: dropped > 0 ? '离线输入超出上限' : '连接未就绪，输入已暂存',
+    text:
+      dropped > 0
+        ? `已丢弃最早的 ${dropped} 个字符；重连后发送剩余输入。`
+        : `重连完成后会自动发送已暂存的 ${inputQueue.chars} 个字符。`,
+    timeout: 3000,
+  });
+}
+
+function flushPendingInput(paneId) {
+  if (!socket || state.wsState !== 'open' || !inputQueue.pending(paneId)) return false;
+  const result = inputQueue.drain(paneId, (chunk) =>
+    socket.send({ type: 'input', paneId, data: chunk }),
+  );
+  if (result.failed && result.sent > 0) notifyPendingInput();
+  return !result.failed;
+}
+
+function flushAllPendingInput() {
+  for (const paneId of inputQueue.paneIds()) flushPendingInput(paneId);
+}
+
 function sendTerminalInput(paneId, data) {
-  if (!socket || !data) return;
-  if (data.length <= TERMINAL_INPUT_CHUNK_CHARS) {
-    socket.send({ type: 'input', paneId, data });
+  if (!paneId || typeof data !== 'string' || !data) return;
+  if (!socket || state.wsState !== 'open' || inputQueue.pending(paneId) > 0) {
+    const queued = inputQueue.enqueue(paneId, data);
+    if (queued.dropped > 0 || !socket || state.wsState !== 'open') notifyPendingInput(queued.dropped);
+    flushPendingInput(paneId);
     return;
   }
-  for (let offset = 0; offset < data.length; offset += TERMINAL_INPUT_CHUNK_CHARS) {
-    socket.send({ type: 'input', paneId, data: data.slice(offset, offset + TERMINAL_INPUT_CHUNK_CHARS) });
+  const chunks = splitTerminalInput(data, TERMINAL_INPUT_CHUNK_CHARS);
+  for (let index = 0; index < chunks.length; index += 1) {
+    if (socket.send({ type: 'input', paneId, data: chunks[index] })) continue;
+    const remaining = chunks.slice(index).join('');
+    const queued = inputQueue.enqueue(paneId, remaining);
+    notifyPendingInput(queued.dropped);
+    break;
   }
 }
 
@@ -5145,6 +5182,8 @@ function isEditableShortcutTarget(target) {
 
 function handleAppShortcut(event) {
   if (!event || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return false;
+  // Never let application shortcuts replace an open modal behind its guard.
+  if (modalState?.modal) return false;
   const target = event.target;
   const inEditable = isEditableShortcutTarget(target) && !target.closest?.('.xterm');
   const shortcuts = state.settings.shortcuts || DEFAULT_SHORTCUTS;
@@ -5939,6 +5978,7 @@ function resetForNewServer() {
   state.lastSeq.clear();
   state.pendingData.clear();
   state.pendingReplay.clear();
+  inputQueue.clear();
   state.prevStatus.clear();
   state.focusedPaneId = null;
   state.maximizedPaneId = null;
@@ -6482,7 +6522,7 @@ function getModalFocusableElements(modal) {
 }
 
 function openModal({ html, small = false, onMount, onClose, onBeforeClose }) {
-  closeModal({ restoreFocus: false, silent: true });
+  if (modalState?.modal && !closeModal({ restoreFocus: false, deferOsc52: true })) return;
   modalCommandMarksSync = null;
   els.modalRoot.innerHTML = `<div class="modal-backdrop" data-modal-backdrop><div class="modal ${small ? 'modal-sm' : ''}" role="dialog" aria-modal="true">${html}</div></div>`;
   const backdrop = els.modalRoot.firstElementChild;
@@ -6509,7 +6549,7 @@ function openModal({ html, small = false, onMount, onClose, onBeforeClose }) {
   }
 }
 
-function closeModal({ restoreFocus = true, silent = false, force = false } = {}) {
+function closeModal({ restoreFocus = true, silent = false, force = false, deferOsc52 = false } = {}) {
   if (!modalState) return false;
   const current = modalState;
   if (!force && !silent && typeof current.onBeforeClose === 'function') {
@@ -6523,7 +6563,7 @@ function closeModal({ restoreFocus = true, silent = false, force = false } = {})
   els.modalRoot.innerHTML = '';
   if (!silent) current.onClose?.();
   if (restoreFocus && state.focusedPaneId) focusTerminal(state.focusedPaneId);
-  processOsc52Queue();
+  if (!deferOsc52) processOsc52Queue();
   return true;
 }
 
@@ -6862,7 +6902,7 @@ function openHelpModal() {
         <ul>
           <li>支持 OSC 52 读写系统剪贴板（默认每次询问）与 Sixel / iTerm2 内联图像；Kitty 常用静态子集经桥接转换为 IIP（Windows ConPTY 可能过滤 APC/DCS 与 OSC 52 查询）。</li>
           <li>支持 OSC 8 超链接：仅允许 <code>http(s)</code> 与 <code>file://</code>，<code>file://</code> 可带行号列号并复用本地文件打开逻辑，其它协议会提示不支持。</li>
-          <li>支持 OSC 133 / 633 命令标记：Shell 集成发出 A/B/C/D 序列后，窗格标题显示最近命令成功/失败与耗时，终端右侧概览标尺显示命令成功 / 失败 / 运行中标记，右键 / 快捷键 / 命令面板可跳转命令并打开命令记录（支持复制命令、复制命令输出与重新执行，运行中实时显示耗时；断线重连使用服务端快照时保留命令摘要与起止行）。可选集成脚本位于 <code>&lt;AGENTSPLIT_HOME&gt;/shell-integration/</code>（PowerShell dot-source <code>agentsplit-powershell.ps1</code>；bash/zsh source <code>agentsplit-posix.sh</code>），不会自动修改 Shell 配置；设置中心「终端」可开启「自动加载 PowerShell OSC 133 Shell 集成」，对之后新建的 PowerShell 窗格以 <code>-NoExit -Command</code> 加载脚本。</li>
+          <li>支持 OSC 133 / 633 命令标记：Shell 集成发出 A/B/C/D 序列后，窗格标题显示最近命令成功/失败与耗时，终端右侧概览标尺显示命令成功 / 失败 / 运行中标记，右键 / 快捷键 / 命令面板可跳转命令并打开命令记录（支持复制命令、复制命令输出与重新执行，运行中实时显示耗时；断线重连使用服务端快照时保留命令摘要与起止行）。集成脚本位于 <code>&lt;AGENTSPLIT_HOME&gt;/shell-integration/</code>（PowerShell、Bash/Zsh、Clink），不会修改用户 profile；设置中心「终端」可开启自动加载，对新开的 PowerShell（<code>-NoExit -Command</code>）、Bash（临时 <code>--rcfile</code>）、Zsh（临时 <code>ZDOTDIR</code>）和 Git Bash 窗格生效。</li>
         </ul>
         <label class="form-label" for="osc52-mode"><span>OSC 52 剪贴板访问</span></label>
         <select id="osc52-mode" class="text-input">
@@ -10714,8 +10754,8 @@ function openSettingsModal(options = {}) {
         <label class="settings-check"><input type="checkbox" id="settings-copy-on-select" ${state.settings.copyOnSelect === true ? 'checked' : ''} /><span>选中文本后自动复制到剪贴板</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-confirm-paste" ${state.settings.confirmMultilinePaste !== false ? 'checked' : ''} /><span>粘贴多行内容前确认（防止误执行多条命令）</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-magpie-autostart" ${state.settings.magpieAutoStart ? 'checked' : ''} /><span>启动 AgentSplit 时自动启动内置 Magpie 网关</span></label>
-        <label class="settings-check"><input type="checkbox" id="settings-shell-auto-integration" ${state.settings.shellAutoIntegration ? 'checked' : ''} /><span>自动加载 PowerShell OSC 133 Shell 集成（新开的 PowerShell 窗格生效）</span></label>
-        <div class="window-hint">终端外观设置立即生效；Shell 自动集成仅对随后新建的 PowerShell Shell 窗格生效（不改写 $PROFILE）；Magpie 自动启动修改在下次启动 AgentSplit（含后台守护重启）时生效。</div>
+        <label class="settings-check"><input type="checkbox" id="settings-shell-auto-integration" ${state.settings.shellAutoIntegration ? 'checked' : ''} /><span>自动加载 Shell OSC 133 集成（PowerShell / Bash / Zsh / Git Bash，新开窗格生效）</span></label>
+        <div class="window-hint">终端外观设置立即生效；Shell 自动集成仅对随后新建的匹配 Shell 窗格生效（不改写用户 profile；Bash 使用临时 --rcfile，Zsh 使用临时 ZDOTDIR）；cmd/Clink 可使用生成目录中的 <code>agentsplit-clink.lua</code>；Magpie 自动启动修改在下次启动 AgentSplit（含后台守护重启）时生效。</div>
         <div class="config-actions">
           <button class="btn btn-mini" type="button" id="settings-terminal-reset">恢复默认外观</button>
           <span class="window-hint">重置字体、字号、行高、光标样式与主题，不影响 Shell 类型与快捷键。</span>
@@ -12510,6 +12550,7 @@ async function closeAllPanesForTemplate() {
   state.lastSeq.clear();
   state.pendingData.clear();
   state.pendingReplay.clear();
+  inputQueue.clear();
   state.prevStatus.clear();
   state.pendingSpawn = null;
   state.layout = null;
@@ -14679,6 +14720,7 @@ function handleSocketMessage(message) {
       reconnectToastShown = false;
       applySnapshot(message.panes || []);
       sendAttach();
+      flushAllPendingInput();
       requestAnimationFrame(() => fitAll({ forceResize: true }));
       scheduleSessionsRefresh(300);
       break;
@@ -14714,11 +14756,7 @@ function handleSocketMessage(message) {
       if (view?.term) {
         queueTerminalOutput(view, message.data);
       } else {
-        const list = state.pendingData.get(message.paneId) || [];
-        list.push(message.data);
-        let total = list.reduce((n, c) => n + c.length, 0);
-        while (total > 1024 * 1024 && list.length > 1) total -= list.shift().length;
-        state.pendingData.set(message.paneId, list);
+        state.pendingData.append(message.paneId, message.data);
       }
       break;
     }

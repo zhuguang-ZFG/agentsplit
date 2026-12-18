@@ -118,7 +118,28 @@ export function buildSpawnSpec(shell, launchCommand = null, { env = process.env,
     };
   }
   // POSIX-like shells (also Git Bash on Windows).
-  if (!command) return { file: shell.executable, args: ['-l'] };
+  if (!command) {
+    const kind = shellIntegration?.kind;
+    if (kind === 'bash' && shellIntegration?.bootstrapPath) {
+      return {
+        file: shell.executable,
+        args: ['--rcfile', shellIntegration.bootstrapPath, '-i'],
+        env: { AGENTSPLIT_OSC133_SCRIPT: shellIntegration.scriptPath || '' },
+      };
+    }
+    if (kind === 'zsh' && shellIntegration?.zdotdir) {
+      return {
+        file: shell.executable,
+        args: ['-l'],
+        env: {
+          ZDOTDIR: shellIntegration.zdotdir,
+          AGENTSPLIT_ZDOTDIR_BASE: env.ZDOTDIR || '',
+          AGENTSPLIT_OSC133_SCRIPT: shellIntegration.scriptPath || '',
+        },
+      };
+    }
+    return { file: shell.executable, args: ['-l'] };
+  }
   return {
     file: shell.executable,
     args: ['-l', '-c', `${command}; exec ${quotePosix(shell.executable)} -l`],

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const OMP_PROFILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -411,11 +411,21 @@ function ompProfileList(env) {
 }
 
 const ompVersionCache = new Map();
+const ompVersionAsyncCache = new Map();
+
+function ompVersionKey(executable) {
+  try {
+    const stat = fs.statSync(executable);
+    return `${executable}|${stat.mtimeMs}|${stat.size}`;
+  } catch {
+    return '';
+  }
+}
 
 function detectOmpVersion(executable) {
   try {
-    const stat = fs.statSync(executable);
-    const key = `${executable}|${stat.mtimeMs}|${stat.size}`;
+    const key = ompVersionKey(executable);
+    if (!key) return null;
     if (ompVersionCache.has(key)) return ompVersionCache.get(key);
     let version = null;
     // .exe on Windows and regular binaries elsewhere can be spawned directly.
@@ -434,6 +444,36 @@ function detectOmpVersion(executable) {
   } catch {
     return null;
   }
+}
+
+function detectOmpVersionAsync(executable) {
+  const key = ompVersionKey(executable);
+  if (!key) return Promise.resolve(null);
+  if (ompVersionCache.has(key)) return Promise.resolve(ompVersionCache.get(key));
+  if (ompVersionAsyncCache.has(key)) return ompVersionAsyncCache.get(key);
+  if (process.platform === 'win32' && !/\.exe$/i.test(executable)) {
+    ompVersionCache.set(key, null);
+    return Promise.resolve(null);
+  }
+  const task = new Promise((resolve) => {
+    execFile(
+      executable,
+      ['--version'],
+      { encoding: 'utf8', timeout: 1500, windowsHide: true },
+      (err, stdout) => {
+        let version = null;
+        if (!err) {
+          const match = String(stdout || '').match(/(\d+\.\d+\.\d+)/);
+          version = match ? match[1] : null;
+        }
+        ompVersionCache.set(key, version);
+        ompVersionAsyncCache.delete(key);
+        resolve(version);
+      },
+    );
+  });
+  ompVersionAsyncCache.set(key, task);
+  return task;
 }
 
 /** Read-only Pi installation/model/extension readiness for the launch UI. */
@@ -505,11 +545,23 @@ function configuredExtensionCount(configDir, configured) {
   return extra;
 }
 
-/** Read-only Oh My Pi installation/model/extension readiness for the launch UI. */
+// /api/omp/status uses the async wrapper so a cold version probe cannot block
+// the server's event loop; describeOmp stays synchronous for existing callers.
 export function describeOmp(executablePath, cwd, env = process.env) {
   const projectPath = path.resolve(cwd || '.');
   if (!executablePath) return { installed: false, id: 'omp', name: 'Oh My Pi', projectPath, herdrExtension: false };
   const executable = path.resolve(executablePath);
+  return buildOmpDescription(executable, projectPath, env, detectOmpVersion(executable));
+}
+
+export async function describeOmpAsync(executablePath, cwd, env = process.env) {
+  const projectPath = path.resolve(cwd || '.');
+  if (!executablePath) return { installed: false, id: 'omp', name: 'Oh My Pi', projectPath, herdrExtension: false };
+  const executable = path.resolve(executablePath);
+  return buildOmpDescription(executable, projectPath, env, await detectOmpVersionAsync(executable));
+}
+
+function buildOmpDescription(executable, projectPath, env, version) {
   const configDir = configDirFor('omp', env);
   const configFile = path.join(configDir, 'config.yml');
   const globalText = readTextCapped(configFile, 512 * 1024) || '';
@@ -540,7 +592,7 @@ export function describeOmp(executablePath, cwd, env = process.env) {
     id: 'omp',
     name: 'Oh My Pi',
     path: executable,
-    version: detectOmpVersion(executable),
+    version,
     projectPath,
     configDir,
     configFile,
