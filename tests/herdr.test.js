@@ -329,12 +329,12 @@ test('Pi/OMP launch injects the built-in state extension and resumes reported se
       identity: { agentId: 'pi' },
       resumeSession: { agent: 'pi', path: path.join(dir, 'missing.jsonl'), id: 'sess-uuid' },
     });
-    assert.ok(piIdResume.includes('--session-id "sess-uuid"'));
+    assert.match(piIdResume, /--session-id ["']sess-uuid["']/);
     const ompIdResume = manager._launchCommandFor(omp, dir, {
       identity: { agentId: 'omp' },
       resumeSession: { agent: 'omp', path: path.join(dir, 'missing.jsonl'), id: 'sess-uuid' },
     });
-    assert.ok(ompIdResume.includes('--session-id="sess-uuid"'));
+    assert.match(ompIdResume, /--session-id=["']sess-uuid["']/);
 
     const home = process.env.USERPROFILE || process.env.HOME || os.homedir();
     const ompHome = manager._launchCommandFor(omp, home, { identity: { agentId: 'omp' }, resumeSession: null });
