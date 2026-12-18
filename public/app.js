@@ -124,39 +124,39 @@ const RULE_HINTS = {
 const TERMINAL_THEMES = {
   dark: {
     label: '深色（默认）',
-    background: '#0b0f16',
+    background: '#0c0e13',
     theme: {
-      background: '#0b0f16',
-      foreground: '#e6edf3',
-      cursor: '#58a6ff',
-      cursorAccent: '#0b0f16',
-      selectionBackground: 'rgba(56, 189, 248, 0.28)',
-      selectionInactiveBackground: 'rgba(148, 163, 184, 0.2)',
-      scrollbarSliderBackground: 'rgba(148, 163, 184, 0.25)',
-      scrollbarSliderHoverBackground: 'rgba(148, 163, 184, 0.45)',
-      scrollbarSliderActiveBackground: 'rgba(148, 163, 184, 0.6)',
-      black: '#484f58',
-      red: '#ff7b72',
-      green: '#3fb950',
-      yellow: '#d29922',
-      blue: '#58a6ff',
-      magenta: '#bc8cff',
-      cyan: '#39c5cf',
-      white: '#b1bac4',
-      brightBlack: '#6e7681',
-      brightRed: '#ffa198',
-      brightGreen: '#56d364',
-      brightYellow: '#e3b341',
-      brightBlue: '#79c0ff',
-      brightMagenta: '#d2a8ff',
-      brightCyan: '#56d4dd',
-      brightWhite: '#f0f6fc',
+      background: '#0c0e13',
+      foreground: '#e6e8ee',
+      cursor: '#818cf8',
+      cursorAccent: '#0c0e13',
+      selectionBackground: 'rgba(110, 123, 242, 0.3)',
+      selectionInactiveBackground: 'rgba(255, 255, 255, 0.14)',
+      scrollbarSliderBackground: 'rgba(255, 255, 255, 0.14)',
+      scrollbarSliderHoverBackground: 'rgba(255, 255, 255, 0.26)',
+      scrollbarSliderActiveBackground: 'rgba(255, 255, 255, 0.38)',
+      black: '#464a56',
+      red: '#f87171',
+      green: '#4ade80',
+      yellow: '#fbbf24',
+      blue: '#7c93f5',
+      magenta: '#c084fc',
+      cyan: '#38bdf8',
+      white: '#c6cad6',
+      brightBlack: '#6b7080',
+      brightRed: '#fca5a5',
+      brightGreen: '#86efac',
+      brightYellow: '#fde047',
+      brightBlue: '#a5b4fc',
+      brightMagenta: '#d8b4fe',
+      brightCyan: '#7dd3fc',
+      brightWhite: '#f5f7fb',
     },
     search: {
-      matchBackground: '#3b4a5f',
-      matchBorder: '#6b7f99',
-      matchOverviewRuler: '#6b7f99',
-      activeMatchBackground: '#b45309',
+      matchBackground: '#2c3148',
+      matchBorder: '#5e6ad2',
+      matchOverviewRuler: '#5e6ad2',
+      activeMatchBackground: '#92400e',
       activeMatchBorder: '#fbbf24',
       activeMatchColorOverviewRuler: '#fbbf24',
     },
@@ -395,17 +395,17 @@ function terminalSearchOptions() {
 
 const ICON = {
   splitRight:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><path d="M12 4v16"></path></svg>',
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><path d="M12 4v16"></path></svg>',
   splitDown:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><path d="M3 12h18"></path></svg>',
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><path d="M3 12h18"></path></svg>',
   maximize:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"></path></svg>',
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"></path></svg>',
   restore:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v4a2 2 0 0 1-2 2H3M15 3v4a2 2 0 0 0 2 2h4M9 21v-4a2 2 0 0 0-2-2H3M15 21v-4a2 2 0 0 1 2-2h4"></path></svg>',
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v4a2 2 0 0 1-2 2H3M15 3v4a2 2 0 0 0 2 2h4M9 21v-4a2 2 0 0 0-2-2H3M15 21v-4a2 2 0 0 1 2-2h4"></path></svg>',
   close:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>',
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2.1" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>',
   restart:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"></path><path d="M3 4v5h5"></path></svg>',
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"></path><path d="M3 4v5h5"></path></svg>',
 };
 
 const els = {};
@@ -464,7 +464,7 @@ const state = {
   focusedPaneId: null,
   maximizedPaneId: null,
   sidebarOpen: true,
-  sidebarWidth: 278,
+  sidebarWidth: 252,
   projectFilesOpen: false,
   broadcast: false,
   broadcastTargets: [],
@@ -565,6 +565,9 @@ const state = {
 
 let socket = null;
 let modalState = null;
+let modalIdCounter = 0;
+let appMenuReturnFocus = null;
+let contextMenuReturnFocus = null;
 let savePrefsTimer = null;
 let traySyncTimer = null;
 let reconnectToastShown = false;
@@ -699,9 +702,21 @@ function paneVisual(meta) {
   };
 }
 
+function prefersReducedMotion() {
+  try {
+    return window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+  } catch {
+    return false;
+  }
+}
+
 function showToast({ title, text, tone = 'info', actionLabel, onAction, timeout = 5200 }) {
   const toast = document.createElement('div');
   toast.className = `toast toast-${tone}`;
+  const urgent = tone === 'error' || tone === 'warning' || tone === 'blocked';
+  toast.setAttribute('role', urgent ? 'alert' : 'status');
+  toast.setAttribute('aria-live', urgent ? 'assertive' : 'polite');
+  toast.setAttribute('aria-atomic', 'true');
   toast.innerHTML = `
     <span class="toast-accent"></span>
     <div class="toast-main">
@@ -711,11 +726,47 @@ function showToast({ title, text, tone = 'info', actionLabel, onAction, timeout 
     <button class="toast-close" type="button" aria-label="关闭通知">✕</button>`;
   toast.querySelector('.toast-title').textContent = title || '';
   toast.querySelector('.toast-text').textContent = text || '';
+  const autoDismiss = timeout > 0;
+  let remaining = autoDismiss ? timeout : 0;
+  let startedAt = 0;
+  let paused = false;
+  let dismissTimer = null;
+  const clearDismissTimer = () => {
+    if (dismissTimer) {
+      clearTimeout(dismissTimer);
+      dismissTimer = null;
+    }
+    if (startedAt) {
+      remaining = Math.max(0, remaining - (Date.now() - startedAt));
+      startedAt = 0;
+    }
+  };
   const remove = () => {
+    clearDismissTimer();
     if (!toast.isConnected) return;
     toast.classList.add('is-leaving');
     setTimeout(() => toast.remove(), 190);
   };
+  const scheduleDismiss = () => {
+    if (!autoDismiss || paused || dismissTimer || remaining <= 0) return;
+    startedAt = Date.now();
+    dismissTimer = setTimeout(remove, remaining);
+  };
+  const pauseDismiss = () => {
+    paused = true;
+    clearDismissTimer();
+  };
+  const resumeDismiss = () => {
+    paused = false;
+    if (autoDismiss && remaining <= 0) remaining = 1500;
+    scheduleDismiss();
+  };
+  toast.addEventListener('pointerenter', pauseDismiss);
+  toast.addEventListener('pointerleave', resumeDismiss);
+  toast.addEventListener('focusin', pauseDismiss);
+  toast.addEventListener('focusout', (event) => {
+    if (!toast.contains(event.relatedTarget)) resumeDismiss();
+  });
   toast.querySelector('.toast-close').addEventListener('click', remove);
   if (actionLabel && onAction) {
     const action = document.createElement('button');
@@ -730,7 +781,7 @@ function showToast({ title, text, tone = 'info', actionLabel, onAction, timeout 
   }
   els.toasts.appendChild(toast);
   while (els.toasts.children.length > 4) els.toasts.firstElementChild.remove();
-  if (timeout > 0) setTimeout(remove, timeout);
+  scheduleDismiss();
   return toast;
 }
 
@@ -1070,7 +1121,7 @@ function clampTerminalScrollback(value) {
 
 function applyTerminalOptions({ themeChanged = false } = {}) {
   const cursorStyle = normalizeTerminalCursorStyle(state.settings?.terminalCursorStyle);
-  const cursorBlink = state.settings?.terminalCursorBlink !== false;
+  const cursorBlink = state.settings?.terminalCursorBlink !== false && !prefersReducedMotion();
   const scrollback = clampTerminalScrollback(state.settings?.terminalScrollback);
   const fontFamily = terminalFontFamily();
   const lineHeight = clampTerminalLineHeight(state.settings?.terminalLineHeight);
@@ -3308,7 +3359,7 @@ function openTerminalForView(view) {
   const term = new window.Terminal({
     cols: 80,
     rows: 24,
-    cursorBlink: state.settings?.terminalCursorBlink !== false,
+    cursorBlink: state.settings?.terminalCursorBlink !== false && !prefersReducedMotion(),
     cursorStyle: normalizeTerminalCursorStyle(state.settings?.terminalCursorStyle),
     cursorInactiveStyle: 'outline',
     screenReaderMode: state.settings?.terminalScreenReaderMode === true,
@@ -4573,7 +4624,7 @@ function focusTerminal(paneId) {
 }
 
 function updateFocusClasses() {
-  const blinkEnabled = state.settings?.terminalCursorBlink !== false;
+  const blinkEnabled = state.settings?.terminalCursorBlink !== false && !prefersReducedMotion();
   for (const [paneId, view] of state.terminal) {
     const focused = paneId === state.focusedPaneId;
     view.paneEl.classList.toggle('is-focused', focused);
@@ -4937,10 +4988,10 @@ function updatePaneUI(paneId) {
         <span class="pane-conflict" data-role="conflict" hidden title="另一个客户端正在输入此窗格">协作中</span>
         ${commandBadge}
         <span class="status-pill ${status.cls}" title="${esc(status.hint)}"><i class="status-dot"></i><span class="status-text">${esc(status.label)}</span></span>
-        <button class="pane-btn" type="button" data-pane-action="split-right" title="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向右分屏'}" ${full ? 'disabled' : ''}>${ICON.splitRight}</button>
-        <button class="pane-btn" type="button" data-pane-action="split-down" title="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向下分屏'}" ${full ? 'disabled' : ''}>${ICON.splitDown}</button>
-        <button class="pane-btn ${isMax ? 'is-active' : ''}" type="button" data-pane-action="maximize" title="${isMax ? '还原窗格' : '最大化窗格'}">${isMax ? ICON.restore : ICON.maximize}</button>
-        <button class="pane-btn pane-close" type="button" data-pane-action="close" title="关闭窗格">${ICON.close}</button>
+        <button class="pane-btn" type="button" data-pane-action="split-right" title="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向右分屏'}" aria-label="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向右分屏'}" ${full ? 'disabled' : ''}>${ICON.splitRight}</button>
+        <button class="pane-btn" type="button" data-pane-action="split-down" title="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向下分屏'}" aria-label="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向下分屏'}" ${full ? 'disabled' : ''}>${ICON.splitDown}</button>
+        <button class="pane-btn ${isMax ? 'is-active' : ''}" type="button" data-pane-action="maximize" title="${isMax ? '还原窗格' : '最大化窗格'}" aria-label="${isMax ? '还原窗格' : '最大化窗格'}" aria-pressed="${isMax ? 'true' : 'false'}">${isMax ? ICON.restore : ICON.maximize}</button>
+        <button class="pane-btn pane-close" type="button" data-pane-action="close" title="关闭窗格" aria-label="关闭窗格">${ICON.close}</button>
       </div>`;
   }
 
@@ -5150,7 +5201,7 @@ function renderSidebar() {
         const sessionRef = meta.agentSession?.id || meta.agentSession?.path || '';
         const rowTitle = [meta.cwd, status.hint, sessionRef ? `会话：${sessionRef}` : '', '点击切换窗格'].filter(Boolean).join('\n');
         return `
-          <div class="agent-row ${meta.agent ? `st-${meta.status}` : ''} ${active ? 'is-active' : ''} ${isMax ? 'is-maximized' : ''}" role="button" tabindex="0" data-pane-id="${esc(meta.id)}" title="${esc(rowTitle)}">
+          <div class="agent-row ${meta.agent ? `st-${meta.status}` : ''} ${active ? 'is-active' : ''} ${isMax ? 'is-maximized' : ''}" role="button" tabindex="0" data-pane-id="${esc(meta.id)}"${active ? ' aria-current="true"' : ''} title="${esc(rowTitle)}">
             <span class="row-glyph" style="--agent-color:${esc(visual.color)}">${esc(visual.glyph)}</span>
             <span class="row-main">
               <span class="row-top">
@@ -5473,14 +5524,27 @@ function openBroadcastModal() {
 }
 
 function applySidebarWidth() {
-  const width = Math.max(220, Math.min(480, Math.round(Number(state.sidebarWidth) || 278)));
+  const width = Math.max(220, Math.min(480, Math.round(Number(state.sidebarWidth) || 252)));
   state.sidebarWidth = width;
   els.app?.style.setProperty('--sidebar-width', `${width}px`);
+  els.sidebarResizer?.setAttribute('aria-valuenow', String(width));
+  els.sidebarResizer?.setAttribute('aria-valuetext', `${width} 像素`);
+}
+
+function applySidebarA11y() {
+  const open = Boolean(state.sidebarOpen);
+  if (els.sidebarToggle) {
+    els.sidebarToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    const label = open ? '隐藏侧栏' : '显示侧栏';
+    els.sidebarToggle.setAttribute('aria-label', label);
+    els.sidebarToggle.title = label;
+  }
 }
 
 function toggleSidebar() {
   state.sidebarOpen = !state.sidebarOpen;
   els.app.classList.toggle('sidebar-hidden', !state.sidebarOpen);
+  applySidebarA11y();
   savePrefsDebounced();
   scheduleFitAll();
   setTimeout(() => fitAll(), 200);
@@ -5575,6 +5639,7 @@ function focusProjectSearch() {
   if (!state.sidebarOpen) {
     state.sidebarOpen = true;
     els.app.classList.remove('sidebar-hidden');
+    applySidebarA11y();
     savePrefsDebounced();
     scheduleFitAll();
     setTimeout(() => fitAll(), 200);
@@ -5947,8 +6012,8 @@ function openQuickOpenModal() {
   const html = `
     ${modalHeader('快速打开工程文件', `工程：${projectNameOf(projectPath)} · ↑↓ 选择 · Enter 打开 · Esc 关闭`)}
     <div class="modal-body">
-      <input class="text-input command-input" id="quick-open-input" type="text" placeholder="输入文件名或路径片段…" autocomplete="off" spellcheck="false" autofocus />
-      <div class="command-list" id="quick-open-list"></div>
+      <input class="text-input command-input" id="quick-open-input" type="text" placeholder="输入文件名或路径片段…" autocomplete="off" spellcheck="false" autofocus role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="quick-open-list" aria-activedescendant="" aria-label="搜索工程文件" />
+      <div class="command-list" id="quick-open-list" role="listbox" aria-label="文件列表"></div>
     </div>
     <div class="modal-foot">
       <span class="window-hint">在应用内打开文件预览；可在预览中切换到编辑器或直接编辑</span>
@@ -5968,30 +6033,43 @@ function openQuickOpenModal() {
       const render = () => {
         if (!modal.isConnected || !list) return;
         if (loading) {
-          list.innerHTML = '<div class="command-empty">正在搜索工程文件…</div>';
+          list.innerHTML = '<div class="command-empty" role="status">正在搜索工程文件…</div>';
+          input.setAttribute('aria-expanded', 'false');
+          input.removeAttribute('aria-activedescendant');
           return;
         }
         if (error) {
-          list.innerHTML = `<div class="form-error">${esc(error)}</div>`;
+          list.innerHTML = `<div class="form-error" role="alert">${esc(error)}</div>`;
+          input.setAttribute('aria-expanded', 'false');
+          input.removeAttribute('aria-activedescendant');
           return;
         }
         if (!input.value.trim()) {
-          list.innerHTML = '<div class="command-empty">输入文件名或路径片段开始搜索</div>';
+          list.innerHTML = '<div class="command-empty" role="status">输入文件名或路径片段开始搜索</div>';
+          input.setAttribute('aria-expanded', 'false');
+          input.removeAttribute('aria-activedescendant');
           return;
         }
         if (!results.length) {
-          list.innerHTML = '<div class="command-empty">没有匹配的文件</div>';
+          list.innerHTML = '<div class="command-empty" role="status">没有匹配的文件</div>';
+          input.setAttribute('aria-expanded', 'false');
+          input.removeAttribute('aria-activedescendant');
           return;
         }
+        if (selected >= results.length) selected = results.length - 1;
+        if (selected < 0) selected = 0;
         list.innerHTML = results
           .map(
             (item, index) => `
-          <button class="command-item ${index === selected ? 'is-selected' : ''}" type="button" data-quick-open-index="${index}">
+          <button class="command-item ${index === selected ? 'is-selected' : ''}" type="button" role="option" id="quick-open-option-${index}" aria-selected="${index === selected ? 'true' : 'false'}" data-quick-open-index="${index}">
             <span class="command-title">${esc(item.path)}${item.line ? `:${item.line}` : ''}</span>
             <span class="command-hint">${esc(item.kind === 'filename' ? '文件名' : item.text || '内容匹配')}</span>
           </button>`,
           )
           .join('');
+        input.setAttribute('aria-expanded', 'true');
+        input.setAttribute('aria-activedescendant', `quick-open-option-${selected}`);
+        list.querySelector('.is-selected')?.scrollIntoView({ block: 'nearest' });
       };
       const choose = (index) => {
         const item = results[index];
@@ -6049,6 +6127,14 @@ function openQuickOpenModal() {
             selected = (selected - 1 + results.length) % results.length;
             render();
           }
+        } else if (event.key === 'Home') {
+          event.preventDefault();
+          selected = 0;
+          render();
+        } else if (event.key === 'End') {
+          event.preventDefault();
+          selected = Math.max(0, results.length - 1);
+          render();
         } else if (event.key === 'Enter') {
           event.preventDefault();
           choose(selected);
@@ -6634,19 +6720,77 @@ async function saveRename(paneId, title) {
 
 // ------------------------------------------------------------------ context menu
 
+function prepareMenuAccessibility(menu) {
+  if (!menu) return;
+  menu.setAttribute('role', 'menu');
+  for (const item of menu.querySelectorAll('.menu-item')) item.setAttribute('role', 'menuitem');
+  for (const label of menu.querySelectorAll('.menu-label')) label.setAttribute('role', 'presentation');
+  for (const sep of menu.querySelectorAll('.menu-sep')) sep.setAttribute('role', 'separator');
+}
+
+function getEnabledMenuItems(menu) {
+  if (!menu) return [];
+  return Array.from(menu.querySelectorAll('.menu-item')).filter(
+    (item) => !item.disabled && !item.hidden && item.getClientRects().length > 0,
+  );
+}
+
+function focusFirstMenuItem(menu) {
+  const first = getEnabledMenuItems(menu)[0];
+  if (!first) return;
+  try {
+    first.focus({ preventScroll: true });
+  } catch {
+    // ignore focus failures
+  }
+}
+
+function handleMenuKeydown(event, menu, closeMenu) {
+  if (!menu || event.isComposing) return;
+  const items = getEnabledMenuItems(menu);
+  if (!items.length) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    closeMenu();
+    return;
+  }
+  if (event.key === 'Tab') {
+    closeMenu();
+    return;
+  }
+  const current = items.indexOf(document.activeElement);
+  let next = null;
+  if (event.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % items.length;
+  else if (event.key === 'ArrowUp') next = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
+  else if (event.key === 'Home') next = 0;
+  else if (event.key === 'End') next = items.length - 1;
+  if (next == null) return;
+  event.preventDefault();
+  event.stopPropagation();
+  try {
+    items[next].focus({ preventScroll: true });
+  } catch {
+    items[next].focus();
+  }
+}
+
 function showContextMenuAt(x, y) {
+  if (els.contextMenu.hidden) contextMenuReturnFocus = document.activeElement;
   els.contextMenu.hidden = false;
+  prepareMenuAccessibility(els.contextMenu);
   const rect = els.contextMenu.getBoundingClientRect();
   const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
   const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
   els.contextMenu.style.left = `${left}px`;
   els.contextMenu.style.top = `${top}px`;
+  focusFirstMenuItem(els.contextMenu);
 }
 
 function openContextMenu(paneId, x, y) {
   const view = state.terminal.get(paneId);
   if (!view) return;
-  closeAppMenu();
+  closeAppMenu({ restoreFocus: false });
   state.contextMenuPaneId = paneId;
   state.contextMenuFileTarget = null;
   const hasSelection = Boolean(view.term?.hasSelection());
@@ -6682,7 +6826,7 @@ function openContextMenu(paneId, x, y) {
 
 function openFileTreeContextMenu(target, x, y) {
   if (!target?.path) return;
-  closeAppMenu();
+  closeAppMenu({ restoreFocus: false });
   state.contextMenuPaneId = null;
   state.contextMenuFileTarget = { ...target };
   const items = [];
@@ -6707,25 +6851,50 @@ function openFileTreeContextMenu(target, x, y) {
   showContextMenuAt(x, y);
 }
 
-function closeContextMenu() {
-  if (els.contextMenu && !els.contextMenu.hidden) els.contextMenu.hidden = true;
+function closeContextMenu({ restoreFocus = true } = {}) {
+  if (!els.contextMenu) return;
+  const wasOpen = !els.contextMenu.hidden;
+  const focusInside = wasOpen && els.contextMenu.contains(document.activeElement);
+  const returnTo = contextMenuReturnFocus;
+  contextMenuReturnFocus = null;
+  if (wasOpen) els.contextMenu.hidden = true;
   state.contextMenuPaneId = null;
   state.contextMenuFileTarget = null;
+  if (restoreFocus && focusInside && returnTo?.isConnected && typeof returnTo.focus === 'function') {
+    try {
+      returnTo.focus({ preventScroll: true });
+    } catch {
+      // ignore focus restoration failures
+    }
+  }
 }
 
-function closeAppMenu() {
+function closeAppMenu({ restoreFocus = true } = {}) {
   if (!els.appMenu) return;
+  const wasOpen = !els.appMenu.hidden;
+  const focusInside = wasOpen && els.appMenu.contains(document.activeElement);
+  const returnTo = appMenuReturnFocus;
+  appMenuReturnFocus = null;
   els.appMenu.hidden = true;
   delete els.appMenu.dataset.menu;
   els.paneMenuBtn?.setAttribute('aria-expanded', 'false');
   els.appMenuBtn?.setAttribute('aria-expanded', 'false');
+  if (restoreFocus && focusInside && returnTo?.isConnected && typeof returnTo.focus === 'function') {
+    try {
+      returnTo.focus({ preventScroll: true });
+    } catch {
+      // ignore focus restoration failures
+    }
+  }
 }
 
 function showAppMenuAt(anchor, kind) {
   if (!els.appMenu || !anchor) return;
-  closeContextMenu();
+  closeContextMenu({ restoreFocus: false });
+  appMenuReturnFocus = anchor;
   els.appMenu.hidden = false;
   els.appMenu.dataset.menu = kind;
+  prepareMenuAccessibility(els.appMenu);
   const rect = els.appMenu.getBoundingClientRect();
   const anchorRect = anchor.getBoundingClientRect();
   const left = Math.max(8, Math.min(anchorRect.right - rect.width, window.innerWidth - rect.width - 8));
@@ -6734,6 +6903,7 @@ function showAppMenuAt(anchor, kind) {
   els.appMenu.style.left = `${left}px`;
   els.appMenu.style.top = `${top}px`;
   anchor.setAttribute('aria-expanded', 'true');
+  focusFirstMenuItem(els.appMenu);
 }
 
 function openPaneMenu(anchor) {
@@ -6993,21 +7163,37 @@ function getModalFocusableElements(modal) {
 }
 
 function openModal({ html, small = false, onMount, onClose, onBeforeClose }) {
+  const activeBefore = document.activeElement;
+  const carriedFocus = modalState?.previousFocus || null;
+  const previousFocus =
+    activeBefore && activeBefore !== document.body && !activeBefore.closest?.('.modal') ? activeBefore : carriedFocus;
   if (modalState?.modal && !closeModal({ restoreFocus: false, deferOsc52: true })) return;
   modalCommandMarksSync = null;
-  els.modalRoot.innerHTML = `<div class="modal-backdrop" data-modal-backdrop><div class="modal ${small ? 'modal-sm' : ''}" role="dialog" aria-modal="true">${html}</div></div>`;
+  els.modalRoot.innerHTML = `<div class="modal-backdrop" data-modal-backdrop><div class="modal ${small ? 'modal-sm' : ''}" role="dialog" aria-modal="true" tabindex="-1">${html}</div></div>`;
   const backdrop = els.modalRoot.firstElementChild;
   const modal = backdrop.querySelector('.modal');
-  const titleText = modal.querySelector('.modal-title')?.textContent?.trim();
-  if (titleText) modal.setAttribute('aria-label', titleText);
-  modalState = { modal, onClose, onBeforeClose };
+  const titleEl = modal.querySelector('.modal-title');
+  const titleText = titleEl?.textContent?.trim();
+  if (titleEl && titleText) {
+    if (!titleEl.id) titleEl.id = `modal-title-${++modalIdCounter}`;
+    modal.setAttribute('aria-labelledby', titleEl.id);
+  } else if (titleText) {
+    modal.setAttribute('aria-label', titleText);
+  }
+  const subtitleEl = modal.querySelector('.modal-sub');
+  if (subtitleEl?.textContent?.trim()) {
+    if (!subtitleEl.id) subtitleEl.id = `modal-desc-${++modalIdCounter}`;
+    modal.setAttribute('aria-describedby', subtitleEl.id);
+  }
+  modalState = { modal, onClose, onBeforeClose, previousFocus };
   onMount?.(modal, closeModal);
   modal.querySelector('.modal-body')?.scrollTo(0, 0);
   const target =
     modal.querySelector('[autofocus]') ||
     modal.querySelector('.tool-card.is-selected') ||
     modal.querySelector('.choose-item.is-selected') ||
-    modal.querySelector('input, button.btn-primary, button');
+    modal.querySelector('input, button.btn-primary, button') ||
+    modal;
   if (target) {
     setTimeout(() => {
       try {
@@ -7033,7 +7219,24 @@ function closeModal({ restoreFocus = true, silent = false, force = false, deferO
   modalState = null;
   els.modalRoot.innerHTML = '';
   if (!silent) current.onClose?.();
-  if (restoreFocus && state.focusedPaneId) focusTerminal(state.focusedPaneId);
+  if (restoreFocus) {
+    const restoreTarget = current.previousFocus;
+    const canRestore =
+      restoreTarget &&
+      restoreTarget.isConnected &&
+      restoreTarget !== document.body &&
+      typeof restoreTarget.focus === 'function' &&
+      restoreTarget.getClientRects().length > 0;
+    if (canRestore) {
+      try {
+        restoreTarget.focus({ preventScroll: true });
+      } catch {
+        // ignore focus restoration failures
+      }
+    } else if (state.focusedPaneId) {
+      focusTerminal(state.focusedPaneId);
+    }
+  }
   if (!deferOsc52) processOsc52Queue();
   return true;
 }
@@ -7352,7 +7555,7 @@ function openHelpModal() {
           <li><strong>Shell 类型</strong>：启动器选择 Shell 时可在系统默认、PowerShell 7、Windows PowerShell、cmd、Git Bash、WSL（按本机可用性列出）之间切换；每个 Shell 窗格的类型会随窗格状态和布局模板保存与恢复，快捷键新建 Shell 使用上次选择。</li>
           <li><strong>终端导出</strong>：窗格右键菜单或命令面板可把完整回滚缓冲区导出为 <code>.log</code>、带 ANSI 颜色的独立 HTML，或把当前会话录制帧导出为可播放/拖动进度的 HTML 回放；窗格搜索栏的 <kbd>⤓</kbd> 按钮可导出当前搜索词的全部匹配行。</li>
           <li>双击窗格标题可重命名；点击智能体徽标可手动指定 agent 或恢复自动识别。</li>
-          <li><strong>无障碍与终端响铃</strong>：弹窗支持 <code>Esc</code> 关闭与 <code>Tab</code> / <code>Shift+Tab</code> 焦点循环；设置中心「终端」可开启「屏幕阅读器模式」，启用 xterm 无障碍文本层供辅助技术读取终端内容；终端 BEL 默认闪烁窗格，可选择在窗口失焦时发送响铃通知（3 秒内最多一次）；WebGL 上下文丢失时立即回退 DOM 渲染器，随后自动尝试重建。</li>
+          <li><strong>无障碍与终端响铃</strong>：弹窗支持 <code>Esc</code> 关闭、<code>Tab</code> / <code>Shift+Tab</code> 焦点循环并在关闭后回到打开它的控件；菜单支持方向键 / Home / End 导航与 Esc 返回；侧栏宽度可用方向键调整（Hold Shift 大步进，Enter 重置），命令面板与快速打开提供组合框 / 列表语义；界面尊重系统「减少动态效果」并适配 Windows 高对比度（forced-colors）；设置中心「终端」可开启「屏幕阅读器模式」，启用 xterm 无障碍文本层供辅助技术读取终端内容；终端 BEL 默认闪烁窗格，可选择在窗口失焦时发送响铃通知（3 秒内最多一次）；WebGL 上下文丢失时立即回退 DOM 渲染器，随后自动尝试重建。</li>
           <li><strong>文件编辑器撤销/重做</strong>：文件预览的编辑模式支持撤销 / 重做按钮与 <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>（连续输入会合并为一步），有未保存修改时按 Esc 或点取消会先要求确认放弃。</li>
           <li><strong>广播输入范围</strong>：顶栏「窗格」菜单 → 广播输入…，先勾选接收窗格再开启；只有从已选中的窗格输入时才会广播到选中的目标，从其他窗格输入仍只发送到当前窗格。开启后顶部横幅会列出接收范围的窗格名称，可随时「调整范围」或关闭；终端的自动应答（如光标位置回复）不会广播。</li>
           <li>最多同时打开 6 个窗格。关闭窗格会结束其中的进程；agent 运行中关闭前会二次确认。</li>
@@ -9028,8 +9231,8 @@ function openCommandPalette() {
   const html = `
     ${modalHeader('命令面板', '输入命令或工程名进行快速跳转；↑↓ 选择，Enter 执行，Esc 关闭')}
     <div class="modal-body">
-      <input class="text-input command-input" id="command-input" type="text" placeholder="输入命令，例如：工程、模板、Embit、设置、GitHub…" autocomplete="off" spellcheck="false" autofocus />
-      <div class="command-list" id="command-list"></div>
+      <input class="text-input command-input" id="command-input" type="text" placeholder="输入命令，例如：工程、模板、Embit、设置、GitHub…" autocomplete="off" spellcheck="false" autofocus role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="command-list" aria-activedescendant="" aria-label="搜索命令" />
+      <div class="command-list" id="command-list" role="listbox" aria-label="命令列表"></div>
     </div>
     <div class="modal-foot">
       <span class="window-hint">Ctrl+Shift+P 打开 · ↑↓ 选择 · Enter 执行 · Esc 关闭</span>
@@ -9048,7 +9251,9 @@ function openCommandPalette() {
       const render = () => {
         if (!modal.isConnected) return;
         if (!visible.length) {
-          listEl.innerHTML = '<div class="command-empty">没有匹配的命令</div>';
+          listEl.innerHTML = '<div class="command-empty" role="status">没有匹配的命令</div>';
+          inputEl.setAttribute('aria-expanded', 'false');
+          inputEl.removeAttribute('aria-activedescendant');
           return;
         }
         if (selected >= visible.length) selected = visible.length - 1;
@@ -9056,12 +9261,14 @@ function openCommandPalette() {
         listEl.innerHTML = visible
           .map(
             (item, index) => `
-          <button class="command-item ${index === selected ? 'is-selected' : ''}" type="button" data-command-index="${index}">
+          <button class="command-item ${index === selected ? 'is-selected' : ''}" type="button" role="option" id="command-option-${index}" aria-selected="${index === selected ? 'true' : 'false'}" data-command-index="${index}">
             <span class="command-title">${esc(item.title)}</span>
             <span class="command-hint">${esc(item.hint || '')}</span>
           </button>`,
           )
           .join('');
+        inputEl.setAttribute('aria-expanded', 'true');
+        inputEl.setAttribute('aria-activedescendant', `command-option-${selected}`);
         listEl.querySelector('.is-selected')?.scrollIntoView({ block: 'nearest' });
       };
       const runCommand = (item) => {
@@ -9108,8 +9315,11 @@ function openCommandPalette() {
         if (!Number.isInteger(index) || index === selected) return;
         selected = index;
         listEl.querySelectorAll('.command-item').forEach((el, i) => {
-          el.classList.toggle('is-selected', i === selected);
+          const active = i === selected;
+          el.classList.toggle('is-selected', active);
+          el.setAttribute('aria-selected', active ? 'true' : 'false');
         });
+        inputEl.setAttribute('aria-activedescendant', `command-option-${selected}`);
       });
       listEl.addEventListener('click', (event) => {
         const button = event.target.closest('[data-command-index]');
@@ -11489,16 +11699,22 @@ function openSettingsModal(options = {}) {
     onMount(modal) {
       const settingsBodyEl = modal.querySelector('.modal-body');
       const settingsNavButtons = Array.from(modal.querySelectorAll('[data-settings-target]'));
+      for (const button of settingsNavButtons) {
+        if (button.dataset.settingsTarget) button.setAttribute('aria-controls', button.dataset.settingsTarget);
+      }
       const setActiveSettingsNav = (targetId) => {
         for (const button of settingsNavButtons) {
-          button.classList.toggle('is-active', button.dataset.settingsTarget === targetId);
+          const active = button.dataset.settingsTarget === targetId;
+          button.classList.toggle('is-active', active);
+          if (active) button.setAttribute('aria-current', 'true');
+          else button.removeAttribute('aria-current');
         }
       };
       const jumpToSettingsSection = (targetId) => {
         const section = targetId ? modal.querySelector(`#${targetId}`) : null;
         if (!section) return;
         setActiveSettingsNav(targetId);
-        section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        section.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
       };
       for (const button of settingsNavButtons) {
         button.addEventListener('click', () => jumpToSettingsSection(button.dataset.settingsTarget));
@@ -15794,6 +16010,7 @@ function applyInitialState(data) {
     state.prevStatus.set(pane.id, pane.status);
   }
   els.app.classList.toggle('sidebar-hidden', !state.sidebarOpen);
+  applySidebarA11y();
   applySnapshot(data.panes || [], { initial: true });
 }
 
@@ -15870,12 +16087,28 @@ function bindGlobalListeners() {
       resizer.addEventListener('pointerup', finish);
       resizer.addEventListener('pointercancel', finish);
     });
-    resizer.addEventListener('dblclick', () => {
-      state.sidebarWidth = 278;
+    const setSidebarWidth = (next) => {
+      state.sidebarWidth = Math.max(220, Math.min(480, Math.round(next)));
       applySidebarWidth();
       savePrefsDebounced();
       scheduleFitAll();
       setTimeout(() => fitAll(), 80);
+    };
+    resizer.addEventListener('dblclick', () => {
+      setSidebarWidth(252);
+    });
+    resizer.addEventListener('keydown', (event) => {
+      if (!state.sidebarOpen || event.isComposing) return;
+      let next = null;
+      if (event.key === 'ArrowLeft') next = state.sidebarWidth - (event.shiftKey ? 48 : 12);
+      else if (event.key === 'ArrowRight') next = state.sidebarWidth + (event.shiftKey ? 48 : 12);
+      else if (event.key === 'Home') next = 220;
+      else if (event.key === 'End') next = 480;
+      else if (event.key === 'Enter') next = 252;
+      if (next == null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setSidebarWidth(next);
     });
   }
   els.projectChip.addEventListener('click', openProjectPickerFromTopbar);
@@ -15904,6 +16137,8 @@ function bindGlobalListeners() {
     closeAppMenu();
     handleAppMenuAction(action);
   });
+  els.appMenu?.addEventListener('keydown', (event) => handleMenuKeydown(event, els.appMenu, closeAppMenu));
+  els.contextMenu?.addEventListener('keydown', (event) => handleMenuKeydown(event, els.contextMenu, closeContextMenu));
   setInterval(() => {
     if (!document.hidden) refreshGithubNotifications();
   }, 90000);
@@ -16182,12 +16417,12 @@ function bindGlobalListeners() {
     }
   });
   window.addEventListener('blur', () => {
-    closeContextMenu();
-    closeAppMenu();
+    closeContextMenu({ restoreFocus: false });
+    closeAppMenu({ restoreFocus: false });
   });
   window.addEventListener('resize', () => {
-    closeContextMenu();
-    closeAppMenu();
+    closeContextMenu({ restoreFocus: false });
+    closeAppMenu({ restoreFocus: false });
     scheduleFitAll();
   });
   document.addEventListener('visibilitychange', () => {
@@ -16204,6 +16439,15 @@ function bindGlobalListeners() {
   window.addEventListener('online', () => {
     if (state.ready && state.wsState !== 'open') socket?.reconnectNow();
   });
+  try {
+    const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    motionQuery?.addEventListener?.('change', () => {
+      applyTerminalOptions();
+      updateFocusClasses();
+    });
+  } catch {
+    // matchMedia may be unavailable in older embedded browsers
+  }
 
   els.bootTokenBtn.addEventListener('click', () => {
     const token = els.bootTokenInput.value.trim();
