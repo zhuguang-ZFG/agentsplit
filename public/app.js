@@ -40,6 +40,7 @@ import {
 } from '/src/shortcuts.js';
 import { filterCommandPalette } from '/src/command-palette.js';
 import {
+  createPaneSearchMatcher,
   findPaneSearchMatches,
   findPaneSearchMatchRanges,
   formatPaneHtml,
@@ -3760,9 +3761,9 @@ function closePaneSearch(view) {
   focusTerminal(view.paneId);
 }
 
-function renderSearchHighlightHtml(text, query, options) {
+function renderSearchHighlightHtml(text, query, options, matcher = null) {
   const line = String(text ?? '');
-  const ranges = findPaneSearchMatchRanges(line, query, options);
+  const ranges = matcher ? matcher.ranges(line) : findPaneSearchMatchRanges(line, query, options);
   if (!ranges.length) return esc(line);
   let html = '';
   let cursor = 0;
@@ -3799,9 +3800,15 @@ function openAllPanesSearchModal(initialQuery = '') {
       <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
     </div>`;
   let lastQuery = initialQuery;
+  let timer = null;
+  let scanSeq = 0;
+  const SCAN_CHUNK_LINES = 2000;
   openModal({
     html,
     onClose: () => {
+      scanSeq += 1;
+      clearTimeout(timer);
+      timer = null;
       if (lastQuery && lastQuery.trim()) rememberSearchQuery(lastQuery);
     },
     onMount(modal, close) {
@@ -3811,7 +3818,6 @@ function openAllPanesSearchModal(initialQuery = '') {
       const caseEl = modal.querySelector('#all-search-case');
       const wholeEl = modal.querySelector('#all-search-whole');
       const regexEl = modal.querySelector('#all-search-regex');
-      let timer = null;
       const options = () => ({
         caseSensitive: Boolean(caseEl.checked),
         wholeWord: Boolean(wholeEl.checked),
@@ -3822,10 +3828,12 @@ function openAllPanesSearchModal(initialQuery = '') {
         savePrefsDebounced();
         for (const paneView of state.terminal.values()) syncPaneSearchToggles(paneView);
       };
-      const renderResults = () => {
+      const renderResults = async () => {
         if (!modal.isConnected) return;
+        const seq = ++scanSeq;
         const query = String(inputEl.value || '');
         lastQuery = query;
+        resultsEl.setAttribute('aria-busy', 'false');
         if (!query.trim()) {
           summaryEl.textContent = '输入关键词开始搜索所有窗格。';
           resultsEl.innerHTML = '';
@@ -3838,34 +3846,63 @@ function openAllPanesSearchModal(initialQuery = '') {
           resultsEl.innerHTML = '';
           return;
         }
+        const matcher = createPaneSearchMatcher(query, searchOptions);
+        if (!matcher) {
+          summaryEl.textContent = `正则表达式不合法：${validation.error || '请检查语法'}`;
+          resultsEl.innerHTML = '';
+          return;
+        }
+        const metas = activePanes();
         const items = [];
         let total = 0;
         let truncated = false;
-        for (const meta of activePanes()) {
+        const shouldStop = () => seq !== scanSeq || !modal.isConnected;
+        summaryEl.textContent = `正在搜索 ${metas.length} 个窗格…`;
+        resultsEl.innerHTML = '';
+        resultsEl.setAttribute('aria-busy', 'true');
+        for (const meta of metas) {
+          if (shouldStop()) return;
           const paneId = meta.id;
           const view = state.terminal.get(paneId);
-          if (!view?.term) continue;
-          const lines = collectPaneBufferLines(view);
-          const matches = findPaneSearchMatches(lines, query, searchOptions);
-          total += matches.length;
-          for (const line of matches) {
+          const buffer = view?.term?.buffer?.active;
+          if (!buffer) continue;
+          const paneTitle = meta.title || paneId;
+          const paneLabel = meta.agent?.name || meta.shell?.label || 'Shell';
+          for (let start = 0; start < buffer.length; start += SCAN_CHUNK_LINES) {
+            if (shouldStop()) return;
+            if (view.disposed || !view.term) break;
+            const end = Math.min(buffer.length, start + SCAN_CHUNK_LINES);
+            for (let i = start; i < end; i++) {
+              const line = buffer.getLine(i);
+              if (!line) continue;
+              const text = line.translateToString(true);
+              if (!matcher.matches(text)) continue;
+              total += 1;
+              if (items.length >= ALL_PANES_SEARCH_LIMIT) {
+                truncated = true;
+                break;
+              }
+              items.push({
+                paneId,
+                paneTitle,
+                paneLabel,
+                lineNumber: i + 1,
+                lineText: text,
+              });
+            }
             if (items.length >= ALL_PANES_SEARCH_LIMIT) {
               truncated = true;
               break;
             }
-            items.push({
-              paneId,
-              paneTitle: meta.title || paneId,
-              paneLabel: meta.agent?.name || meta.shell?.label || 'Shell',
-              lineNumber: line.number,
-              lineText: line.text,
-            });
+            if (start + SCAN_CHUNK_LINES < buffer.length) {
+              await new Promise((resolve) => setTimeout(resolve, 0));
+              if (shouldStop()) return;
+            }
           }
-          if (items.length >= ALL_PANES_SEARCH_LIMIT) {
-            truncated = true;
-            break;
-          }
+          if (items.length >= ALL_PANES_SEARCH_LIMIT) break;
         }
+        if (shouldStop()) return;
+        resultsEl.setAttribute('aria-busy', 'false');
         if (!total) {
           summaryEl.textContent = '没有找到匹配结果。';
           resultsEl.innerHTML = '';
@@ -3881,7 +3918,7 @@ function openAllPanesSearchModal(initialQuery = '') {
               <span class="all-search-agent">${esc(item.paneLabel)}</span>
               <span class="all-search-line">L${item.lineNumber}</span>
             </span>
-            <span class="all-search-text">${item.lineText.trim() ? renderSearchHighlightHtml(item.lineText.trim(), query, searchOptions) : '（空行）'}</span>
+            <span class="all-search-text">${item.lineText.trim() ? renderSearchHighlightHtml(item.lineText.trim(), query, searchOptions, matcher) : '（空行）'}</span>
           </button>`,
           )
           .join('');

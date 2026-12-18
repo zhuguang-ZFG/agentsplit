@@ -65,18 +65,25 @@ function isWholeWordMatch(text, index, length) {
   );
 }
 
-export function findPaneSearchMatchRanges(text, query, options = {}) {
+function compilePaneSearch(query, options = {}) {
   const raw = String(query ?? '');
-  if (!raw.trim()) return [];
+  if (!raw.trim()) return null;
   const opts = normalizePaneSearchOptions(options);
   let pattern;
   try {
     const source = opts.regex ? raw : raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     pattern = new RegExp(source, opts.caseSensitive ? 'g' : 'gi');
   } catch {
-    return [];
+    return null;
   }
-  const line = String(text ?? '');
+  return { pattern, wholeWord: opts.wholeWord };
+}
+
+function matchRangesWithCompiled(lineInput, compiled) {
+  if (!compiled) return [];
+  const line = String(lineInput ?? '');
+  const { pattern, wholeWord } = compiled;
+  pattern.lastIndex = 0;
   const ranges = [];
   let match;
   while ((match = pattern.exec(line)) !== null) {
@@ -85,7 +92,7 @@ export function findPaneSearchMatchRanges(text, query, options = {}) {
       if (pattern.lastIndex > line.length) break;
       continue;
     }
-    if (!opts.wholeWord || isWholeWordMatch(line, match.index, match[0].length)) {
+    if (!wholeWord || isWholeWordMatch(line, match.index, match[0].length)) {
       ranges.push({ start: match.index, end: match.index + match[0].length });
     }
     if (pattern.lastIndex === match.index) pattern.lastIndex += 1;
@@ -93,10 +100,50 @@ export function findPaneSearchMatchRanges(text, query, options = {}) {
   return ranges;
 }
 
+function testLineWithCompiled(lineInput, compiled) {
+  if (!compiled) return false;
+  const line = String(lineInput ?? '');
+  const { pattern, wholeWord } = compiled;
+  pattern.lastIndex = 0;
+  let match;
+  while ((match = pattern.exec(line)) !== null) {
+    if (match[0].length === 0) {
+      pattern.lastIndex += 1;
+      if (pattern.lastIndex > line.length) break;
+      continue;
+    }
+    if (!wholeWord || isWholeWordMatch(line, match.index, match[0].length)) return true;
+    if (pattern.lastIndex === match.index) pattern.lastIndex += 1;
+  }
+  return false;
+}
+
+export function findPaneSearchMatchRanges(text, query, options = {}) {
+  return matchRangesWithCompiled(text, compilePaneSearch(query, options));
+}
+
+/**
+ * Compile a pane search once and reuse it across many lines (all-pane search,
+ * exports). Returns null for blank or invalid regex queries.
+ */
+export function createPaneSearchMatcher(query, options = {}) {
+  const compiled = compilePaneSearch(query, options);
+  if (!compiled) return null;
+  return {
+    matches(text) {
+      return testLineWithCompiled(text, compiled);
+    },
+    ranges(text) {
+      return matchRangesWithCompiled(text, compiled);
+    },
+  };
+}
+
 export function findPaneSearchMatches(lines, query, options = {}) {
-  const raw = String(query ?? '');
-  if (!raw.trim()) return [];
-  return normalizeLines(lines).filter((line) => findPaneSearchMatchRanges(line.text, raw, options).length > 0);
+  if (!String(query ?? '').trim()) return [];
+  const compiled = compilePaneSearch(query, options);
+  if (!compiled) return [];
+  return normalizeLines(lines).filter((line) => testLineWithCompiled(line.text, compiled));
 }
 
 function exportHeader({ title, projectPath, exportedAt }) {
