@@ -39,6 +39,7 @@ const EMPTY_LIST = Object.freeze([]);
 const EMPTY_OSC_EVENTS = Object.freeze({
   title: null,
   progress: null,
+  cwd: null,
   colorQueries: EMPTY_LIST,
   clipboardWrites: EMPTY_LIST,
   clipboardReads: EMPTY_LIST,
@@ -1027,6 +1028,31 @@ export class PaneManager extends EventEmitter {
     return buildSpawnSpec(effectiveShell, launchCommand, { env: this.env, shellIntegration });
   }
 
+  _updatePaneCwd(pane, rawCwd) {
+    if (!pane || pane.deleted || typeof rawCwd !== 'string') return false;
+    const candidate = rawCwd.trim();
+    if (!candidate || candidate.length > 1024 || /[\x00-\x1f\x7f]/.test(candidate)) return false;
+    let resolved;
+    try {
+      resolved = path.resolve(candidate);
+    } catch {
+      return false;
+    }
+    if (samePaneDirectory(this.platform, resolved, pane.cwd)) return false;
+    try {
+      if (!fs.statSync(resolved).isDirectory()) return false;
+    } catch {
+      return false;
+    }
+    // Keep pane.projectPath unchanged: the pane remains part of its original
+    // workspace even if the user cd's elsewhere inside the shell. The updated
+    // cwd still drives relative file links, new splits and persisted state.
+    pane.cwd = resolved;
+    this._emitPane(pane);
+    this._scheduleEval(pane, 40);
+    return true;
+  }
+
   _onData(pane, data) {
     const now = Date.now();
     pane.lastOutputAt = now;
@@ -1039,6 +1065,7 @@ export class PaneManager extends EventEmitter {
         : EMPTY_OSC_EVENTS;
     if (oscEvents.title !== null) pane.terminalTitle = oscEvents.title;
     if (oscEvents.progress !== null) pane.progress = oscEvents.progress;
+    if (oscEvents.cwd) this._updatePaneCwd(pane, oscEvents.cwd);
     if (oscEvents.colorQueries.length && pane.proc) {
       for (const which of oscEvents.colorQueries) {
         try {

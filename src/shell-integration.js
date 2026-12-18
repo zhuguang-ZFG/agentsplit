@@ -21,8 +21,25 @@ function global:__AgentSplitOsc133Precmd {
     $global:__AgentSplitOsc133Started = $null
   }
 }
+function global:__AgentSplitOsc7 {
+  try {
+    $loc = Get-Location
+    $path = if ($loc.ProviderPath) { [string]$loc.ProviderPath } else { [string]$loc.Path }
+    if (-not $path) { return }
+    $path = $path -replace '\\\\', '/'
+    if ($path -match '^[A-Za-z]:/') {
+      $uri = 'file:///' + $path
+    } elseif ($path.StartsWith('//')) {
+      $uri = 'file:' + $path
+    } else {
+      $uri = 'file:///' + $path.TrimStart('/')
+    }
+    [Console]::Write($global:__AgentSplitOsc133Esc + ']7;' + $uri + $global:__AgentSplitOsc133Bel)
+  } catch {}
+}
 function global:prompt {
   __AgentSplitOsc133Precmd
+  __AgentSplitOsc7
   $basePrompt = [string](& $global:__AgentSplitOsc133OriginalPrompt)
   return $global:__AgentSplitOsc133Esc + ']133;A' + $global:__AgentSplitOsc133Bel + $basePrompt + $global:__AgentSplitOsc133Esc + ']133;B' + $global:__AgentSplitOsc133Bel
 }
@@ -55,15 +72,26 @@ const POSIX_SCRIPT = `# AgentSplit OSC 133 shell integration for bash and zsh.
 if [ -n "\${AGENTSPLIT_OSC133_INSTALLED:-}" ]; then return 0 2>/dev/null || exit 0; fi
 AGENTSPLIT_OSC133_INSTALLED=1
 __agentsplit_osc133() { printf '\\033]133;%s\\007' "$1"; }
+__agentsplit_osc7() {
+  local p="\${PWD:-}"
+  if [ -z "$p" ]; then return 0; fi
+  if [ -n "\${MSYSTEM:-}" ] && command -v cygpath >/dev/null 2>&1; then
+    p="$(cygpath -m "$p" 2>/dev/null || printf '%s' "$p")"
+  fi
+  case "$p" in
+    /*) printf '\\033]7;file://localhost%s\\007' "$p" ;;
+    *) printf '\\033]7;file:///%s\\007' "$p" ;;
+  esac
+}
 if [ -n "\${ZSH_VERSION:-}" ]; then
-  __agentsplit_osc133_precmd() { local code=$?; __agentsplit_osc133 "D;$code"; __agentsplit_osc133 A; }
+  __agentsplit_osc133_precmd() { local code=$?; __agentsplit_osc133 "D;$code"; __agentsplit_osc133 A; __agentsplit_osc7; }
   __agentsplit_osc133_preexec() { __agentsplit_osc133 C; }
   autoload -Uz add-zsh-hook 2>/dev/null
   add-zsh-hook precmd __agentsplit_osc133_precmd 2>/dev/null
   add-zsh-hook preexec __agentsplit_osc133_preexec 2>/dev/null
   PROMPT="\${PROMPT}"$'\\033]133;B\\007'
 elif [ -n "\${BASH_VERSION:-}" ]; then
-  __agentsplit_osc133_precmd() { local code=$?; __agentsplit_osc133 "D;$code"; __agentsplit_osc133 A; }
+  __agentsplit_osc133_precmd() { local code=$?; __agentsplit_osc133 "D;$code"; __agentsplit_osc133 A; __agentsplit_osc7; }
   case "\${PROMPT_COMMAND:-}" in *__agentsplit_osc133_precmd*) ;; *) PROMPT_COMMAND="__agentsplit_osc133_precmd\${PROMPT_COMMAND:+; $PROMPT_COMMAND}" ;; esac
   case "\${PS0:-}" in *133\\;C*) ;; *) PS0="\${PS0:-}"$'\\033]133;C\\007' ;; esac
   PS1="\${PS1}"$'\\033]133;B\\007'
@@ -77,7 +105,22 @@ else
         printf '%s> ' (prompt_pwd)
     end
 end
+function __agentsplit_osc7
+    set -l p "$PWD"
+    if type -q cygpath
+        set p (cygpath -m "$PWD" 2>/dev/null)
+        if test (count $p) -eq 0
+            set p "$PWD"
+        end
+    end
+    if string match -q '/*' -- "$p"
+        printf '\\033]7;file://localhost%s\\007' "$p"
+    else
+        printf '\\033]7;file:///%s\\007' "$p"
+    end
+end
 function fish_prompt
+    __agentsplit_osc7
     printf '\\033]133;A\\007'
     __agentsplit_original_fish_prompt
     printf '\\033]133;B\\007'
@@ -114,6 +157,14 @@ const CLINK_SCRIPT = `-- AgentSplit OSC 133 prompt integration for Clink / cmd. 
 if not clink or not clink.promptfilter or not clink.onendedit then return end
 local esc, bel, active = string.char(27), string.char(7), false
 local function osc(payload) return esc .. ']133;' .. payload .. bel end
+local function cwd_uri()
+  local p = os.getcwd and os.getcwd() or ''
+  if not p or p == '' then return nil end
+  p = p:gsub('\\\\', '/')
+  if p:match('^%a:/') then return 'file:///' .. p end
+  if p:sub(1, 1) == '/' then return 'file://localhost' .. p end
+  return 'file:///' .. p
+end
 local prompt = clink.promptfilter(80)
 function prompt:filter(text)
   local prefix = ''
@@ -122,7 +173,8 @@ function prompt:filter(text)
     if os.geterrorlevel then local ok, value = pcall(os.geterrorlevel); if ok then code = tonumber(value) or 0 end end
     prefix, active = osc('D;' .. tostring(code)), false
   end
-  return prefix .. osc('A') .. text .. osc('B')
+  local cwd = cwd_uri()
+  return prefix .. (cwd and osc('7;' .. cwd) or '') .. osc('A') .. text .. osc('B')
 end
 clink.onendedit(function(line) if line and line:match('%S') then clink.print(osc('C'), NONL); active = true end end)
 `;

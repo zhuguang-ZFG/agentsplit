@@ -1,6 +1,7 @@
 /**
  * Streaming parser for the handful of OSC sequences AgentSplit needs:
  *   0/1/2  window title
+ *   7      current working directory (file:// URI)
  *   9;4    progress state (ConEmu / OSC 9;4)
  *   10/11  foreground/background colour queries (must be answered by the
  *          terminal emulator; xterm.js does not reply, so we do it server-side)
@@ -13,22 +14,60 @@ const EMPTY_LIST = Object.freeze([]);
 const EMPTY_EVENTS = Object.freeze({
   title: null,
   progress: null,
+  cwd: null,
   colorQueries: EMPTY_LIST,
   clipboardWrites: EMPTY_LIST,
   clipboardReads: EMPTY_LIST,
 });
+
+/**
+ * Parse an OSC 7 payload (e.g. `file://host/home/user/project` or a raw
+ * Windows path) into a local path string. The host component is ignored:
+ * terminals report the local shell's directory, and parsing manually avoids
+ * URL normalization breaking `#`, `?` or non-ASCII path characters.
+ */
+export function parseOsc7Cwd(payload) {
+  let text = String(payload ?? '').trim();
+  if (!text || text.length > 2048) return null;
+  if (/^file:\/\//i.test(text)) {
+    const rest = text.slice(7);
+    if (/^[A-Za-z]:[\\/]/.test(rest)) {
+      text = rest;
+    } else {
+      const slash = rest.indexOf('/');
+      if (slash === -1) return null;
+      text = rest.slice(slash);
+    }
+  } else if (!text.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(text)) {
+    return null;
+  }
+  if (text.includes('%')) {
+    try {
+      text = decodeURIComponent(text);
+    } catch {
+      // Keep raw path when the shell emitted a literal percent sign.
+    }
+  }
+  text = text.replace(/[\x00-\x1f\x7f]/g, '');
+  if (!text) return null;
+  if (/^\/[A-Za-z]:[\\/]/.test(text)) text = text.slice(1);
+  if (text.length > 1024) return null;
+  return text;
+}
 
 export class OscScanner {
   constructor() {
     this.pending = '';
     this.title = '';
     this.progress = '';
+    this.cwd = '';
   }
 
   reset() {
     this.pending = '';
     this.title = '';
     this.progress = '';
+    this.cwd = '';
   }
 
   /**
@@ -42,7 +81,14 @@ export class OscScanner {
       if (incoming.endsWith('\x1b')) this.pending = '\x1b';
       return EMPTY_EVENTS;
     }
-    const result = { title: null, progress: null, colorQueries: [], clipboardWrites: [], clipboardReads: [] };
+    const result = {
+      title: null,
+      progress: null,
+      cwd: null,
+      colorQueries: [],
+      clipboardWrites: [],
+      clipboardReads: [],
+    };
     let buf = this.pending + incoming;
     this.pending = '';
     let cursor = 0;
@@ -91,6 +137,14 @@ export class OscScanner {
       const title = this._sanitizeTitle(rest);
       this.title = title;
       result.title = title;
+      return;
+    }
+    if (command === '7') {
+      const cwd = parseOsc7Cwd(rest);
+      if (cwd) {
+        this.cwd = cwd;
+        result.cwd = cwd;
+      }
       return;
     }
     if (command === '9' && rest.startsWith('4;')) {

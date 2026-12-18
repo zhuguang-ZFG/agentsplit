@@ -7576,7 +7576,8 @@ function openHelpModal() {
         <ul>
           <li>支持 OSC 52 读写系统剪贴板（默认每次询问）与 Sixel / iTerm2 内联图像；Kitty 常用静态子集经桥接转换为 IIP（Windows ConPTY 可能过滤 APC/DCS 与 OSC 52 查询）。</li>
           <li>支持 OSC 8 超链接：仅允许 <code>http(s)</code> 与 <code>file://</code>，<code>file://</code> 可带行号列号并复用本地文件打开逻辑，其它协议会提示不支持。</li>
-          <li>支持 OSC 133 / 633 命令标记：Shell 集成发出 A/B/C/D 序列后，窗格标题显示最近命令成功/失败与耗时，终端右侧概览标尺显示命令成功 / 失败 / 运行中标记，右键 / 快捷键 / 命令面板可跳转命令并打开命令记录（支持复制命令、复制命令输出与重新执行，运行中实时显示耗时；断线重连使用服务端快照时保留命令摘要与起止行）。集成脚本位于 <code>&lt;AGENTSPLIT_HOME&gt;/shell-integration/</code>（PowerShell、Bash/Zsh、Clink），不会修改用户 profile；设置中心「终端」可开启自动加载，对新开的 PowerShell（<code>-NoExit -Command</code>）、Bash（临时 <code>--rcfile</code>）、Zsh（临时 <code>ZDOTDIR</code>）和 Git Bash 窗格生效。</li>
+          <li>支持 OSC 133 / 633 命令标记：Shell 集成发出 A/B/C/D 序列后，窗格标题显示最近命令成功/失败与耗时，终端右侧概览标尺显示命令成功 / 失败 / 运行中标记，右键 / 快捷键 / 命令面板可跳转命令并打开命令记录（支持复制命令、复制命令输出与重新执行，运行中实时显示耗时；断线重连使用服务端快照时保留命令摘要与起止行）。集成脚本位于 <code>&lt;AGENTSPLIT_HOME&gt;/shell-integration/</code>（PowerShell、Bash/Zsh、Clink），不会修改用户 profile；设置中心「终端」可开启自动加载，对新开的 PowerShell（<code>-NoExit -Command</code>）、Bash（临时 <code>--rcfile</code>）、Zsh（临时 <code>ZDOTDIR</code>）、Fish（<code>-C</code>）与 Clink 生效。</li>
+          <li><strong>当前目录跟踪（OSC 7）</strong>：Shell 集成在每个提示符报告当前工作目录（也兼容其他工具自带的 OSC 7）；在窗格内 <code>cd</code> 后窗格 <code>cwd</code> 自动更新，用于相对文件链接解析、新分屏工作目录与页面/工程工作区持久化，窗格所属工程保持不变。</li>
         </ul>
         <label class="form-label" for="osc52-mode"><span>OSC 52 剪贴板访问</span></label>
         <select id="osc52-mode" class="text-input">
@@ -11661,9 +11662,9 @@ function openSettingsModal(options = {}) {
         <label class="settings-check"><input type="checkbox" id="settings-copy-on-select" ${state.settings.copyOnSelect === true ? 'checked' : ''} /><span>选中文本后自动复制到剪贴板</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-confirm-paste" ${state.settings.confirmMultilinePaste !== false ? 'checked' : ''} /><span>粘贴多行内容前确认（防止误执行多条命令）</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-magpie-autostart" ${state.settings.magpieAutoStart ? 'checked' : ''} /><span>启动 AgentSplit 时自动启动内置 Magpie 网关</span></label>
-        <label class="settings-check"><input type="checkbox" id="settings-shell-auto-integration" ${state.settings.shellAutoIntegration ? 'checked' : ''} /><span>自动加载 Shell OSC 133 集成（PowerShell / Bash / Zsh / Fish / Git Bash，新开窗格生效）</span></label>
+        <label class="settings-check"><input type="checkbox" id="settings-shell-auto-integration" ${state.settings.shellAutoIntegration ? 'checked' : ''} /><span>自动加载 Shell 集成：OSC 133 命令标记 + OSC 7 目录跟踪（PowerShell / Bash / Zsh / Fish / Git Bash，新开窗格生效）</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-auto-restart-panes" ${state.settings.autoRestartPanes ? 'checked' : ''} /><span>窗格异常退出时自动重启（仅非零退出码；连续失败 3 次后停止自动重启）</span></label>
-        <div class="window-hint">终端外观设置立即生效；Shell 自动集成仅对随后新建的匹配 Shell 窗格生效（不改写用户 profile；Bash 使用临时 --rcfile，Zsh 使用临时 ZDOTDIR，Fish 使用临时 --init-command）；cmd/Clink 优先通过已安装的 Clink 启动并写入独立的 <code>agentsplit-osc133.lua</code>（不覆盖用户脚本）；窗格异常自动重启与 Magpie 自动启动修改即时生效。</div>
+        <div class="window-hint">终端外观设置立即生效；Shell 自动集成仅对随后新建的匹配 Shell 窗格生效（不改写用户 profile；Bash 使用临时 --rcfile，Zsh 使用临时 ZDOTDIR，Fish 使用临时 --init-command）；cmd/Clink 优先通过已安装的 Clink 启动并写入独立的 <code>agentsplit-osc133.lua</code>（不覆盖用户脚本）。集成同时通过 OSC 7 跟踪 <code>cd</code> 后的当前工作目录，用于相对文件链接、新分屏目录与持久化；窗格异常自动重启与 Magpie 自动启动修改即时生效。</div>
         <div class="config-actions">
           <button class="btn btn-mini" type="button" id="settings-terminal-reset">恢复默认外观</button>
           <span class="window-hint">重置字体、字号、行高、光标样式与主题，不影响 Shell 类型与快捷键。</span>
