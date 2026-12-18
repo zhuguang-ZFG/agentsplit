@@ -166,6 +166,9 @@ const state = {
   projectSessionsLoading: false,
   projectSessionsError: '',
   projectSessionsHtml: '',
+  sidebarPanesHtml: '',
+  sidebarToolsHtml: '',
+  statusSummaryHtml: '',
   sessionsInFlight: false,
   sessionsManualRefresh: false,
   sessionsRequestSeq: 0,
@@ -1289,6 +1292,8 @@ function createPaneView(paneId) {
     lastFitWidth: 0,
     lastFitHeight: 0,
     fitDirty: true,
+    lastHeaderKey: '',
+    lastExitKey: '',
     lastUserInputAt: 0,
     fitRaf: 0,
     disposed: false,
@@ -2799,24 +2804,45 @@ function updatePaneUI(paneId) {
   const full = atPaneLimit();
   const isMax = state.maximizedPaneId === paneId;
   const sourceHint = meta.agent ? SOURCE_TEXT[meta.agent.source] || '自动' : '未识别到 agent';
-  const badge = meta.agent
-    ? `<button class="agent-badge ${meta.agent.source === 'manual' ? 'is-manual' : ''}" type="button" data-pane-action="override" style="--badge-color:${esc(meta.agent.color)}" title="识别来源：${esc(sourceHint)}。点击可手动指定智能体">${esc(meta.agent.glyph)} ${esc(meta.agent.name)}</button>`
-    : `<button class="agent-badge is-shell" type="button" data-pane-action="override" title="当前未识别到 agent，点击可手动指定">${esc(meta.shell?.label || 'Shell')}</button>`;
+  const headerKey = [
+    meta.title,
+    meta.cwd,
+    meta.agent?.id,
+    meta.agent?.name,
+    meta.agent?.source,
+    meta.agent?.glyph,
+    meta.agent?.color,
+    meta.agent?.manifestVersion,
+    meta.agent?.process?.pid,
+    meta.shell?.label,
+    status.cls,
+    status.label,
+    status.hint,
+    full,
+    isMax,
+    state.maxPanes,
+  ].join('\u0001');
+  if (view.lastHeaderKey !== headerKey) {
+    view.lastHeaderKey = headerKey;
+    const badge = meta.agent
+      ? `<button class="agent-badge ${meta.agent.source === 'manual' ? 'is-manual' : ''}" type="button" data-pane-action="override" style="--badge-color:${esc(meta.agent.color)}" title="识别来源：${esc(sourceHint)}。点击可手动指定智能体">${esc(meta.agent.glyph)} ${esc(meta.agent.name)}</button>`
+      : `<button class="agent-badge is-shell" type="button" data-pane-action="override" title="当前未识别到 agent，点击可手动指定">${esc(meta.shell?.label || 'Shell')}</button>`;
 
-  view.headerEl.innerHTML = `
-    <div class="pane-heading">
-      <span class="pane-drag-handle" draggable="true" data-role="drag-handle" title="拖动到其他窗格交换位置" aria-label="拖动交换窗格位置">⋮⋮</span>
-      <span class="pane-glyph" style="--agent-color:${esc(meta.agent ? visual.color : '#94a3b8')}">${esc(visual.glyph)}</span>
-      <span class="pane-title" data-role="title" title="双击重命名 · ${esc(meta.cwd)}">${esc(meta.title)}</span>
-      ${badge}
-    </div>
-    <div class="pane-actions">
-      <span class="status-pill ${status.cls}" title="${esc(status.hint)}"><i class="status-dot"></i><span class="status-text">${esc(status.label)}</span></span>
-      <button class="pane-btn" type="button" data-pane-action="split-right" title="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向右分屏'}" ${full ? 'disabled' : ''}>${ICON.splitRight}</button>
-      <button class="pane-btn" type="button" data-pane-action="split-down" title="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向下分屏'}" ${full ? 'disabled' : ''}>${ICON.splitDown}</button>
-      <button class="pane-btn ${isMax ? 'is-active' : ''}" type="button" data-pane-action="maximize" title="${isMax ? '还原窗格' : '最大化窗格'}">${isMax ? ICON.restore : ICON.maximize}</button>
-      <button class="pane-btn pane-close" type="button" data-pane-action="close" title="关闭窗格">${ICON.close}</button>
-    </div>`;
+    view.headerEl.innerHTML = `
+      <div class="pane-heading">
+        <span class="pane-drag-handle" draggable="true" data-role="drag-handle" title="拖动到其他窗格交换位置" aria-label="拖动交换窗格位置">⋮⋮</span>
+        <span class="pane-glyph" style="--agent-color:${esc(meta.agent ? visual.color : '#94a3b8')}">${esc(visual.glyph)}</span>
+        <span class="pane-title" data-role="title" title="双击重命名 · ${esc(meta.cwd)}">${esc(meta.title)}</span>
+        ${badge}
+      </div>
+      <div class="pane-actions">
+        <span class="status-pill ${status.cls}" title="${esc(status.hint)}"><i class="status-dot"></i><span class="status-text">${esc(status.label)}</span></span>
+        <button class="pane-btn" type="button" data-pane-action="split-right" title="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向右分屏'}" ${full ? 'disabled' : ''}>${ICON.splitRight}</button>
+        <button class="pane-btn" type="button" data-pane-action="split-down" title="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向下分屏'}" ${full ? 'disabled' : ''}>${ICON.splitDown}</button>
+        <button class="pane-btn ${isMax ? 'is-active' : ''}" type="button" data-pane-action="maximize" title="${isMax ? '还原窗格' : '最大化窗格'}">${isMax ? ICON.restore : ICON.maximize}</button>
+        <button class="pane-btn pane-close" type="button" data-pane-action="close" title="关闭窗格">${ICON.close}</button>
+      </div>`;
+  }
 
   const cls = view.paneEl.classList;
   cls.remove('st-working', 'st-blocked', 'st-idle', 'st-unknown', 'st-exited');
@@ -2826,15 +2852,20 @@ function updatePaneUI(paneId) {
 
   if (!meta.running) {
     view.exitEl.hidden = false;
-    view.exitEl.innerHTML = `
-      <div class="pane-exit-card">
-        <div class="pane-exit-title">会话已结束</div>
-        <div class="pane-exit-meta">退出码 ${esc(meta.exitCode ?? '未知')}${meta.agent ? ` · ${esc(meta.agent.name)}` : ''}</div>
-        <button class="btn btn-primary btn-mini" type="button" data-exit-action="restart">${ICON.restart} 重新启动</button>
-      </div>`;
-  } else {
+    const exitKey = `${meta.exitCode ?? 'unknown'}\u0001${meta.agent?.name || ''}`;
+    if (view.lastExitKey !== exitKey) {
+      view.lastExitKey = exitKey;
+      view.exitEl.innerHTML = `
+        <div class="pane-exit-card">
+          <div class="pane-exit-title">会话已结束</div>
+          <div class="pane-exit-meta">退出码 ${esc(meta.exitCode ?? '未知')}${meta.agent ? ` · ${esc(meta.agent.name)}` : ''}</div>
+          <button class="btn btn-primary btn-mini" type="button" data-exit-action="restart">${ICON.restart} 重新启动</button>
+        </div>`;
+    }
+  } else if (!view.exitEl.hidden || view.exitEl.innerHTML) {
     view.exitEl.hidden = true;
     view.exitEl.innerHTML = '';
+    view.lastExitKey = '';
   }
 }
 
@@ -2853,10 +2884,11 @@ function renderSidebar() {
   });
 
   els.agentCount.textContent = String(panes.length);
+  let panesHtml = '';
   if (!sorted.length) {
-    els.sidebarPanes.innerHTML = '<div class="sidebar-empty">还没有打开窗格。点击右上角「新建」启动智能体或 Shell。</div>';
+    panesHtml = '<div class="sidebar-empty">还没有打开窗格。点击顶栏「启动 Agent」启动智能体或 Shell。</div>';
   } else {
-    els.sidebarPanes.innerHTML = sorted
+    panesHtml = sorted
       .map((meta) => {
         const visual = paneVisual(meta);
         const status = statusInfo(meta);
@@ -2886,14 +2918,19 @@ function renderSidebar() {
       })
       .join('');
   }
+  if (state.sidebarPanesHtml !== panesHtml) {
+    state.sidebarPanesHtml = panesHtml;
+    els.sidebarPanes.innerHTML = panesHtml;
+  }
 
   const installed = state.adapters.filter((a) => a.installed);
   els.toolCount.textContent = String(installed.length);
+  let toolsHtml = '';
   if (!installed.length) {
-    els.sidebarTools.innerHTML = '<div class="sidebar-empty">PATH 中未发现内置 agent CLI。你仍可在任意窗格里手动运行命令。</div>';
+    toolsHtml = '<div class="sidebar-empty">PATH 中未发现内置 agent CLI。你仍可在任意窗格里手动运行命令。</div>';
   } else {
     const full = atPaneLimit();
-    els.sidebarTools.innerHTML = installed
+    toolsHtml = installed
       .map(
         (tool) => `
         <button class="tool-row" type="button" data-tool-id="${esc(tool.id)}" ${full ? 'disabled' : ''} title="${full ? `已达 ${state.maxPanes} 个窗格上限` : `启动 ${esc(tool.name)}`}">
@@ -2904,6 +2941,10 @@ function renderSidebar() {
         </button>`,
       )
       .join('');
+  }
+  if (state.sidebarToolsHtml !== toolsHtml) {
+    state.sidebarToolsHtml = toolsHtml;
+    els.sidebarTools.innerHTML = toolsHtml;
   }
   renderProjectSessions();
 }
@@ -2916,12 +2957,16 @@ function updateTopbar() {
     blocked: agentPanes.filter((p) => p.status === 'blocked').length,
     idle: agentPanes.filter((p) => p.status === 'idle').length,
   };
-  els.statusSummary.innerHTML = ['working', 'blocked', 'idle']
+  const summaryHtml = ['working', 'blocked', 'idle']
     .map(
       (key) =>
         `<span class="summary-chip" data-status="${key}" title="${STATUS_TEXT[key]}"><span class="dot"></span><span>${STATUS_TEXT[key]}</span><strong>${counts[key]}</strong></span>`,
     )
     .join('');
+  if (state.statusSummaryHtml !== summaryHtml) {
+    state.statusSummaryHtml = summaryHtml;
+    els.statusSummary.innerHTML = summaryHtml;
+  }
 
   const full = atPaneLimit();
   els.paneCounter.textContent = `${panes.length} / ${state.maxPanes}`;

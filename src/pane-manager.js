@@ -197,7 +197,10 @@ export class PaneManager extends EventEmitter {
     const panes = this._sessionPaneViews();
     if (this.sampler.enabled) {
       const age = Date.now() - this.sampler.updatedAt;
-      const staleAfter = Math.min(1500, Math.max(400, this.sampler.intervalMs * 0.6));
+      // Background polling already receives fresh snapshots from the sampler;
+      // only force a rescan for explicit refreshes or when the snapshot is
+      // clearly stale, avoiding duplicate PowerShell/ps scans on every poll.
+      const staleAfter = Math.max(5000, this.sampler.intervalMs * 2);
       if (refresh || !this.sampler.updatedAt || age > staleAfter) {
         scanRefreshed = true;
         try {
