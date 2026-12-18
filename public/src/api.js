@@ -120,7 +120,7 @@ export function openExternal(url) {
 
 /** WebSocket client with automatic reconnect (exponential backoff). */
 export class SocketClient {
-  constructor({ onMessage, onOpen, onClose, onStateChange }) {
+  constructor({ onMessage, onOpen, onClose, onStateChange, heartbeatIntervalMs = 15000, heartbeatTimeoutMs = 45000 }) {
     this.onMessage = onMessage;
     this.onOpen = onOpen;
     this.onClose = onClose;
@@ -130,6 +130,38 @@ export class SocketClient {
     this.attempt = 0;
     this.retryTimer = null;
     this.state = 'idle';
+    this.heartbeatIntervalMs = heartbeatIntervalMs;
+    this.heartbeatTimeoutMs = heartbeatTimeoutMs;
+    this.heartbeatTimer = null;
+    this.lastPongAt = 0;
+  }
+
+  _stopHeartbeat() {
+    clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+  }
+
+  _startHeartbeat() {
+    this._stopHeartbeat();
+    this.lastPongAt = Date.now();
+    if (typeof setInterval !== 'function' || !(this.heartbeatIntervalMs > 0)) return;
+    this.heartbeatTimer = setInterval(() => {
+      const ws = this.ws;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      if (this.heartbeatTimeoutMs > 0 && Date.now() - this.lastPongAt > this.heartbeatTimeoutMs) {
+        // Half-open connection (sleep/proxy drop): force onclose to trigger reconnect.
+        this._stopHeartbeat();
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      // Browser WebSockets do not expose server ping/pong; use an app-level ping.
+      this.send({ type: 'ping', t: Date.now() });
+    }, this.heartbeatIntervalMs);
+    this.heartbeatTimer.unref?.();
   }
 
   get readyState() {
@@ -167,6 +199,7 @@ export class SocketClient {
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.attempt = 0;
+      this._startHeartbeat();
       this._setState('open');
       this.onOpen?.();
     };
@@ -178,12 +211,17 @@ export class SocketClient {
       } catch {
         return;
       }
+      if (message && message.type === 'pong') {
+        this.lastPongAt = Date.now();
+        return;
+      }
       this.onMessage?.(message);
     };
     ws.onclose = () => {
       // Ignore late close events from a socket that has already been replaced
       // by reconnectNow()/close(); otherwise a reconnect can be marked closed.
       if (this.ws !== ws) return;
+      this._stopHeartbeat();
       this.ws = null;
       this._setState('closed');
       this.onClose?.();
@@ -208,13 +246,15 @@ export class SocketClient {
 
   reconnectNow() {
     this.attempt = 0;
-    if (this.ws) {
+    this._stopHeartbeat();
+    const old = this.ws;
+    this.ws = null;
+    if (old) {
       try {
-        this.ws.close();
+        old.close();
       } catch {
         // ignore
       }
-      this.ws = null;
     }
     this._open();
   }
@@ -232,13 +272,15 @@ export class SocketClient {
   close() {
     this.closed = true;
     clearTimeout(this.retryTimer);
-    if (this.ws) {
+    this._stopHeartbeat();
+    const old = this.ws;
+    this.ws = null;
+    if (old) {
       try {
-        this.ws.close();
+        old.close();
       } catch {
         // ignore
       }
-      this.ws = null;
     }
     this._setState('closed');
   }

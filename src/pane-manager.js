@@ -351,14 +351,26 @@ export class PaneManager extends EventEmitter {
    * preserved so the client layout (stored in localStorage) lines up again;
    * Pi/OMP sessions are resumed via their reported session path/ID.
    */
+  _loadPersistedState() {
+    for (const file of [this.paneStateFile, `${this.paneStateFile}.bak`]) {
+      try {
+        const stat = fs.statSync(file);
+        if (!stat.isFile() || stat.size > 2 * 1024 * 1024) continue;
+        const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (!data || typeof data !== 'object' || !Array.isArray(data.panes)) continue;
+        if (file !== this.paneStateFile) this.logger?.warn?.('[agentsplit] recovered pane state from backup');
+        return data;
+      } catch {
+        // try the next candidate
+      }
+    }
+    return null;
+  }
+
   restorePersistedPanes() {
     if (!this.paneStateFile) return 0;
-    let data;
-    try {
-      data = JSON.parse(fs.readFileSync(this.paneStateFile, 'utf8'));
-    } catch {
-      return 0;
-    }
+    const data = this._loadPersistedState();
+    if (!data) return 0;
     const entries = Array.isArray(data?.panes) ? data.panes : [];
     let restored = 0;
     for (const entry of entries.slice(0, this.maxPanes)) {
@@ -451,13 +463,23 @@ export class PaneManager extends EventEmitter {
     this.persistTimer = null;
     const payload = JSON.stringify({ version: 1, panes: this._persistedPaneEntries() }, null, 2);
     if (payload === this.lastPersistedJson) return;
+    const temp = `${this.paneStateFile}.${process.pid}.tmp`;
     try {
       fs.mkdirSync(path.dirname(this.paneStateFile), { recursive: true });
-      const temp = `${this.paneStateFile}.${process.pid}.tmp`;
       fs.writeFileSync(temp, payload);
+      try {
+        if (fs.existsSync(this.paneStateFile)) fs.copyFileSync(this.paneStateFile, `${this.paneStateFile}.bak`);
+      } catch {
+        // backup is best-effort
+      }
       fs.renameSync(temp, this.paneStateFile);
       this.lastPersistedJson = payload;
     } catch (err) {
+      try {
+        fs.rmSync(temp, { force: true });
+      } catch {
+        // ignore temp cleanup failures
+      }
       this.logger?.warn?.(`[agentsplit] could not persist pane state: ${err.message}`);
     }
   }
@@ -670,11 +692,27 @@ export class PaneManager extends EventEmitter {
 
     proc.onData((data) => {
       if (pane.deleted || pane.proc !== proc) return;
-      this._onData(pane, data);
+      try {
+        this._onData(pane, data);
+      } catch (err) {
+        this.logger?.warn?.(`[agentsplit] pane output handler failed: ${err?.message || err}`);
+      }
     });
     proc.onExit((event) => {
       if (pane.deleted || pane.proc !== proc) return;
-      this._onExit(pane, event);
+      try {
+        this._onExit(pane, event);
+      } catch (err) {
+        this.logger?.warn?.(`[agentsplit] pane exit handler failed: ${err?.message || err}`);
+        if (!pane.deleted) {
+          pane.proc = null;
+          pane.running = false;
+          pane.exitCode = event?.exitCode ?? -1;
+          this._clearTimers(pane);
+          this._setStatus(pane, 'exited', 'none', null, false);
+          this._emitPane(pane);
+        }
+      }
     });
   }
 

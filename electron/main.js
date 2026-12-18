@@ -1004,6 +1004,11 @@ function createWindow(url, origin) {
   const icon = fs.existsSync(ICON_PATH) ? ICON_PATH : undefined;
   const bounds = initialBounds(windowState.bounds, displayList());
   windowState.bounds = bounds;
+  let loadFailures = 0;
+  let loadRetryTimer = null;
+  let rendererReloads = 0;
+  let rendererReloadTimer = null;
+  let rendererReloadResetTimer = null;
   mainWindow = new BrowserWindow({
     x: bounds.x,
     y: bounds.y,
@@ -1037,11 +1042,70 @@ function createWindow(url, origin) {
   applySavedZoom();
   mainWindow.webContents.on('did-finish-load', () => {
     applySavedZoom();
+    let loadedUrl = '';
+    try {
+      loadedUrl = mainWindow.webContents.getURL();
+    } catch {
+      loadedUrl = '';
+    }
+    // Chromium's internal error page is not a successful app load; keep the
+    // failed-load counter intact so retries remain bounded.
+    if (loadedUrl && !/^https?:/i.test(loadedUrl)) return;
+    loadFailures = 0;
+    clearTimeout(rendererReloadResetTimer);
+    rendererReloadResetTimer = setTimeout(() => {
+      rendererReloadResetTimer = null;
+      rendererReloads = 0;
+    }, 30000);
+    rendererReloadResetTimer.unref?.();
     try {
       mainWindow.webContents.send('update:status', updateSnapshot());
     } catch {
       // ignore
     }
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+    // -3 is ERR_ABORTED (normal for rapid navigation/reloads).
+    if (!isMainFrame || errorCode === -3 || quitting) return;
+    if (loadFailures >= 3) {
+      console.warn(`[agentsplit] window load failed (${errorCode} ${errorDescription || ''}); giving up after retries`);
+      return;
+    }
+    loadFailures += 1;
+    clearTimeout(loadRetryTimer);
+    loadRetryTimer = setTimeout(() => {
+      loadRetryTimer = null;
+      if (quitting || !mainWindow || mainWindow.isDestroyed()) return;
+      Promise.resolve(mainWindow.loadURL(url)).catch(() => {});
+    }, 800 * loadFailures);
+    loadRetryTimer.unref?.();
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (quitting || !mainWindow || mainWindow.isDestroyed()) return;
+    const reason = details?.reason || 'unknown';
+    if (reason === 'clean-exit') return;
+    rendererReloads += 1;
+    console.warn(`[agentsplit] renderer gone (${reason}); reload attempt ${rendererReloads}`);
+    if (rendererReloads > 3) {
+      dialog.showErrorBox(
+        'AgentSplit 界面反复退出',
+        `渲染进程已退出（${reason}）。请重启应用；后台守护进程与终端窗格仍保留。`,
+      );
+      return;
+    }
+    clearTimeout(rendererReloadTimer);
+    rendererReloadTimer = setTimeout(() => {
+      rendererReloadTimer = null;
+      if (quitting || !mainWindow || mainWindow.isDestroyed()) return;
+      try {
+        mainWindow.reload();
+      } catch {
+        // ignore reload failures
+      }
+    }, 600);
+    rendererReloadTimer.unref?.();
   });
 
   mainWindow.once('ready-to-show', () => {
@@ -1108,6 +1172,9 @@ function createWindow(url, origin) {
   });
   mainWindow.on('closed', () => {
     clearTimeout(windowStateSaveTimer);
+    clearTimeout(loadRetryTimer);
+    clearTimeout(rendererReloadTimer);
+    clearTimeout(rendererReloadResetTimer);
     saveWindowStateNow();
     mainWindow = null;
   });

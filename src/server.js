@@ -1924,6 +1924,9 @@ export async function startServer(options = {}) {
 
   const httpServer = http.createServer(handler);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
+  wss.on('error', (err) => {
+    logger.warn?.(`[agentsplit] websocket server error: ${err?.message || err}`);
+  });
 
   const broadcast = (message) => {
     const payload = JSON.stringify(message);
@@ -2056,7 +2059,7 @@ export async function startServer(options = {}) {
       panes: manager.listPanes(),
     });
 
-    ws.on('message', (raw) => {
+    const handleClientMessage = (raw) => {
       let msg;
       try {
         msg = JSON.parse(raw.toString('utf8'));
@@ -2108,10 +2111,21 @@ export async function startServer(options = {}) {
       if (msg.type === 'ping') {
         send({ type: 'pong', t: msg.t });
       }
+    };
+    ws.on('message', (raw) => {
+      try {
+        handleClientMessage(raw);
+      } catch (err) {
+        send({ type: 'error', error: '消息处理失败' });
+        logger.warn?.(`[agentsplit] websocket message failed: ${err?.message || err}`);
+      }
     });
   });
 
   httpServer.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => {
+      // Ignore pre-upgrade socket errors instead of crashing the server.
+    });
     let url;
     try {
       url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
@@ -2172,6 +2186,9 @@ export async function startServer(options = {}) {
     httpServer.once('error', onError);
     httpServer.once('listening', onListening);
     httpServer.listen(port, host);
+  });
+  httpServer.on('error', (err) => {
+    logger.warn?.(`[agentsplit] http server error: ${err?.message || err}`);
   });
 
   if (

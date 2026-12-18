@@ -12346,10 +12346,14 @@ function bindGlobalListeners() {
   });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
+      if (state.ready && state.wsState !== 'open') socket?.reconnectNow();
       scheduleFitAll();
       refreshProjectSessions();
       refreshGithubNotifications();
     }
+  });
+  window.addEventListener('online', () => {
+    if (state.ready && state.wsState !== 'open') socket?.reconnectNow();
   });
 
   els.bootTokenBtn.addEventListener('click', () => {
