@@ -751,7 +751,7 @@ export class PaneManager extends EventEmitter {
     const lines = [];
     const end = Math.min(top + rows, total);
     for (let y = top; y < end; y++) {
-      lines.push((buf.getLine(y)?.translateToString(true) ?? '').replace(/[ \t]+$/, ''));
+      lines.push(buf.getLine(y)?.translateToString(true) ?? '');
     }
     while (lines.length && lines[lines.length - 1] === '') lines.pop();
     return lines.join('\n');
@@ -1123,9 +1123,11 @@ export class PaneManager extends EventEmitter {
     if (scanTrusted) {
       return { agentId: null, source: 'none', via: null, process: null };
     }
+    const screen = this._readScreen(pane);
+    pane.screen = screen;
     const signal = detectAgentFromSignals({
       title: pane.terminalTitle,
-      screen: pane.screen,
+      screen,
       catalog: this.runtime.catalog,
     });
     if (signal) {
@@ -1145,7 +1147,6 @@ export class PaneManager extends EventEmitter {
 
   _evaluatePane(pane, opts = {}) {
     if (pane.deleted) return;
-    pane.screen = this._readScreen(pane);
     const nextIdentity = this._resolveIdentity(pane);
     const prevAgentId = pane.identity.agentId;
     const identityChanged = prevAgentId !== nextIdentity.agentId;
@@ -1170,6 +1171,8 @@ export class PaneManager extends EventEmitter {
     }
 
     if (pane.running) {
+      const adapter = pane.identity.agentId ? this.runtime.catalog.byId.get(pane.identity.agentId) : null;
+      if (adapter?.manifestDef) pane.screen = this._readScreen(pane);
       this._applyStatus(pane, { force: identityChanged || Boolean(opts.force) });
       if (pane.agentReport && pane.identity.agentId === pane.agentReport.agent) {
         this._clearPendingIdle(pane);

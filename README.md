@@ -136,7 +136,7 @@ npm run release -- --build --publish # 一步构建、校验并发布
 | `Ctrl+Shift+C` / `Ctrl+Insert` | 复制选中文本到系统剪贴板 |
 | `Ctrl+V` / `Ctrl+Shift+V` / `Shift+Insert` | 粘贴（支持 bracketed paste、多行、中文） |
 | 鼠标中键 | 粘贴剪贴板内容 |
-| 右键 | 菜单：复制 / 粘贴 / 全选 / 重命名 / 最大化 / 指定智能体 / 关闭 |
+| 右键 | 菜单：复制 / 粘贴 / 全选 / 滚动到底部（向上滚动时）/ 清空终端视图 / 重命名 / 最大化 / 指定智能体 / 关闭 |
 | `Ctrl+Shift+A` | 全选当前终端缓冲区 |
 | `Ctrl+Shift+F` | 在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭；Aa / W / .* 或 `Alt+C/W/R` 切换区分大小写、全词、正则） |
 | 其余按键 | 原样送入 PTY：`Ctrl+D`、`Ctrl+Z`、`Ctrl+L`、`Ctrl+R`、`Tab`、方向键、`Shift+Enter`、`Esc`、IME 组合输入等 |

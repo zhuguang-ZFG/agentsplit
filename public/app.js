@@ -532,6 +532,7 @@ function applyTerminalFontSize() {
     if (!view?.term) continue;
     try {
       view.term.options.fontSize = state.fontSize;
+      view.fitDirty = true;
     } catch {
       // ignore
     }
@@ -1278,12 +1279,16 @@ function createPaneView(paneId) {
     searchResults: null,
     searchInvalidRegex: null,
     searchResultsDisposable: null,
+    searchDebounceTimer: null,
     webgl: null,
     term: null,
     fit: null,
     ro: null,
     lastCols: 0,
     lastRows: 0,
+    lastFitWidth: 0,
+    lastFitHeight: 0,
+    fitDirty: true,
     lastUserInputAt: 0,
     fitRaf: 0,
     disposed: false,
@@ -1396,7 +1401,18 @@ function createPaneView(paneId) {
     paneEl.classList.remove('is-dragover');
     handleFileDrop(paneId, event);
   });
-  searchInput.addEventListener('input', () => runPaneSearch(view, { incremental: true }));
+  searchInput.addEventListener('input', () => {
+    clearTimeout(view.searchDebounceTimer);
+    view.searchDebounceTimer = null;
+    if (!searchInput.value) {
+      runPaneSearch(view, { incremental: true });
+      return;
+    }
+    view.searchDebounceTimer = setTimeout(() => {
+      view.searchDebounceTimer = null;
+      if (!view.disposed) runPaneSearch(view, { incremental: true });
+    }, 80);
+  });
   searchInput.addEventListener('keydown', (event) => {
     if (event.isComposing) return;
     if (event.altKey && !event.ctrlKey && !event.metaKey) {
@@ -1609,9 +1625,15 @@ async function exportPaneSearchResults(view) {
 }
 
 function snapshotPaneText(view) {
-  return collectPaneBufferLines(view)
-    .map((line) => line.text)
-    .join('\n');
+  const buffer = view?.term?.buffer?.active;
+  if (!buffer) return '';
+  const lines = [];
+  for (let i = 0; i < buffer.length; i++) {
+    const line = buffer.getLine(i);
+    lines.push(line ? line.translateToString(true) : '');
+  }
+  while (lines.length && !lines[lines.length - 1]) lines.pop();
+  return lines.join('\n');
 }
 
 function capturePaneFrame(view) {
@@ -1936,6 +1958,10 @@ function disposeView(paneId) {
   view.recordInitTimer = null;
   clearInterval(view.recordTimer);
   view.recordTimer = null;
+  clearTimeout(view.searchDebounceTimer);
+  view.searchDebounceTimer = null;
+  clearTimeout(view.flashTimer);
+  view.flashTimer = null;
   try {
     view.searchResultsDisposable?.dispose();
   } catch {
@@ -1985,6 +2011,10 @@ function togglePaneSearchOption(view, key) {
 
 function runPaneSearch(view, { previous = false, incremental = false } = {}) {
   if (!view?.searchAddon || !view.searchInput) return;
+  if (!incremental && view.searchDebounceTimer) {
+    clearTimeout(view.searchDebounceTimer);
+    view.searchDebounceTimer = null;
+  }
   const query = view.searchInput.value;
   if (!query) {
     try {
@@ -2075,6 +2105,8 @@ function openPaneSearch(paneId) {
 
 function closePaneSearch(view) {
   if (!view?.searchEl) return;
+  clearTimeout(view.searchDebounceTimer);
+  view.searchDebounceTimer = null;
   view.searchEl.hidden = true;
   view.paneEl.classList.remove('search-open');
   try {
@@ -2387,27 +2419,37 @@ function onTerminalData(paneId, data) {
 function flashPanes(ids) {
   for (const id of ids) {
     const view = state.terminal.get(id);
-    if (!view) continue;
-    view.paneEl.classList.remove('term-flash');
-    // Force a reflow so the animation can restart on rapid typing.
-    void view.paneEl.offsetWidth;
+    if (!view || view.disposed) continue;
+    // Keep the flash continuously visible during rapid broadcast typing
+    // without forcing synchronous layout on every keystroke.
+    if (view.flashTimer) continue;
     view.paneEl.classList.add('term-flash');
-    clearTimeout(view.flashTimer);
-    view.flashTimer = setTimeout(() => view.paneEl.classList.remove('term-flash'), 300);
+    view.flashTimer = setTimeout(() => {
+      view.flashTimer = null;
+      view.paneEl.classList.remove('term-flash');
+    }, 300);
   }
 }
 
 // ------------------------------------------------------------------ fitting
 
-function fitTerminal(paneId) {
+function fitTerminal(paneId, { force = false } = {}) {
   const view = state.terminal.get(paneId);
   if (!view?.term || !view.host.isConnected) return;
-  if (view.host.clientWidth < 24 || view.host.clientHeight < 24) return;
+  const hostWidth = view.host.clientWidth;
+  const hostHeight = view.host.clientHeight;
+  if (hostWidth < 24 || hostHeight < 24) return;
+  if (!force && !view.fitDirty && hostWidth === view.lastFitWidth && hostHeight === view.lastFitHeight) {
+    return;
+  }
   try {
     view.fit.fit();
   } catch {
     return;
   }
+  view.lastFitWidth = hostWidth;
+  view.lastFitHeight = hostHeight;
+  view.fitDirty = false;
   const cols = view.term.cols;
   const rows = view.term.rows;
   if (cols !== view.lastCols || rows !== view.lastRows) {
@@ -2423,13 +2465,14 @@ function scheduleFitAll() {
   fitAllRaf = requestAnimationFrame(() => fitAll());
 }
 
-function fitAll({ forceResize = false } = {}) {
+function fitAll({ forceResize = false, force = false } = {}) {
+  const mustFit = forceResize || force;
   for (const [paneId, view] of state.terminal) {
     if (forceResize) {
       view.lastCols = 0;
       view.lastRows = 0;
     }
-    fitTerminal(paneId);
+    fitTerminal(paneId, { force: mustFit });
   }
 }
 
@@ -2449,7 +2492,15 @@ function focusTerminal(paneId) {
 
 function updateFocusClasses() {
   for (const [paneId, view] of state.terminal) {
-    view.paneEl.classList.toggle('is-focused', paneId === state.focusedPaneId);
+    const focused = paneId === state.focusedPaneId;
+    view.paneEl.classList.toggle('is-focused', focused);
+    if (view.term && view.term.options.cursorBlink !== focused) {
+      try {
+        view.term.options.cursorBlink = focused;
+      } catch {
+        // ignore option update failures
+      }
+    }
   }
 }
 
@@ -4030,12 +4081,16 @@ function openContextMenu(paneId, x, y) {
   state.contextMenuPaneId = paneId;
   state.contextMenuFileTarget = null;
   const hasSelection = Boolean(view.term?.hasSelection());
+  const buffer = view.term?.buffer?.active;
+  const scrolledUp = Boolean(buffer && buffer.viewportY < buffer.baseY);
   const isMax = state.maximizedPaneId === paneId;
   const isScriptPane = Boolean(state.panes.get(paneId)?.scriptCommand);
   els.contextMenu.innerHTML = `
     <button class="menu-item" type="button" data-menu-action="copy" ${hasSelection ? '' : 'disabled'}>复制<span class="shortcut">Ctrl+Shift+C</span></button>
     <button class="menu-item" type="button" data-menu-action="paste">粘贴<span class="shortcut">Ctrl+V</span></button>
     <button class="menu-item" type="button" data-menu-action="select-all">全选<span class="shortcut">Ctrl+Shift+A</span></button>
+    ${scrolledUp ? '<button class="menu-item" type="button" data-menu-action="scroll-bottom">滚动到底部</button>' : ''}
+    <button class="menu-item" type="button" data-menu-action="clear-terminal">清空终端视图</button>
     <div class="menu-sep"></div>
     <button class="menu-item" type="button" data-menu-action="rename">重命名窗格</button>
     <button class="menu-item" type="button" data-menu-action="maximize">${isMax ? '还原窗格' : '最大化窗格'}</button>
@@ -4284,6 +4339,20 @@ function handleContextMenuAction(action) {
       break;
     case 'select-all':
       view?.term?.selectAll();
+      focusTerminal(paneId);
+      break;
+    case 'scroll-bottom':
+      view?.term?.scrollToBottom();
+      focusTerminal(paneId);
+      break;
+    case 'clear-terminal':
+      try {
+        view?.term?.clear();
+        view?.searchAddon?.clearDecorations?.();
+      } catch {
+        // ignore terminal clear failures
+      }
+      if (view) view.recordDirty = true;
       focusTerminal(paneId);
       break;
     case 'rename':
@@ -4638,7 +4707,7 @@ function openHelpModal() {
             <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd></td><td>有选区时复制；无选区时照常发送 SIGINT（中断进程）</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>Insert</kbd></td><td>复制选中文本到系统剪贴板</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>V</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> / <kbd>Shift</kbd>+<kbd>Insert</kbd></td><td>粘贴（支持 bracketed paste、多行与中文）</td></tr>
-            <tr><td>鼠标右键</td><td>复制、粘贴、全选、重命名、最大化、指定智能体、导出回滚日志、关闭窗格</td></tr>
+            <tr><td>鼠标右键</td><td>复制、粘贴、全选、滚动到底部（向上滚动时）、清空终端视图、重命名、最大化、指定智能体、导出回滚日志、关闭窗格</td></tr>
             <tr><td>鼠标中键</td><td>粘贴剪贴板内容</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd></td><td>全选当前终端缓冲区</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭；搜索栏 Aa / W / .* 按钮或 Alt+C / Alt+W / Alt+R 切换区分大小写、全词、正则，可导出当前筛选结果）</td></tr>
@@ -10061,6 +10130,8 @@ function applyBrowserZoom(value) {
   } catch {
     // ignore
   }
+  for (const view of state.terminal.values()) view.fitDirty = true;
+  scheduleFitAll();
   return browserWindowSnapshot();
 }
 
