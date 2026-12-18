@@ -1036,32 +1036,9 @@ export class PaneManager extends EventEmitter {
     const pane = this.panes.get(paneId);
     if (!pane) return null;
     const seq = pane.seq;
-    const hasAfter = afterSeq !== null && afterSeq !== undefined && Number.isFinite(Number(afterSeq));
-    if (!hasAfter) {
-      return {
-        data: pane.replay.map((c) => c.data).join(''),
-        seq,
-        reset: true,
-        truncated: false,
-      };
-    }
-    const after = Number(afterSeq);
-    // Pane restarts clear the replay buffer without resetting seq. A client
-    // re-attaching with a seq at or before the restart boundary still has the
-    // pre-restart screen and must be reset instead of appending to stale output.
-    const crossedRestart =
-      after >= 0 && Number.isFinite(pane.restartSeq) && after <= pane.restartSeq;
-    if (crossedRestart && !pane.replay.length) {
-      return { data: '', seq, reset: true, truncated: false };
-    }
-    if (!crossedRestart && after >= seq) return { data: '', seq, reset: false, truncated: false };
-    const first = pane.replay[0];
-    const truncated = Boolean(
-      first &&
-        after >= 0 &&
-        (after + 1 < first.seq || (first.sliced && after < first.seq) || crossedRestart),
-    );
-    if (truncated) {
+    const replay = Array.isArray(pane.replay) ? pane.replay : [];
+    const replayData = () => replay.map((chunk) => chunk.data).join('');
+    const truncatedReplay = () => {
       // The client missed chunks that already fell out of the ring buffer.
       // Prefer a deterministic ANSI screen snapshot of the server mirror;
       // otherwise reset and replay everything still retained.
@@ -1089,17 +1066,48 @@ export class PaneManager extends EventEmitter {
         };
       }
       return {
-        data: pane.replay.map((c) => c.data).join(''),
+        data: replayData(),
         seq,
         reset: true,
         truncated: true,
       };
+    };
+    const afterNumber =
+      afterSeq === null || afterSeq === undefined || afterSeq === ''
+        ? Number.NaN
+        : Number(afterSeq);
+    const hasAfter = Number.isFinite(afterNumber) && afterNumber >= 0;
+    if (!hasAfter) {
+      const first = replay[0];
+      const baseline = Number.isFinite(Number(pane.restartSeq)) ? Number(pane.restartSeq) + 1 : 1;
+      const incomplete = Boolean(first && (first.sliced || Number(first.seq) > baseline));
+      if (incomplete) return truncatedReplay();
+      return {
+        data: replayData(),
+        seq,
+        reset: true,
+        truncated: false,
+      };
     }
-    const chunks = pane.replay.filter((c) => c.seq > after);
+    const after = afterNumber;
+    // Pane restarts clear the replay buffer without resetting seq. A client
+    // re-attaching with a seq at or before the restart boundary still has the
+    // pre-restart screen and must be reset instead of appending to stale output.
+    const crossedRestart = Number.isFinite(pane.restartSeq) && after <= pane.restartSeq;
+    if (crossedRestart && !replay.length) {
+      return { data: '', seq, reset: true, truncated: false };
+    }
+    if (!crossedRestart && after >= seq) return { data: '', seq, reset: false, truncated: false };
+    const first = replay[0];
+    const truncated = Boolean(
+      first && (after + 1 < first.seq || (first.sliced && after < first.seq) || crossedRestart),
+    );
+    if (truncated) return truncatedReplay();
+    const chunks = replay.filter((chunk) => chunk.seq > after);
     return {
-      data: chunks.map((c) => c.data).join(''),
+      data: chunks.map((chunk) => chunk.data).join(''),
       seq,
-      reset: after < 0,
+      reset: false,
       truncated: false,
     };
   }

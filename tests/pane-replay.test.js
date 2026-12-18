@@ -44,13 +44,53 @@ test('getReplay resets to the retained buffer when missed chunks were dropped', 
       reset: false,
       truncated: false,
     });
+    // A fresh attach with dropped chunks must be marked truncated (and use a
+    // snapshot when the headless mirror is available).
     assert.deepEqual(manager.getReplay('p1'), {
       data: 'cde',
       seq: 5,
       reset: true,
-      truncated: false,
+      truncated: true,
+    });
+    assert.deepEqual(manager.getReplay('p1', -1), {
+      data: 'cde',
+      seq: 5,
+      reset: true,
+      truncated: true,
     });
     assert.equal(manager.getReplay('missing', 1), null);
+
+    // A complete replay ring from the first chunk still resets without being
+    // marked truncated.
+    manager.panes.set('fresh', {
+      seq: 2,
+      restartSeq: null,
+      replay: [
+        { seq: 1, data: 'a' },
+        { seq: 2, data: 'b' },
+      ],
+    });
+    assert.deepEqual(manager.getReplay('fresh'), {
+      data: 'ab',
+      seq: 2,
+      reset: true,
+      truncated: false,
+    });
+    // A restart boundary changes the expected baseline for a fresh replay.
+    manager.panes.set('restarted', {
+      seq: 12,
+      restartSeq: 10,
+      replay: [
+        { seq: 11, data: 'new1' },
+        { seq: 12, data: 'new2' },
+      ],
+    });
+    assert.deepEqual(manager.getReplay('restarted'), {
+      data: 'new1new2',
+      seq: 12,
+      reset: true,
+      truncated: false,
+    });
   } finally {
     manager.panes.clear();
     manager.close();
@@ -160,6 +200,14 @@ test('getReplay uses an ANSI screen snapshot when the replay ring overflowed', a
     assert.match(replay.data, /green/);
     assert.ok(replay.data.includes('\x1b[2J'));
 
+    // Fresh attach also gets the snapshot instead of a partial raw tail.
+    const freshReplay = manager.getReplay('p1');
+    assert.equal(freshReplay.reset, true);
+    assert.equal(freshReplay.truncated, true);
+    assert.equal(freshReplay.snapshot, true);
+    assert.equal(freshReplay.seq, 9);
+    assert.match(freshReplay.data, /green/);
+
     // Client only missed retained chunks: incremental tail is still used.
     assert.deepEqual(manager.getReplay('p1', 8), {
       data: 'tail',
@@ -171,5 +219,30 @@ test('getReplay uses an ANSI screen snapshot when the replay ring overflowed', a
     manager.panes.clear();
     manager.close();
     term.dispose();
+  }
+});
+
+test('getReplay treats a tail-sliced single chunk as truncated on fresh attach', () => {
+  const manager = new PaneManager({
+    runtime: { catalog: { byId: new Map(), index: [] } },
+    processScan: false,
+    herdrBridge: false,
+    logger: { warn() {} },
+  });
+  try {
+    manager.panes.set('p1', {
+      seq: 1,
+      restartSeq: null,
+      replay: [{ seq: 1, data: 'tail', sliced: true }],
+    });
+    assert.deepEqual(manager.getReplay('p1'), {
+      data: 'tail',
+      seq: 1,
+      reset: true,
+      truncated: true,
+    });
+  } finally {
+    manager.panes.clear();
+    manager.close();
   }
 });

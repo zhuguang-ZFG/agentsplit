@@ -152,7 +152,7 @@ npm run release -- --build --publish # 一步构建、校验并发布
 | `Ctrl+V`（剪贴板为截图时） | 保存 PNG 到临时目录并插入文件路径（默认 `<tmp>/agentsplit-paste`，`AGENTSPLIT_PASTE_DIR` 可覆盖，上限 8 MB） |
 | 点击终端里的文件路径 | `src/app.js:12:5`、`C:\proj\file.ts:7`、`app.js:42` 等可点击，优先 `--goto` 定位行列（`AGENTSPLIT_EDITOR` 可覆盖） |
 
-- 应用**不注册**会抢占终端输入的全局快捷键；窗格管理全部通过标题栏按钮、右键菜单、侧栏完成。
+- 应用内快捷键（设置中心可自定义，终端聚焦时同样生效）不会注册为抢占终端输入的系统级全局快捷键；窗格管理也可通过标题栏按钮、右键菜单、侧栏完成。窗口与缩放面板另提供默认关闭的系统级全局快捷键（见下文「窗口与缩放」）。
 - 双击窗格标题重命名；点击智能体徽标可手动指定 agent 或恢复自动识别；拖动分隔条调整比例（双击等分，聚焦分隔条后方向键微调）；拖动窗格把手到另一窗格边缘可重排，拖到中央交换。
 - 新窗格自动聚焦终端；点击侧栏 / 按钮后焦点回到终端；关闭最后一个窗格显示空状态。
 - 终端字体优先使用本机 Nerd Font（如 `CaskaydiaCove Nerd Font Mono`），再回退 `Cascadia Mono` / Consolas，Powerline / oh-my-posh 提示符可正常显示。
@@ -303,7 +303,7 @@ flowchart LR
     PM["PaneManager: node-pty + 回放缓冲"]
     TERM["xterm-headless 屏幕镜像"]
     ID["识别器: 进程树 → 标题 → 输出"]
-    MAN["herdr 清单引擎（151 条规则）"]
+    MAN["herdr 清单引擎（23 份清单 / 152 条规则）"]
     PS["进程快照采样器"]
     WS["工程发现 / 目录浏览"]
     SRV --> PM --> TERM
@@ -471,7 +471,7 @@ flowchart LR
 | `AGENTSPLIT_PROCESS_INTERVAL_MS` | 进程采样间隔（默认 2500ms Windows / 1500ms POSIX） |
 | `AGENTSPLIT_IDLE_SETTLE_MS` | `working/blocked → idle` 稳定确认时间（默认 600ms） |
 | `AGENTSPLIT_OUTPUT_BATCH_MS` | WebSocket 终端输出合批间隔（毫秒，默认 16；`0` 关闭合批） |
-| 设置中心「终端」 | 字号、光标样式/闪烁、回滚行数（1000–50000）、选中即复制、多行粘贴确认；保存在 `<AGENTSPLIT_HOME>/settings.json` |
+| 设置中心「终端」 | 字号、字体族、行高（1.00–2.00）、配色主题（5 套内置 + 自定义 JSON）、光标样式/闪烁、回滚行数（1000–50000）、选中即复制、多行粘贴确认；保存在 `<AGENTSPLIT_HOME>/settings.json` |
 | `EMBIT_AGENT_CMD` | 覆盖 Embit 的 `embit-agent.cmd` 路径（默认依次检查 `~/embedded-agent/embit-agent.cmd` 和 PATH；`.cmd` shim 会解析到真实安装目录） |
 | `EMBIT_HOME` | Embit 状态目录（默认 `<embit 安装目录>\.embit`，自动 init、凭据与网关检查均遵循该变量） |
 | `OMP_PROFILE` | Oh My Pi 配置档名称：使用 `~/.omp/profiles/<name>/agent`，优先级高于 `PI_CODING_AGENT_DIR`（与 OMP 一致） |
@@ -507,7 +507,7 @@ npm test                  # 单元 + 真实 PTY 端到端 + 会话发现 + 终�
 - Hunk / Stash / 历史筛选：`applyFileHunk` 单 Hunk `--cached [--reverse]` stdin 补丁与无 Hunk/冲突错误；Stash unidiff、截断与元数据；提交历史 `author/since/until/branch` 过滤参数与非法分支拒绝。
 - 端口与导出增强：`netstat -ano` / `lsof` 解析、进程树过滤、端口排除、URL 规范化与命令缺失降级；ANSI 调色板、带样式转义的 HTML 日志导出、含 `</script>` 安全转义的回放 HTML 导出。
 - GitHub PR 行内协作：PR 详情解析 `headRefOid`/行内评论/仓库标签；`addPullRequestLineComment` 校验与 `gh api` 参数；集成测试覆盖 PR 评论、文件保存冲突与端口 API。
-- 交互与导出：窗格拖动交换（`swapPaneIds` 保持分叉比例与树结构）、可配置快捷键（新建 Shell / 上下窗格 / 窗格搜索 / 广播 / 关闭 / 重启 / 最大化）规范化；终端日志与搜索结果导出格式（头部信息、大小写不敏感匹配、行号、非法文件名字符清理）；文件管理器 `reveal/openDir` 跨平台参数。
+- 交互与导出：窗格拖动交换（`swapPaneIds` 保持分叉比例与树结构）、可配置快捷键（命令面板、项目搜索、新建窗格、新建 Shell、上下窗格、窗格搜索、广播、关闭 / 重启 / 最大化、切换侧栏、上一条 / 下一条命令）规范化；终端日志与搜索结果导出格式（头部信息、大小写不敏感匹配、行号、非法文件名字符清理）；文件管理器 `reveal/openDir` 跨平台参数。
 - 重连与录制优化：回放缓冲落后时 `getReplay` 返回 `reset: true, truncated: true` 并重放保留窗口，避免把尾部输出追加到过期屏幕；`SocketClient` 忽略被 `reconnectNow()` 替换的旧套接字迟到的 `close` 事件，不误报断开或触发多余重连；终端录制改由 xterm 写入回调标记脏数据、每秒仅对发生输出的窗格抓取帧，达到帧数/字节上限后停止采样，销毁窗格时清理初始化定时器与终端引用；侧栏会话列表内容未变化时不重建 DOM；回环绑定拒绝非回环 `Host`，Electron 导航按完整 origin 校验。
 - 全量功能增强：WebSocket 输出 16ms 合批与顺序/attach 去重（`ws-batch` 单测）、截断回放 ANSI 屏幕快照（普通/备用屏幕、颜色、最大行数/字符数、光标位置与 `getReplay` 回退，见 `terminal-snapshot`/`pane-replay` 单测）、窗格搜索区分大小写/全词/正则及导出文件头记录选项（`terminal-export` 单测）、编辑历史合并连续输入/撤销重做/上限裁剪（`edit-history` 单测）、系统通知负载清洗与 `paneId` 校验（`notification` 单测）及设置 `notificationSound` 持久化。
 - GitHub 协作：通知全部已读与单线程已读、PR 草稿切换与标签/审查人增删、Actions 重新运行（`--failed`）及参数校验；PR 详情解析标签与请求审查人。

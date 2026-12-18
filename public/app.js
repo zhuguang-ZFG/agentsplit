@@ -1757,6 +1757,7 @@ function createPaneView(paneId) {
     bellDisposable: null,
     writeBacklog: '',
     terminalWriting: false,
+    pendingReplayQueue: [],
     searchResults: null,
     searchInvalidRegex: null,
     searchResultsDisposable: null,
@@ -3681,33 +3682,35 @@ function openAllPanesSearchModal(initialQuery = '') {
 }
 
 function applyReplayToView(view, msg) {
-  if (!view?.term) return;
+  if (!view?.term || view.disposed) return;
   const restoreMarks = msg.snapshot && Array.isArray(msg.commandMarks) ? msg.commandMarks : null;
-  if (msg.reset || msg.truncated) {
+  const resets = Boolean(msg.reset || msg.truncated);
+  if (resets) {
+    // A reset supersedes queued live output that arrived before this replay.
     view.writeBacklog = '';
-    try {
-      view.term.reset();
-    } catch {
-      // ignore
-    }
-    resetCommandMarkRecords(view);
-    markPaneRecordDirty(view);
-  }
-  const markEpoch = Number(view.commandMarkEpoch) || 0;
-  if (msg.data) {
-    view.term.write(msg.data, () => {
-      if (!view.disposed && markEpoch === (Number(view.commandMarkEpoch) || 0) && restoreMarks) {
-        restoreCommandMarksFromSnapshot(view, restoreMarks);
-      }
-      markPaneRecordDirty(view);
-    });
+    view.pendingReplayQueue.push({ kind: 'replay', msg, restoreMarks });
+    flushTerminalOutput(view);
+  } else if (msg.data) {
+    // Incremental replays are newer than queued live chunks; append them to
+    // the backlog so no chunk can overtake an older pending write.
+    view.writeBacklog = (view.writeBacklog || '') + msg.data;
+    if (view.writeBacklog.length > MAX_CLIENT_WRITE_BACKLOG) triggerClientOutputResync();
+    else flushTerminalOutput(view);
   } else if (restoreMarks) {
-    restoreCommandMarksFromSnapshot(view, restoreMarks);
+    view.pendingReplayQueue.push({ kind: 'replay', msg, restoreMarks });
+    flushTerminalOutput(view);
   }
   if (Number.isFinite(msg.seq)) {
     const prev = state.lastSeq.get(view.paneId);
     state.lastSeq.set(view.paneId, Math.max(Number.isFinite(prev) ? prev : -1, msg.seq));
   }
+}
+
+function queueTerminalReset(view) {
+  if (!view?.term || view.disposed) return;
+  view.writeBacklog = '';
+  view.pendingReplayQueue.push({ kind: 'reset' });
+  flushTerminalOutput(view);
 }
 
 function markPaneRecordDirty(view) {
@@ -4100,11 +4103,56 @@ function onTerminalData(paneId, data) {
 
 function flushTerminalOutput(view) {
   if (!view || view.disposed || !view.term || view.terminalWriting) return;
+  const term = view.term;
+  while (Array.isArray(view.pendingReplayQueue) && view.pendingReplayQueue.length) {
+    const action = view.pendingReplayQueue.shift();
+    if (!action) continue;
+    if (view.disposed || view.term !== term) return;
+    if (action.kind === 'reset') {
+      try {
+        term.reset();
+      } catch {
+        // ignore
+      }
+      resetCommandMarkRecords(view);
+      markPaneRecordDirty(view);
+      continue;
+    }
+    const msg = action.msg || {};
+    if (msg.reset || msg.truncated) {
+      try {
+        term.reset();
+      } catch {
+        // ignore
+      }
+      resetCommandMarkRecords(view);
+      markPaneRecordDirty(view);
+    }
+    if (msg.data) {
+      view.terminalWriting = true;
+      const markEpoch = Number(view.commandMarkEpoch) || 0;
+      const restoreMarks = action.restoreMarks;
+      try {
+        term.write(msg.data, () => {
+          view.terminalWriting = false;
+          if (view.disposed || view.term !== term) return;
+          if (markEpoch === (Number(view.commandMarkEpoch) || 0) && restoreMarks) {
+            restoreCommandMarksFromSnapshot(view, restoreMarks);
+          }
+          markPaneRecordDirty(view);
+          flushTerminalOutput(view);
+        });
+      } catch {
+        view.terminalWriting = false;
+      }
+      return;
+    }
+    if (action.restoreMarks) restoreCommandMarksFromSnapshot(view, action.restoreMarks);
+  }
   const data = view.writeBacklog || '';
   if (!data) return;
   view.writeBacklog = '';
   view.terminalWriting = true;
-  const term = view.term;
   try {
     term.write(data, () => {
       view.terminalWriting = false;
@@ -4131,8 +4179,13 @@ function queueTerminalOutput(view, data) {
 function triggerClientOutputResync() {
   if (state.outputResyncInProgress) return;
   state.outputResyncInProgress = true;
+  // The attach replay supersedes all pending live chunks/actions.
+  state.pendingData.clear();
+  state.pendingReplay.clear();
   for (const view of state.terminal.values()) {
-    if (view) view.writeBacklog = '';
+    if (!view) continue;
+    view.writeBacklog = '';
+    view.pendingReplayQueue = [];
   }
   let attempts = 0;
   const send = () => {
@@ -6012,16 +6065,8 @@ function removePaneLocally(paneId) {
 async function restartPane(paneId) {
   if (!state.panes.has(paneId)) return;
   const view = state.terminal.get(paneId);
-  // Reset immediately for a responsive feel; the server also emits pane-reset.
-  if (view?.term) {
-    view.writeBacklog = '';
-    try {
-      view.term.reset();
-    } catch {
-      // ignore
-    }
-    resetCommandMarkRecords(view);
-  }
+  // Reset through the write queue so pending xterm writes cannot land after reset.
+  queueTerminalReset(view);
   clearPendingForPane(paneId);
   try {
     const { pane } = await apiFetch(`/api/panes/${encodeURIComponent(paneId)}/restart`, { method: 'POST' });
@@ -14704,13 +14749,7 @@ function handleSocketMessage(message) {
       const view = state.terminal.get(message.paneId);
       clearPendingForPane(message.paneId);
       if (view?.term) {
-        view.writeBacklog = '';
-        try {
-          view.term.reset();
-        } catch {
-          // ignore
-        }
-        resetCommandMarkRecords(view);
+        queueTerminalReset(view);
         view.recordDirty = true;
       }
       scheduleSessionsRefresh(350);
