@@ -10,7 +10,7 @@ import { selectForegroundAgent, detectAgentFromSignals, identifyProcess } from '
 import { resolveShell, buildSpawnSpec, resolveWorkingDirectory } from './shell.js';
 import { discoverShellProfiles, findShellProfile, publicShellProfile } from './shell-profiles.js';
 import { CommandMarkScanner } from './command-marks.js';
-import { ensureShellIntegrationScripts } from './shell-integration.js';
+import { ensureShellIntegrationScripts, syncClinkUserScript } from './shell-integration.js';
 import { ProcessSampler } from './processes.js';
 import { discoverProjectSessions } from './sessions.js';
 import { embitNeedsInit, embitMagpieRuntimeEnv, readEmbitSessions } from './embit.js';
@@ -951,6 +951,9 @@ export class PaneManager extends EventEmitter {
   _spawnSpecForPane(pane, adapter, launchCommand) {
     const effectiveShell = adapter ? this.shell : pane.shellProfile || this.shell;
     let shellIntegration = null;
+    if (!adapter && !launchCommand && effectiveShell.kind === 'cmd') {
+      syncClinkUserScript({ enabled: this.shellAutoIntegration, env: this.env });
+    }
     if (!adapter && !launchCommand && this.shellAutoIntegration) {
       if (effectiveShell.kind === 'powershell') {
         const files = this._shellIntegrationScriptFiles();

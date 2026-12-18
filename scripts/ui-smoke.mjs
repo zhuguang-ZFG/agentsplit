@@ -210,13 +210,88 @@ async function main() {
     await wait(150);
     const closed = await evaluate(cdp, `document.querySelectorAll('.modal').length`);
     if (closed !== 0) throw new Error(`Escape did not close modal: ${closed}`);
+    await evaluate(
+      cdp,
+      `(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'O', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+        return true;
+      })()`,
+    );
+    await wait(200);
+    const quickOpen = await evaluate(
+      cdp,
+      `(() => {
+        const m = document.querySelector('.modal');
+        return { count: document.querySelectorAll('.modal').length, title: m?.querySelector('.modal-title')?.textContent || '', hasInput: Boolean(document.getElementById('quick-open-input')) };
+      })()`,
+    );
+    if (quickOpen.count !== 1 || !quickOpen.title.includes('快速打开工程文件') || !quickOpen.hasInput) {
+      throw new Error(`Quick Open did not open: ${JSON.stringify(quickOpen)}`);
+    }
+    await evaluate(
+      cdp,
+      `(() => {
+        const input = document.getElementById('quick-open-input');
+        input.value = 'package.json';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`,
+    );
+    const quickDeadline = Date.now() + 5000;
+    let quickResult = false;
+    while (Date.now() < quickDeadline) {
+      try {
+        quickResult = await evaluate(
+          cdp,
+          `document.querySelectorAll('#quick-open-list .command-item').length > 0`,
+        );
+      } catch {
+        quickResult = false;
+      }
+      if (quickResult) break;
+      await wait(150);
+    }
+    if (!quickResult) throw new Error('Quick Open search returned no results for package.json');
+    await evaluate(
+      cdp,
+      `(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        return true;
+      })()`,
+    );
+    await wait(150);
     const moduleOk = await evaluate(
       cdp,
-      `import('/src/terminal-input-queue.js').then((m) => typeof m.TerminalInputQueue === 'function' && typeof m.splitTerminalInput === 'function')`,
+      `import('/src/terminal-input-queue.js').then((m) => {
+        if (typeof m.TerminalInputQueue !== 'function' || typeof m.splitTerminalInput !== 'function') return false;
+        const q = new m.TerminalInputQueue({ maxChars: 5, maxChunkChars: 2 });
+        const queued = q.enqueue('p', 'abcdef');
+        const sent = [];
+        const drained = q.drain('p', (chunk) => { sent.push(chunk); return true; });
+        return queued.dropped === 1 && sent.join('') === 'bcdef' && drained.remaining === 0 && q.pending('p') === 0;
+      })`,
     );
-    if (!moduleOk) throw new Error('client module did not load in browser');
+    if (!moduleOk) throw new Error('client input queue module failed in browser');
+    const pendingOk = await evaluate(
+      cdp,
+      `import('/src/pending-output.js').then((m) => {
+        const store = new m.PendingOutputStore({ maxChars: 4 });
+        store.append('p', '123456');
+        return store.takeChunks('p').join('') === '3456';
+      })`,
+    );
+    if (!pendingOk) throw new Error('client pending output module failed in browser');
+    const workspaceOk = await evaluate(
+      cdp,
+      `(() => {
+        const prefs = JSON.parse(localStorage.getItem('agentsplit.prefs.v2') || 'null');
+        const entries = Object.values(prefs?.workspaces || {});
+        return entries.length > 0 && entries.some((item) => item && item.layout);
+      })()`,
+    );
+    if (!workspaceOk) throw new Error('per-project workspace prefs were not persisted');
     if (cdp.errors.length) throw new Error(`page exceptions: ${cdp.errors.slice(0, 3).join(' | ')}`);
-    console.log('UI smoke passed: boot, modal guard, Escape, client module, no page exceptions.');
+    console.log('UI smoke passed: boot, modal guard, Quick Open, client modules, workspace prefs, no page exceptions.');
   } finally {
     try {
       cdp?.ws?.close();

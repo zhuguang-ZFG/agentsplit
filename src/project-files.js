@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { findExecutable } from './catalog.js';
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'release', 'dist', '.next', '.cache', '__pycache__']);
@@ -473,6 +474,50 @@ export async function writeProjectFile(
   };
 }
 
+function runNodeSearchWorker(root, query, maxResults, options, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let worker;
+    try {
+      worker = new Worker(new URL('./project-files-worker.js', import.meta.url), {
+        workerData: { root, query, limit: maxResults, ...options },
+      });
+    } catch (err) {
+      reject(httpError(500, `搜索失败：${err?.message || err}`, 'SEARCH_FAILED'));
+      return;
+    }
+    let settled = false;
+    const finish = (err, result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      worker.terminate().catch(() => {});
+      if (err) reject(err);
+      else resolve(result);
+    };
+    const timer = setTimeout(
+      () => finish(httpError(504, '搜索超时：正则表达式可能过于复杂，请简化后重试', 'SEARCH_TIMEOUT')),
+      Math.max(50, Number(timeoutMs) || 5000),
+    );
+    timer.unref?.();
+    worker.once('message', (msg) => {
+      if (msg?.ok) finish(null, msg.result);
+      else {
+        finish(
+          httpError(
+            Number(msg?.error?.status) || 500,
+            `搜索失败：${msg?.error?.message || '未知错误'}`,
+            msg?.error?.code || 'SEARCH_FAILED',
+          ),
+        );
+      }
+    });
+    worker.once('error', (err) => finish(httpError(500, `搜索失败：${err.message}`, 'SEARCH_FAILED')));
+    worker.once('exit', (code) => {
+      if (!settled) finish(httpError(500, `搜索进程异常退出（${code ?? 'unknown'}）`, 'SEARCH_FAILED'));
+    });
+  });
+}
+
 /** Search file names and text content inside a project (ripgrep first, Node fallback). */
 export async function searchProjectFiles(
   projectPath,
@@ -486,6 +531,7 @@ export async function searchProjectFiles(
     include = '',
     exclude = '',
     type = '',
+    searchTimeoutMs = 5000,
   } = {},
 ) {
   const { root } = await resolveProjectTarget(projectPath, '');
@@ -506,15 +552,31 @@ export async function searchProjectFiles(
   }
   const matcher = createFilterMatcher({ include: includeList, exclude: excludeList, types: typeList });
   const maxResults = Math.max(1, Math.min(200, Number(limit) || 100));
-  const rg = useRg ? findExecutable('rg', { env }) : null;
-  if (!rg) {
+  const runNodeFallback = () => {
+    if (filters.regex && Number(searchTimeoutMs) > 0) {
+      return runNodeSearchWorker(
+        root,
+        cleanQuery,
+        maxResults,
+        {
+          caseSensitive: filters.caseSensitive,
+          regex: true,
+          include: includeList.join('\n'),
+          exclude: excludeList.join('\n'),
+          type: typeList.join('\n'),
+        },
+        searchTimeoutMs,
+      );
+    }
     return searchProjectFilesWithNode(root, cleanQuery, maxResults, {
       caseSensitive: filters.caseSensitive,
       regex: filters.regex,
       filters,
       matcher,
     });
-  }
+  };
+  const rg = useRg ? findExecutable('rg', { env }) : null;
+  if (!rg) return runNodeFallback();
   try {
     const globs = buildRgGlobs({ include: includeList, exclude: excludeList, types: typeList });
     const nameArgs = [
@@ -597,11 +659,6 @@ export async function searchProjectFiles(
       filters,
     };
   } catch {
-    return searchProjectFilesWithNode(root, cleanQuery, maxResults, {
-      caseSensitive: filters.caseSensitive,
-      regex: filters.regex,
-      filters,
-      matcher,
-    });
+    return runNodeFallback();
   }
 }

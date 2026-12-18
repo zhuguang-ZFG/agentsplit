@@ -1,0 +1,25 @@
+import { parentPort, workerData } from 'node:worker_threads';
+import { searchProjectFiles } from './project-files.js';
+
+try {
+  const result = await searchProjectFiles(workerData.root, workerData.query, {
+    useRg: false,
+    searchTimeoutMs: 0,
+    limit: workerData.limit,
+    caseSensitive: workerData.caseSensitive,
+    regex: workerData.regex,
+    include: workerData.include,
+    exclude: workerData.exclude,
+    type: workerData.type,
+  });
+  parentPort.postMessage({ ok: true, result });
+} catch (err) {
+  parentPort.postMessage({
+    ok: false,
+    error: {
+      message: err?.message || String(err),
+      status: err?.status || 500,
+      code: err?.code,
+    },
+  });
+}

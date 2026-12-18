@@ -5,6 +5,7 @@ import path from 'node:path';
 export const DEFAULT_SHORTCUTS = Object.freeze({
   commandPalette: 'Ctrl+Shift+P',
   projectSearch: 'Ctrl+Shift+S',
+  quickOpen: 'Ctrl+Shift+O',
   newPane: 'Ctrl+Shift+N',
   newShell: 'Ctrl+Shift+T',
   nextPane: 'Ctrl+Shift+ArrowRight',
@@ -22,6 +23,7 @@ export const DEFAULT_SHORTCUTS = Object.freeze({
 const SHORTCUT_ACTIONS = [
   'commandPalette',
   'projectSearch',
+  'quickOpen',
   'newPane',
   'newShell',
   'nextPane',

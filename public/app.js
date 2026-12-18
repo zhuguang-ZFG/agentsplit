@@ -578,6 +578,7 @@ const state = {
   lastSeq: new Map(),
   pendingData: new PendingOutputStore({ maxChars: 1024 * 1024 }),
   pendingReplay: new Map(),
+  workspaceLayouts: {},
   prevStatus: new Map(),
   recentCwds: [],
   recentAgents: [],
@@ -814,6 +815,24 @@ function loadPrefs() {
       }
       state.projectFilesOpen = raw.projectFilesOpen === true;
       state.projectPath = typeof raw.projectPath === 'string' ? raw.projectPath : '';
+      if (raw.workspaces && typeof raw.workspaces === 'object' && !Array.isArray(raw.workspaces)) {
+        for (const [key, item] of Object.entries(raw.workspaces)) {
+          if (item && typeof item === 'object' && !Array.isArray(item) && item.layout) {
+            state.workspaceLayouts[key] = item;
+          }
+        }
+        const restored = state.projectPath ? state.workspaceLayouts[normalizeProjectKey(state.projectPath)] : null;
+        if (restored?.layout) {
+          state.layout = restored.layout;
+          if (typeof restored.focusedPaneId === 'string') state.focusedPaneId = restored.focusedPaneId;
+          if (typeof restored.maximizedPaneId === 'string') state.maximizedPaneId = restored.maximizedPaneId;
+          if (Array.isArray(restored.broadcastTargets)) {
+            state.broadcastTargets = restored.broadcastTargets.filter((id) => typeof id === 'string');
+          }
+          if (typeof restored.broadcast === 'boolean') state.broadcast = restored.broadcast;
+          if (typeof restored.shellProfileId === 'string') state.lastShellProfileId = restored.shellProfileId;
+        }
+      }
       const filters = raw.searchFilters && typeof raw.searchFilters === 'object' ? raw.searchFilters : null;
       if (filters) {
         state.projectFiles.searchCaseSensitive = filters.caseSensitive === true;
@@ -902,6 +921,22 @@ function loadPrefs() {
 function savePrefsNow() {
   if (!state.ready) return;
   try {
+    if (state.projectPath) {
+      const key = normalizeProjectKey(state.projectPath);
+      state.workspaceLayouts[key] = {
+        layout: state.layout,
+        focusedPaneId: state.focusedPaneId,
+        maximizedPaneId: state.maximizedPaneId,
+        broadcast: Boolean(state.broadcast),
+        broadcastTargets: state.broadcastTargets.slice(0, 6),
+        shellProfileId: state.lastShellProfileId || 'default',
+        updatedAt: Date.now(),
+      };
+      const retained = Object.entries(state.workspaceLayouts)
+        .sort((a, b) => Number(b[1]?.updatedAt) - Number(a[1]?.updatedAt))
+        .slice(0, 20);
+      state.workspaceLayouts = Object.fromEntries(retained);
+    }
     localStorage.setItem(
       LAYOUT_KEY,
       JSON.stringify({
@@ -912,6 +947,7 @@ function savePrefsNow() {
         sidebarWidth: state.sidebarWidth,
         projectFilesOpen: state.projectFilesOpen,
         projectPath: state.projectPath,
+        workspaces: state.workspaceLayouts,
         searchFilters: {
           caseSensitive: state.projectFiles.searchCaseSensitive,
           regex: state.projectFiles.searchRegex,
@@ -1162,6 +1198,10 @@ function setProjectPath(target, { silent = false } = {}) {
   const next = String(target || '').trim();
   if (!next) return;
   const changed = normalizeProjectKey(next) !== normalizeProjectKey(state.projectPath);
+  if (changed) {
+    // Persist the outgoing project's layout before switching context.
+    savePrefsNow();
+  }
   state.projectPath = next;
   updateProjectChip();
   savePrefsDebounced();
@@ -1175,11 +1215,41 @@ function setProjectPath(target, { silent = false } = {}) {
     state.projectSessionsLoading = false;
     renderProjectSessions();
     if (state.ready) {
+      if (!silent) applyProjectWorkspace(next);
       resetProjectFiles();
       refreshProjectSessions({ force: true });
       maybeApplyBoundProfile(next);
     }
   }
+}
+
+function applyProjectWorkspace(target) {
+  const saved = state.workspaceLayouts[normalizeProjectKey(target)];
+  if (!saved?.layout) return false;
+  const liveIds = Array.from(state.panes.keys());
+  if (!liveIds.length) return false;
+  const relevantIds = collectPaneIds(saved.layout).filter((id) => state.panes.has(id));
+  if (!relevantIds.length) return false;
+  state.layout = saved.layout;
+  if (saved.focusedPaneId && state.panes.has(saved.focusedPaneId)) {
+    state.focusedPaneId = saved.focusedPaneId;
+  }
+  state.maximizedPaneId =
+    saved.maximizedPaneId && state.panes.has(saved.maximizedPaneId) ? saved.maximizedPaneId : null;
+  state.broadcastTargets = Array.isArray(saved.broadcastTargets)
+    ? saved.broadcastTargets.filter((id) => state.panes.has(id))
+    : [];
+  state.broadcast = Boolean(saved.broadcast && state.broadcastTargets.length);
+  if (
+    typeof saved.shellProfileId === 'string' &&
+    state.shellProfiles.some((profile) => profile.id === saved.shellProfileId)
+  ) {
+    state.lastShellProfileId = saved.shellProfileId;
+    saveShellProfilePref();
+  }
+  renderWorkspace();
+  updateBroadcastUI();
+  return true;
 }
 
 function syncTrayState() {
@@ -5046,6 +5116,7 @@ function toggleBroadcast(force) {
   if (force === false || (state.broadcast && force !== true)) {
     state.broadcast = false;
     updateBroadcastUI();
+    savePrefsDebounced();
     return;
   }
   openBroadcastModal();
@@ -5130,6 +5201,7 @@ function openBroadcastModal() {
         state.broadcastTargets = ids;
         state.broadcast = true;
         updateBroadcastUI();
+        savePrefsDebounced();
         close({ restoreFocus: false, silent: true });
         showToast({
           tone: 'success',
@@ -5194,6 +5266,7 @@ function handleAppShortcut(event) {
     const focusedPaneId = state.focusedPaneId && state.panes.has(state.focusedPaneId) ? state.focusedPaneId : null;
     if (action === 'commandPalette') openCommandPalette();
     else if (action === 'projectSearch') focusProjectSearch();
+    else if (action === 'quickOpen') openQuickOpenModal();
     else if (action === 'newPane') openLaunchModal();
     else if (action === 'newShell') spawnSplit('row');
     else if (action === 'nextPane') cyclePaneFocus(1);
@@ -5599,6 +5672,138 @@ function openFilePreviewModal(relPath, line = 1) {
           if (!modal.isConnected) return;
           bodyEl.innerHTML = `<div class="form-error">${esc(err?.message || '读取文件失败')}</div>`;
         });
+    },
+  });
+}
+
+function openQuickOpenModal() {
+  const projectPath = state.projectPath || '';
+  if (!projectPath) {
+    showToast({ tone: 'warning', title: '未选择工程', text: '请先选择工程后再快速打开文件。' });
+    return;
+  }
+  let requestSeq = 0;
+  let timer = null;
+  let results = [];
+  let selected = 0;
+  let loading = false;
+  let error = '';
+  const html = `
+    ${modalHeader('快速打开工程文件', `工程：${projectNameOf(projectPath)} · ↑↓ 选择 · Enter 打开 · Esc 关闭`)}
+    <div class="modal-body">
+      <input class="text-input command-input" id="quick-open-input" type="text" placeholder="输入文件名或路径片段…" autocomplete="off" spellcheck="false" autofocus />
+      <div class="command-list" id="quick-open-list"></div>
+    </div>
+    <div class="modal-foot">
+      <span class="window-hint">在应用内打开文件预览；可在预览中切换到编辑器或直接编辑</span>
+      <span class="foot-spacer"></span>
+      <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
+    </div>`;
+  openModal({
+    html,
+    small: true,
+    onClose() {
+      clearTimeout(timer);
+      timer = null;
+    },
+    onMount(modal, close) {
+      const input = modal.querySelector('#quick-open-input');
+      const list = modal.querySelector('#quick-open-list');
+      const render = () => {
+        if (!modal.isConnected || !list) return;
+        if (loading) {
+          list.innerHTML = '<div class="command-empty">正在搜索工程文件…</div>';
+          return;
+        }
+        if (error) {
+          list.innerHTML = `<div class="form-error">${esc(error)}</div>`;
+          return;
+        }
+        if (!input.value.trim()) {
+          list.innerHTML = '<div class="command-empty">输入文件名或路径片段开始搜索</div>';
+          return;
+        }
+        if (!results.length) {
+          list.innerHTML = '<div class="command-empty">没有匹配的文件</div>';
+          return;
+        }
+        list.innerHTML = results
+          .map(
+            (item, index) => `
+          <button class="command-item ${index === selected ? 'is-selected' : ''}" type="button" data-quick-open-index="${index}">
+            <span class="command-title">${esc(item.path)}${item.line ? `:${item.line}` : ''}</span>
+            <span class="command-hint">${esc(item.kind === 'filename' ? '文件名' : item.text || '内容匹配')}</span>
+          </button>`,
+          )
+          .join('');
+      };
+      const choose = (index) => {
+        const item = results[index];
+        if (!item?.path) return;
+        close({ restoreFocus: false, silent: true });
+        openFilePreviewModal(item.path, item.line || 1);
+      };
+      const search = async () => {
+        const query = input.value.trim();
+        if (!query) {
+          requestSeq += 1;
+          loading = false;
+          error = '';
+          results = [];
+          selected = 0;
+          render();
+          return;
+        }
+        const seq = ++requestSeq;
+        loading = true;
+        error = '';
+        render();
+        try {
+          const data = await apiFetch(
+            `/api/project/search?path=${encodeURIComponent(projectPath)}&q=${encodeURIComponent(query)}&limit=50`,
+          );
+          if (seq !== requestSeq || !modal.isConnected) return;
+          results = (Array.isArray(data?.results) ? data.results : []).filter((item) => item?.path).slice(0, 50);
+          selected = 0;
+          loading = false;
+          render();
+        } catch (err) {
+          if (seq !== requestSeq || !modal.isConnected) return;
+          results = [];
+          loading = false;
+          error = err?.message || '搜索工程文件失败';
+          render();
+        }
+      };
+      input.addEventListener('input', () => {
+        clearTimeout(timer);
+        timer = setTimeout(search, 120);
+      });
+      input.addEventListener('keydown', (event) => {
+        if (event.isComposing) return;
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          if (results.length) {
+            selected = (selected + 1) % results.length;
+            render();
+          }
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          if (results.length) {
+            selected = (selected - 1 + results.length) % results.length;
+            render();
+          }
+        } else if (event.key === 'Enter') {
+          event.preventDefault();
+          choose(selected);
+        }
+      });
+      list.addEventListener('click', (event) => {
+        const row = event.target.closest('[data-quick-open-index]');
+        if (!row) return;
+        choose(Number(row.dataset.quickOpenIndex));
+      });
+      render();
     },
   });
 }
@@ -7932,6 +8137,13 @@ function buildPaletteCommands() {
   const projects = uniqueStrings([state.projectPath, ...state.recentCwds].filter(Boolean)).slice(0, 10);
   const recentScripts = state.projectPath ? recentScriptsForProject(state.projectPath).slice(0, 5) : [];
   return [
+    {
+      id: 'quick-open',
+      title: '快速打开工程文件…',
+      hint: '按文件名 / 路径片段快速预览或编辑当前工程文件 (Ctrl+Shift+O)',
+      keywords: 'quick open file project search 快速 打开 文件',
+      run: () => openQuickOpenModal(),
+    },
     {
       id: 'new-pane',
       title: '新建智能体 / 终端窗格',
@@ -10755,7 +10967,7 @@ function openSettingsModal(options = {}) {
         <label class="settings-check"><input type="checkbox" id="settings-confirm-paste" ${state.settings.confirmMultilinePaste !== false ? 'checked' : ''} /><span>粘贴多行内容前确认（防止误执行多条命令）</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-magpie-autostart" ${state.settings.magpieAutoStart ? 'checked' : ''} /><span>启动 AgentSplit 时自动启动内置 Magpie 网关</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-shell-auto-integration" ${state.settings.shellAutoIntegration ? 'checked' : ''} /><span>自动加载 Shell OSC 133 集成（PowerShell / Bash / Zsh / Git Bash，新开窗格生效）</span></label>
-        <div class="window-hint">终端外观设置立即生效；Shell 自动集成仅对随后新建的匹配 Shell 窗格生效（不改写用户 profile；Bash 使用临时 --rcfile，Zsh 使用临时 ZDOTDIR）；cmd/Clink 可使用生成目录中的 <code>agentsplit-clink.lua</code>；Magpie 自动启动修改在下次启动 AgentSplit（含后台守护重启）时生效。</div>
+        <div class="window-hint">终端外观设置立即生效；Shell 自动集成仅对随后新建的匹配 Shell 窗格生效（不改写用户 profile；Bash 使用临时 --rcfile，Zsh 使用临时 ZDOTDIR）；cmd/Clink 会在已有 Clink profile 目录写入独立的 <code>agentsplit-osc133.lua</code>（不覆盖用户脚本）；Magpie 自动启动修改在下次启动 AgentSplit（含后台守护重启）时生效。</div>
         <div class="config-actions">
           <button class="btn btn-mini" type="button" id="settings-terminal-reset">恢复默认外观</button>
           <span class="window-hint">重置字体、字号、行高、光标样式与主题，不影响 Shell 类型与快捷键。</span>

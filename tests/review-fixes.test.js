@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ensureShellIntegrationScripts } from '../src/shell-integration.js';
+import { ensureShellIntegrationScripts, syncClinkUserScript } from '../src/shell-integration.js';
 import { buildSpawnSpec } from '../src/shell.js';
 import { isPathInsideProject } from '../src/sessions.js';
 import { describeOmpAsync } from '../src/omp-pi.js';
+import { ProcessSampler } from '../src/processes.js';
+import { searchProjectFiles } from '../src/project-files.js';
+import { DEFAULT_SHORTCUTS as CLIENT_SHORTCUTS } from '../public/src/shortcuts.js';
+import { DEFAULT_SHORTCUTS as SERVER_SHORTCUTS } from '../src/settings.js';
 
 test('shell integration materializes Bash/Zsh bootstraps and Clink script', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-shell-auto-'));
@@ -80,4 +84,71 @@ test('describeOmpAsync reports a non-installed status without spawning', async (
   const info = await describeOmpAsync(null, process.cwd(), {});
   assert.equal(info.installed, false);
   assert.equal(info.herdrExtension, false);
+});
+
+test('ProcessSampler refreshes expired cwd cache entries and reuses fresh ones', async () => {
+  const sampler = new ProcessSampler({
+    platform: 'win32',
+    enabled: true,
+    cwdCacheTtlMs: 1000,
+    cwdNeed: () => true,
+  });
+  const calls = [];
+  sampler._workerRequest = async (command) => {
+    calls.push(command);
+    if (command === 'snapshot') {
+      return new Map([[10, { pid: 10, createdAt: 5, name: 'agent', commandLine: 'agent', cwd: '' }]]);
+    }
+    return { 10: '/fresh' };
+  };
+  sampler.cwdCache.set('10:5', { cwd: '/stale', at: Date.now() - 5000 });
+  const first = await sampler._windowsSnapshot();
+  assert.equal(first.get(10).cwd, '/fresh');
+  assert.ok(calls.some((command) => command.startsWith('cwds 10')));
+  calls.length = 0;
+  sampler.cwdCache.set('10:5', { cwd: '/fresh', at: Date.now() });
+  const second = await sampler._windowsSnapshot();
+  assert.equal(second.get(10).cwd, '/fresh');
+  assert.deepEqual(calls, ['snapshot']);
+});
+
+test('regex search runs in a bounded worker and returns matches', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-search-worker-'));
+  try {
+    fs.writeFileSync(path.join(root, 'a.txt'), 'CaseNeedle\nother\n');
+    const result = await searchProjectFiles(root, 'Case(Needle|Other)', {
+      regex: true,
+      useRg: false,
+      searchTimeoutMs: 5000,
+    });
+    assert.equal(result.engine, 'node');
+    assert.ok(result.results.some((item) => item.path === 'a.txt'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('syncClinkUserScript only manages its own script in an existing Clink profile', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-clink-'));
+  try {
+    const clink = path.join(root, 'clink');
+    fs.mkdirSync(clink);
+    const userScript = path.join(clink, 'user.lua');
+    fs.writeFileSync(userScript, '-- user script\n');
+    const env = { LOCALAPPDATA: root, AGENTSPLIT_FORCE_CLINK: '1' };
+    const target = syncClinkUserScript({ enabled: true, env, home: root });
+    assert.equal(target, path.join(clink, 'agentsplit-osc133.lua'));
+    assert.ok(fs.existsSync(target));
+    assert.equal(fs.readFileSync(userScript, 'utf8'), '-- user script\n');
+    assert.equal(syncClinkUserScript({ enabled: false, env, home: root }), '');
+    assert.equal(fs.existsSync(target), false);
+    assert.ok(fs.existsSync(userScript));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Quick Open shortcut is defined consistently on client and server', () => {
+  assert.equal(CLIENT_SHORTCUTS.quickOpen, 'Ctrl+Shift+O');
+  assert.equal(SERVER_SHORTCUTS.quickOpen, 'Ctrl+Shift+O');
 });

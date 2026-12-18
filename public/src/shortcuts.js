@@ -1,6 +1,7 @@
 export const DEFAULT_SHORTCUTS = Object.freeze({
   commandPalette: 'Ctrl+Shift+P',
   projectSearch: 'Ctrl+Shift+S',
+  quickOpen: 'Ctrl+Shift+O',
   newPane: 'Ctrl+Shift+N',
   newShell: 'Ctrl+Shift+T',
   nextPane: 'Ctrl+Shift+ArrowRight',
@@ -18,6 +19,7 @@ export const DEFAULT_SHORTCUTS = Object.freeze({
 export const SHORTCUT_DEFS = [
   { id: 'commandPalette', label: '命令面板', hint: '打开命令面板' },
   { id: 'projectSearch', label: '项目搜索', hint: '聚焦侧栏工程文件搜索' },
+  { id: 'quickOpen', label: '快速打开文件', hint: '在当前工程中按文件名快速打开文件' },
   { id: 'newPane', label: '新建窗格', hint: '打开智能体 / 终端启动器' },
   { id: 'newShell', label: '新建 Shell', hint: '直接分屏打开系统 Shell' },
   { id: 'nextPane', label: '下一个窗格', hint: '聚焦下一个窗格' },

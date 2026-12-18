@@ -178,6 +178,7 @@ export class ProcessSampler {
     this.cwdNeed = typeof options.cwdNeed === 'function' ? options.cwdNeed : () => true;
     this.cwdCache = new Map();
     this.maxCwdCache = Math.max(100, Number(options.maxCwdCache || 2000));
+    this.cwdCacheTtlMs = Math.max(1000, Number(options.cwdCacheTtlMs || 30000));
     this.suspended = false;
     this.snapshot = new Map();
     this.updatedAt = 0;
@@ -544,9 +545,11 @@ export class ProcessSampler {
       }
       if (!needed) continue;
       const key = `${proc.pid}:${proc.createdAt || 0}`;
-      if (this.cwdCache.has(key)) {
-        proc.cwd = this.cwdCache.get(key) || '';
+      const cached = this.cwdCache.get(key);
+      if (cached && Date.now() - cached.at < this.cwdCacheTtlMs) {
+        proc.cwd = cached.cwd || '';
       } else {
+        if (cached) this.cwdCache.delete(key);
         missing.push(proc);
         cacheKeys.set(proc.pid, key);
       }
@@ -564,7 +567,7 @@ export class ProcessSampler {
         proc.cwd = cwd;
         const key = cacheKeys.get(proc.pid);
         if (!key) continue;
-        this.cwdCache.set(key, cwd);
+        this.cwdCache.set(key, { cwd, at: Date.now() });
         if (this.cwdCache.size > this.maxCwdCache) {
           const oldest = this.cwdCache.keys().next().value;
           if (oldest !== undefined) this.cwdCache.delete(oldest);

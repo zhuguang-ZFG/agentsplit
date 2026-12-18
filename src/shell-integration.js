@@ -133,7 +133,7 @@ unset __agentsplit_zdot
 if [ -r "\${AGENTSPLIT_OSC133_SCRIPT:-}" ]; then . "$AGENTSPLIT_OSC133_SCRIPT"; fi
 `;
 
-const CLINK_SCRIPT = `-- AgentSplit OSC 133 prompt integration for Clink / cmd.
+const CLINK_SCRIPT = `-- AgentSplit OSC 133 prompt integration for Clink / cmd. [agentsplit-managed]
 -- Load manually with the Clink scripts directory, or copy next to your
 -- existing Clink .lua scripts when automatic cmd integration is desired.
 if not clink or not clink.promptfilter or not clink.onendedit then return end
@@ -197,5 +197,43 @@ export function ensureShellIntegrationScripts(configDir) {
     return { dir, files, bashBootstrap, zshDir, clinkScript };
   } catch {
     return { dir: '', files: [], bashBootstrap: '', zshDir: '', clinkScript: '' };
+  }
+}
+
+/** Clink's default profile/scripts directory (override with CLINK_PROFILE). */
+export function clinkScriptDirectory(env = process.env, home = os.homedir()) {
+  const profile = String(env.CLINK_PROFILE || '').trim();
+  if (profile) return path.resolve(profile);
+  const base = env.LOCALAPPDATA
+    ? path.resolve(env.LOCALAPPDATA)
+    : path.join(env.USERPROFILE || home, 'AppData', 'Local');
+  return path.join(base, 'clink');
+}
+
+/**
+ * Install/remove only AgentSplit's own Clink script in an existing profile
+ * directory. Existing user scripts (for example oh-my-posh.lua) are untouched.
+ */
+export function syncClinkUserScript({ enabled = true, env = process.env, home = os.homedir() } = {}) {
+  if (process.platform !== 'win32' && env.AGENTSPLIT_FORCE_CLINK !== '1') return '';
+  const dir = clinkScriptDirectory(env, home);
+  const target = path.join(dir, 'agentsplit-osc133.lua');
+  if (!enabled) {
+    try {
+      const current = fs.readFileSync(target, 'utf8');
+      if (current.includes('[agentsplit-managed]')) fs.rmSync(target, { force: true });
+    } catch {
+      // nothing to remove
+    }
+    return '';
+  }
+  try {
+    // Do not create a profile directory for users who do not use Clink.
+    if (!fs.existsSync(dir)) return '';
+    const current = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '';
+    if (current !== CLINK_SCRIPT) fs.writeFileSync(target, CLINK_SCRIPT, 'utf8');
+    return target;
+  } catch {
+    return '';
   }
 }
