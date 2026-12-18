@@ -7,6 +7,8 @@ import {
   displayWidth,
   displayColumn,
   resolveFileLink,
+  isMultilinePasteText,
+  summarizePasteText,
 } from '../public/src/terminal-input.js';
 
 test('quoteShellPath quotes paths per platform and shell', () => {
@@ -42,6 +44,25 @@ test('quoteShellPath quotes paths per platform and shell', () => {
     quoteShellPath('C:\\tmp\\a,b.txt', { platform: 'win32', shellKind: 'powershell' }),
     "'C:\\tmp\\a,b.txt'",
   );
+});
+
+test('multiline paste detection and summary preview', () => {
+  assert.equal(isMultilinePasteText('echo one'), false);
+  assert.equal(isMultilinePasteText('echo one\n'), true);
+  assert.equal(isMultilinePasteText('echo one\r\necho two'), true);
+  assert.equal(isMultilinePasteText(''), false);
+
+  const single = summarizePasteText('echo one\n');
+  assert.equal(single.lineCount, 1);
+  assert.equal(single.trailingNewline, true);
+  assert.match(single.preview, /^ 1 \| echo one$/);
+
+  const many = summarizePasteText('one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n');
+  assert.equal(many.lineCount, 9);
+  assert.equal(many.omitted, 1);
+  assert.match(many.preview, /… 其余 1 行/);
+  const longLine = summarizePasteText('x'.repeat(200), { maxChars: 20 });
+  assert.match(longLine.preview, /…$/);
 });
 
 test('joinDroppedPaths joins multiple paths with a trailing space', () => {

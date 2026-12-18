@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { loadRuntime } from './config.js';
 import { PaneManager } from './pane-manager.js';
+import { createAgentVersionService } from './agent-versions.js';
 import { listDirectories, discoverProjects } from './workspace.js';
 import {
   listGithubRepos,
@@ -347,6 +348,24 @@ export async function startServer(options = {}) {
       spawn: options.magpieSpawn,
       timeoutMs: options.magpieTimeoutMs,
     });
+  const agentVersions =
+    options.agentVersions ||
+    createAgentVersionService({
+      runtime,
+      env,
+      platform: options.platform || process.platform,
+      configDir: runtime.configDir,
+      logger,
+      fetchImpl: options.agentFetch,
+      run: options.agentRun,
+      now: options.now,
+      versionTimeoutMs: options.agentVersionTimeoutMs,
+      selfCheckTimeoutMs: options.agentSelfCheckTimeoutMs,
+      updateTimeoutMs: options.agentUpdateTimeoutMs,
+      versionTtlMs: options.agentVersionTtlMs,
+      updateTtlMs: options.agentUpdateTtlMs,
+      cacheFile: options.agentUpdatesCacheFile,
+    });
 
   const getProjects = async (refresh) => {
     if (!refresh && projectsCache && Date.now() - projectsCache.scannedAt < 30000) return projectsCache;
@@ -413,6 +432,23 @@ export async function startServer(options = {}) {
         }
         if (pathname === '/api/state' && method === 'GET') {
           sendJson(res, 200, statePayload());
+          return;
+        }
+        if (pathname === '/api/agents/status') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          sendJson(res, 200, await agentVersions.getStatus({ refresh: url.searchParams.get('refresh') === '1' }));
+          return;
+        }
+        if (pathname === '/api/agents/check-updates') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          const body = await readJsonBody(req);
+          sendJson(res, 200, await agentVersions.checkUpdates({ refresh: body.refresh === true }));
           return;
         }
         if (pathname === '/api/daemon/shutdown') {
@@ -2283,6 +2319,7 @@ export async function startServer(options = {}) {
     version: VERSION,
     state: statePayload,
     magpie,
+    agentVersions,
     close,
   };
 }

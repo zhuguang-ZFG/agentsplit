@@ -107,11 +107,18 @@ export function normalizeEmbitDefault(raw) {
   return { model, baseUrl, providerType, apiKeyEnv, sourceProject };
 }
 
+const TERMINAL_CURSOR_STYLES = new Set(['bar', 'block', 'underline']);
+
 export const DEFAULT_SETTINGS = Object.freeze({
   notificationsEnabled: true,
   notifyOnlyWhenUnfocused: true,
   notificationSound: true,
   terminalFontSize: 13,
+  terminalCursorStyle: 'bar',
+  terminalCursorBlink: true,
+  terminalScrollback: 8000,
+  confirmMultilinePaste: true,
+  copyOnSelect: false,
   magpieAutoStart: true,
   shortcuts: DEFAULT_SHORTCUTS,
   embitDefault: DEFAULT_EMBIT_DEFAULT,
@@ -120,6 +127,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 export function normalizeSettings(raw) {
   const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const fontSize = Number(input.terminalFontSize);
+  const scrollback = Number(input.terminalScrollback);
   return {
     notificationsEnabled:
       input.notificationsEnabled === undefined ? DEFAULT_SETTINGS.notificationsEnabled : Boolean(input.notificationsEnabled),
@@ -134,6 +142,22 @@ export function normalizeSettings(raw) {
     terminalFontSize: Number.isFinite(fontSize)
       ? Math.max(10, Math.min(22, Math.round(fontSize)))
       : DEFAULT_SETTINGS.terminalFontSize,
+    terminalCursorStyle: TERMINAL_CURSOR_STYLES.has(input.terminalCursorStyle)
+      ? input.terminalCursorStyle
+      : DEFAULT_SETTINGS.terminalCursorStyle,
+    terminalCursorBlink:
+      input.terminalCursorBlink === undefined
+        ? DEFAULT_SETTINGS.terminalCursorBlink
+        : Boolean(input.terminalCursorBlink),
+    terminalScrollback: Number.isFinite(scrollback)
+      ? Math.max(1000, Math.min(50000, Math.round(scrollback)))
+      : DEFAULT_SETTINGS.terminalScrollback,
+    confirmMultilinePaste:
+      input.confirmMultilinePaste === undefined
+        ? DEFAULT_SETTINGS.confirmMultilinePaste
+        : Boolean(input.confirmMultilinePaste),
+    copyOnSelect:
+      input.copyOnSelect === undefined ? DEFAULT_SETTINGS.copyOnSelect : Boolean(input.copyOnSelect),
     magpieAutoStart:
       input.magpieAutoStart === undefined ? DEFAULT_SETTINGS.magpieAutoStart : Boolean(input.magpieAutoStart),
     shortcuts: normalizeShortcuts(input.shortcuts),

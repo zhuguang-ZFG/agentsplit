@@ -8,6 +8,30 @@ function isSafeWindowsPath(raw) {
   return body.length > 0 && SAFE_WIN_BODY.test(body);
 }
 
+/** True when pasted text contains a line break (multi-line or trailing newline). */
+export function isMultilinePasteText(text) {
+  return /[\r\n]/.test(String(text ?? ''));
+}
+
+/** Summarize pasted text for the multi-line paste confirmation dialog. */
+export function summarizePasteText(text, { maxLines = 8, maxChars = 120, maxPreviewChars = 900 } = {}) {
+  const normalized = String(text ?? '').replace(/\r\n?/g, '\n');
+  const trailingNewline = normalized.endsWith('\n');
+  const lines = normalized.split('\n');
+  if (trailingNewline) lines.pop();
+  const lineLimit = Math.max(1, Math.trunc(Number(maxLines) || 8));
+  const charLimit = Math.max(16, Math.trunc(Number(maxChars) || 120));
+  const previewLimit = Math.max(100, Math.trunc(Number(maxPreviewChars) || 900));
+  const shown = lines
+    .slice(0, lineLimit)
+    .map((line) => (line.length > charLimit ? `${line.slice(0, charLimit - 1)}…` : line));
+  const omitted = Math.max(0, lines.length - shown.length);
+  let preview = shown.map((line, index) => `${String(index + 1).padStart(2, ' ')} | ${line}`).join('\n');
+  if (omitted) preview += `\n… 其余 ${omitted} 行`;
+  if (preview.length > previewLimit) preview = `${preview.slice(0, previewLimit - 1)}…`;
+  return { lineCount: lines.length, trailingNewline, preview, omitted };
+}
+
 /** Quote a local file path for insertion into the shell running in a pane. */
 export function quoteShellPath(filePath, { platform = 'linux', shellKind = 'posix' } = {}) {
   const raw = String(filePath ?? '');

@@ -633,7 +633,8 @@ export class PaneManager extends EventEmitter {
     const term = new HeadlessTerminal({
       cols: pane.cols,
       rows: pane.rows,
-      scrollback: 100,
+      // Keep enough mirror scrollback for the replay-overflow ANSI snapshot.
+      scrollback: 1000,
       allowProposedApi: true,
     });
     let proc;

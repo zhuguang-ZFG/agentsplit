@@ -26,6 +26,11 @@ test('normalizeSettings fills defaults, clamps font size and coerces booleans', 
     notifyOnlyWhenUnfocused: false,
     notificationSound: false,
     terminalFontSize: 22,
+    terminalCursorStyle: 'bar',
+    terminalCursorBlink: true,
+    terminalScrollback: 8000,
+    confirmMultilinePaste: true,
+    copyOnSelect: false,
     magpieAutoStart: false,
     shortcuts: DEFAULT_SHORTCUTS,
     embitDefault: DEFAULT_EMBIT_DEFAULT,
@@ -65,6 +70,14 @@ test('normalizeSettings fills defaults, clamps font size and coerces booleans', 
   assert.equal(normalizeSettings(null).notificationSound, true);
   assert.equal(normalizeSettings({ terminalFontSize: 2 }).terminalFontSize, 10);
   assert.equal(normalizeSettings({ terminalFontSize: 'bad' }).terminalFontSize, 13);
+  assert.equal(normalizeSettings({ terminalCursorStyle: 'block' }).terminalCursorStyle, 'block');
+  assert.equal(normalizeSettings({ terminalCursorStyle: 'bogus' }).terminalCursorStyle, 'bar');
+  assert.equal(normalizeSettings({ terminalCursorBlink: 0 }).terminalCursorBlink, false);
+  assert.equal(normalizeSettings({ terminalScrollback: 10 }).terminalScrollback, 1000);
+  assert.equal(normalizeSettings({ terminalScrollback: 999999 }).terminalScrollback, 50000);
+  assert.equal(normalizeSettings({ terminalScrollback: 'bad' }).terminalScrollback, 8000);
+  assert.equal(normalizeSettings({ confirmMultilinePaste: 0 }).confirmMultilinePaste, false);
+  assert.equal(normalizeSettings({ copyOnSelect: 1 }).copyOnSelect, true);
   const withShortcuts = normalizeSettings({
     shortcuts: { commandPalette: 'ctrl+alt+p', projectSearch: 'bad', extra: 'Ctrl+K' },
   });

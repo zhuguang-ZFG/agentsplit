@@ -388,12 +388,50 @@ const rawCatalog = [
   },
 ];
 
+// Explicit update metadata for built-in adapters. Only wire checks we can
+// verify: npm registry lookups and the agent's own read-only check command.
+const BUILTIN_UPDATE_META = Object.freeze({
+  claude: { kind: 'npm', package: '@anthropic-ai/claude-code' },
+  codex: { kind: 'npm', package: '@openai/codex' },
+  gemini: { kind: 'npm', package: '@google/gemini-cli' },
+  opencode: { kind: 'npm', package: '@opencode/cli' },
+  cursor: { kind: 'self' },
+  copilot: { kind: 'npm', package: '@github/copilot' },
+  amp: { kind: 'npm', package: '@ampcode/cli' },
+  cline: { kind: 'npm', package: 'cline' },
+  qwen: { kind: 'npm', package: '@qwen-code/qwen-code' },
+  kilo: { kind: 'npm', package: '@kilocode/cli' },
+  omp: { kind: 'self', checkArgs: ['update', '--check'] },
+  pi: { kind: 'self' },
+  letta: { kind: 'npm', package: '@letta-ai/letta-code' },
+  qodercli: { kind: 'self', checkArgs: ['update', '--check'] },
+  antigravity: { kind: 'self' },
+  continue: { kind: 'npm', package: '@continuedev/cli' },
+});
+
+function normalizeUpdateMeta(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (raw.kind === 'npm') {
+    const pkg = typeof raw.package === 'string' ? raw.package.trim() : '';
+    if (!pkg || pkg.length > 100 || !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(pkg)) return null;
+    return { kind: 'npm', package: pkg };
+  }
+  if (raw.kind === 'self') {
+    const checkArgs = toStringArray(raw.checkArgs ?? raw.check_args).filter(
+      (arg) => arg.length <= 80 && /^-{0,2}[A-Za-z0-9][A-Za-z0-9._:=\/-]*$/.test(arg),
+    );
+    return { kind: 'self', checkArgs };
+  }
+  return null;
+}
+
 export const SHELL_ADAPTER = Object.freeze({
   id: SHELL_ID,
   name: 'Shell',
   command: null,
   aliases: [],
   packageHints: [],
+  update: null,
   manifest: null,
   glyph: '❯',
   color: '#94a3b8',
@@ -414,6 +452,8 @@ function normalizeAdapter(raw, { builtin = false } = {}) {
   const launch = String(raw.launch || command || '').trim();
   const commandEnv = raw.commandEnv || raw.command_env ? String(raw.commandEnv || raw.command_env).trim() : null;
   const searchPaths = toStringArray(raw.searchPaths ?? raw.search_paths);
+  const updateSource = raw.update ?? (builtin ? BUILTIN_UPDATE_META[id] : null);
+  const update = normalizeUpdateMeta(updateSource);
   return {
     id,
     name,
@@ -430,6 +470,7 @@ function normalizeAdapter(raw, { builtin = false } = {}) {
     outputPatterns,
     commandEnv,
     searchPaths,
+    update,
     builtin,
   };
 }

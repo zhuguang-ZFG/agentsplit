@@ -27,6 +27,8 @@ import {
   displayColumn,
   displayWidth,
   resolveFileLink,
+  isMultilinePasteText,
+  summarizePasteText,
 } from '/src/terminal-input.js';
 import {
   DEFAULT_SHORTCUTS,
@@ -189,6 +191,11 @@ const state = {
   },
   adapters: [],
   adapterMap: new Map(),
+  agentStatus: null,
+  agentStatusMap: new Map(),
+  agentStatusLoading: false,
+  agentStatusError: '',
+  agentStatusSeq: 0,
   panes: new Map(),
   layout: null,
   focusedPaneId: null,
@@ -221,6 +228,11 @@ const state = {
     notifyOnlyWhenUnfocused: true,
     notificationSound: true,
     terminalFontSize: 13,
+    terminalCursorStyle: 'bar',
+    terminalCursorBlink: true,
+    terminalScrollback: 8000,
+    confirmMultilinePaste: true,
+    copyOnSelect: false,
     magpieAutoStart: true,
     shortcuts: { ...DEFAULT_SHORTCUTS },
     embitDefault: {
@@ -289,6 +301,7 @@ let windowModalSync = null;
 let updateStatusSync = null;
 let updateNotifiedVersion = null;
 let projectSearchTimer = null;
+let modalAgentStatusSync = null;
 
 // ------------------------------------------------------------------ helpers
 
@@ -530,11 +543,26 @@ function savePrefsDebounced() {
   savePrefsTimer = setTimeout(savePrefsNow, 120);
 }
 
-function applyTerminalFontSize() {
+function normalizeTerminalCursorStyle(value) {
+  return ['bar', 'block', 'underline'].includes(value) ? value : 'bar';
+}
+
+function clampTerminalScrollback(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(1000, Math.min(50000, Math.round(n))) : 8000;
+}
+
+function applyTerminalOptions() {
+  const cursorStyle = normalizeTerminalCursorStyle(state.settings?.terminalCursorStyle);
+  const cursorBlink = state.settings?.terminalCursorBlink !== false;
+  const scrollback = clampTerminalScrollback(state.settings?.terminalScrollback);
   for (const view of state.terminal.values()) {
     if (!view?.term) continue;
     try {
       view.term.options.fontSize = state.fontSize;
+      view.term.options.cursorStyle = cursorStyle;
+      view.term.options.cursorBlink = cursorBlink && view.paneId === state.focusedPaneId;
+      view.term.options.scrollback = scrollback;
       view.fitDirty = true;
     } catch {
       // ignore
@@ -574,18 +602,24 @@ function applySettings(raw) {
     notifyOnlyWhenUnfocused: raw.notifyOnlyWhenUnfocused !== false,
     notificationSound: raw.notificationSound !== false,
     terminalFontSize: Number.isFinite(size) ? Math.max(10, Math.min(22, Math.round(size))) : 13,
+    terminalCursorStyle: normalizeTerminalCursorStyle(raw.terminalCursorStyle),
+    terminalCursorBlink: raw.terminalCursorBlink !== false,
+    terminalScrollback: clampTerminalScrollback(raw.terminalScrollback),
+    confirmMultilinePaste: raw.confirmMultilinePaste !== false,
+    copyOnSelect: raw.copyOnSelect === true,
     magpieAutoStart: raw.magpieAutoStart !== false,
     shortcuts: normalizeShortcutMap(raw.shortcuts),
     embitDefault: normalizeEmbitDefaultClient(raw.embitDefault),
   };
-  const fontChanged = Number(state.fontSize) !== next.terminalFontSize;
+  const prev = state.settings || {};
+  const appearanceChanged =
+    Number(state.fontSize) !== next.terminalFontSize ||
+    prev.terminalCursorStyle !== next.terminalCursorStyle ||
+    prev.terminalCursorBlink !== next.terminalCursorBlink ||
+    prev.terminalScrollback !== next.terminalScrollback;
   state.settings = next;
-  if (fontChanged) {
-    state.fontSize = next.terminalFontSize;
-    applyTerminalFontSize();
-  } else {
-    state.fontSize = next.terminalFontSize;
-  }
+  state.fontSize = next.terminalFontSize;
+  if (appearanceChanged) applyTerminalOptions();
 }
 
 async function loadSettings() {
@@ -1250,6 +1284,7 @@ function createPaneView(paneId) {
     <header class="pane-header" data-role="header"></header>
     <div class="pane-body">
       <div class="terminal-wrap"><div class="terminal-host" data-role="host"></div></div>
+      <button class="pane-scroll-bottom" data-role="scroll-bottom" type="button" title="滚动到底部" aria-label="滚动到底部" hidden>↓</button>
       <div class="pane-search" data-role="search" hidden>
         <input class="pane-search-input" data-role="search-input" type="text" placeholder="在终端中搜索" spellcheck="false" autocomplete="off" aria-label="在终端中搜索" />
         <button class="pane-search-btn pane-search-toggle" type="button" data-search-toggle="caseSensitive" title="区分大小写 (Alt+C)" aria-label="区分大小写" aria-pressed="false">Aa</button>
@@ -1265,6 +1300,7 @@ function createPaneView(paneId) {
     </div>`;
   const headerEl = paneEl.querySelector('[data-role="header"]');
   const host = paneEl.querySelector('[data-role="host"]');
+  const scrollBottomEl = paneEl.querySelector('[data-role="scroll-bottom"]');
   const exitEl = paneEl.querySelector('[data-role="exit"]');
   const searchEl = paneEl.querySelector('[data-role="search"]');
   const searchInput = paneEl.querySelector('[data-role="search-input"]');
@@ -1305,6 +1341,12 @@ function createPaneView(paneId) {
     recordTimer: null,
     recordDirty: false,
     recordLimited: false,
+    scrollBottomEl,
+    scrollDisposable: null,
+    writeParsedDisposable: null,
+    selectionDisposable: null,
+    copyOnSelectTimer: null,
+    lastAutoCopied: '',
   };
   state.terminal.set(paneId, view);
   state.paneEls.set(paneId, paneEl);
@@ -1466,6 +1508,15 @@ function createPaneView(paneId) {
     }
     runPaneSearch(view, { previous: action === 'prev' });
     searchInput.focus();
+  });
+  scrollBottomEl.addEventListener('click', () => {
+    try {
+      view.term?.scrollToBottom();
+    } catch {
+      // ignore
+    }
+    updatePaneScrollBottom(view);
+    focusTerminal(paneId);
   });
   host.addEventListener('mousedown', (event) => {
     if (event.button === 1) {
@@ -1826,13 +1877,25 @@ async function exportPaneReplay(paneId) {
   }
 }
 
+function updatePaneScrollBottom(view) {
+  if (!view?.term || !view.scrollBottomEl) return;
+  let scrolledUp = false;
+  try {
+    const buffer = view.term.buffer?.active;
+    scrolledUp = Boolean(buffer && buffer.viewportY < buffer.baseY);
+  } catch {
+    scrolledUp = false;
+  }
+  view.scrollBottomEl.hidden = !scrolledUp;
+}
+
 function openTerminalForView(view) {
   if (view.term) return;
   const term = new window.Terminal({
     cols: 80,
     rows: 24,
-    cursorBlink: true,
-    cursorStyle: 'bar',
+    cursorBlink: state.settings?.terminalCursorBlink !== false,
+    cursorStyle: normalizeTerminalCursorStyle(state.settings?.terminalCursorStyle),
     cursorInactiveStyle: 'outline',
     fontFamily: FONT_FAMILY,
     fontSize: state.fontSize,
@@ -1840,7 +1903,7 @@ function openTerminalForView(view) {
     fontWeightBold: '600',
     lineHeight: 1.2,
     letterSpacing: 0,
-    scrollback: 8000,
+    scrollback: clampTerminalScrollback(state.settings?.terminalScrollback),
     smoothScrollDuration: 0,
     macOptionIsMeta: true,
     allowTransparency: false,
@@ -1936,6 +1999,31 @@ function openTerminalForView(view) {
   term.onData((data) => onTerminalData(view.paneId, data));
   term.attachCustomKeyEventHandler((event) => handleTerminalKey(view, event));
   registerFileLinkProvider(term, view);
+  if (typeof term.onScroll === 'function') {
+    view.scrollDisposable = term.onScroll(() => updatePaneScrollBottom(view));
+  }
+  if (typeof term.onWriteParsed === 'function') {
+    view.writeParsedDisposable = term.onWriteParsed(() => updatePaneScrollBottom(view));
+  }
+  if (typeof term.onSelectionChange === 'function') {
+    view.selectionDisposable = term.onSelectionChange(() => {
+      if (state.settings?.copyOnSelect !== true) return;
+      clearTimeout(view.copyOnSelectTimer);
+      view.copyOnSelectTimer = setTimeout(() => {
+        view.copyOnSelectTimer = null;
+        if (view.disposed || !view.term) return;
+        if (view.searchEl && !view.searchEl.hidden) return;
+        const selection = view.term.getSelection?.() || '';
+        if (!selection) {
+          view.lastAutoCopied = '';
+          return;
+        }
+        if (selection === view.lastAutoCopied) return;
+        view.lastAutoCopied = selection;
+        writeClipboard(selection);
+      }, 120);
+    });
+  }
 
   view.ro = new ResizeObserver(() => {
     cancelAnimationFrame(view.fitRaf);
@@ -1967,6 +2055,23 @@ function disposeView(paneId) {
   view.searchDebounceTimer = null;
   clearTimeout(view.flashTimer);
   view.flashTimer = null;
+  clearTimeout(view.copyOnSelectTimer);
+  view.copyOnSelectTimer = null;
+  try {
+    view.scrollDisposable?.dispose();
+  } catch {
+    // ignore
+  }
+  try {
+    view.writeParsedDisposable?.dispose();
+  } catch {
+    // ignore
+  }
+  try {
+    view.selectionDisposable?.dispose();
+  } catch {
+    // ignore
+  }
   try {
     view.searchResultsDisposable?.dispose();
   } catch {
@@ -2200,6 +2305,22 @@ function handleTerminalKey(view, event) {
     view.term.selectAll();
     return false;
   }
+  if (
+    event.shiftKey &&
+    !ctrl &&
+    !event.altKey &&
+    !event.metaKey &&
+    (event.key === 'PageUp' || event.key === 'PageDown')
+  ) {
+    event.preventDefault();
+    try {
+      view.term.scrollPages(event.key === 'PageUp' ? -1 : 1);
+    } catch {
+      // ignore
+    }
+    updatePaneScrollBottom(view);
+    return false;
+  }
   if (handleAppShortcut(event)) return false;
   return true;
 }
@@ -2373,12 +2494,52 @@ function handleFileDrop(paneId, event) {
   insertPathsIntoPane(paneId, paths);
 }
 
+function openMultilinePasteConfirm(paneId, text) {
+  const meta = state.panes.get(paneId);
+  const summary = summarizePasteText(text);
+  const trailingHint = summary.trailingNewline ? '，末尾包含换行，粘贴后可能立即执行' : '';
+  const html = `
+    ${modalHeader('确认粘贴多行内容', `目标窗格：${meta?.title || paneId} · ${summary.lineCount} 行`)}
+    <div class="modal-body">
+      <div class="manual-note">将向终端粘贴 ${summary.lineCount} 行内容${esc(trailingHint)}。如包含命令，请确认后再粘贴。</div>
+      <pre class="paste-preview">${esc(summary.preview)}</pre>
+      <label class="settings-check"><input type="checkbox" id="paste-confirm-disable" /><span>以后不再确认多行粘贴（可在设置 → 终端中重新开启）</span></label>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" type="button" data-modal-close>取消</button>
+      <button class="btn btn-primary" type="button" id="paste-confirm-ok">粘贴 ${summary.lineCount} 行</button>
+    </div>`;
+  openModal({
+    html,
+    small: true,
+    onMount(modal, close) {
+      const okBtn = modal.querySelector('#paste-confirm-ok');
+      okBtn.addEventListener('click', async () => {
+        okBtn.disabled = true;
+        if (modal.querySelector('#paste-confirm-disable')?.checked) {
+          try {
+            await saveSettings({ confirmMultilinePaste: false });
+          } catch {
+            // Paste still proceeds even if saving the preference fails.
+          }
+        }
+        close({ restoreFocus: false, silent: true });
+        insertTextIntoPane(paneId, text);
+      });
+    },
+  });
+}
+
 async function pasteIntoPane(paneId) {
   const view = state.terminal.get(paneId);
   if (!view?.term) return;
   const text = await readClipboard();
   if (text) {
-    insertTextIntoPane(paneId, text);
+    if (state.settings?.confirmMultilinePaste !== false && isMultilinePasteText(text)) {
+      openMultilinePasteConfirm(paneId, text);
+    } else {
+      insertTextIntoPane(paneId, text);
+    }
     return;
   }
   try {
@@ -2455,6 +2616,7 @@ function fitTerminal(paneId, { force = false } = {}) {
   view.lastFitWidth = hostWidth;
   view.lastFitHeight = hostHeight;
   view.fitDirty = false;
+  updatePaneScrollBottom(view);
   const cols = view.term.cols;
   const rows = view.term.rows;
   if (cols !== view.lastCols || rows !== view.lastRows) {
@@ -2496,12 +2658,14 @@ function focusTerminal(paneId) {
 }
 
 function updateFocusClasses() {
+  const blinkEnabled = state.settings?.terminalCursorBlink !== false;
   for (const [paneId, view] of state.terminal) {
     const focused = paneId === state.focusedPaneId;
     view.paneEl.classList.toggle('is-focused', focused);
-    if (view.term && view.term.options.cursorBlink !== focused) {
+    const blink = blinkEnabled && focused;
+    if (view.term && view.term.options.cursorBlink !== blink) {
       try {
-        view.term.options.cursorBlink = focused;
+        view.term.options.cursorBlink = blink;
       } catch {
         // ignore option update failures
       }
@@ -2869,6 +3033,155 @@ function updatePaneUI(paneId) {
   }
 }
 
+const AGENT_SOURCE_LABELS = {
+  npm: 'npm 全局',
+  bun: 'Bun',
+  pnpm: 'pnpm',
+  yarn: 'yarn',
+  vendor: '独立安装',
+  path: 'PATH',
+};
+
+function agentSourceLabel(source) {
+  return AGENT_SOURCE_LABELS[source] || AGENT_SOURCE_LABELS.path;
+}
+
+function agentStatusFor(agentId) {
+  return state.agentStatusMap.get(agentId) || null;
+}
+
+function formatAgentVersion(version) {
+  const text = String(version || '').trim().replace(/^v/i, '');
+  return text ? `v${text}` : '';
+}
+
+function agentUpdatesAvailableCount() {
+  let count = 0;
+  for (const agent of state.agentStatusMap.values()) {
+    if (agent.update?.updateAvailable) count += 1;
+  }
+  return count;
+}
+
+function formatAgentUpdateDetail(agent) {
+  const update = agent?.update;
+  if (!update) return '未提供更新检查方式';
+  if (update.error) return `检查失败：${update.error}`;
+  if (update.kind === 'npm') {
+    const pkg = update.package ? ` · npm:${update.package}` : '';
+    if (update.latestVersion) {
+      const checked = update.latestCheckedAt ? `（${formatLocalTimestamp(update.latestCheckedAt)}）` : '';
+      return `最新版 ${formatAgentVersion(update.latestVersion)}${checked}${pkg}`;
+    }
+    return `npm 来源${pkg} · 尚未检查更新`;
+  }
+  if (update.kind === 'self') {
+    if (!update.canCheck) return '由工具自身更新器维护（请在工具内更新）';
+    if (update.latestVersion) {
+      const checked = update.latestCheckedAt ? `（${formatLocalTimestamp(update.latestCheckedAt)}）` : '';
+      return `最新版 ${formatAgentVersion(update.latestVersion)}${checked}`;
+    }
+    return '尚未检查更新（使用工具自带检查命令）';
+  }
+  return '未配置自动检查，请手动查看工具官方更新渠道';
+}
+
+function agentVersionUpdateTag(agent) {
+  const update = agent?.update;
+  if (!update) return '<span class="tool-card-tag is-missing">需手动更新</span>';
+  if (update.error) {
+    return `<span class="tool-card-tag is-error" title="${esc(update.error)}">检查失败</span>`;
+  }
+  if (update.updateAvailable === true && update.latestVersion) {
+    return `<span class="tool-card-tag is-update">可更新至 ${esc(formatAgentVersion(update.latestVersion))}</span>`;
+  }
+  if (update.latestVersion && update.updateAvailable === false) {
+    return '<span class="tool-card-tag is-ok">已是最新</span>';
+  }
+  if (update.kind === 'manual') return '<span class="tool-card-tag is-missing">需手动更新</span>';
+  if (update.kind === 'self' && !update.canCheck) {
+    return '<span class="tool-card-tag is-missing">工具内自更新</span>';
+  }
+  return '<span class="tool-card-tag is-missing">未检查更新</span>';
+}
+
+function applyAgentStatus(data) {
+  state.agentStatus = data && typeof data === 'object' ? data : null;
+  const map = new Map();
+  if (Array.isArray(data?.agents)) {
+    for (const agent of data.agents) {
+      if (agent?.id) map.set(agent.id, agent);
+    }
+  }
+  state.agentStatusMap = map;
+  renderSidebar();
+  try {
+    modalAgentStatusSync?.();
+  } catch {
+    // ignore panel refresh errors
+  }
+}
+
+async function refreshAgentStatus({ refresh = false, checkUpdates = false, silent = true } = {}) {
+  const seq = ++state.agentStatusSeq;
+  state.agentStatusLoading = true;
+  try {
+    modalAgentStatusSync?.();
+  } catch {
+    // ignore panel refresh errors
+  }
+  try {
+    const data = checkUpdates
+      ? await apiFetch('/api/agents/check-updates', { method: 'POST', body: { refresh: Boolean(refresh) } })
+      : await apiFetch(`/api/agents/status${refresh ? '?refresh=1' : ''}`);
+    if (seq !== state.agentStatusSeq) return null;
+    state.agentStatusError = '';
+    applyAgentStatus(data);
+    if (!silent) {
+      const updates = agentUpdatesAvailableCount();
+      const disabled = data?.updateCheck?.enabled === false;
+      showToast({
+        tone: updates ? 'info' : 'success',
+        title: checkUpdates
+          ? disabled
+            ? '更新检查已关闭'
+            : updates
+              ? `发现 ${updates} 个可更新的 Agent`
+              : '已检查的 Agent 均为最新版'
+          : '已刷新本机 Agent 版本',
+        timeout: 3000,
+      });
+    }
+    return data;
+  } catch (err) {
+    if (seq !== state.agentStatusSeq) return null;
+    state.agentStatusError = err?.message || '读取 Agent 版本失败';
+    if (!silent) {
+      showToast({
+        tone: 'error',
+        title: checkUpdates ? '检查 Agent 更新失败' : '刷新 Agent 版本失败',
+        text: state.agentStatusError,
+      });
+    }
+    return null;
+  } finally {
+    if (seq === state.agentStatusSeq) {
+      state.agentStatusLoading = false;
+      try {
+        modalAgentStatusSync?.();
+      } catch {
+        // ignore panel refresh errors
+      }
+    }
+  }
+}
+
+async function initAgentVersions() {
+  const initial = await refreshAgentStatus({ silent: true });
+  if (!initial || initial.updateCheck?.enabled === false) return;
+  await refreshAgentStatus({ checkUpdates: true, silent: true });
+}
+
 function renderSidebar() {
   if (!els.sidebarPanes) return;
   const panes = Array.from(state.panes.values());
@@ -2931,15 +3244,28 @@ function renderSidebar() {
   } else {
     const full = atPaneLimit();
     toolsHtml = installed
-      .map(
-        (tool) => `
-        <button class="tool-row" type="button" data-tool-id="${esc(tool.id)}" ${full ? 'disabled' : ''} title="${full ? `已达 ${state.maxPanes} 个窗格上限` : `启动 ${esc(tool.name)}`}">
+      .map((tool) => {
+        const status = agentStatusFor(tool.id);
+        const versionLabel = status?.version ? formatAgentVersion(status.version) : '';
+        const updateAvailable = Boolean(status?.update?.updateAvailable);
+        const tooltip = [
+          full ? `已达 ${state.maxPanes} 个窗格上限` : `启动 ${tool.name}`,
+          status ? `命令：${tool.command || ''}` : '',
+          status ? `版本：${versionLabel || '未检测到'}${status.versionRaw && status.version ? `（${status.versionRaw}）` : ''}` : '',
+          status ? `路径：${status.path || ''}` : '',
+          status ? `来源：${agentSourceLabel(status.source)}` : '',
+          status ? `更新：${formatAgentUpdateDetail(status)}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        return `
+        <button class="tool-row" type="button" data-tool-id="${esc(tool.id)}" ${full ? 'disabled' : ''} title="${esc(tooltip)}">
           <span class="tool-glyph" style="--agent-color:${esc(tool.color)}">${esc(tool.glyph)}</span>
           <span class="tool-name">${esc(tool.name)}</span>
-          <span class="tool-cmd">${esc(tool.command || '')}</span>
+          <span class="tool-cmd ${updateAvailable ? 'has-update' : ''}">${esc(versionLabel || tool.command || '')}${updateAvailable ? ' ↑' : ''}</span>
           <span class="tool-plus">＋</span>
-        </button>`,
-      )
+        </button>`;
+      })
       .join('');
   }
   if (state.sidebarToolsHtml !== toolsHtml) {
@@ -4247,6 +4573,9 @@ function openMoreMenu(anchor) {
     <button class="menu-item" type="button" data-app-action="github-project">工程信息（分支 / PR / Actions）</button>
     <button class="menu-item" type="button" data-app-action="github-notifications">GitHub 通知<span class="menu-badge" ${unread > 0 ? '' : 'hidden'}>${unread > 99 ? '99+' : unread || ''}</span></button>
     <div class="menu-sep"></div>
+    <div class="menu-label">本机 Agent</div>
+    <button class="menu-item" type="button" data-app-action="agent-versions">版本与更新…<span class="menu-badge" ${agentUpdatesAvailableCount() > 0 ? '' : 'hidden'}>${agentUpdatesAvailableCount() > 0 ? `${agentUpdatesAvailableCount()} 可更新` : ''}</span></button>
+    <div class="menu-sep"></div>
     <div class="menu-label">窗口与设置</div>
     <button class="menu-item" type="button" data-app-action="window">窗口与缩放 / Magpie…</button>
     <button class="menu-item" type="button" data-app-action="settings">设置…</button>
@@ -4307,6 +4636,9 @@ function handleAppMenuAction(action) {
       break;
     case 'window':
       openWindowModal();
+      break;
+    case 'agent-versions':
+      openAgentVersionsModal();
       break;
     case 'settings':
       openSettingsModal();
@@ -5979,6 +6311,13 @@ function buildPaletteCommands() {
       hint: '打开设置并检查 AgentSplit 新版本',
       keywords: 'update upgrade version 更新 升级',
       run: () => openSettingsModal({ checkUpdate: true }),
+    },
+    {
+      id: 'agent-versions',
+      title: '本机 Agent 版本与更新',
+      hint: '查看已安装 Agent 的版本、路径与最新版本',
+      keywords: 'agent versions upgrade update 版本 更新 升级 管理 工具',
+      run: () => openAgentVersionsModal(),
     },
     {
       id: 'embit-model-settings',
@@ -8369,6 +8708,134 @@ function openWorkflowRunModal(projectPath, runId) {
   });
 }
 
+function renderAgentVersionListHtml(data) {
+  const agents = Array.isArray(data?.agents) ? data.agents : [];
+  const updateCheck = data?.updateCheck || {};
+  const notice =
+    updateCheck.enabled === false
+      ? '<div class="gh-notice">已通过环境变量 AGENTSPLIT_AGENT_UPDATE_CHECK=0 关闭更新检查，仅显示本地版本。</div>'
+      : '';
+  if (!agents.length) return `${notice}<div class="project-empty">未发现已安装的 Agent CLI。</div>`;
+  return `${notice}${agents
+    .map((agent) => {
+      const update = agent.update || {};
+      const versionLabel = agent.version ? formatAgentVersion(agent.version) : '版本未知';
+      const checked = agent.versionCheckedAt ? formatLocalTimestamp(agent.versionCheckedAt) : '—';
+      const pkg = update.package ? ` · ${update.package}` : '';
+      return `<div class="agent-version-row ${update.updateAvailable ? 'has-update' : ''}">
+        <span class="tool-glyph" style="--agent-color:${esc(agent.color || '#94a3b8')}">${esc(agent.glyph || '•')}</span>
+        <div class="agent-version-main">
+          <div class="agent-version-head">
+            <strong>${esc(agent.name || agent.id)}</strong>
+            <span class="magpie-badge" title="${esc(agent.versionRaw || '')}">${esc(versionLabel)}</span>
+            <span class="tool-card-tag">${esc(agentSourceLabel(agent.source))}</span>
+            ${agentVersionUpdateTag(agent)}
+          </div>
+          <div class="agent-version-path" title="${esc(agent.path || '')}">${esc(agent.path || '')}</div>
+          <div class="agent-version-meta">
+            <span>命令 <code>${esc(agent.command || '—')}</code>${esc(pkg)}</span>
+            <span>${esc(formatAgentUpdateDetail(agent))}</span>
+            <span>版本检查 ${esc(checked)}</span>
+          </div>
+          ${agent.versionError ? `<div class="agent-version-error">版本探测失败：${esc(agent.versionError)}</div>` : ''}
+        </div>
+      </div>`;
+    })
+    .join('')}`;
+}
+
+function openAgentVersionsModal(options = {}) {
+  const html = `
+    ${modalHeader('本机 Agent 版本与更新', '查看已安装 Agent 的路径、安装来源、当前版本与最新版本；仅检查更新，不自动安装。')}
+    <div class="modal-body">
+      <div class="gh-project-toolbar">
+        <div class="gh-project-path" id="agent-versions-summary">正在读取 Agent 版本…</div>
+        <div class="gh-diff-actions">
+          <button class="btn btn-mini" type="button" id="agent-versions-refresh">刷新版本</button>
+          <button class="btn btn-primary btn-mini" type="button" id="agent-versions-check">检查更新</button>
+        </div>
+      </div>
+      <div class="window-hint" id="agent-versions-hint">版本探测只读取本地可执行文件；检查更新会查询 npm registry 或调用工具自带的只读检查命令，并缓存 12 小时。</div>
+      <div class="form-error" id="agent-versions-error" hidden></div>
+      <div id="agent-versions-list" class="agent-version-list"><div class="project-empty">正在读取 Agent 版本…</div></div>
+    </div>
+    <div class="modal-foot">
+      <span class="foot-spacer"></span>
+      <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
+    </div>`;
+  openModal({
+    html,
+    onClose: () => {
+      modalAgentStatusSync = null;
+    },
+    onMount(modal, close) {
+      const summaryEl = modal.querySelector('#agent-versions-summary');
+      const hintEl = modal.querySelector('#agent-versions-hint');
+      const errorEl = modal.querySelector('#agent-versions-error');
+      const listEl = modal.querySelector('#agent-versions-list');
+      const refreshBtn = modal.querySelector('#agent-versions-refresh');
+      const checkBtn = modal.querySelector('#agent-versions-check');
+      let localBusy = '';
+      const render = () => {
+        if (!modal.isConnected) return;
+        const data = state.agentStatus;
+        const agents = Array.isArray(data?.agents) ? data.agents : [];
+        const updates = agentUpdatesAvailableCount();
+        const updateCheck = data?.updateCheck || {};
+        const parts = [];
+        if (data) parts.push(`已安装 ${agents.length} 个`);
+        if (updates) parts.push(`${updates} 个可更新`);
+        if (data) {
+          parts.push(
+            updateCheck.enabled === false
+              ? '更新检查已关闭（AGENTSPLIT_AGENT_UPDATE_CHECK=0）'
+              : `更新检查已开启 · 缓存 ${Math.max(1, Math.round((Number(updateCheck.ttlMs) || 43200000) / 3600000))} 小时`,
+          );
+        }
+        if (updateCheck.checkedAt) parts.push(`上次检查 ${formatLocalTimestamp(updateCheck.checkedAt)}`);
+        summaryEl.textContent = [localBusy, ...parts].filter(Boolean).join(' · ') || '正在读取 Agent 版本…';
+        errorEl.textContent = state.agentStatusError || '';
+        errorEl.hidden = !state.agentStatusError;
+        hintEl.hidden = updateCheck.enabled === false;
+        listEl.innerHTML = data
+          ? renderAgentVersionListHtml(data)
+          : '<div class="project-empty">正在读取 Agent 版本…</div>';
+        refreshBtn.disabled = Boolean(localBusy) || state.agentStatusLoading;
+        checkBtn.disabled = Boolean(localBusy) || state.agentStatusLoading || updateCheck.enabled === false;
+      };
+      const runAction = async (label, action) => {
+        if (localBusy) return;
+        localBusy = label;
+        render();
+        try {
+          await action();
+        } finally {
+          localBusy = '';
+          render();
+        }
+      };
+      refreshBtn.addEventListener('click', () =>
+        runAction('正在刷新版本…', () => refreshAgentStatus({ refresh: true, silent: false })),
+      );
+      checkBtn.addEventListener('click', () =>
+        runAction('正在检查更新…', () => refreshAgentStatus({ refresh: true, checkUpdates: true, silent: false })),
+      );
+      modalAgentStatusSync = render;
+      render();
+      if (options.checkUpdates) {
+        runAction('正在检查更新…', () => refreshAgentStatus({ refresh: true, checkUpdates: true, silent: false }));
+      } else {
+        runAction('正在读取版本…', async () => {
+          const first = await refreshAgentStatus({ refresh: false, silent: true });
+          if (first && first.updateCheck?.enabled !== false) {
+            await refreshAgentStatus({ checkUpdates: true, silent: true });
+          }
+        });
+      }
+    },
+  });
+}
+
 function openSettingsModal(options = {}) {
   const projectPath = state.projectPath || state.defaultCwd || '';
   const html = `
@@ -8376,6 +8843,7 @@ function openSettingsModal(options = {}) {
     <nav class="settings-nav" aria-label="设置分区">
       <button class="settings-nav-btn" type="button" data-settings-target="settings-section-notify">通知</button>
       <button class="settings-nav-btn" type="button" data-settings-target="settings-section-update">更新</button>
+      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-agents">Agent 版本</button>
       <button class="settings-nav-btn" type="button" data-settings-target="settings-section-shortcuts">快捷键</button>
       <button class="settings-nav-btn" type="button" data-settings-target="settings-section-terminal">终端</button>
       <button class="settings-nav-btn" type="button" data-settings-target="settings-section-embit">Embit</button>
@@ -8407,6 +8875,18 @@ function openSettingsModal(options = {}) {
           <span class="window-hint" id="settings-update-hint"></span>
         </div>
       </section>
+      <section class="settings-section" id="settings-section-agents">
+        <div class="settings-title-row">
+          <h3 class="settings-title">本机 Agent 版本</h3>
+          <button class="link-btn" type="button" id="settings-agents-refresh">刷新</button>
+        </div>
+        <div id="settings-agents-body" class="window-hint">正在读取本机 Agent 版本…</div>
+        <div class="config-actions">
+          <button class="btn btn-mini" type="button" id="settings-agents-manage">版本与更新详情…</button>
+          <button class="btn btn-mini" type="button" id="settings-agents-check">检查更新</button>
+          <span class="window-hint" id="settings-agents-hint"></span>
+        </div>
+      </section>
       <section class="settings-section" id="settings-section-shortcuts">
         <h3 class="settings-title">快捷键</h3>
         <div class="window-hint">至少包含一个修饰键（Ctrl / Alt / Shift / Meta），例如 Ctrl+Shift+P；修改后立即生效并保存。</div>
@@ -8426,10 +8906,29 @@ function openSettingsModal(options = {}) {
       </section>
       <section class="settings-section" id="settings-section-terminal">
         <h3 class="settings-title">终端与 Magpie</h3>
-        <label class="form-label" for="settings-font-size"><span>终端字号</span><span class="hint">10–22 px</span></label>
-        <input class="text-input settings-input-narrow" id="settings-font-size" type="number" min="10" max="22" step="1" value="${esc(state.settings.terminalFontSize)}" />
+        <div class="settings-grid">
+          <div>
+            <label class="form-label" for="settings-font-size"><span>终端字号</span><span class="hint">10–22 px</span></label>
+            <input class="text-input settings-input-narrow" id="settings-font-size" type="number" min="10" max="22" step="1" value="${esc(state.settings.terminalFontSize)}" />
+          </div>
+          <div>
+            <label class="form-label" for="settings-cursor-style"><span>光标样式</span></label>
+            <select class="text-input" id="settings-cursor-style">
+              <option value="bar" ${normalizeTerminalCursorStyle(state.settings.terminalCursorStyle) === 'bar' ? 'selected' : ''}>竖线（|）</option>
+              <option value="block" ${normalizeTerminalCursorStyle(state.settings.terminalCursorStyle) === 'block' ? 'selected' : ''}>方块（█）</option>
+              <option value="underline" ${normalizeTerminalCursorStyle(state.settings.terminalCursorStyle) === 'underline' ? 'selected' : ''}>下划线（_）</option>
+            </select>
+          </div>
+          <div>
+            <label class="form-label" for="settings-scrollback"><span>回滚行数</span><span class="hint">1000–50000</span></label>
+            <input class="text-input" id="settings-scrollback" type="number" min="1000" max="50000" step="500" value="${esc(clampTerminalScrollback(state.settings.terminalScrollback))}" />
+          </div>
+        </div>
+        <label class="settings-check"><input type="checkbox" id="settings-cursor-blink" ${state.settings.terminalCursorBlink !== false ? 'checked' : ''} /><span>光标闪烁（仅聚焦窗格）</span></label>
+        <label class="settings-check"><input type="checkbox" id="settings-copy-on-select" ${state.settings.copyOnSelect === true ? 'checked' : ''} /><span>选中文本后自动复制到剪贴板</span></label>
+        <label class="settings-check"><input type="checkbox" id="settings-confirm-paste" ${state.settings.confirmMultilinePaste !== false ? 'checked' : ''} /><span>粘贴多行内容前确认（防止误执行多条命令）</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-magpie-autostart" ${state.settings.magpieAutoStart ? 'checked' : ''} /><span>启动 AgentSplit 时自动启动内置 Magpie 网关</span></label>
-        <div class="window-hint">自动启动修改在下次启动 AgentSplit（含后台守护重启）时生效。</div>
+        <div class="window-hint">终端外观设置立即生效；Magpie 自动启动修改在下次启动 AgentSplit（含后台守护重启）时生效。</div>
       </section>
       <section class="settings-section" id="settings-section-embit">
         <h3 class="settings-title">Embit 配置（当前工程）</h3>
@@ -8456,6 +8955,7 @@ function openSettingsModal(options = {}) {
     html,
     onClose: () => {
       updateStatusSync = null;
+      modalAgentStatusSync = null;
     },
     onMount(modal) {
       const settingsBodyEl = modal.querySelector('.modal-body');
@@ -8509,9 +9009,19 @@ function openSettingsModal(options = {}) {
       const notifyHint = modal.querySelector('#settings-notify-hint');
       const testNotifyBtn = modal.querySelector('#settings-test-notify');
       const fontSizeEl = modal.querySelector('#settings-font-size');
+      const cursorStyleEl = modal.querySelector('#settings-cursor-style');
+      const cursorBlinkEl = modal.querySelector('#settings-cursor-blink');
+      const scrollbackEl = modal.querySelector('#settings-scrollback');
+      const copyOnSelectEl = modal.querySelector('#settings-copy-on-select');
+      const confirmPasteEl = modal.querySelector('#settings-confirm-paste');
       const magpieAutoEl = modal.querySelector('#settings-magpie-autostart');
       const embitBody = modal.querySelector('#settings-embit-body');
       const ccsBody = modal.querySelector('#settings-ccs-body');
+      const agentsBodyEl = modal.querySelector('#settings-agents-body');
+      const agentsRefreshBtn = modal.querySelector('#settings-agents-refresh');
+      const agentsManageBtn = modal.querySelector('#settings-agents-manage');
+      const agentsCheckBtn = modal.querySelector('#settings-agents-check');
+      const agentsHintEl = modal.querySelector('#settings-agents-hint');
       const ccsRefreshBtn = modal.querySelector('#settings-ccs-refresh');
       const stopDaemonBtn = modal.querySelector('#settings-stop-daemon');
       const daemonHint = modal.querySelector('#settings-daemon-hint');
@@ -8549,6 +9059,15 @@ function openSettingsModal(options = {}) {
         fontSizeEl.value = String(value);
         persist({ terminalFontSize: value });
       });
+      cursorStyleEl.addEventListener('change', () => persist({ terminalCursorStyle: cursorStyleEl.value }));
+      cursorBlinkEl.addEventListener('change', () => persist({ terminalCursorBlink: cursorBlinkEl.checked }));
+      scrollbackEl.addEventListener('change', () => {
+        const value = clampTerminalScrollback(scrollbackEl.value);
+        scrollbackEl.value = String(value);
+        persist({ terminalScrollback: value });
+      });
+      copyOnSelectEl.addEventListener('change', () => persist({ copyOnSelect: copyOnSelectEl.checked }));
+      confirmPasteEl.addEventListener('change', () => persist({ confirmMultilinePaste: confirmPasteEl.checked }));
       magpieAutoEl.addEventListener('change', () => persist({ magpieAutoStart: magpieAutoEl.checked }));
       const saveShortcuts = async (shortcuts, message = '快捷键已保存') => {
         try {
@@ -9017,6 +9536,62 @@ function openSettingsModal(options = {}) {
           }
         });
       };
+      const renderSettingsAgents = () => {
+        if (!modal.isConnected || !agentsBodyEl) return;
+        const data = state.agentStatus;
+        if (!data) {
+          agentsBodyEl.innerHTML = `<div class="window-hint">${state.agentStatusLoading ? '正在读取本机 Agent 版本…' : '尚未读取本机 Agent 版本。'}</div>`;
+          if (agentsHintEl) agentsHintEl.textContent = state.agentStatusLoading ? '正在刷新…' : '';
+          if (agentsRefreshBtn) agentsRefreshBtn.disabled = state.agentStatusLoading;
+          if (agentsCheckBtn) agentsCheckBtn.disabled = state.agentStatusLoading;
+          return;
+        }
+        const agents = Array.isArray(data.agents) ? data.agents : [];
+        const updates = agentUpdatesAvailableCount();
+        const updateCheck = data.updateCheck || {};
+        const statusText = updateCheck.enabled === false ? '更新检查已关闭' : '更新检查已开启';
+        const checkedText = updateCheck.checkedAt ? ` · 上次检查 ${formatLocalTimestamp(updateCheck.checkedAt)}` : '';
+        const rows = agents
+          .map((agent) => {
+            const title = [
+              agent.path || '',
+              `版本：${agent.version ? formatAgentVersion(agent.version) : '未知'}`,
+              `来源：${agentSourceLabel(agent.source)}`,
+              `更新：${formatAgentUpdateDetail(agent)}`,
+            ]
+              .filter(Boolean)
+              .join('\n');
+            return `<div class="agent-settings-row" title="${esc(title)}">
+              <span class="tool-glyph" style="--agent-color:${esc(agent.color || '#94a3b8')}">${esc(agent.glyph || '•')}</span>
+              <span class="agent-settings-name">${esc(agent.name || agent.id)}</span>
+              <span class="agent-settings-version">${esc(agent.version ? formatAgentVersion(agent.version) : '未知')}</span>
+              <span class="agent-settings-source">${esc(agentSourceLabel(agent.source))}</span>
+              ${agentVersionUpdateTag(agent)}
+            </div>`;
+          })
+          .join('');
+        agentsBodyEl.innerHTML = `<div class="window-hint">${agents.length} 个已安装 · ${updates} 个可更新 · ${statusText}${checkedText}</div>
+          <div class="agent-settings-list">${rows || '<div class="project-empty">未发现已安装的 Agent。</div>'}</div>`;
+        if (agentsRefreshBtn) agentsRefreshBtn.disabled = state.agentStatusLoading;
+        if (agentsCheckBtn) agentsCheckBtn.disabled = state.agentStatusLoading || updateCheck.enabled === false;
+        if (agentsHintEl) {
+          agentsHintEl.textContent = state.agentStatusLoading ? '正在刷新…' : state.agentStatusError || '';
+        }
+      };
+      const loadAgentsSettings = () => {
+        modalAgentStatusSync = renderSettingsAgents;
+        renderSettingsAgents();
+        refreshAgentStatus({ silent: true }).then((first) => {
+          if (!modal.isConnected) return;
+          if (first && first.updateCheck?.enabled !== false) {
+            refreshAgentStatus({ checkUpdates: true, silent: true });
+          }
+        });
+      };
+      agentsRefreshBtn?.addEventListener('click', () => refreshAgentStatus({ refresh: true, silent: false }));
+      agentsCheckBtn?.addEventListener('click', () => refreshAgentStatus({ refresh: true, checkUpdates: true, silent: false }));
+      agentsManageBtn?.addEventListener('click', () => openAgentVersionsModal());
+
       const loadEmbitSettings = async () => {
         try {
           const [embitRes, magpieRes] = await Promise.allSettled([
@@ -9142,6 +9717,7 @@ function openSettingsModal(options = {}) {
 
       loadEmbitSettings();
       loadCcs();
+      loadAgentsSettings();
     },
   });
 }
@@ -11470,14 +12046,34 @@ function openLaunchModal(preselectId, options = {}) {
     const disabled = !tool.installed;
     const cmd = tool.id === 'shell' ? tool.command : tool.command || '';
     const favorite = state.favoriteAgents.includes(tool.id);
+    const status = tool.id === 'shell' ? null : agentStatusFor(tool.id);
+    const versionLabel = status?.version ? formatAgentVersion(status.version) : '';
+    const updateAvailable = Boolean(status?.update?.updateAvailable);
+    const latestLabel = status?.update?.latestVersion ? formatAgentVersion(status.update.latestVersion) : '';
+    const tooltip = [
+      tool.tagline || '',
+      status ? `命令：${cmd}` : '',
+      status ? `版本：${versionLabel || '未知'}` : '',
+      status ? `路径：${status.path || ''}` : '',
+      status ? `来源：${agentSourceLabel(status.source)}` : '',
+      status ? `更新：${formatAgentUpdateDetail(status)}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const metaTags = [
+      tool.hasManifest ? '<span class="tool-card-tag is-manifest">状态规则</span>' : '',
+      updateAvailable ? `<span class="tool-card-tag is-update">可更新 ${esc(latestLabel)}</span>` : '',
+    ]
+      .filter(Boolean)
+      .join('');
     return `
       <div class="tool-card-wrap">
-        <button class="tool-card ${tool.id === selectedTool ? 'is-selected' : ''}" type="button" data-tool-id="${esc(tool.id)}" style="--agent-color:${esc(tool.color)}" ${disabled ? 'disabled' : ''} title="${esc(tool.tagline || '')}">
+        <button class="tool-card ${tool.id === selectedTool ? 'is-selected' : ''}" type="button" data-tool-id="${esc(tool.id)}" style="--agent-color:${esc(tool.color)}" ${disabled ? 'disabled' : ''} title="${esc(tooltip)}">
           <span class="tool-card-glyph">${esc(tool.glyph)}</span>
           <span class="tool-card-main">
             <span class="tool-card-title"><span>${esc(tool.name)}</span><span class="tool-card-tag ${disabled ? 'is-missing' : ''}">${disabled ? '未安装' : '已安装'}</span></span>
-            <span class="tool-card-cmd">${esc(cmd)}</span>
-            ${tool.hasManifest ? '<span class="tool-card-meta"><span class="tool-card-tag is-manifest">状态规则</span></span>' : ''}
+            <span class="tool-card-cmd">${esc(cmd)}${versionLabel ? ` · ${esc(versionLabel)}` : ''}${status ? ` · ${esc(agentSourceLabel(status.source))}` : ''}</span>
+            ${metaTags ? `<span class="tool-card-meta">${metaTags}</span>` : ''}
           </span>
         </button>
         ${tool.installed ? `<button class="tool-fav-btn ${favorite ? 'is-active' : ''}" type="button" data-fav-tool="${esc(tool.id)}" title="${favorite ? '取消收藏' : '收藏到常用'}" aria-label="${favorite ? `取消收藏 ${esc(tool.name)}` : `收藏 ${esc(tool.name)}`}" aria-pressed="${favorite}">${favorite ? '★' : '☆'}</button>` : ''}
@@ -11842,6 +12438,7 @@ function handleSocketMessage(message) {
       if (serverChanged) {
         resetForNewServer();
         showToast({ tone: 'info', title: '本地服务已重启', text: '已重新连接新的服务实例并恢复窗格布局。', timeout: 4000 });
+        refreshAgentStatus({ silent: true });
       }
       state.serverId = message.serverId || state.serverId;
       if (message.maxPanes) state.maxPanes = message.maxPanes;
@@ -12018,6 +12615,7 @@ async function connectAndStart() {
     startSessionsPolling();
     refreshProjectSessions({ force: true });
     refreshGithubNotifications();
+    initAgentVersions();
     setTimeout(maybeShowOnboarding, 0);
   } catch (err) {
     if (err.status === 401 || err.code === 'UNAUTHORIZED') {
