@@ -53,7 +53,6 @@ import {
 import { TextEditHistory, editInputGroup } from '/src/edit-history.js';
 import {
   collectPaneDescriptors,
-  descriptorsInProject,
   formatPaneResource,
   isPathInsideProjectClient,
   mapLayoutPaneIds,
@@ -615,13 +614,46 @@ function uniqueStrings(list) {
   return out;
 }
 
+function paneProjectTarget(meta) {
+  return String(meta?.projectPath || meta?.cwd || '').trim();
+}
+
+function paneBelongsToProject(meta, projectPath = state.projectPath || state.defaultCwd || '') {
+  if (!meta) return false;
+  const target = String(projectPath || '').trim();
+  if (!target) return true;
+  if (typeof meta.projectPath === 'string' && meta.projectPath.trim()) {
+    return normalizeProjectKey(meta.projectPath) === normalizeProjectKey(target);
+  }
+  return isPathInsideProjectClient(meta.cwd, target, state.platform);
+}
+
+function activePanes() {
+  const target = state.projectPath || state.defaultCwd || '';
+  return Array.from(state.panes.values()).filter((meta) => paneBelongsToProject(meta, target));
+}
+
+function activePaneIds() {
+  return activePanes().map((meta) => meta.id);
+}
+
+function isActivePaneId(paneId) {
+  return paneBelongsToProject(state.panes.get(paneId));
+}
+
+function ensurePaneView(paneId) {
+  const view = createPaneView(paneId);
+  if (view && !view.term) openTerminalForView(view);
+  return view;
+}
+
 function atPaneLimit() {
-  return state.panes.size >= state.maxPanes;
+  return activePanes().length >= state.maxPanes;
 }
 
 function runningPaneCount() {
   let count = 0;
-  for (const pane of state.panes.values()) if (pane.running) count++;
+  for (const pane of activePanes()) if (pane.running) count++;
   return count;
 }
 
@@ -880,7 +912,8 @@ function savePrefsDebounced() {
 }
 
 function projectWorkspacePayload(projectPath) {
-  const panes = descriptorsInProject(collectPaneDescriptors(state.panes), projectPath, state.platform);
+  const projectPanes = Array.from(state.panes.values()).filter((meta) => paneBelongsToProject(meta, projectPath));
+  const panes = collectPaneDescriptors(projectPanes);
   const ids = new Set(panes.map((item) => item.id));
   const layout = ids.size ? mapLayoutPaneIds(state.layout, new Map(panes.map((item) => [item.id, item.id]))) : null;
   return {
@@ -942,35 +975,16 @@ async function hydrateProjectWorkspace(target) {
   if (!workspace) return null;
   rememberServerWorkspace(workspace);
   if (normalizeProjectKey(state.projectPath) !== wantedKey) return workspace;
-  if (!applyProjectWorkspace(target) && workspace.layout) {
-    const liveIds = Array.from(state.panes.keys());
-    if (liveIds.length) {
-      const mapped = mapLayoutPaneIds(workspace.layout, new Map(liveIds.map((id) => [id, id])));
-      if (mapped) {
-        state.layout = reconcileLayout(mapped, liveIds);
-        renderWorkspace();
-      }
-    }
-  }
   const savedPanes = Array.isArray(workspace.panes) ? workspace.panes : [];
-  if (savedPanes.length) {
-    const liveMatch = savedPanes.some(
-      (item) =>
-        state.panes.has(item.id) &&
-        isPathInsideProjectClient(state.panes.get(item.id)?.cwd, target, state.platform),
-    );
-    if (!liveMatch && !state.panes.size) {
-      restoreProjectWorkspacePanes(workspace, target).catch(() => {});
-    } else if (!liveMatch) {
-      showToast({
-        tone: 'info',
-        title: '发现已保存的工程窗格',
-        text: `工程「${projectNameOf(target)}」保存了 ${savedPanes.length} 个窗格，可恢复其布局与启动目录`,
-        actionLabel: '恢复窗格',
-        onAction: () => restoreProjectWorkspacePanes(workspace, target),
-        timeout: 9000,
-      });
-    }
+  if (savedPanes.length && activePanes().length === 0) {
+    showToast({
+      tone: 'info',
+      title: '发现已保存的工程窗格',
+      text: `工程「${projectNameOf(target)}」保存了 ${savedPanes.length} 个窗格，可恢复其布局与启动目录（其他工程的窗格会继续在后台运行）`,
+      actionLabel: '恢复窗格',
+      onAction: () => restoreProjectWorkspacePanes(workspace, target),
+      timeout: 9000,
+    });
   }
   return workspace;
 }
@@ -980,11 +994,11 @@ async function restoreProjectWorkspacePanes(workspace, targetPath) {
     showToast({ tone: 'info', title: '没有可恢复的窗格', text: '当前工程尚未保存窗格快照，先打开窗格后会自动保存。' });
     return false;
   }
-  const busyPane = Array.from(state.panes.values()).find((pane) => pane.agent);
-  if (busyPane && !window.confirm('恢复该工程的窗格会关闭当前所有窗格，运行中的 Agent 会话可能结束。继续？')) {
+  const busyPane = activePanes().find((pane) => pane.agent);
+  if (busyPane && !window.confirm('恢复该工程的窗格会关闭当前工程的所有窗格，运行中的 Agent 会话可能结束。继续？')) {
     return false;
   }
-  for (const paneId of Array.from(state.panes.keys())) {
+  for (const paneId of activePaneIds()) {
     try {
       await apiFetch(`/api/panes/${encodeURIComponent(paneId)}`, { method: 'DELETE' });
     } catch {
@@ -1003,6 +1017,7 @@ async function restoreProjectWorkspacePanes(workspace, targetPath) {
         body: {
           adapterId: descriptor.adapterId || 'shell',
           cwd: descriptor.cwd,
+          projectPath: targetPath || state.projectPath,
           title: descriptor.title,
           shellProfileId: descriptor.shellProfileId || 'default',
           initialCommand: descriptor.initialCommand || undefined,
@@ -1025,7 +1040,7 @@ async function restoreProjectWorkspacePanes(workspace, targetPath) {
   }
   const liveIds = spawned.map((pane) => pane.id);
   const mapped = mapLayoutPaneIds(workspace.layout, idMap);
-  state.layout = mapped ? reconcileLayout(mapped, liveIds) : reconcileLayout(null, liveIds);
+  state.layout = mapped ? reconcileLayout(mapped, activePaneIds()) : reconcileLayout(null, activePaneIds());
   state.focusedPaneId =
     (workspace.focusedPaneId && idMap.get(workspace.focusedPaneId)) ||
     liveIds[0] ||
@@ -1284,7 +1299,7 @@ function setProjectPath(target, { silent = false } = {}) {
     state.projectSessionsLoading = false;
     renderProjectSessions();
     if (state.ready) {
-      if (!silent) applyProjectWorkspace(next);
+      applyProjectWorkspace(next);
       resetProjectFiles();
       refreshProjectSessions({ force: true });
       maybeApplyBoundProfile(next);
@@ -1295,23 +1310,31 @@ function setProjectPath(target, { silent = false } = {}) {
 
 function applyProjectWorkspace(target) {
   const saved = state.workspaceLayouts[normalizeProjectKey(target)];
-  if (!saved?.layout) return false;
-  const liveIds = Array.from(state.panes.keys());
-  if (!liveIds.length) return false;
-  const relevantIds = collectPaneIds(saved.layout).filter((id) => state.panes.has(id));
-  if (!relevantIds.length) return false;
-  state.layout = saved.layout;
-  if (saved.focusedPaneId && state.panes.has(saved.focusedPaneId)) {
-    state.focusedPaneId = saved.focusedPaneId;
+  const liveIds = activePaneIds();
+  if (!liveIds.length) {
+    state.layout = null;
+    state.focusedPaneId = null;
+    state.maximizedPaneId = null;
+    state.broadcastTargets = [];
+    state.broadcast = false;
+    renderWorkspace();
+    updateBroadcastUI();
+    return false;
   }
+  state.layout = reconcileLayout(saved?.layout || null, liveIds);
+  const layoutIds = new Set(collectPaneIds(state.layout));
+  state.focusedPaneId =
+    saved?.focusedPaneId && layoutIds.has(saved.focusedPaneId)
+      ? saved.focusedPaneId
+      : firstLeaf(state.layout)?.paneId || liveIds[0] || null;
   state.maximizedPaneId =
-    saved.maximizedPaneId && state.panes.has(saved.maximizedPaneId) ? saved.maximizedPaneId : null;
-  state.broadcastTargets = Array.isArray(saved.broadcastTargets)
-    ? saved.broadcastTargets.filter((id) => state.panes.has(id))
+    saved?.maximizedPaneId && layoutIds.has(saved.maximizedPaneId) ? saved.maximizedPaneId : null;
+  state.broadcastTargets = Array.isArray(saved?.broadcastTargets)
+    ? saved.broadcastTargets.filter((id) => layoutIds.has(id))
     : [];
-  state.broadcast = Boolean(saved.broadcast && state.broadcastTargets.length);
+  state.broadcast = Boolean(saved?.broadcast && state.broadcastTargets.length);
   if (
-    typeof saved.shellProfileId === 'string' &&
+    typeof saved?.shellProfileId === 'string' &&
     state.shellProfiles.some((profile) => profile.id === saved.shellProfileId)
   ) {
     state.lastShellProfileId = saved.shellProfileId;
@@ -1319,14 +1342,14 @@ function applyProjectWorkspace(target) {
   }
   renderWorkspace();
   updateBroadcastUI();
-  return true;
+  return Boolean(state.layout);
 }
 
 function syncTrayState() {
   if (!window.agentsplitDesktop?.updateTray) return;
   clearTimeout(traySyncTimer);
   traySyncTimer = setTimeout(() => {
-    const panes = Array.from(state.panes.values());
+    const panes = activePanes();
     const agentPanes = panes.filter((pane) => pane.agent);
     const projectPath = state.projectPath || state.defaultCwd || '';
     try {
@@ -3643,7 +3666,7 @@ function renderSearchHighlightHtml(text, query, options) {
 
 function openAllPanesSearchModal(initialQuery = '') {
   const html = `
-    ${modalHeader('所有窗格搜索', `在 ${state.panes.size} 个窗格的回滚缓冲区中搜索`)}
+    ${modalHeader('所有窗格搜索', `在 ${activePanes().length} 个窗格的回滚缓冲区中搜索`)}
     <div class="modal-body">
       <div class="all-search-toolbar">
         <input class="text-input" id="all-panes-search-input" type="text" list="all-panes-search-history" placeholder="输入关键词或正则，搜索所有窗格…" autocomplete="off" spellcheck="false" value="${esc(initialQuery)}" autofocus />
@@ -3707,7 +3730,8 @@ function openAllPanesSearchModal(initialQuery = '') {
         const items = [];
         let total = 0;
         let truncated = false;
-        for (const [paneId, meta] of state.panes.entries()) {
+        for (const meta of activePanes()) {
+          const paneId = meta.id;
           const view = state.terminal.get(paneId);
           if (!view?.term) continue;
           const lines = collectPaneBufferLines(view);
@@ -4506,15 +4530,16 @@ function updateFocusClasses() {
 
 function setFocus(paneId, { focusTerminal: shouldFocus = true } = {}) {
   if (!state.panes.has(paneId)) return;
+  const meta = state.panes.get(paneId);
+  const targetProject = paneProjectTarget(meta) || meta?.cwd || '';
+  const currentProject = state.projectPath || state.defaultCwd || '';
+  if (targetProject && normalizeProjectKey(targetProject) !== normalizeProjectKey(currentProject)) {
+    setProjectPath(targetProject, { silent: true });
+  }
   let changed = false;
   if (state.focusedPaneId !== paneId) {
     state.focusedPaneId = paneId;
     changed = true;
-  }
-  const paneCwd = state.panes.get(paneId)?.cwd;
-  const currentProject = state.projectPath || state.defaultCwd || '';
-  if (paneCwd && normalizeProjectKey(paneCwd) !== normalizeProjectKey(currentProject)) {
-    setProjectPath(paneCwd, { silent: true });
   }
   if (state.maximizedPaneId && state.maximizedPaneId !== paneId) {
     state.maximizedPaneId = null;
@@ -4558,7 +4583,7 @@ function renderWorkspace() {
   closeContextMenu();
   const ws = els.workspace;
   ws.innerHTML = '';
-  const ids = Array.from(state.panes.keys());
+  const ids = activePaneIds();
   const nextLayout = reconcileLayout(state.layout, ids);
   state.layout = nextLayout;
 
@@ -4580,8 +4605,8 @@ function renderWorkspace() {
     }
     ws.appendChild(renderLayoutNode(state.layout));
     for (const id of panelIds) {
-      const view = createPaneView(id);
-      if (view && !view.term) openTerminalForView(view);
+      const view = ensurePaneView(id);
+      if (view) view.fitDirty = true;
     }
   }
   applyMaximizedClasses();
@@ -5035,7 +5060,7 @@ async function initAgentVersions() {
 
 function renderSidebar() {
   if (!els.sidebarPanes) return;
-  const panes = Array.from(state.panes.values());
+  const panes = activePanes();
   const order = { blocked: 0, working: 1, idle: 2, unknown: 3, exited: 4 };
   const sorted = panes.slice().sort((a, b) => {
     const aAgent = a.agent ? 1 : 0;
@@ -5127,7 +5152,7 @@ function renderSidebar() {
 }
 
 function updateTopbar() {
-  const panes = Array.from(state.panes.values());
+  const panes = activePanes();
   const agentPanes = panes.filter((p) => p.agent);
   const counts = {
     working: agentPanes.filter((p) => p.status === 'working').length,
@@ -5162,7 +5187,7 @@ function updateTopbar() {
 function updateBroadcastUI() {
   state.broadcastTargets = state.broadcastTargets.filter((id) => {
     const meta = state.panes.get(id);
-    return Boolean(meta && meta.running);
+    return Boolean(meta && meta.running && paneBelongsToProject(meta));
   });
   if (state.broadcast && state.broadcastTargets.length === 0) state.broadcast = false;
   const active = Boolean(state.broadcast && state.broadcastTargets.length > 0);
@@ -5250,7 +5275,7 @@ async function refreshPaneResources() {
     updateAllPaneStatusIndicators();
     return;
   }
-  if (!state.panes.size) {
+  if (!activePanes().length) {
     if (state.paneResources.size) {
       state.paneResources.clear();
       updateAllPaneStatusIndicators();
@@ -5262,7 +5287,7 @@ async function refreshPaneResources() {
     const data = await apiFetch('/api/panes/resources');
     const map = new Map();
     for (const [id, info] of Object.entries(data?.panes || {})) {
-      if (state.panes.has(id)) map.set(id, info);
+      if (state.panes.has(id) && paneBelongsToProject(state.panes.get(id))) map.set(id, info);
     }
     state.paneResources = map;
     updateAllPaneStatusIndicators();
@@ -5293,7 +5318,7 @@ function toggleBroadcast(force) {
 }
 
 function openBroadcastModal() {
-  const running = Array.from(state.panes.values()).filter((pane) => pane.running);
+  const running = activePanes().filter((pane) => pane.running);
   if (!running.length) {
     showToast({ tone: 'warning', title: '没有运行中的窗格', text: '先启动至少一个终端，再配置广播范围。' });
     return;
@@ -6268,9 +6293,10 @@ function applySnapshot(panes, { initial = false } = {}) {
       state.panes.set(meta.id, meta);
       state.prevStatus.set(meta.id, meta.status);
     }
+    ensurePaneView(meta.id);
   }
 
-  const nextLayout = reconcileLayout(state.layout, Array.from(state.panes.keys()));
+  const nextLayout = reconcileLayout(state.layout, activePaneIds());
   if (JSON.stringify(nextLayout) !== JSON.stringify(state.layout)) structural = true;
   state.layout = nextLayout;
 
@@ -6305,6 +6331,10 @@ function insertPane(meta, { targetId = null, dir = 'row', focus = true } = {}) {
   }
   state.panes.set(meta.id, meta);
   state.prevStatus.set(meta.id, meta.status);
+  if (!paneBelongsToProject(meta)) {
+    ensurePaneView(meta.id);
+    return;
+  }
   const target = targetId && findLeaf(state.layout, targetId) ? targetId : rightmostLeaf(state.layout)?.paneId || null;
   if (state.layout && target) {
     state.layout = splitPane(state.layout, target, meta.id, dir === 'col' ? 'col' : 'row');
@@ -6335,8 +6365,12 @@ function upsertPane(meta) {
   if (prev.status !== meta.status) notifyTransition(prev, meta);
   state.panes.set(meta.id, meta);
   state.prevStatus.set(meta.id, meta.status);
+  ensurePaneView(meta.id);
+  if (!paneBelongsToProject(meta)) {
+    return;
+  }
   if (!findLeaf(state.layout, meta.id)) {
-    state.layout = reconcileLayout(state.layout, Array.from(state.panes.keys()));
+    state.layout = reconcileLayout(state.layout, activePaneIds());
     renderWorkspace();
     scheduleSessionsRefresh(300);
     return;
@@ -6414,6 +6448,7 @@ async function spawnSplit(dir, targetPaneId = null) {
       body: {
         adapterId: 'shell',
         cwd: focused?.cwd || state.projectPath || state.defaultCwd,
+        projectPath: state.projectPath || state.defaultCwd,
         shellProfileId: state.lastShellProfileId || 'default',
       },
     });
@@ -6572,7 +6607,7 @@ function openContextMenu(paneId, x, y) {
     <div class="menu-sep"></div>
     <button class="menu-item" type="button" data-menu-action="rename">重命名窗格</button>
     <button class="menu-item" type="button" data-menu-action="maximize">${isMax ? '还原窗格' : '最大化窗格'}</button>
-    ${state.panes.size > 1 ? '<button class="menu-item" type="button" data-menu-action="equalize-layout">等分全部窗格</button>' : ''}
+    ${activePanes().length > 1 ? '<button class="menu-item" type="button" data-menu-action="equalize-layout">等分全部窗格</button>' : ''}
     <button class="menu-item" type="button" data-menu-action="override">指定智能体…</button>
     <button class="menu-item" type="button" data-menu-action="ports">查看监听端口…</button>
     ${isScriptPane ? '<button class="menu-item" type="button" data-menu-action="stop-script">停止脚本 (Ctrl+C)</button>' : ''}
@@ -6647,9 +6682,9 @@ function openPaneMenu(anchor) {
   els.appMenu.innerHTML = `
     <div class="menu-label">窗格管理</div>
     <button class="menu-item" type="button" data-app-action="new-shell">新建 Shell 分屏<span class="shortcut">Ctrl+Shift+T</span></button>
-    <button class="menu-item" type="button" data-app-action="next-pane" ${state.panes.size > 1 ? '' : 'disabled'}>聚焦下一个窗格<span class="shortcut">Ctrl+Shift+→</span></button>
+    <button class="menu-item" type="button" data-app-action="next-pane" ${activePanes().length > 1 ? '' : 'disabled'}>聚焦下一个窗格<span class="shortcut">Ctrl+Shift+→</span></button>
     <button class="menu-item" type="button" data-app-action="maximize-pane" ${paneId ? '' : 'disabled'}>${state.maximizedPaneId ? '还原当前窗格' : '最大化当前窗格'}</button>
-    <button class="menu-item" type="button" data-app-action="equalize-layout" ${state.panes.size > 1 ? '' : 'disabled'}>等分全部窗格</button>
+    <button class="menu-item" type="button" data-app-action="equalize-layout" ${activePanes().length > 1 ? '' : 'disabled'}>等分全部窗格</button>
     <button class="menu-item" type="button" data-app-action="templates">布局模板…</button>
     <div class="menu-sep"></div>
     <button class="menu-item" type="button" data-app-action="broadcast">${broadcasting ? '调整广播范围…' : '广播输入…'}<span class="shortcut">${broadcasting ? `${state.broadcastTargets.length} 个接收中` : `${running} 个运行中`}</span></button>
@@ -9845,7 +9880,7 @@ async function spawnProjectScript(projectPath, name) {
   try {
     const result = await apiFetch('/api/project/run-script', {
       method: 'POST',
-      body: { path: projectPath, name },
+      body: { path: projectPath, name, projectPath },
     });
     state.pendingSpawn = null;
     const pane = result.pane;
@@ -13207,20 +13242,19 @@ function validateTemplateAdapters(specs) {
 }
 
 async function closeAllPanesForTemplate() {
-  for (const id of Array.from(state.panes.keys())) {
+  for (const id of activePaneIds()) {
     try {
       await apiFetch(`/api/panes/${encodeURIComponent(id)}`, { method: 'DELETE' });
     } catch {
       // Pane may already be gone.
     }
+    if (!state.panes.has(id)) continue;
+    disposeView(id);
+    state.panes.delete(id);
+    state.lastSeq.delete(id);
+    clearPendingForPane(id);
+    state.prevStatus.delete(id);
   }
-  for (const id of Array.from(state.terminal.keys())) disposeView(id);
-  state.panes.clear();
-  state.lastSeq.clear();
-  state.pendingData.clear();
-  state.pendingReplay.clear();
-  inputQueue.clear();
-  state.prevStatus.clear();
   state.pendingSpawn = null;
   state.layout = null;
   state.focusedPaneId = null;
@@ -13237,7 +13271,12 @@ async function spawnTemplatePanes(specs) {
       let lastErr = null;
       for (const cwd of candidates) {
         try {
-          const body = { adapterId: spec.adapterId || 'shell', cwd, title: spec.title || undefined };
+          const body = {
+            adapterId: spec.adapterId || 'shell',
+            cwd,
+            projectPath: state.projectPath || state.defaultCwd || cwd,
+            title: spec.title || undefined,
+          };
           if ((spec.adapterId || 'shell') === 'shell' && spec.shellProfileId) {
             body.shellProfileId = spec.shellProfileId;
           }
@@ -13277,7 +13316,7 @@ async function spawnTemplatePanes(specs) {
 function finishTemplateLayout(layoutTree, createdIds) {
   state.layout = reconcileLayout(
     buildClientLayoutFromTemplate(layoutTree, createdIds),
-    Array.from(state.panes.keys()),
+    activePaneIds(),
   );
   state.focusedPaneId = firstLeaf(state.layout)?.paneId || null;
   state.maximizedPaneId = null;
@@ -13301,7 +13340,7 @@ async function applyLayoutTemplate(template) {
   } catch (err) {
     const previousSpecs = collectTemplateLeaves(previousLayout);
     if (!previousSpecs.length) {
-      state.layout = reconcileLayout(state.layout, Array.from(state.panes.keys()));
+      state.layout = reconcileLayout(state.layout, activePaneIds());
       renderWorkspace();
       throw err;
     }
@@ -13326,7 +13365,7 @@ function openTemplatesModal() {
     <div class="modal-body">
       <div class="template-save-row">
         <div class="template-save-main">
-          <label class="form-label" for="template-name"><span>保存当前布局</span><span class="hint">当前 ${state.panes.size} 个窗格${currentSummary ? ` · ${esc(currentSummary.text)}` : ''}</span></label>
+          <label class="form-label" for="template-name"><span>保存当前布局</span><span class="hint">当前 ${activePanes().length} 个窗格${currentSummary ? ` · ${esc(currentSummary.text)}` : ''}</span></label>
           <input class="text-input" id="template-name" type="text" maxlength="60" placeholder="例如：Claude + Codex 并排" spellcheck="false" autocomplete="off" />
         </div>
         <button class="btn btn-primary" type="button" id="template-save">保存为模板</button>
@@ -13380,7 +13419,7 @@ function openTemplatesModal() {
                 <div class="template-card-actions">
                   ${
                     isConfirm
-                      ? `<span class="template-confirm-text">将关闭当前 ${state.panes.size} 个窗格</span><button class="btn btn-danger btn-mini" type="button" data-template-confirm="${esc(template.id)}">确认应用</button><button class="btn btn-ghost btn-mini" type="button" data-template-cancel>取消</button>`
+                      ? `<span class="template-confirm-text">将关闭当前 ${activePanes().length} 个窗格</span><button class="btn btn-danger btn-mini" type="button" data-template-confirm="${esc(template.id)}">确认应用</button><button class="btn btn-ghost btn-mini" type="button" data-template-cancel>取消</button>`
                       : `<button class="btn btn-primary btn-mini" type="button" data-template-apply="${esc(template.id)}" ${applying ? 'disabled' : ''}>应用</button><button class="btn btn-ghost btn-mini" type="button" data-template-delete="${esc(template.id)}" ${applying ? 'disabled' : ''}>删除</button>`
                   }
                 </div>
@@ -13470,7 +13509,7 @@ function openTemplatesModal() {
         if (applyBtn) {
           const template = templates.find((item) => item.id === applyBtn.dataset.templateApply);
           if (!template) return;
-          if (state.panes.size > 0) {
+          if (activePanes().length > 0) {
             pendingConfirm = template.id;
             renderList();
             return;
@@ -15133,7 +15172,7 @@ function openLaunchModal(preselectId, options = {}) {
       <div class="modal-body">
         <div class="form-label">
           <span>选择工具</span>
-          <span class="hint">已安装 ${installedAdapters.length} 个 · 当前 ${state.panes.size}/${state.maxPanes} 窗格</span>
+          <span class="hint">已安装 ${installedAdapters.length} 个 · 当前 ${activePanes().length}/${state.maxPanes} 窗格</span>
         </div>
         <div class="launch-tool-search">
           <input class="text-input" id="launch-tool-search" type="text" placeholder="搜索工具名或命令，例如 claude、codex、shell…" autocomplete="off" spellcheck="false" autofocus />
@@ -15445,7 +15484,7 @@ function openLaunchModal(preselectId, options = {}) {
               body: { agent: magpieAgentId, model: chosenMagpieModel },
             });
           }
-          const paneBody = { adapterId: selectedTool, cwd };
+          const paneBody = { adapterId: selectedTool, cwd, projectPath: cwd };
           if (selectedTool === 'shell') {
             const profileId = shellProfileSelect?.value || selectedShellProfileId || 'default';
             paneBody.shellProfileId = profileId;

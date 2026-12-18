@@ -467,7 +467,7 @@ async function main() {
       await evaluate(cdp, `document.getElementById('project-chip').click()`);
       await waitForEval(cdp, `Boolean(document.getElementById('project-path'))`, Boolean, 4000, 'project picker');
     };
-    const switchProject = async (target) => {
+    const switchProject = async (target, { launchShell = false } = {}) => {
       const acceptedPaths = [target];
       try {
         acceptedPaths.push(fs.realpathSync(target));
@@ -494,9 +494,22 @@ async function main() {
         5000,
         'project selected',
       );
-      await wait(150);
-      await evaluate(cdp, `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
-      await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'launch modal closed after switch');
+      if (launchShell) {
+        await waitForEval(cdp, `Boolean(document.getElementById('launch-submit'))`, Boolean, 4000, 'launch modal for new project');
+        await evaluate(cdp, `document.getElementById('launch-submit')?.click()`);
+        await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 6000, 'new project pane launched');
+        await waitForEval(
+          cdp,
+          `document.querySelectorAll('.pane[data-pane-id]').length`,
+          (n) => n >= 1,
+          5000,
+          'new project pane rendered',
+        );
+      } else {
+        await wait(150);
+        await evaluate(cdp, `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+        await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'launch modal closed after switch');
+      }
       await waitForEval(
         cdp,
         `document.getElementById('project-chip-path')?.textContent || ''`,
@@ -518,13 +531,72 @@ async function main() {
     if (!initialWorkspaces.workspaces.some((item) => item.panes?.[0]?.cwd)) {
       throw new Error('server workspace snapshot missing pane cwd');
     }
-    await switchProject(projectB);
+    const initialPanes = await waitForEval(
+      cdp,
+      pageApi('/api/state'),
+      (state) => Array.isArray(state?.panes) && state.panes.some((pane) => pane.id === 'p1' && pane.running),
+      5000,
+      'initial project pane running',
+    );
+    const paneA = initialPanes.panes.find((pane) => pane.id === 'p1');
+
+    await switchProject(projectB, { launchShell: true });
+    await waitForEval(
+      cdp,
+      pageApi('/api/state'),
+      (state) =>
+        Array.isArray(state?.panes) &&
+        state.panes.some((pane) => pane.id !== 'p1' && pane.running) &&
+        state.panes.some((pane) => pane.id === 'p1' && pane.running),
+      6000,
+      'project B pane running while project A pane stays alive',
+    );
+    const paneIdsAfterB = await waitForEval(
+      cdp,
+      `Array.from(document.querySelectorAll('.pane[data-pane-id]')).map((el) => el.dataset.paneId)`,
+      (ids) => Array.isArray(ids) && ids.length === 1 && ids[0] !== 'p1',
+      4000,
+      'project B shows only its pane',
+    );
+    const paneBId = paneIdsAfterB[0];
     await waitForEval(
       cdp,
       pageApi('/api/projects/workspaces'),
       (data) => Array.isArray(data?.workspaces) && data.workspaces.length >= 2,
       6000,
       'second project workspace synced to server',
+    );
+
+    await switchProject(ROOT);
+    await waitForEval(
+      cdp,
+      `Array.from(document.querySelectorAll('.pane[data-pane-id]')).map((el) => el.dataset.paneId)`,
+      (ids) => Array.isArray(ids) && ids.length === 1 && ids[0] === 'p1',
+      5000,
+      'project A shows its original live pane',
+    );
+    const stateAfterReturn = await evaluate(cdp, pageApi('/api/state'));
+    if (!stateAfterReturn.panes.some((pane) => pane.id === 'p1' && pane.running && pane.pid === paneA.pid)) {
+      throw new Error('project A pane was not kept alive across project switch');
+    }
+    if (!stateAfterReturn.panes.some((pane) => pane.id === paneBId && pane.running)) {
+      throw new Error('project B pane stopped when switching away');
+    }
+
+    await switchProject(projectB);
+    await waitForEval(
+      cdp,
+      `Array.from(document.querySelectorAll('.pane[data-pane-id]')).map((el) => el.dataset.paneId)`,
+      (ids) => Array.isArray(ids) && ids.length === 1 && ids[0] === paneBId,
+      5000,
+      'project B restores its live pane',
+    );
+    await waitForEval(
+      cdp,
+      pageApi('/api/state'),
+      (state) => state?.panes?.some((pane) => pane.id === 'p1' && pane.running),
+      4000,
+      'project A pane still running in background',
     );
     await switchProject(ROOT);
     const switchedPrefs = await evaluate(
@@ -537,6 +609,13 @@ async function main() {
     if (switchedPrefs.projectPath !== ROOT || switchedPrefs.keys.length < 2) {
       throw new Error(`workspace switch did not persist both projects: ${JSON.stringify(switchedPrefs)}`);
     }
+    await waitForEval(
+      cdp,
+      `Array.from(document.querySelectorAll('.pane[data-pane-id]')).map((el) => el.dataset.paneId)`,
+      (ids) => Array.isArray(ids) && ids.length === 1 && ids[0] === 'p1',
+      5000,
+      'project A view restored before editor checks',
+    );
 
     // File editor dirty-close guard through Quick Open -> preview -> edit -> cancel.
     await evaluate(
@@ -712,7 +791,7 @@ async function main() {
     }
 
     if (cdp.errors.length) throw new Error(`page exceptions: ${cdp.errors.slice(0, 3).join(' | ')}`);
-    console.log(`UI smoke passed: boot, modal guard, Quick Open, client modules, workspace prefs, settings persistence, Magpie logs, snippets, project switching, file editor guard, multiline paste, reconnect queue=${wentOffline ? 'verified' : 'offline-emulation-unavailable'}, no page exceptions.`);
+    console.log(`UI smoke passed: boot, modal guard, Quick Open, client modules, workspace prefs, settings persistence, Magpie logs, snippets, live project panes, project switching, file editor guard, multiline paste, reconnect queue=${wentOffline ? 'verified' : 'offline-emulation-unavailable'}, no page exceptions.`);
   } finally {
     try {
       cdp?.ws?.close();

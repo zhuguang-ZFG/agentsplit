@@ -785,6 +785,7 @@ export async function startServer(options = {}) {
             const pane = manager.spawn({
               adapterId: 'shell',
               cwd: target,
+              projectPath: body.projectPath || target,
               cols: body.cols,
               rows: body.rows,
               title: `脚本: ${resolved.script.name}`.slice(0, 80),
@@ -2127,6 +2128,7 @@ export async function startServer(options = {}) {
           const pane = manager.spawn({
             adapterId: body.adapterId,
             cwd: body.cwd,
+            projectPath: body.projectPath || null,
             cols: body.cols,
             rows: body.rows,
             title: body.title,

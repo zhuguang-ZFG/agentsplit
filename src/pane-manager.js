@@ -353,9 +353,25 @@ export class PaneManager extends EventEmitter {
 
   // ---------------------------------------------------------------- spawn
 
+  _projectKey(projectPath) {
+    const text = typeof projectPath === 'string' ? projectPath.trim() : '';
+    if (!text) return '';
+    let resolved = path.resolve(text);
+    if (this.platform === 'win32') resolved = resolved.toLowerCase();
+    return resolved;
+  }
+
   spawn(input = {}, spawnOptions = {}) {
     if (this.closed) throw httpError(503, '服务正在关闭');
-    if (this.panes.size >= this.maxPanes) {
+    const projectPath =
+      typeof input.projectPath === 'string' && input.projectPath.trim() ? path.resolve(input.projectPath) : '';
+    const projectKey = this._projectKey(projectPath);
+    let projectPaneCount = 0;
+    for (const existing of this.panes.values()) {
+      if (!existing.deleted && this._projectKey(existing.projectPath) === projectKey) projectPaneCount += 1;
+    }
+    const hardLimit = Math.max(this.maxPanes, this.maxPanes * 4);
+    if (projectPaneCount >= this.maxPanes || this.panes.size >= hardLimit) {
       throw httpError(409, `最多只能打开 ${this.maxPanes} 个窗格，请先关闭一个窗格`, 'MAX_PANES');
     }
     const cwd = resolveWorkingDirectory(input.cwd, this.defaultCwd);
@@ -417,6 +433,7 @@ export class PaneManager extends EventEmitter {
       id,
       title,
       cwd,
+      projectPath,
       cols,
       rows,
       requestedAdapterId: requested,
@@ -476,7 +493,7 @@ export class PaneManager extends EventEmitter {
     if (!data) return 0;
     const entries = Array.isArray(data?.panes) ? data.panes : [];
     let restored = 0;
-    for (const entry of entries.slice(0, this.maxPanes)) {
+    for (const entry of entries.slice(0, Math.max(this.maxPanes, this.maxPanes * 4))) {
       if (!entry || typeof entry.id !== 'string' || !/^p\d+$/.test(entry.id)) continue;
       if (this.panes.has(entry.id)) continue;
       let cwd;
@@ -500,6 +517,7 @@ export class PaneManager extends EventEmitter {
           {
             adapterId: requested,
             cwd,
+            projectPath: typeof entry.projectPath === 'string' ? entry.projectPath : '',
             title: typeof entry.title === 'string' ? entry.title : '',
             resumeSession: resumeAgent && requested === resumeAgent ? resume : null,
             initialCommand:
@@ -548,6 +566,7 @@ export class PaneManager extends EventEmitter {
           id: pane.id,
           title: pane.title,
           cwd: pane.cwd,
+          projectPath: pane.projectPath || null,
           requestedAdapterId: pane.requestedAdapterId,
           shellProfileId: pane.requestedAdapterId === 'shell' ? pane.shellProfile?.id || 'default' : null,
           resumeSession,
@@ -597,6 +616,7 @@ export class PaneManager extends EventEmitter {
     id,
     title,
     cwd,
+    projectPath = '',
     cols,
     rows,
     requestedAdapterId,
@@ -611,6 +631,7 @@ export class PaneManager extends EventEmitter {
       id,
       title,
       cwd,
+      projectPath: projectPath || '',
       cols,
       rows,
       requestedAdapterId,
@@ -2086,6 +2107,7 @@ export class PaneManager extends EventEmitter {
       id: pane.id,
       title: pane.title,
       cwd: pane.cwd,
+      projectPath: pane.projectPath || null,
       requestedAdapterId: pane.requestedAdapterId,
       command: pane.launchCommand,
       scriptCommand: pane.initialCommand || null,
