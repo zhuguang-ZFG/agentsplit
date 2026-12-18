@@ -482,6 +482,9 @@ export function createAgentVersionService(options = {}) {
   return {
     getStatus,
     checkUpdates,
+    invalidate(agentId) {
+      if (agentId) versionCache.delete(String(agentId));
+    },
     /** Exposed for tests and diagnostics. */
     _cacheFile: cacheFile,
   };

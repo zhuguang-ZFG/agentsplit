@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/server.js';
 import { installGlobalStateExtensions } from '../src/omp-pi.js';
+import { MAX_PANES_LIMIT } from '../src/constants.js';
 
 const HELP = `AgentSplit — 分屏 AI agent 终端
 
@@ -15,6 +16,7 @@ const HELP = `AgentSplit — 分屏 AI agent 终端
   -p, --port <port>       监听端口（默认 4310；0 表示随机端口）
       --host <host>       绑定地址（默认 127.0.0.1）
   -C, --cwd <dir>         新窗格的默认工作目录（默认当前目录）
+      --max-panes <n>     每个工程的最大窗格数（默认 6，可选 1-${MAX_PANES_LIMIT}）
       --token <token>     访问令牌（绑定非回环地址时必填）
       --no-open           不自动打开浏览器
       --no-initial-pane   启动时不自动创建 Shell 窗格
@@ -32,6 +34,7 @@ function parseArgs(argv) {
     open: true,
     initialPane: true,
     processScan: true,
+    maxPanes: undefined,
     help: false,
     version: false,
   };
@@ -65,6 +68,14 @@ function parseArgs(argv) {
       case '--cwd':
         opts.cwd = path.resolve(next());
         break;
+      case '--max-panes': {
+        const value = Number(next());
+        if (!Number.isInteger(value) || value < 1 || value > MAX_PANES_LIMIT) {
+          throw new Error(`--max-panes 必须是 1-${MAX_PANES_LIMIT} 的整数`);
+        }
+        opts.maxPanes = value;
+        break;
+      }
       case '--token':
         opts.token = next();
         break;
@@ -143,6 +154,7 @@ async function main() {
       initialPane: opts.initialPane,
       restorePanes: opts.initialPane !== false,
       processScan: opts.processScan,
+      maxPanes: opts.maxPanes,
       magpieAutoStart: true,
       env: process.env,
     });

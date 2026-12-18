@@ -25,6 +25,8 @@ import { ensureAgentSplitExtension, hasAgentSplitExtension } from './omp-pi.js';
 import { serializeTerminalSnapshotWithInfo } from './terminal-snapshot.js';
 import {
   MAX_PANES,
+  MAX_PANES_LIMIT,
+  MAX_TOTAL_PANES,
   DEFAULT_COLS,
   DEFAULT_ROWS,
   MIN_COLS,
@@ -99,7 +101,21 @@ export class PaneManager extends EventEmitter {
     this.shellAutoIntegration = options.shellAutoIntegration === true;
     this.autoRestartPanes = options.autoRestartPanes === true;
     this.shellIntegrationFiles = null;
-    this.maxPanes = Math.min(MAX_PANES, Math.max(1, Number(options.maxPanes || MAX_PANES)));
+    const rawMaxPanes = Number(options.maxPanes ?? this.env.AGENTSPLIT_MAX_PANES ?? MAX_PANES);
+    this.maxPanes = Math.min(
+      MAX_PANES_LIMIT,
+      Math.max(1, Number.isFinite(rawMaxPanes) ? Math.floor(rawMaxPanes) : MAX_PANES),
+    );
+    const rawMaxTotalPanes = Number(
+      options.maxTotalPanes ?? this.env.AGENTSPLIT_MAX_TOTAL_PANES ?? this.maxPanes * 4,
+    );
+    this.maxTotalPanes = Math.min(
+      MAX_TOTAL_PANES,
+      Math.max(
+        this.maxPanes,
+        Number.isFinite(rawMaxTotalPanes) ? Math.floor(rawMaxTotalPanes) : this.maxPanes * 4,
+      ),
+    );
     this.idleSettleMs = Math.max(0, Number(options.idleSettleMs ?? this.env.AGENTSPLIT_IDLE_SETTLE_MS ?? 600));
     this.evalDebounceMs = Math.max(0, Number(options.evalDebounceMs ?? 60));
     // Coalesce PTY output before feeding the headless mirror so high-throughput
@@ -371,9 +387,11 @@ export class PaneManager extends EventEmitter {
     for (const existing of this.panes.values()) {
       if (!existing.deleted && this._projectKey(existing.projectPath) === projectKey) projectPaneCount += 1;
     }
-    const hardLimit = Math.max(this.maxPanes, this.maxPanes * 4);
-    if (projectPaneCount >= this.maxPanes || this.panes.size >= hardLimit) {
-      throw httpError(409, `最多只能打开 ${this.maxPanes} 个窗格，请先关闭一个窗格`, 'MAX_PANES');
+    if (projectPaneCount >= this.maxPanes) {
+      throw httpError(409, `该工程最多只能打开 ${this.maxPanes} 个窗格，请先关闭一个窗格`, 'MAX_PANES');
+    }
+    if (this.panes.size >= this.maxTotalPanes) {
+      throw httpError(409, `全局最多只能同时打开 ${this.maxTotalPanes} 个窗格，请先关闭一个窗格`, 'MAX_PANES');
     }
     const cwd = resolveWorkingDirectory(input.cwd, this.defaultCwd);
     const requested = input.adapterId == null || input.adapterId === '' ? 'shell' : String(input.adapterId);
@@ -494,7 +512,7 @@ export class PaneManager extends EventEmitter {
     if (!data) return 0;
     const entries = Array.isArray(data?.panes) ? data.panes : [];
     let restored = 0;
-    for (const entry of entries.slice(0, Math.max(this.maxPanes, this.maxPanes * 4))) {
+    for (const entry of entries.slice(0, this.maxTotalPanes)) {
       if (!entry || typeof entry.id !== 'string' || !/^p\d+$/.test(entry.id)) continue;
       if (this.panes.has(entry.id)) continue;
       let cwd;

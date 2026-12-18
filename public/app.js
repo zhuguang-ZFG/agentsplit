@@ -326,7 +326,7 @@ const FONT_FAMILY =
 const COMMAND_MARK_LIMIT = 100;
 const MAX_WRAPPED_LINK_ROWS = 200;
 const WEBGL_RECOVERY_DELAYS = [1200, 3000, 6000];
-const MAX_WEBGL_CONTEXTS = 6;
+const MAX_WEBGL_CONTEXTS = 4;
 function normalizeTerminalTheme(value) {
   return value === 'custom' || Object.prototype.hasOwnProperty.call(TERMINAL_THEMES, value) ? value : 'dark';
 }
@@ -474,6 +474,7 @@ const state = {
   terminal: new Map(),
   paneEls: new Map(),
   lastSeq: new Map(),
+  suspendedOutputPanes: new Set(),
   pendingData: new PendingOutputStore({ maxChars: 1024 * 1024 }),
   pendingReplay: new Map(),
   workspaceLayouts: {},
@@ -584,6 +585,7 @@ let workspaceSyncTimer = null;
 let workspaceSyncSeq = 0;
 let resourcePollTimer = null;
 let resourcePolling = false;
+let windowFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
 let modalAgentStatusSync = null;
 let modalCommandMarksSync = null;
 let pendingInputNoticeAt = 0;
@@ -1441,12 +1443,32 @@ function scheduleSessionsRefresh(delay = 350) {
   }, delay);
 }
 
+function sessionsPollDelayMs() {
+  return windowFocused ? 5000 : 20000;
+}
+
+function scheduleSessionsPolling(delay = sessionsPollDelayMs()) {
+  if (state.sessionsPollTimer || document.hidden) return;
+  state.sessionsPollTimer = setTimeout(async () => {
+    state.sessionsPollTimer = null;
+    if (document.hidden) return;
+    try {
+      if (state.ready && !state.sessionsInFlight) await refreshProjectSessions();
+    } finally {
+      scheduleSessionsPolling();
+    }
+  }, delay);
+}
+
 function startSessionsPolling() {
-  if (state.sessionsPollTimer) return;
-  state.sessionsPollTimer = setInterval(() => {
-    if (document.hidden || !state.ready || state.sessionsInFlight) return;
-    refreshProjectSessions();
-  }, 3000);
+  if (state.sessionsPollTimer || document.hidden) return;
+  scheduleSessionsPolling();
+}
+
+function stopSessionsPolling() {
+  if (!state.sessionsPollTimer) return;
+  clearTimeout(state.sessionsPollTimer);
+  state.sessionsPollTimer = null;
 }
 
 async function refreshProjectSessions({ force = false } = {}) {
@@ -2006,7 +2028,7 @@ function createPaneView(paneId) {
     lastHeaderKey: '',
     lastExitKey: '',
     lastUserInputAt: 0,
-    fitRaf: 0,
+    scrollBottomRaf: 0,
     disposed: false,
     recordStart: 0,
     recordFrames: [],
@@ -2585,6 +2607,14 @@ function updatePaneScrollBottom(view) {
   view.scrollBottomEl.hidden = !scrolledUp;
 }
 
+function schedulePaneScrollBottomUpdate(view) {
+  if (!view?.term || view.disposed || view.scrollBottomRaf) return;
+  view.scrollBottomRaf = requestAnimationFrame(() => {
+    view.scrollBottomRaf = 0;
+    updatePaneScrollBottom(view);
+  });
+}
+
 function isPaneViewVisible(view) {
   if (!view || view.disposed || !view.term || !view.host?.isConnected) return false;
   if (state.maximizedPaneId && state.maximizedPaneId !== view.paneId) return false;
@@ -2610,6 +2640,14 @@ function detachWebglForView(view, { resetAttempts = true } = {}) {
     view.webglRecoveryAttempts = 0;
     view.webglDisabled = false;
   }
+}
+
+function countActiveWebglContexts() {
+  let count = 0;
+  for (const view of state.terminal.values()) {
+    if (!view.disposed && view.webgl) count += 1;
+  }
+  return count;
 }
 
 function syncWebglForVisiblePanes() {
@@ -2661,6 +2699,7 @@ function scheduleWebglRecovery(view) {
 
 function loadWebglForView(view, { retryOnFailure = false } = {}) {
   if (!isPaneViewVisible(view) || view.webglDisabled || view.webgl) return Boolean(view?.webgl);
+  if (countActiveWebglContexts() >= MAX_WEBGL_CONTEXTS) return false;
   const WebglCtor = window.WebglAddon?.WebglAddon || window.WebglAddon;
   if (!WebglCtor) return false;
   try {
@@ -3427,15 +3466,15 @@ function openTerminalForView(view) {
       term.loadAddon(
         new ImageCtor({
           enableSizeReports: true,
-          pixelLimit: 4 * 1024 * 1024,
+          pixelLimit: 2 * 1024 * 1024,
           sixelSupport: true,
           sixelScrolling: true,
           sixelPaletteLimit: 256,
-          sixelSizeLimit: 8 * 1024 * 1024,
-          storageLimit: 24,
+          sixelSizeLimit: 4 * 1024 * 1024,
+          storageLimit: 8,
           showPlaceholder: true,
           iipSupport: true,
-          iipSizeLimit: 8 * 1024 * 1024,
+          iipSizeLimit: 4 * 1024 * 1024,
         }),
       );
     } catch {
@@ -3479,10 +3518,10 @@ function openTerminalForView(view) {
   registerFileLinkProvider(term, view);
   registerCommandMarkHandlers(term, view);
   if (typeof term.onScroll === 'function') {
-    view.scrollDisposable = term.onScroll(() => updatePaneScrollBottom(view));
+    view.scrollDisposable = term.onScroll(() => schedulePaneScrollBottomUpdate(view));
   }
   if (typeof term.onWriteParsed === 'function') {
-    view.writeParsedDisposable = term.onWriteParsed(() => updatePaneScrollBottom(view));
+    view.writeParsedDisposable = term.onWriteParsed(() => schedulePaneScrollBottomUpdate(view));
   }
   if (typeof term.onSelectionChange === 'function') {
     view.selectionDisposable = term.onSelectionChange(() => {
@@ -3508,10 +3547,7 @@ function openTerminalForView(view) {
     });
   }
 
-  view.ro = new ResizeObserver(() => {
-    cancelAnimationFrame(view.fitRaf);
-    view.fitRaf = requestAnimationFrame(() => fitTerminal(view.paneId));
-  });
+  view.ro = new ResizeObserver(() => scheduleFitPane(view.paneId));
   view.ro.observe(view.host);
 
   flushPendingForView(view);
@@ -3528,7 +3564,9 @@ function disposeView(paneId) {
   } catch {
     // ignore
   }
-  cancelAnimationFrame(view.fitRaf);
+  fitQueuedPaneIds.delete(paneId);
+  cancelAnimationFrame(view.scrollBottomRaf);
+  view.scrollBottomRaf = 0;
   view.disposed = true;
   clearTimeout(view.recordInitTimer);
   view.recordInitTimer = null;
@@ -4629,15 +4667,43 @@ function fitTerminal(paneId, { force = false } = {}) {
   }
 }
 
-let fitAllRaf = 0;
+const fitQueuedPaneIds = new Set();
+let fitFrameRaf = 0;
+let fitAllPending = false;
+
+function scheduleFitFrame() {
+  if (fitFrameRaf) return;
+  fitFrameRaf = requestAnimationFrame(() => {
+    fitFrameRaf = 0;
+    const full = fitAllPending;
+    fitAllPending = false;
+    const queued = full ? null : Array.from(fitQueuedPaneIds);
+    fitQueuedPaneIds.clear();
+    if (full) {
+      fitAll();
+      return;
+    }
+    for (const paneId of queued) {
+      if (state.terminal.has(paneId)) fitTerminal(paneId);
+    }
+  });
+}
+
+function scheduleFitPane(paneId) {
+  if (!paneId || !state.terminal.has(paneId)) return;
+  fitQueuedPaneIds.add(paneId);
+  scheduleFitFrame();
+}
+
 function scheduleFitAll() {
-  cancelAnimationFrame(fitAllRaf);
-  fitAllRaf = requestAnimationFrame(() => fitAll());
+  fitAllPending = true;
+  scheduleFitFrame();
 }
 
 function fitAll({ forceResize = false, force = false } = {}) {
   const mustFit = forceResize || force;
   for (const [paneId, view] of state.terminal) {
+    if (!isPaneViewVisible(view)) continue;
     if (forceResize) {
       view.lastCols = 0;
       view.lastRows = 0;
@@ -4699,6 +4765,10 @@ function setFocus(paneId, { focusTerminal: shouldFocus = true } = {}) {
     updateFocusClasses();
     renderSidebar();
     savePrefsDebounced();
+    const focusedView = state.terminal.get(paneId);
+    if (focusedView && isPaneViewVisible(focusedView) && !focusedView.webgl && !focusedView.webglDisabled) {
+      syncWebglForVisiblePanes();
+    }
   }
   if (shouldFocus) focusTerminal(paneId);
 }
@@ -4728,13 +4798,113 @@ function toggleMaximize(paneId) {
 
 // ------------------------------------------------------------------ workspace rendering / layout
 
+const MIN_SPLIT_PANE_WIDTH = 180;
+const MIN_SPLIT_PANE_HEIGHT = 110;
+const SPLIT_SASH_SIZE = 6;
+
+function transposeLayoutNode(node) {
+  if (!node || node.type === 'leaf') return node;
+  return {
+    ...node,
+    dir: node.dir === 'row' ? 'col' : 'row',
+    a: transposeLayoutNode(node.a),
+    b: transposeLayoutNode(node.b),
+  };
+}
+
+function layoutLeafMetrics(node, width, height, out = []) {
+  if (!node) return out;
+  if (node.type === 'leaf') {
+    out.push({ paneId: node.paneId, width, height });
+    return out;
+  }
+  const ratio = clampRatio(node.ratio);
+  if (node.dir === 'col') {
+    const usable = Math.max(0, height - SPLIT_SASH_SIZE);
+    layoutLeafMetrics(node.a, width, usable * ratio, out);
+    layoutLeafMetrics(node.b, width, usable * (1 - ratio), out);
+  } else {
+    const usable = Math.max(0, width - SPLIT_SASH_SIZE);
+    layoutLeafMetrics(node.a, usable * ratio, height, out);
+    layoutLeafMetrics(node.b, usable * (1 - ratio), height, out);
+  }
+  return out;
+}
+
+function workspaceLayoutSize() {
+  const ws = els.workspace;
+  if (!ws) return { width: 0, height: 0 };
+  const style = window.getComputedStyle(ws);
+  const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+  const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+  return {
+    width: Math.max(0, ws.clientWidth - padX),
+    height: Math.max(0, ws.clientHeight - padY),
+  };
+}
+
+function layoutFitScore(node, width, height) {
+  if (!node || !(width > 0) || !(height > 0)) return 0;
+  let worst = Infinity;
+  for (const leaf of layoutLeafMetrics(node, width, height)) {
+    if (!(leaf.width > 0) || !(leaf.height > 0)) return 0;
+    worst = Math.min(worst, leaf.width / MIN_SPLIT_PANE_WIDTH, leaf.height / MIN_SPLIT_PANE_HEIGHT);
+  }
+  return Number.isFinite(worst) ? worst : 0;
+}
+
+/**
+ * Nested same-direction splits shrink panes exponentially (50% -> 25% -> 12.5% ...).
+ * If a layout would produce panes below a usable size, rebalance it into an equal-area
+ * layout (or its transpose, whichever fits the current workspace aspect better).
+ */
+function fitLayoutToWorkspace(node) {
+  if (!node || node.type === 'leaf') return node;
+  const ids = collectPaneIds(node);
+  if (ids.length < 2) return node;
+  const { width, height } = workspaceLayoutSize();
+  if (!(width > 0) || !(height > 0)) return node;
+  const currentScore = layoutFitScore(node, width, height);
+  if (currentScore >= 1) return node;
+  const balanced = buildDefaultLayout(ids);
+  const transposed = transposeLayoutNode(balanced);
+  const preferred = width >= height ? balanced : transposed;
+  const fallback = width >= height ? transposed : balanced;
+  const preferredScore = layoutFitScore(preferred, width, height);
+  if (preferredScore >= 1) return preferred;
+  const fallbackScore = layoutFitScore(fallback, width, height);
+  if (fallbackScore >= 1) return fallback;
+  const candidates = [
+    { layout: node, score: currentScore },
+    { layout: preferred, score: preferredScore },
+    { layout: fallback, score: fallbackScore },
+  ];
+  let best = candidates[0];
+  for (const candidate of candidates.slice(1)) {
+    if (candidate.score > best.score + 1e-9) best = candidate;
+  }
+  return best.layout;
+}
+
+function disposeInactivePaneViews() {
+  for (const paneId of Array.from(state.terminal.keys())) {
+    const meta = state.panes.get(paneId);
+    if (meta && paneBelongsToProject(meta)) continue;
+    disposeView(paneId);
+    clearPendingForPane(paneId);
+    if (meta) state.suspendedOutputPanes.add(paneId);
+  }
+}
+
 function renderWorkspace() {
   closeContextMenu();
+  disposeInactivePaneViews();
   const ws = els.workspace;
   ws.innerHTML = '';
   const ids = activePaneIds();
   const nextLayout = reconcileLayout(state.layout, ids);
-  state.layout = nextLayout;
+  state.layout = nextLayout ? fitLayoutToWorkspace(nextLayout) : nextLayout;
+  const resumedPaneIds = [];
 
   if (!state.layout) {
     els.emptyState.hidden = false;
@@ -4756,7 +4926,14 @@ function renderWorkspace() {
     for (const id of panelIds) {
       const view = ensurePaneView(id);
       if (view) view.fitDirty = true;
+      if (state.suspendedOutputPanes.has(id)) {
+        state.suspendedOutputPanes.delete(id);
+        resumedPaneIds.push(id);
+      }
     }
+  }
+  if (resumedPaneIds.length && !requestPaneReplay(resumedPaneIds)) {
+    for (const id of resumedPaneIds) state.lastSeq.delete(id);
   }
   applyMaximizedClasses();
   updateFocusClasses();
@@ -4809,13 +4986,16 @@ function movePaneRelative(sourceId, targetId, zone = 'center') {
   state.layout = next;
   if (state.maximizedPaneId && state.maximizedPaneId !== state.focusedPaneId) state.maximizedPaneId = null;
   renderWorkspace();
+  const autoBalanced = state.layout !== next;
   const sourceName = state.panes.get(sourceId)?.title || sourceId;
   const targetName = state.panes.get(targetId)?.title || targetId;
   const side = { left: '左侧', right: '右侧', top: '上方', bottom: '下方' }[position];
   showToast({
     tone: 'info',
     title: position === 'center' ? '已交换窗格位置' : '已移动窗格',
-    text: position === 'center' ? `${sourceName} ↔ ${targetName}` : `${sourceName} → 「${targetName}」${side}`,
+    text:
+      (position === 'center' ? `${sourceName} ↔ ${targetName}` : `${sourceName} → 「${targetName}」${side}`) +
+      (autoBalanced ? '（空间不足，已自动均衡布局）' : ''),
     timeout: 2400,
   });
   return true;
@@ -5321,6 +5501,7 @@ function updateTopbar() {
 
   const full = atPaneLimit();
   els.paneCounter.textContent = `${panes.length} / ${state.maxPanes}`;
+  els.paneCounter.title = `窗格数量（最多 ${state.maxPanes} 个）`;
   els.paneCounter.classList.toggle('is-full', full);
   els.newPaneBtn.disabled = full;
   els.newPaneBtn.title = full ? `已达 ${state.maxPanes} 个窗格上限，请先关闭一个窗格` : '启动智能体或新终端';
@@ -5447,13 +5628,65 @@ async function refreshPaneResources() {
   }
 }
 
+function resourcePollDelayMs() {
+  if (!windowFocused) return 20000;
+  const panes = activePanes();
+  const count = panes.length;
+  if (!count) return 15000;
+  const hasBusyPane = panes.some((pane) => pane.status === 'working' || pane.status === 'blocked');
+  if (!hasBusyPane) {
+    if (count >= 9) return 16000;
+    if (count >= 5) return 12000;
+    return 10000;
+  }
+  if (count >= 9) return 12000;
+  if (count >= 5) return 9000;
+  if (count >= 3) return 6000;
+  return 4000;
+}
+
+function scheduleResourcePolling(delay = resourcePollDelayMs()) {
+  if (resourcePollTimer || document.hidden || !state.ready) return;
+  resourcePollTimer = setTimeout(async () => {
+    resourcePollTimer = null;
+    if (document.hidden || !state.ready) return;
+    try {
+      await refreshPaneResources();
+    } finally {
+      scheduleResourcePolling();
+    }
+  }, delay);
+}
+
+function stopResourcePolling() {
+  if (!resourcePollTimer) return;
+  clearTimeout(resourcePollTimer);
+  resourcePollTimer = null;
+}
+
 function startResourcePolling() {
-  if (resourcePollTimer) return;
+  if (resourcePollTimer || document.hidden || !state.ready) return;
   refreshPaneResources();
-  resourcePollTimer = setInterval(() => {
-    updateAllPaneStatusIndicators();
-    refreshPaneResources();
-  }, 2800);
+  scheduleResourcePolling();
+}
+
+function handleWindowFocusChange(focused) {
+  const next = Boolean(focused);
+  if (windowFocused === next) return;
+  windowFocused = next;
+  if (!state.ready || document.hidden) return;
+  if (next) {
+    stopResourcePolling();
+    startResourcePolling();
+    stopSessionsPolling();
+    refreshProjectSessions();
+    startSessionsPolling();
+  } else {
+    stopResourcePolling();
+    scheduleResourcePolling();
+    stopSessionsPolling();
+    scheduleSessionsPolling();
+  }
 }
 
 function toggleBroadcast(force) {
@@ -5578,8 +5811,45 @@ function applySidebarA11y() {
   }
 }
 
+let narrowSidebarAutoHidden = false;
+let narrowSidebarRestore = false;
+
+function isNarrowSidebarViewport() {
+  return window.matchMedia('(max-width: 860px)').matches;
+}
+
+function syncResponsiveSidebar() {
+  const narrow = isNarrowSidebarViewport();
+  let changed = false;
+  if (narrow) {
+    if (!narrowSidebarAutoHidden) {
+      narrowSidebarAutoHidden = true;
+      if (state.sidebarOpen) {
+        narrowSidebarRestore = true;
+        state.sidebarOpen = false;
+        changed = true;
+      }
+    }
+  } else if (narrowSidebarAutoHidden) {
+    narrowSidebarAutoHidden = false;
+    if (narrowSidebarRestore && !state.sidebarOpen) {
+      state.sidebarOpen = true;
+      changed = true;
+    }
+    narrowSidebarRestore = false;
+  }
+  els.app?.classList.toggle('sidebar-hidden', !state.sidebarOpen);
+  applySidebarA11y();
+  if (changed && state.ready) {
+    scheduleFitAll();
+    setTimeout(() => fitAll(), 200);
+    savePrefsDebounced();
+  }
+}
+
 function toggleSidebar() {
   state.sidebarOpen = !state.sidebarOpen;
+  if (narrowSidebarAutoHidden) narrowSidebarRestore = state.sidebarOpen;
   els.app.classList.toggle('sidebar-hidden', !state.sidebarOpen);
   applySidebarA11y();
   savePrefsDebounced();
@@ -6457,27 +6727,39 @@ function applySnapshot(panes, { initial = false } = {}) {
 
   for (const id of Array.from(state.panes.keys())) {
     if (incoming.has(id)) continue;
+    const wasActive = paneBelongsToProject(state.panes.get(id));
     disposeView(id);
     state.panes.delete(id);
     state.lastSeq.delete(id);
+    state.suspendedOutputPanes.delete(id);
     clearPendingForPane(id);
     state.prevStatus.delete(id);
-    state.layout = removePane(state.layout, id);
-    structural = true;
+    if (wasActive) {
+      state.layout = removePane(state.layout, id);
+      structural = true;
+    }
   }
 
   for (const meta of list) {
     const prev = state.panes.get(meta.id);
+    const isActive = paneBelongsToProject(meta);
     if (!prev) {
       state.panes.set(meta.id, meta);
       state.prevStatus.set(meta.id, meta.status);
-      structural = true;
+      if (isActive) structural = true;
     } else {
+      const wasActive = paneBelongsToProject(prev);
       if (prev.status !== meta.status) notifyTransition(prev, meta);
       state.panes.set(meta.id, meta);
       state.prevStatus.set(meta.id, meta.status);
+      if (wasActive !== isActive) structural = true;
     }
-    ensurePaneView(meta.id);
+    if (isActive) {
+      ensurePaneView(meta.id);
+    } else {
+      state.suspendedOutputPanes.add(meta.id);
+      clearPendingForPane(meta.id);
+    }
   }
 
   const nextLayout = reconcileLayout(state.layout, activePaneIds());
@@ -6516,19 +6798,27 @@ function insertPane(meta, { targetId = null, dir = 'row', focus = true } = {}) {
   state.panes.set(meta.id, meta);
   state.prevStatus.set(meta.id, meta.status);
   if (!paneBelongsToProject(meta)) {
-    ensurePaneView(meta.id);
+    state.suspendedOutputPanes.add(meta.id);
+    clearPendingForPane(meta.id);
     return;
   }
   const target = targetId && findLeaf(state.layout, targetId) ? targetId : rightmostLeaf(state.layout)?.paneId || null;
-  if (state.layout && target) {
-    state.layout = splitPane(state.layout, target, meta.id, dir === 'col' ? 'col' : 'row');
-  } else {
-    state.layout = leaf(meta.id);
-  }
+  const expectedLayout = state.layout && target
+    ? splitPane(state.layout, target, meta.id, dir === 'col' ? 'col' : 'row')
+    : leaf(meta.id);
+  state.layout = expectedLayout;
   const shouldFocus = focus || !state.focusedPaneId || !state.panes.has(state.focusedPaneId);
   if (shouldFocus) state.focusedPaneId = meta.id;
   state.maximizedPaneId = null;
   renderWorkspace();
+  if (shouldFocus && state.layout !== expectedLayout) {
+    showToast({
+      tone: 'info',
+      title: '已自动均衡分屏',
+      text: '当前窗格空间不足，已切换为更合适的布局。',
+      timeout: 2600,
+    });
+  }
   if (shouldFocus) focusTerminal(meta.id);
   else scheduleFitAll();
   scheduleSessionsRefresh(300);
@@ -6549,10 +6839,12 @@ function upsertPane(meta) {
   if (prev.status !== meta.status) notifyTransition(prev, meta);
   state.panes.set(meta.id, meta);
   state.prevStatus.set(meta.id, meta.status);
-  ensurePaneView(meta.id);
   if (!paneBelongsToProject(meta)) {
+    state.suspendedOutputPanes.add(meta.id);
+    clearPendingForPane(meta.id);
     return;
   }
+  ensurePaneView(meta.id);
   if (!findLeaf(state.layout, meta.id)) {
     state.layout = reconcileLayout(state.layout, activePaneIds());
     renderWorkspace();
@@ -6569,6 +6861,7 @@ function resetForNewServer() {
   state.paneEls.clear();
   state.panes.clear();
   state.lastSeq.clear();
+  state.suspendedOutputPanes.clear();
   state.pendingData.clear();
   state.pendingReplay.clear();
   inputQueue.clear();
@@ -6687,6 +6980,7 @@ function removePaneLocally(paneId) {
   disposeView(paneId);
   state.panes.delete(paneId);
   state.lastSeq.delete(paneId);
+  state.suspendedOutputPanes.delete(paneId);
   clearPendingForPane(paneId);
   state.prevStatus.delete(paneId);
   state.layout = removePane(state.layout, paneId);
@@ -6977,6 +7271,7 @@ function openMoreMenu(anchor) {
     <button class="menu-item" type="button" data-app-action="github-notifications">GitHub 通知<span class="menu-badge" ${unread > 0 ? '' : 'hidden'}>${unread > 99 ? '99+' : unread || ''}</span></button>
     <div class="menu-sep"></div>
     <div class="menu-label">本机 Agent</div>
+    <button class="menu-item" type="button" data-app-action="agent-manager">Agent 管理…</button>
     <button class="menu-item" type="button" data-app-action="agent-versions">版本与更新…<span class="menu-badge" ${agentUpdatesAvailableCount() > 0 ? '' : 'hidden'}>${agentUpdatesAvailableCount() > 0 ? `${agentUpdatesAvailableCount()} 可更新` : ''}</span></button>
     <div class="menu-sep"></div>
     <div class="menu-label">窗口与设置</div>
@@ -7039,6 +7334,9 @@ function handleAppMenuAction(action) {
       break;
     case 'window':
       openWindowModal();
+      break;
+    case 'agent-manager':
+      openAgentManagerModal();
       break;
     case 'agent-versions':
       openAgentVersionsModal();
@@ -7582,6 +7880,7 @@ function openHelpModal() {
           <li><strong>工作区变更与 Diff</strong>：概览弹窗顶部列出当前工程未提交变更（修改 / 新增 / 删除 / 未跟踪 / 重命名 / 冲突）；点击文件行查看 unified diff（新增/删除行着色），可按 Hunk 暂存/取消暂存（未跟踪文件需整文件暂存），同时存在暂存与未暂存变更时可切换查看；支持全部暂存、填写提交信息提交、Amend 上次提交、Stash 全部变更并在列表查看 Diff / 弹出 / 应用 / 删除、推送当前分支（没有上游时自动执行 <code>git push -u origin &lt;branch&gt;</code>），Diff 面板可查看该文件的提交历史。</li>
           <li><strong>文件拖放 / 截图粘贴 / 文件链接</strong>：把文件拖进窗格会插入按当前 Shell 转义的本地路径（桌面版；浏览器模式无法读取本地路径）；剪贴板里的截图在 Ctrl+V / 粘贴时保存为临时 PNG 并插入路径；终端里的 <code>file:line:col</code> 可点击（支持带空格的引号路径、<code>file://</code> URI 与软换行长路径），优先用 VS Code/Cursor 定位行打开（<code>AGENTSPLIT_EDITOR</code> 可覆盖），否则用系统默认程序打开；支持 OSC 8 超链接且仅允许 <code>http(s)</code> / <code>file://</code> 协议。</li>
           <li><strong>布局模板</strong>：顶栏「窗格」菜单或命令面板 → 布局模板，把当前分屏布局、各窗格智能体与目录保存为模板（存储在 <code>&lt;AGENTSPLIT_HOME&gt;/templates.json</code>）；应用模板会确认后关闭当前窗格，并按保存的布局与智能体一键重建多 Agent 工作区。</li>
+          <li><strong>Agent 管理</strong>：「更多」菜单 → 本机 Agent → Agent 管理（或命令面板搜索「Agent 管理」）可安装 / 升级 / 卸载本机 Agent（npm 或工具自带更新命令），并按 Agent 管理 Skills、MCP 服务器（stdio / HTTP，环境变量与请求头只显示键名）和 Plugins；卸载前会二次确认，命令输出截断显示。</li>
           <li><strong>窗口与缩放 / 内置 Magpie 网关</strong>：「更多」菜单 → 窗口与缩放 / Magpie 打开窗口面板——界面/终端原生缩放（50%–200%）、全屏、始终置顶、移动到下一显示器、回到主屏居中、可选全局快捷键（Ctrl+Alt+↑/↓ 缩放、Ctrl+Alt+0 重置、Ctrl+Alt+F 全屏、Ctrl+Alt+T 置顶）；窗口状态保存到 <code>&lt;AGENTSPLIT_HOME&gt;/window-state.json</code>。面板同时管理内置 yetone/magpie 网关：自动/手动启动与停止、查看网关地址与模型列表、打开 Magpie 管理界面；检测到已有外部 Magpie 网关时直接复用，不重复启动。</li>
           <li><strong>命令面板与系统托盘</strong>：顶栏命令图标或 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 打开命令面板（↑↓ 选择、Enter 执行、Esc 关闭），可快速切换最近工程、启动智能体、打开模板 / GitHub / Magpie 管理 / 设置等。桌面版关闭主窗口会隐藏到系统托盘（不结束守护与窗格）；托盘菜单可显示主窗口、新建窗格、打开命令面板、选择工程、快速切换最近工程、打开设置 / Magpie 管理，或退出应用。</li>
           <li><strong>自动更新</strong>：安装版启动约 6 秒后自动检查 GitHub Releases，发现新版本会发送系统通知并在设置中心「自动更新」区提示，可手动检查更新、下载并「重启并安装」（命令面板 / 托盘菜单「检查更新…」可直接打开设置并检查）；可用 <code>AGENTSPLIT_DISABLE_UPDATE_CHECK=1</code> 关闭启动检查，或用 <code>AGENTSPLIT_UPDATE_FEED_URL</code> 指定自定义 generic 更新源。</li>
@@ -7590,7 +7889,7 @@ function openHelpModal() {
           <li><strong>工程脚本</strong>：命令面板「运行工程脚本…」读取当前工程 <code>package.json</code> 的 <code>scripts</code>，自动识别 npm / pnpm / yarn / bun（<code>packageManager</code> 字段优先，其次 lockfile），选择脚本后在新分屏 Shell 窗格中运行，并在重启/恢复窗格时保留该启动命令；脚本弹窗与命令面板保留最近运行记录，脚本窗格右键可发送 Ctrl+C 停止脚本并保留 Shell，或打开「查看监听端口」检测该窗格进程树监听的 TCP 端口并在浏览器打开。</li>
           <li><strong>GitHub 写操作</strong>：GitHub 概览内可直接新建 Issue；Issue 详情可发表评论、关闭 / 重新打开；PR 详情可切换草稿、管理标签（仓库标签自动补全）与请求审查人、按文件过滤 Diff、点击 Diff 行发表行内评论，并可选择 Merge / Squash / Rebase 合并（可选删除分支）或 Checkout 到本地；GitHub 通知支持单条标为已读、按类型/仓库/原因过滤及本地静音规则。</li>
           <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 3 秒自动扫描该工程内正在运行的 agent。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID / PPID、工作目录、终端类型、启动时间、识别依据、父进程链（含 PID）与命令行，并复制 PID、命令行或诊断信息。侧栏标题旁 ↻ 可立即刷新；「诊断」打开分析定位诊断（进程扫描健康度状态标记、快照进程数 / 耗时、缺 cwd 候选统计、近期排除 PID、带识别依据的当前会话列表）；也可从命令面板搜索「诊断」或「刷新当前工程 Agent 扫描」。扫描异常时侧栏会提示已回退到窗格 / 标题识别，点击警告可直接打开诊断。仅展示位置，不嵌入、不接管外部进程。</li>
-          <li>每个窗格标题栏提供：拖动把手（拖到另一窗格中央交换位置，拖到边缘则移动到对应方向重新分屏）、向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例（双击等分，聚焦分隔条后可用方向键微调），顶栏「窗格」菜单提供等分全部窗格。</li>
+          <li>每个窗格标题栏提供：拖动把手（拖到另一窗格中央交换位置，拖到边缘则移动到对应方向重新分屏）、向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例（双击等分，聚焦分隔条后可用方向键微调），顶栏「窗格」菜单提供等分全部窗格。窗格空间不足时自动切换为更均衡的布局，窄窗口会自动收起侧栏以免遮挡窗格。</li>
           <li><strong>Shell 类型</strong>：启动器选择 Shell 时可在系统默认、PowerShell 7、Windows PowerShell、cmd、Git Bash、WSL（按本机可用性列出）之间切换；每个 Shell 窗格的类型会随窗格状态和布局模板保存与恢复，快捷键新建 Shell 使用上次选择。</li>
           <li><strong>终端导出</strong>：窗格右键菜单或命令面板可把完整回滚缓冲区导出为 <code>.log</code>、带 ANSI 颜色的独立 HTML，或把当前会话录制帧导出为可播放/拖动进度的 HTML 回放；窗格搜索栏的 <kbd>⤓</kbd> 按钮可导出当前搜索词的全部匹配行。</li>
           <li>双击窗格标题可重命名；点击智能体徽标可手动指定 agent 或恢复自动识别。</li>
@@ -8797,6 +9096,13 @@ function buildPaletteCommands() {
       hint: '打开设置并检查 AgentSplit 新版本',
       keywords: 'update upgrade version 更新 升级',
       run: () => openSettingsModal({ checkUpdate: true }),
+    },
+    {
+      id: 'agent-manager',
+      title: 'Agent 管理',
+      hint: '安装、升级、卸载本机 Agent，管理 Skills / MCP / Plugins',
+      keywords: 'agent manage install uninstall skills mcp plugins 安装 卸载 资源 插件 管理',
+      run: () => openAgentManagerModal(),
     },
     {
       id: 'agent-versions',
@@ -11476,6 +11782,569 @@ function renderAgentVersionListHtml(data) {
     .join('')}`;
 }
 
+function managedAgentResourceSummary(agent) {
+  const labels = [];
+  if (agent?.resourceSupport?.skills) labels.push('Skills');
+  if (agent?.resourceSupport?.mcp) labels.push('MCP');
+  if (agent?.resourceSupport?.plugins) labels.push('Plugins');
+  return labels.join(' / ');
+}
+
+function renderManagedAgentRows(agents, busy) {
+  return agents
+    .map((agent) => {
+      const caps = agent.capabilities || {};
+      const actions = [];
+      const disabled = busy ? 'disabled' : '';
+      if (!agent.installed && caps.install) {
+        actions.push(
+          `<button class="btn btn-primary btn-mini" type="button" data-agent-action="install" data-agent-id="${esc(agent.id)}" ${disabled}>安装</button>`,
+        );
+      }
+      if (agent.installed && caps.update) {
+        actions.push(
+          `<button class="btn btn-mini" type="button" data-agent-action="update" data-agent-id="${esc(agent.id)}" ${disabled}>升级</button>`,
+        );
+      }
+      if (agent.installed && caps.uninstall) {
+        actions.push(
+          `<button class="btn btn-danger btn-mini" type="button" data-agent-action="uninstall" data-agent-id="${esc(agent.id)}" ${disabled}>卸载</button>`,
+        );
+      }
+      const resources = managedAgentResourceSummary(agent);
+      if (resources) {
+        actions.push(
+          `<button class="btn btn-mini" type="button" data-agent-manage="${esc(agent.id)}" data-agent-name="${esc(agent.name)}" ${disabled}>管理资源</button>`,
+        );
+      }
+      const source = agent.source ? `<span>来源：${esc(agentSourceLabel(agent.source))}</span>` : '';
+      const pkg = agent.package ? `<span>npm：<code>${esc(agent.package)}</code></span>` : '';
+      const resourcesMeta = resources ? `<span>资源：${esc(resources)}</span>` : '';
+      return `
+        <div class="agent-manage-row">
+          <span class="tool-glyph" style="--agent-color:${esc(agent.color || '#94a3b8')}">${esc(agent.glyph || '•')}</span>
+          <div class="agent-manage-main">
+            <div class="agent-manage-head">
+              <strong>${esc(agent.name || agent.id)}</strong>
+              <span class="agent-manage-badge ${agent.installed ? 'is-installed' : ''}">${agent.installed ? '已安装' : '未安装'}</span>
+              ${agent.canUpdateBySelf ? '<span class="agent-manage-badge">自带更新命令</span>' : ''}
+            </div>
+            ${agent.tagline ? `<div class="agent-manage-tagline">${esc(agent.tagline)}</div>` : ''}
+            ${agent.path ? `<div class="agent-manage-path" title="${esc(agent.path)}">${esc(agent.path)}</div>` : ''}
+            <div class="agent-manage-meta">${source}${pkg}${resourcesMeta}${!agent.installed && !caps.install ? '<span>未提供自动安装来源</span>' : ''}</div>
+          </div>
+          <div class="agent-manage-actions">${actions.join('')}</div>
+        </div>`;
+    })
+    .join('');
+}
+
+function openAgentManagerModal() {
+  const html = `
+    ${modalHeader('Agent 管理', '安装、升级、卸载本机 Agent，并管理 Skills / MCP / Plugins 配置。')}
+    <div class="modal-body agent-manager-modal">
+      <div class="gh-project-toolbar">
+        <div class="gh-project-path" id="agent-manager-summary">正在读取 Agent 列表…</div>
+        <div class="gh-diff-actions">
+          <button class="btn btn-mini" type="button" id="agent-manager-refresh">刷新</button>
+        </div>
+      </div>
+      <div class="window-hint">安装 / 升级优先使用 npm 或 Agent 自带更新命令；卸载前会二次确认。命令输出会截断显示在下方。</div>
+      <div class="form-error" id="agent-manager-error" hidden></div>
+      <pre class="agent-action-output" id="agent-manager-output" hidden></pre>
+      <div id="agent-manager-list" class="agent-manager-list"><div class="project-empty">正在读取 Agent 列表…</div></div>
+    </div>
+    <div class="modal-foot">
+      <span class="foot-spacer"></span>
+      <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
+    </div>`;
+  openModal({
+    html,
+    onMount(modal) {
+      const summaryEl = modal.querySelector('#agent-manager-summary');
+      const refreshBtn = modal.querySelector('#agent-manager-refresh');
+      const errorEl = modal.querySelector('#agent-manager-error');
+      const outputEl = modal.querySelector('#agent-manager-output');
+      const listEl = modal.querySelector('#agent-manager-list');
+      let agents = [];
+      let loading = true;
+      let busy = '';
+      let error = '';
+      let output = '';
+
+      const render = () => {
+        if (!modal.isConnected) return;
+        const installedCount = agents.filter((agent) => agent.installed).length;
+        summaryEl.textContent = loading
+          ? busy || '正在读取 Agent 列表…'
+          : busy
+            ? busy
+            : `共 ${agents.length} 个 Agent · 已安装 ${installedCount} 个`;
+        refreshBtn.disabled = loading || Boolean(busy);
+        errorEl.textContent = error;
+        errorEl.hidden = !error;
+        outputEl.textContent = output;
+        outputEl.hidden = !output;
+        listEl.innerHTML = loading && !agents.length
+          ? '<div class="project-empty">正在读取 Agent 列表…</div>'
+          : agents.length
+            ? renderManagedAgentRows(agents, busy)
+            : '<div class="project-empty">没有可显示的 Agent。</div>';
+      };
+
+      const loadAgents = async () => {
+        loading = true;
+        error = '';
+        render();
+        try {
+          const data = await apiFetch('/api/agents/catalog');
+          agents = Array.isArray(data?.agents) ? data.agents : [];
+        } catch (err) {
+          error = err?.message || String(err);
+        } finally {
+          loading = false;
+          render();
+        }
+      };
+
+      listEl.addEventListener('click', async (event) => {
+        const manageBtn = event.target.closest?.('[data-agent-manage]');
+        if (manageBtn) {
+          if (busy) return;
+          openAgentResourcesModal(manageBtn.dataset.agentManage, manageBtn.dataset.agentName || '');
+          return;
+        }
+        const btn = event.target.closest?.('[data-agent-action]');
+        if (!btn || btn.disabled || busy) return;
+        const agentId = btn.dataset.agentId;
+        const action = btn.dataset.agentAction;
+        const agent = agents.find((item) => item.id === agentId);
+        if (!agent) return;
+        const verb = action === 'install' ? '安装' : action === 'update' ? '升级' : '卸载';
+        if (action !== 'install' && !window.confirm(`确定${verb} ${agent.name}？${action === 'uninstall' ? '这会从本机移除该 Agent。' : ''}`)) return;
+        busy = `正在${verb} ${agent.name}…`;
+        error = '';
+        output = '';
+        render();
+        try {
+          const result = await apiFetch('/api/agents/action', { method: 'POST', body: { agentId, action } });
+          if (Array.isArray(result?.agents)) agents = result.agents;
+          output = result?.output || `${verb}完成`;
+          showToast({ tone: 'success', title: `${agent.name} 已${verb}`, text: result?.usedNpm ? '使用 npm 完成' : undefined });
+          refreshAgentStatus({ refresh: true, silent: true }).catch(() => {});
+        } catch (err) {
+          error = err?.message || String(err);
+          showToast({ tone: 'error', title: `${verb} ${agent.name} 失败`, text: error });
+        } finally {
+          busy = '';
+          render();
+        }
+      });
+
+      refreshBtn.addEventListener('click', () => {
+        if (busy) return;
+        output = '';
+        loadAgents();
+      });
+      render();
+      loadAgents();
+    },
+  });
+}
+
+function openAgentResourcesModal(agentId, initialName = '') {
+  const html = `
+    ${modalHeader(`${initialName || agentId} 资源管理`, '管理该 Agent 的 Skills、MCP 服务器与 Plugins。敏感环境变量和请求头只显示键名。')}
+    <div class="modal-body agent-resource-modal">
+      <div class="gh-project-toolbar">
+        <div class="gh-project-path" id="agent-resource-summary">正在读取资源…</div>
+        <div class="gh-diff-actions">
+          <button class="btn btn-mini" type="button" id="agent-resource-refresh">刷新</button>
+        </div>
+      </div>
+      <div class="form-error" id="agent-resource-error" hidden></div>
+      <pre class="agent-action-output" id="agent-resource-output" hidden></pre>
+      <div id="agent-resource-body"><div class="project-empty">正在读取资源…</div></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" type="button" id="agent-resource-back">返回 Agent 管理</button>
+      <span class="foot-spacer"></span>
+      <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
+    </div>`;
+  openModal({
+    html,
+    onMount(modal) {
+      const summaryEl = modal.querySelector('#agent-resource-summary');
+      const refreshBtn = modal.querySelector('#agent-resource-refresh');
+      const errorEl = modal.querySelector('#agent-resource-error');
+      const outputEl = modal.querySelector('#agent-resource-output');
+      const bodyEl = modal.querySelector('#agent-resource-body');
+      const backBtn = modal.querySelector('#agent-resource-back');
+      let data = null;
+      let loading = true;
+      let busy = '';
+      let error = '';
+      let output = '';
+      let editingMcp = '';
+      let mcpDraft = { name: '', transport: 'stdio', command: '', args: '', url: '', env: '', headers: '', envKeys: [], headerKeys: [] };
+
+      const setError = (message) => {
+        error = message || '';
+        errorEl.textContent = error;
+        errorEl.hidden = !error;
+      };
+
+      const renderSkills = (skills) => {
+        if (!skills?.supported) {
+          return `<div class="agent-resource-note">${esc(skills?.reason || '当前 Agent 不支持 Skills 管理')}</div>`;
+        }
+        const items = Array.isArray(skills.items) ? skills.items : [];
+        const rows = items
+          .map((item) => {
+            const canUpdate = Boolean(item.source);
+            return `
+              <div class="agent-resource-item">
+                <div class="agent-resource-item-main">
+                  <div class="agent-resource-item-head"><strong>${esc(item.name)}</strong>${item.hasManifest ? '' : '<span class="agent-manage-badge">缺少 SKILL.md</span>'}</div>
+                  ${item.description ? `<div class="agent-resource-item-desc">${esc(item.description)}</div>` : ''}
+                  <div class="agent-resource-item-meta">
+                    <span title="${esc(item.path || '')}">${esc(item.path || '')}</span>
+                    ${item.source ? `<span>来源：${esc(item.source)}</span>` : ''}
+                  </div>
+                </div>
+                <div class="agent-resource-actions">
+                  <button class="btn btn-mini" type="button" data-resource-action="skill-update" data-name="${esc(item.name)}" data-source="${esc(item.source || '')}" ${(!canUpdate || busy) ? 'disabled' : ''} title="${canUpdate ? '使用记录的来源重新安装' : '未记录来源，无法一键更新'}">更新</button>
+                  <button class="btn btn-danger btn-mini" type="button" data-resource-action="skill-uninstall" data-name="${esc(item.name)}" ${busy ? 'disabled' : ''}>删除</button>
+                </div>
+              </div>`;
+          })
+          .join('');
+        return `
+          ${skills.dir ? `<div class="agent-resource-note">目录：<code>${esc(skills.dir)}</code></div>` : ''}
+          ${skills.error ? `<div class="form-error">${esc(skills.error)}</div>` : ''}
+          ${rows || '<div class="project-empty">尚未安装任何 Skill。</div>'}
+          <form class="agent-resource-form" data-resource-form="skill">
+            <input class="text-input" name="name" placeholder="名称（可选，默认读取 SKILL.md）" autocomplete="off">
+            <input class="text-input" name="source" placeholder="本地目录 / SKILL.md / Git 仓库 URL / github:owner/repo" autocomplete="off">
+            <button class="btn btn-primary btn-mini" type="submit" ${busy ? 'disabled' : ''}>安装 Skill</button>
+          </form>`;
+      };
+
+      const renderMcp = (mcp) => {
+        if (!mcp?.supported) {
+          return `<div class="agent-resource-note">${esc(mcp?.reason || '当前 Agent 不支持 MCP 管理')}</div>`;
+        }
+        const items = Array.isArray(mcp.items) ? mcp.items : [];
+        const rows = items
+          .map((item) => {
+            const target = item.transport === 'http'
+              ? item.url || ''
+              : [item.command, ...(Array.isArray(item.args) ? item.args : [])].filter((part) => part != null && part !== '').join(' ');
+            const secretMeta = [];
+            if (item.envKeys?.length) secretMeta.push(`环境变量：${item.envKeys.join(', ')}（值隐藏）`);
+            if (item.headerKeys?.length) secretMeta.push(`请求头：${item.headerKeys.join(', ')}（值隐藏）`);
+            return `
+              <div class="agent-resource-item">
+                <div class="agent-resource-item-main">
+                  <div class="agent-resource-item-head">
+                    <strong>${esc(item.name)}</strong>
+                    <span class="agent-manage-badge">${esc(item.transport === 'http' ? 'HTTP' : 'stdio')}</span>
+                    ${item.enabled === false ? '<span class="agent-manage-badge">已禁用</span>' : ''}
+                  </div>
+                  ${target ? `<div class="agent-resource-item-meta"><code>${esc(target)}</code></div>` : ''}
+                  ${secretMeta.length ? `<div class="agent-resource-item-meta">${secretMeta.map((part) => `<span>${esc(part)}</span>`).join('')}</div>` : ''}
+                </div>
+                <div class="agent-resource-actions">
+                  <button class="btn btn-mini" type="button" data-resource-action="mcp-edit" data-name="${esc(item.name)}" ${busy ? 'disabled' : ''}>编辑</button>
+                  <button class="btn btn-danger btn-mini" type="button" data-resource-action="mcp-remove" data-name="${esc(item.name)}" ${busy ? 'disabled' : ''}>删除</button>
+                </div>
+              </div>`;
+          })
+          .join('');
+        const isHttp = mcpDraft.transport === 'http';
+        const envPlaceholder = mcpDraft.envKeys?.length ? `留空保留已有（${mcpDraft.envKeys.join(', ')}）；输入 {} 清空` : 'KEY=VALUE，每行一个';
+        const headerPlaceholder = mcpDraft.headerKeys?.length ? `留空保留已有（${mcpDraft.headerKeys.join(', ')}）；输入 {} 清空` : 'NAME=VALUE，每行一个';
+        return `
+          ${mcp.file ? `<div class="agent-resource-note">配置：<code>${esc(mcp.file)}</code></div>` : ''}
+          ${mcp.error ? `<div class="form-error">${esc(mcp.error)}</div>` : ''}
+          ${rows || '<div class="project-empty">尚未配置任何 MCP 服务器。</div>'}
+          <form class="agent-resource-form agent-mcp-form" data-resource-form="mcp">
+            <div class="agent-form-grid">
+              <label class="form-label">名称
+                <input class="text-input" name="name" value="${esc(editingMcp || mcpDraft.name || '')}" placeholder="例如 filesystem" ${editingMcp ? 'readonly' : ''} autocomplete="off">
+              </label>
+              <label class="form-label">传输
+                <select class="text-input" name="transport">
+                  <option value="stdio" ${isHttp ? '' : 'selected'}>stdio</option>
+                  <option value="http" ${isHttp ? 'selected' : ''}>HTTP</option>
+                </select>
+              </label>
+            </div>
+            <label class="form-label" data-mcp-field="stdio" ${isHttp ? 'hidden' : ''}>启动命令
+              <input class="text-input" name="command" value="${esc(mcpDraft.command || '')}" placeholder="例如 npx" autocomplete="off">
+            </label>
+            <label class="form-label" data-mcp-field="stdio" ${isHttp ? 'hidden' : ''}>参数（每行一个）
+              <textarea class="text-input" name="args" rows="2" placeholder="-y&#10;@modelcontextprotocol/server-filesystem">${esc(mcpDraft.args || '')}</textarea>
+            </label>
+            <label class="form-label" data-mcp-field="http" ${isHttp ? '' : 'hidden'}>URL
+              <input class="text-input" name="url" value="${esc(mcpDraft.url || '')}" placeholder="https://example.com/mcp" autocomplete="off">
+            </label>
+            <label class="form-label" data-mcp-field="stdio" ${isHttp ? 'hidden' : ''}>环境变量
+              <textarea class="text-input" name="env" rows="2" placeholder="${esc(envPlaceholder)}">${esc(mcpDraft.env || '')}</textarea>
+            </label>
+            <label class="form-label" data-mcp-field="http" ${isHttp ? '' : 'hidden'}>请求头
+              <textarea class="text-input" name="headers" rows="2" placeholder="${esc(headerPlaceholder)}">${esc(mcpDraft.headers || '')}</textarea>
+            </label>
+            ${agentId === 'codex' ? '<div class="agent-resource-note">Codex CLI 不返回已有环境变量值；更新带环境变量的条目时请重新填写环境变量。</div>' : ''}
+            <div class="agent-form-actions">
+              <button class="btn btn-primary btn-mini" type="submit" ${busy ? 'disabled' : ''}>${editingMcp ? '保存修改' : '添加 MCP'}</button>
+              ${editingMcp ? '<button class="btn btn-ghost btn-mini" type="button" data-resource-action="mcp-cancel">取消编辑</button>' : ''}
+            </div>
+          </form>`;
+      };
+
+      const renderPlugins = (plugins) => {
+        if (!plugins?.supported) {
+          return `<div class="agent-resource-note">${esc(plugins?.reason || '当前 Agent 不支持插件管理')}</div>`;
+        }
+        const items = Array.isArray(plugins.items) ? plugins.items : [];
+        const rows = items
+          .map((item) => {
+            const label = item.name || item.id;
+            return `
+              <div class="agent-resource-item">
+                <div class="agent-resource-item-main">
+                  <div class="agent-resource-item-head">
+                    <strong>${esc(label)}</strong>
+                    ${item.version ? `<span class="agent-manage-badge">v${esc(item.version)}</span>` : ''}
+                    ${item.enabled === false ? '<span class="agent-manage-badge">已禁用</span>' : ''}
+                  </div>
+                  ${item.path ? `<div class="agent-resource-item-meta"><span title="${esc(item.path)}">${esc(item.path)}</span></div>` : ''}
+                </div>
+                <div class="agent-resource-actions">
+                  ${plugins.canUpdate ? `<button class="btn btn-mini" type="button" data-resource-action="plugin-update" data-name="${esc(label)}" ${busy ? 'disabled' : ''}>更新</button>` : ''}
+                  ${plugins.canUninstall ? `<button class="btn btn-danger btn-mini" type="button" data-resource-action="plugin-uninstall" data-name="${esc(label)}" ${busy ? 'disabled' : ''}>卸载</button>` : ''}
+                </div>
+              </div>`;
+          })
+          .join('');
+        return `
+          ${plugins.error ? `<div class="form-error">${esc(plugins.error)}</div>` : ''}
+          ${rows || '<div class="project-empty">未检测到已安装插件。</div>'}
+          ${plugins.canInstall ? `
+            <form class="agent-resource-form" data-resource-form="plugin">
+              <input class="text-input" name="spec" placeholder="插件包名 / 仓库 / 本地路径" autocomplete="off">
+              <button class="btn btn-primary btn-mini" type="submit" ${busy ? 'disabled' : ''}>安装 Plugin</button>
+            </form>` : '<div class="agent-resource-note">该 Agent 的插件 CLI 暂不支持从此界面安装。</div>'}`;
+      };
+
+      const render = () => {
+        if (!modal.isConnected) return;
+        const installed = Boolean(data?.installed);
+        summaryEl.textContent = busy
+          ? busy
+          : data
+            ? `${data.name || agentId} · ${installed ? '已安装' : '未安装'}${data.path ? ` · ${data.path}` : ''}`
+            : loading
+              ? '正在读取资源…'
+              : '资源未加载';
+        refreshBtn.disabled = loading || Boolean(busy);
+        errorEl.textContent = error;
+        errorEl.hidden = !error;
+        outputEl.textContent = output;
+        outputEl.hidden = !output;
+        if (!data) {
+          bodyEl.innerHTML = loading ? '<div class="project-empty">正在读取资源…</div>' : '<div class="project-empty">无法读取资源，请点击刷新重试。</div>';
+          return;
+        }
+        bodyEl.innerHTML = `
+          <section class="agent-resource-section">
+            <div class="agent-resource-head"><h3>Skills</h3><span class="agent-manage-badge">${data.skills?.supported ? `${data.skills.items?.length || 0} 项` : '不支持'}</span></div>
+            ${renderSkills(data.skills)}
+          </section>
+          <section class="agent-resource-section">
+            <div class="agent-resource-head"><h3>MCP 服务器</h3><span class="agent-manage-badge">${data.mcp?.supported ? `${data.mcp.items?.length || 0} 项` : '不支持'}</span></div>
+            ${renderMcp(data.mcp)}
+          </section>
+          <section class="agent-resource-section">
+            <div class="agent-resource-head"><h3>Plugins</h3><span class="agent-manage-badge">${data.plugins?.supported ? `${data.plugins.items?.length || 0} 项` : '不支持'}</span></div>
+            ${renderPlugins(data.plugins)}
+          </section>`;
+      };
+
+      const loadResources = async () => {
+        loading = true;
+        render();
+        try {
+          data = await apiFetch(`/api/agents/resources?agentId=${encodeURIComponent(agentId)}`);
+          error = '';
+        } catch (err) {
+          error = err?.message || String(err);
+        } finally {
+          loading = false;
+          render();
+        }
+      };
+
+      const runResourceAction = async (payload, label, successTitle) => {
+        if (busy) return;
+        busy = label;
+        error = '';
+        output = '';
+        render();
+        try {
+          const result = await apiFetch('/api/agents/resources/action', { method: 'POST', body: payload });
+          output = result?.output ? `${successTitle || `${label}完成`}：\n${result.output}` : `${successTitle || `${label}完成`}`;
+          showToast({ tone: 'success', title: successTitle || `${label}完成` });
+          if (payload.kind === 'mcp') {
+            editingMcp = '';
+            mcpDraft = { name: '', transport: 'stdio', command: '', args: '', url: '', env: '', headers: '', envKeys: [], headerKeys: [] };
+          }
+          await loadResources();
+        } catch (err) {
+          error = err?.message || String(err);
+          showToast({ tone: 'error', title: `${label}失败`, text: error });
+        } finally {
+          busy = '';
+          render();
+        }
+      };
+
+      const submitResourceForm = (form) => {
+        if (busy) return;
+        const kind = form.dataset.resourceForm;
+        const fields = form.elements;
+        if (kind === 'skill') {
+          const source = String(fields.source?.value || '').trim();
+          const name = String(fields.name?.value || '').trim();
+          if (!source) {
+            setError('请填写 Skill 来源');
+            fields.source?.focus();
+            return;
+          }
+          runResourceAction({ agentId, kind: 'skills', action: 'install', name: name || undefined, source }, '安装 Skill', 'Skill 已安装');
+          return;
+        }
+        if (kind === 'mcp') {
+          const transport = String(fields.transport?.value || 'stdio');
+          const name = editingMcp || String(fields.name?.value || '').trim();
+          if (!name) {
+            setError('请填写 MCP 名称');
+            fields.name?.focus();
+            return;
+          }
+          const payload = { agentId, kind: 'mcp', action: 'save', name, transport };
+          if (transport === 'http') {
+            payload.url = String(fields.url?.value || '').trim();
+            const headers = String(fields.headers?.value || '').trim();
+            if (headers) payload.headers = headers;
+          } else {
+            payload.command = String(fields.command?.value || '').trim();
+            payload.args = String(fields.args?.value || '');
+            const env = String(fields.env?.value || '').trim();
+            if (env) payload.env = env;
+          }
+          runResourceAction(payload, editingMcp ? '保存 MCP' : '添加 MCP', editingMcp ? 'MCP 已更新' : 'MCP 已添加');
+          return;
+        }
+        if (kind === 'plugin') {
+          const spec = String(fields.spec?.value || '').trim();
+          if (!spec) {
+            setError('请填写插件标识');
+            fields.spec?.focus();
+            return;
+          }
+          runResourceAction({ agentId, kind: 'plugins', action: 'install', spec }, '安装 Plugin', 'Plugin 已安装');
+        }
+      };
+
+      bodyEl.addEventListener('submit', (event) => {
+        const form = event.target.closest?.('form[data-resource-form]');
+        if (!form) return;
+        event.preventDefault();
+        submitResourceForm(form);
+      });
+
+      bodyEl.addEventListener('change', (event) => {
+        const target = event.target;
+        if (!target?.matches?.('select[name="transport"]')) return;
+        const form = target.closest('form');
+        const isHttp = target.value === 'http';
+        for (const field of form.querySelectorAll('[data-mcp-field]')) {
+          field.hidden = field.dataset.mcpField !== (isHttp ? 'http' : 'stdio');
+        }
+      });
+
+      bodyEl.addEventListener('click', (event) => {
+        const btn = event.target.closest?.('[data-resource-action]');
+        if (!btn || btn.disabled || busy) return;
+        const action = btn.dataset.resourceAction;
+        const name = btn.dataset.name || '';
+        if (action === 'mcp-cancel') {
+          editingMcp = '';
+          mcpDraft = { name: '', transport: 'stdio', command: '', args: '', url: '', env: '', headers: '', envKeys: [], headerKeys: [] };
+          setError('');
+          render();
+          return;
+        }
+        if (action === 'skill-update') {
+          const source = btn.dataset.source || '';
+          if (!source) return;
+          runResourceAction({ agentId, kind: 'skills', action: 'update', name, source }, '更新 Skill', 'Skill 已更新');
+          return;
+        }
+        if (action === 'skill-uninstall') {
+          if (!window.confirm(`确定删除 Skill「${name}」？`)) return;
+          runResourceAction({ agentId, kind: 'skills', action: 'uninstall', name }, '删除 Skill', 'Skill 已删除');
+          return;
+        }
+        if (action === 'mcp-edit') {
+          const item = (data?.mcp?.items || []).find((entry) => entry.name === name);
+          if (!item) return;
+          editingMcp = item.name;
+          mcpDraft = {
+            name: item.name,
+            transport: item.transport === 'http' ? 'http' : 'stdio',
+            command: item.command || '',
+            args: (item.args || []).join('\n'),
+            url: item.url || '',
+            env: '',
+            headers: '',
+            envKeys: item.envKeys || [],
+            headerKeys: item.headerKeys || [],
+          };
+          setError('');
+          render();
+          return;
+        }
+        if (action === 'mcp-remove') {
+          if (!window.confirm(`确定删除 MCP 服务器「${name}」？`)) return;
+          runResourceAction({ agentId, kind: 'mcp', action: 'remove', name }, '删除 MCP', 'MCP 已删除');
+          return;
+        }
+        if (action === 'plugin-update') {
+          runResourceAction({ agentId, kind: 'plugins', action: 'update', name }, '更新 Plugin', 'Plugin 已更新');
+          return;
+        }
+        if (action === 'plugin-uninstall') {
+          if (!window.confirm(`确定卸载 Plugin「${name}」？`)) return;
+          runResourceAction({ agentId, kind: 'plugins', action: 'uninstall', name }, '卸载 Plugin', 'Plugin 已卸载');
+        }
+      });
+
+      refreshBtn.addEventListener('click', () => {
+        if (busy) return;
+        setError('');
+        output = '';
+        loadResources();
+      });
+      backBtn.addEventListener('click', () => openAgentManagerModal());
+      render();
+      loadResources();
+    },
+  });
+}
+
 function openAgentVersionsModal(options = {}) {
   const html = `
     ${modalHeader('本机 Agent 版本与更新', '查看已安装 Agent 的路径、安装来源、当前版本与最新版本；仅检查更新，不自动安装。')}
@@ -13569,6 +14438,7 @@ async function closeAllPanesForTemplate() {
     disposeView(id);
     state.panes.delete(id);
     state.lastSeq.delete(id);
+    state.suspendedOutputPanes.delete(id);
     clearPendingForPane(id);
     state.prevStatus.delete(id);
   }
@@ -15872,6 +16742,19 @@ function sendAttach() {
   socket.send({ type: 'attach', seqs });
 }
 
+function requestPaneReplay(paneIds) {
+  if (!socket || state.wsState !== 'open' || !Array.isArray(paneIds) || !paneIds.length) return false;
+  const seqs = {};
+  for (const [paneId, seq] of state.lastSeq) seqs[paneId] = seq;
+  for (const paneId of paneIds) seqs[paneId] = -1;
+  try {
+    socket.send({ type: 'attach', seqs });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function handleSocketMessage(message) {
   if (!message || typeof message !== 'object') return;
   switch (message.type) {
@@ -15923,7 +16806,9 @@ function handleSocketMessage(message) {
       if (view?.term) {
         applyReplayToView(view, message);
       } else {
-        state.pendingReplay.set(message.paneId, message);
+        const meta = state.panes.get(message.paneId);
+        if (meta && !paneBelongsToProject(meta)) state.suspendedOutputPanes.add(message.paneId);
+        else state.pendingReplay.set(message.paneId, message);
         if (Number.isFinite(message.seq)) {
           const prev = state.lastSeq.get(message.paneId);
           state.lastSeq.set(message.paneId, Math.max(Number.isFinite(prev) ? prev : -1, message.seq));
@@ -15942,7 +16827,9 @@ function handleSocketMessage(message) {
       if (view?.term) {
         queueTerminalOutput(view, message.data);
       } else {
-        state.pendingData.append(message.paneId, message.data);
+        const meta = state.panes.get(message.paneId);
+        if (meta && !paneBelongsToProject(meta)) state.suspendedOutputPanes.add(message.paneId);
+        else state.pendingData.append(message.paneId, message.data);
       }
       break;
     }
@@ -16059,6 +16946,7 @@ async function connectAndStart() {
   try {
     const data = await apiFetch('/api/state');
     applyInitialState(data);
+    syncResponsiveSidebar();
     await loadSettings();
     await loadSnippets();
     refreshUpdateStatus();
@@ -16091,6 +16979,10 @@ async function connectAndStart() {
 
 function bindGlobalListeners() {
   els.sidebarToggle.addEventListener('click', toggleSidebar);
+  const sidebarMedia = window.matchMedia('(max-width: 860px)');
+  const onSidebarMediaChange = () => syncResponsiveSidebar();
+  if (typeof sidebarMedia.addEventListener === 'function') sidebarMedia.addEventListener('change', onSidebarMediaChange);
+  else sidebarMedia.addListener?.(onSidebarMediaChange);
   const resizer = els.sidebarResizer || document.getElementById('sidebar-resizer');
   if (resizer) {
     resizer.addEventListener('pointerdown', (event) => {
@@ -16404,6 +17296,23 @@ function bindGlobalListeners() {
       ) {
         closeAppMenu();
       }
+      if (
+        narrowSidebarAutoHidden &&
+        state.sidebarOpen &&
+        event.target instanceof Element &&
+        !event.target.closest('.sidebar') &&
+        !event.target.closest('#sidebar-toggle') &&
+        !event.target.closest('#sidebar-resizer') &&
+        !event.target.closest('.modal-backdrop')
+      ) {
+        state.sidebarOpen = false;
+        narrowSidebarRestore = false;
+        els.app?.classList.add('sidebar-hidden');
+        applySidebarA11y();
+        scheduleFitAll();
+        setTimeout(() => fitAll(), 200);
+        savePrefsDebounced();
+      }
     },
     true,
   );
@@ -16456,7 +17365,11 @@ function bindGlobalListeners() {
       }
     }
   });
+  window.addEventListener('focus', () => {
+    handleWindowFocusChange(true);
+  });
   window.addEventListener('blur', () => {
+    handleWindowFocusChange(false);
     closeContextMenu({ restoreFocus: false });
     closeAppMenu({ restoreFocus: false });
   });
@@ -16466,12 +17379,17 @@ function bindGlobalListeners() {
     scheduleFitAll();
   });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) {
-      if (state.ready && state.wsState !== 'open') socket?.reconnectNow();
-      scheduleFitAll();
-      refreshProjectSessions();
-      refreshGithubNotifications();
+    if (document.hidden) {
+      stopResourcePolling();
+      stopSessionsPolling();
+      return;
     }
+    if (state.ready && state.wsState !== 'open') socket?.reconnectNow();
+    scheduleFitAll();
+    refreshProjectSessions();
+    refreshGithubNotifications();
+    startResourcePolling();
+    startSessionsPolling();
   });
   window.addEventListener('offline', () => {
     if (state.ready) socket?.reconnectNow();

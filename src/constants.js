@@ -1,4 +1,6 @@
 export const MAX_PANES = 6;
+export const MAX_PANES_LIMIT = 16;
+export const MAX_TOTAL_PANES = 24;
 export const DEFAULT_COLS = 100;
 export const DEFAULT_ROWS = 30;
 export const MIN_COLS = 8;

@@ -8,6 +8,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { loadRuntime } from './config.js';
 import { PaneManager } from './pane-manager.js';
 import { createAgentVersionService } from './agent-versions.js';
+import { createAgentManagementService } from './agent-management.js';
 import { listDirectories, discoverProjects } from './workspace.js';
 import {
   listGithubRepos,
@@ -367,6 +368,8 @@ export async function startServer(options = {}) {
   const workspacesFile = path.join(runtime.configDir, 'project-workspaces.json');
   let resourcePrevious = new Map();
   let resourceRequest = null;
+  let resourceCache = null;
+  const RESOURCE_CACHE_TTL_MS = 2000;
   let settingsWriteQueue = Promise.resolve();
   const embitInitQueues = new Map();
   const runSerializedEmbitInit = (cwdTarget, task) => {
@@ -415,6 +418,18 @@ export async function startServer(options = {}) {
       versionTtlMs: options.agentVersionTtlMs,
       updateTtlMs: options.agentUpdateTtlMs,
       cacheFile: options.agentUpdatesCacheFile,
+    });
+  const agentManagement =
+    options.agentManagement ||
+    createAgentManagementService({
+      runtime,
+      env,
+      platform: options.platform || process.platform,
+      configDir: runtime.configDir,
+      logger,
+      run: options.agentManageRun || options.agentRun,
+      timeoutMs: options.agentActionTimeoutMs,
+      resourceTimeoutMs: options.agentResourceTimeoutMs,
     });
 
   const getProjects = async (refresh) => {
@@ -500,6 +515,47 @@ export async function startServer(options = {}) {
           }
           const body = await readJsonBody(req);
           sendJson(res, 200, await agentVersions.checkUpdates({ refresh: body.refresh === true }));
+          return;
+        }
+        if (pathname === '/api/agents/catalog') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          sendJson(res, 200, { agents: agentManagement.listManagedAgents() });
+          return;
+        }
+        if (pathname === '/api/agents/action') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const result = await agentManagement.runAgentAction({ agentId: body.agentId, action: body.action });
+          agentVersions.invalidate?.(body.agentId);
+          sendJson(res, 200, {
+            ...result,
+            agents: agentManagement.listManagedAgents(),
+            adapters: runtime.publicAdapters,
+          });
+          return;
+        }
+        if (pathname === '/api/agents/resources') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          const agentId = url.searchParams.get('agentId') || '';
+          sendJson(res, 200, await agentManagement.getAgentResources({ agentId }));
+          return;
+        }
+        if (pathname === '/api/agents/resources/action') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          const body = await readJsonBody(req);
+          sendJson(res, 200, await agentManagement.runResourceAction(body));
           return;
         }
         if (pathname === '/api/daemon/shutdown') {
@@ -609,6 +665,20 @@ export async function startServer(options = {}) {
           return;
         }
         if (pathname === '/api/panes/resources' && method === 'GET') {
+          const forceRefresh = url.searchParams.get('fresh') === '1';
+          const paneSignature = manager
+            .listPanes()
+            .map((pane) => `${pane.id}:${pane.pid || 0}:${pane.status || ''}`)
+            .join('|');
+          if (
+            !forceRefresh &&
+            resourceCache &&
+            resourceCache.signature === paneSignature &&
+            Date.now() - resourceCache.at < RESOURCE_CACHE_TTL_MS
+          ) {
+            sendJson(res, 200, resourceCache.data);
+            return;
+          }
           if (!resourceRequest) {
             resourceRequest = (async () => {
               const panes = manager.listPanes();
@@ -636,7 +706,13 @@ export async function startServer(options = {}) {
                 cpuCount: os.cpus().length,
               });
               resourcePrevious = aggregated.next;
-              return { at: now, panes: aggregated.panes };
+              const payload = { at: now, panes: aggregated.panes };
+              resourceCache = {
+                at: now,
+                signature: panes.map((pane) => `${pane.id}:${pane.pid || 0}:${pane.status || ''}`).join('|'),
+                data: payload,
+              };
+              return payload;
             })();
           }
           try {
@@ -1491,7 +1567,7 @@ export async function startServer(options = {}) {
         }
         if (pathname === '/api/templates') {
           if (method === 'GET') {
-            const templates = await listTemplates(templateFile);
+            const templates = await listTemplates(templateFile, { maxPanes: manager.maxPanes });
             sendJson(res, 200, { templates });
             return;
           }
@@ -1504,7 +1580,7 @@ export async function startServer(options = {}) {
             const template = await saveTemplate(
               templateFile,
               { name: body.name, layout: body.layout },
-              { allowedAdapters, allowedShellProfiles },
+              { allowedAdapters, allowedShellProfiles, maxPanes: manager.maxPanes },
             );
             sendJson(res, 201, { template });
             return;
@@ -1518,7 +1594,7 @@ export async function startServer(options = {}) {
             sendJson(res, 405, { error: '不支持的请求方法' });
             return;
           }
-          const ok = await deleteTemplate(templateFile, templateMatch[1]);
+          const ok = await deleteTemplate(templateFile, templateMatch[1], { maxPanes: manager.maxPanes });
           if (!ok) {
             sendJson(res, 404, { error: '模板不存在' });
             return;
@@ -2635,6 +2711,7 @@ export async function startServer(options = {}) {
     state: statePayload,
     magpie,
     agentVersions,
+    agentManagement,
     close,
   };
 }

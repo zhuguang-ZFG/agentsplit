@@ -45,6 +45,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const ICON_PATH = path.join(ROOT, 'assets', 'icon.png');
 
+if (!process.env.AGENTSPLIT_MAX_PANES) {
+  process.env.AGENTSPLIT_MAX_PANES = '12';
+}
+
 let mainWindow = null;
 let serverHandle = null;
 let quitting = false;

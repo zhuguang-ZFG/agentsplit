@@ -25,15 +25,16 @@ function clampRatio(value) {
  */
 export function normalizeTemplateLayout(
   node,
-  { allowedAdapters = null, allowedShellProfiles = null, depth = 0, state = { leaves: 0 } } = {},
+  { allowedAdapters = null, allowedShellProfiles = null, maxPanes = MAX_TEMPLATE_PANES, depth = 0, state = { leaves: 0 } } = {},
 ) {
   if (!node || typeof node !== 'object' || Array.isArray(node) || depth > MAX_TEMPLATE_DEPTH) {
     throw httpError(400, '模板布局不合法', 'INVALID_TEMPLATE');
   }
+  const paneLimit = Math.max(1, Math.min(32, Math.floor(Number(maxPanes) || MAX_TEMPLATE_PANES)));
   if (node.type === 'leaf') {
     state.leaves += 1;
-    if (state.leaves > MAX_TEMPLATE_PANES) {
-      throw httpError(400, `模板最多包含 ${MAX_TEMPLATE_PANES} 个窗格`, 'INVALID_TEMPLATE');
+    if (state.leaves > paneLimit) {
+      throw httpError(400, `模板最多包含 ${paneLimit} 个窗格`, 'INVALID_TEMPLATE');
     }
     const adapterId = String(node.adapterId || 'shell').trim() || 'shell';
     if (!/^[A-Za-z0-9._-]{1,64}$/.test(adapterId)) {
@@ -66,8 +67,8 @@ export function normalizeTemplateLayout(
       type: 'split',
       dir: node.dir,
       ratio: clampRatio(node.ratio),
-      a: normalizeTemplateLayout(node.a, { allowedAdapters, allowedShellProfiles, depth: depth + 1, state }),
-      b: normalizeTemplateLayout(node.b, { allowedAdapters, allowedShellProfiles, depth: depth + 1, state }),
+      a: normalizeTemplateLayout(node.a, { allowedAdapters, allowedShellProfiles, maxPanes: paneLimit, depth: depth + 1, state }),
+      b: normalizeTemplateLayout(node.b, { allowedAdapters, allowedShellProfiles, maxPanes: paneLimit, depth: depth + 1, state }),
     };
   }
   throw httpError(400, '模板布局节点类型不合法', 'INVALID_TEMPLATE');
@@ -81,12 +82,12 @@ function normalizeTemplateName(name) {
   return value;
 }
 
-function sanitizeStoredTemplate(raw) {
+function sanitizeStoredTemplate(raw, options = {}) {
   if (!raw || typeof raw !== 'object') return null;
   if (typeof raw.id !== 'string' || !raw.id || typeof raw.name !== 'string' || !raw.name) return null;
   let layout;
   try {
-    layout = normalizeTemplateLayout(raw.layout);
+    layout = normalizeTemplateLayout(raw.layout, { maxPanes: options.maxPanes });
   } catch {
     return null;
   }
@@ -99,7 +100,7 @@ function sanitizeStoredTemplate(raw) {
   };
 }
 
-export async function readTemplateStore(filePath) {
+export async function readTemplateStore(filePath, options = {}) {
   let parsed;
   try {
     parsed = JSON.parse(await fsp.readFile(filePath, 'utf8'));
@@ -107,7 +108,7 @@ export async function readTemplateStore(filePath) {
     return { templates: [] };
   }
   const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.templates) ? parsed.templates : [];
-  const templates = list.map(sanitizeStoredTemplate).filter(Boolean);
+  const templates = list.map((item) => sanitizeStoredTemplate(item, options)).filter(Boolean);
   templates.sort((a, b) => b.updatedAt - a.updatedAt);
   return { templates };
 }
@@ -122,19 +123,25 @@ async function writeTemplateStore(filePath, templates) {
   await fsp.rename(tmp, filePath);
 }
 
-export async function listTemplates(filePath) {
-  const store = await readTemplateStore(filePath);
+export async function listTemplates(filePath, options = {}) {
+  const store = await readTemplateStore(filePath, options);
   return store.templates;
 }
 
 export async function saveTemplate(
   filePath,
   { name, layout } = {},
-  { allowedAdapters = null, allowedShellProfiles = null, now = Date.now(), idFactory = () => crypto.randomUUID() } = {},
+  {
+    allowedAdapters = null,
+    allowedShellProfiles = null,
+    maxPanes = MAX_TEMPLATE_PANES,
+    now = Date.now(),
+    idFactory = () => crypto.randomUUID(),
+  } = {},
 ) {
   const cleanName = normalizeTemplateName(name);
-  const cleanLayout = normalizeTemplateLayout(layout, { allowedAdapters, allowedShellProfiles });
-  const store = await readTemplateStore(filePath);
+  const cleanLayout = normalizeTemplateLayout(layout, { allowedAdapters, allowedShellProfiles, maxPanes });
+  const store = await readTemplateStore(filePath, { maxPanes });
   const existingIndex = store.templates.findIndex((item) => item.name === cleanName);
   let saved;
   if (existingIndex >= 0) {
@@ -150,8 +157,8 @@ export async function saveTemplate(
   return saved;
 }
 
-export async function deleteTemplate(filePath, id) {
-  const store = await readTemplateStore(filePath);
+export async function deleteTemplate(filePath, id, options = {}) {
+  const store = await readTemplateStore(filePath, options);
   const index = store.templates.findIndex((item) => item.id === id);
   if (index < 0) return false;
   store.templates.splice(index, 1);

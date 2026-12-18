@@ -92,6 +92,48 @@ function resolveAdapterExecutable(adapter, env) {
   return null;
 }
 
+function applyAdapterInstallState(catalog, env = process.env) {
+  const installed = new Map();
+  for (const adapter of catalog.adapters) {
+    const resolved = resolveAdapterExecutable(adapter, env);
+    const template =
+      adapter.launchTemplate || (String(adapter.launch || '').includes('{executable}') ? String(adapter.launch).trim() : null);
+    adapter.executablePath = resolved || null;
+    adapter.launchTemplate = template;
+    if (template) {
+      const displayExecutable = resolved || executableOfAdapter(adapter);
+      adapter.launch = displayExecutable
+        ? template.replaceAll('{executable}', displayExecutable)
+        : template.replaceAll('{executable}', '').trim();
+    }
+    installed.set(adapter.id, { installed: Boolean(resolved), path: resolved || null });
+  }
+  return installed;
+}
+
+/**
+ * Re-resolve adapter executables after installing or removing an agent CLI,
+ * mutating runtime.catalog and runtime.publicAdapters in place so existing
+ * PaneManager/state consumers see the new install state immediately.
+ */
+export function refreshRuntimeAdapters(runtime, env = runtime?.env || process.env) {
+  if (!runtime?.catalog?.adapters) return runtime;
+  const installed = applyAdapterInstallState(runtime.catalog, env);
+  const publicAdapters = Array.isArray(runtime.publicAdapters) ? runtime.publicAdapters : (runtime.publicAdapters = []);
+  for (const adapter of runtime.catalog.adapters) {
+    const info = installed.get(adapter.id) || { installed: false, path: null };
+    const extra = {
+      installed: info.installed,
+      path: info.path,
+      manifestVersion: adapter.manifestDef?.version || null,
+    };
+    const existing = publicAdapters.find((item) => item?.id === adapter.id);
+    if (existing) Object.assign(existing, publicAdapter(adapter, extra));
+    else publicAdapters.push(publicAdapter(adapter, extra));
+  }
+  return runtime;
+}
+
 /**
  * Load catalog + manifests, attach installation info from PATH, and return
  * serializable adapter summaries.
@@ -111,22 +153,7 @@ export function loadRuntime(options = {}) {
     logger,
   });
   const errors = [...loaded.errors, ...catalog.errors, ...manifestStore.errors];
-
-  const installed = new Map();
-  for (const adapter of catalog.adapters) {
-    const resolved = resolveAdapterExecutable(adapter, env);
-    const launchTemplate = String(adapter.launch || '').includes('{executable}') ? String(adapter.launch).trim() : null;
-    adapter.executablePath = resolved || null;
-    adapter.launchTemplate = launchTemplate;
-    if (launchTemplate) {
-      const displayExecutable = resolved || executableOfAdapter(adapter);
-      adapter.launch = displayExecutable
-        ? launchTemplate.replaceAll('{executable}', displayExecutable)
-        : launchTemplate.replaceAll('{executable}', '').trim();
-    }
-    installed.set(adapter.id, { installed: Boolean(resolved), path: resolved || null });
-  }
-
+  const installed = applyAdapterInstallState(catalog, env);
   const publicAdapters = catalog.adapters.map((adapter) =>
     publicAdapter(adapter, {
       installed: installed.get(adapter.id).installed,
@@ -145,7 +172,7 @@ export function loadRuntime(options = {}) {
     shellAdapter: publicAdapter(SHELL_ADAPTER, { installed: true, path: null }),
     errors,
     isInstalled(id) {
-      return Boolean(installed.get(id)?.installed);
+      return Boolean(catalog.byId.get(id)?.executablePath);
     },
   };
 }

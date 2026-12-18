@@ -149,27 +149,55 @@ export function pruneLayout(root, validIds) {
   return { ...root, a, b };
 }
 
-function combineRow(nodes) {
+function combineRow(nodes, weights = nodes.map(() => 1)) {
   if (!nodes.length) return null;
   if (nodes.length === 1) return nodes[0];
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
   const [head, ...rest] = nodes;
-  return split('row', head, combineRow(rest), 1 / nodes.length);
+  const restWeights = weights.slice(1);
+  return split('row', head, combineRow(rest, restWeights), total > 0 ? weights[0] / total : 1 / nodes.length);
+}
+
+function stackColumn(ids) {
+  if (ids.length === 1) return leaf(ids[0]);
+  return split('col', leaf(ids[0]), stackColumn(ids.slice(1)), 1 / ids.length);
 }
 
 /**
- * Build a balanced grid-like layout: 2 columns when there are 2-4 panes,
- * 3 columns (top/bottom in each) for 5-6 panes.
+ * Build a balanced layout:
+ * - 3 panes: 3 equal columns (transposed to 3 rows on portrait viewports by the client),
+ * - 6 panes: 3 columns x 2 rows,
+ * - 2/4/5 panes: 2 columns with the panes distributed evenly so every pane gets the same area,
+ * - 7+ panes: balanced multi-column grid (3 columns for 7-9, 4 columns for 10-16).
  */
 export function buildDefaultLayout(paneIds) {
   const ids = Array.from(paneIds || []);
   if (!ids.length) return null;
   if (ids.length === 1) return leaf(ids[0]);
-  const columns = [];
-  for (let i = 0; i < ids.length; i += 2) {
-    if (i + 1 < ids.length) columns.push(split('col', leaf(ids[i]), leaf(ids[i + 1]), 0.5));
-    else columns.push(leaf(ids[i]));
+  if (ids.length === 3) return combineRow(ids.map((id) => leaf(id)), [1, 1, 1]);
+  if (ids.length === 6) {
+    const columns = [stackColumn(ids.slice(0, 2)), stackColumn(ids.slice(2, 4)), stackColumn(ids.slice(4, 6))];
+    return combineRow(columns, [2, 2, 2]);
   }
-  return combineRow(columns);
+  if (ids.length > 6) {
+    const colCount = Math.ceil(Math.sqrt(ids.length));
+    const base = Math.floor(ids.length / colCount);
+    const extra = ids.length % colCount;
+    const columns = [];
+    const weights = [];
+    let offset = 0;
+    for (let i = 0; i < colCount; i += 1) {
+      const count = base + (i < extra ? 1 : 0);
+      columns.push(stackColumn(ids.slice(offset, offset + count)));
+      weights.push(count);
+      offset += count;
+    }
+    return combineRow(columns, weights);
+  }
+  const leftCount = Math.floor(ids.length / 2);
+  const rightCount = ids.length - leftCount;
+  const columns = [stackColumn(ids.slice(0, leftCount)), stackColumn(ids.slice(leftCount))];
+  return combineRow(columns, [leftCount, rightCount]);
 }
 
 /**
