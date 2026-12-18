@@ -5582,23 +5582,83 @@ button.help-quick-step:hover {
   animation: spin 0.8s linear infinite;
 }
 
+.side-icon-btn.has-warning {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.32);
+  background: rgba(245, 158, 11, 0.1);
+}
+
 .side-diagnose-btn {
   padding: 0 6px;
 }
 
+.sidebar-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+}
+
 .session-scan-warning {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin: 4px 0 0;
   padding: 7px 8px;
   border: 1px solid rgba(245, 158, 11, 0.28);
   border-radius: 8px;
   background: rgba(245, 158, 11, 0.08);
   color: #fcd34d;
+  font-family: inherit;
   font-size: 11px;
   line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+
+.session-scan-warning:hover {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.session-scan-warning .link-btn {
+  flex: 0 0 auto;
+  color: #fde68a;
 }
 
 .diag-detail-list {
   margin-top: 0;
+}
+
+.diag-status {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.diag-status-good {
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.28);
+  background: rgba(52, 211, 153, 0.12);
+}
+
+.diag-status-warn {
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.3);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.diag-status-bad {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.3);
+  background: rgba(248, 113, 113, 0.12);
 }
 
 .diag-hints {

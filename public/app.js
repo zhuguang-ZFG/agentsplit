@@ -167,6 +167,7 @@ const state = {
   projectSessionsError: '',
   projectSessionsHtml: '',
   sessionsInFlight: false,
+  sessionsManualRefresh: false,
   sessionsRequestSeq: 0,
   sessionsPollTimer: null,
   sessionsRefreshTimer: null,
@@ -762,10 +763,9 @@ async function refreshProjectSessions({ force = false } = {}) {
   const seq = ++state.sessionsRequestSeq;
   const projectKey = normalizeProjectKey(project);
   state.sessionsInFlight = true;
-  if (!state.projectSessions.length) {
-    state.projectSessionsLoading = true;
-    renderProjectSessions();
-  }
+  if (force) state.sessionsManualRefresh = true;
+  if (!state.projectSessions.length) state.projectSessionsLoading = true;
+  if (force || !state.projectSessions.length) renderProjectSessions();
   try {
     const data = await apiFetch(
       `/api/projects/sessions?path=${encodeURIComponent(project)}${force ? '&refresh=1' : ''}`,
@@ -788,6 +788,7 @@ async function refreshProjectSessions({ force = false } = {}) {
     if (seq === state.sessionsRequestSeq) {
       state.sessionsInFlight = false;
       state.projectSessionsLoading = false;
+      state.sessionsManualRefresh = false;
     }
     renderProjectSessions();
   }
@@ -849,18 +850,20 @@ function renderProjectSessions() {
 
   let sessionsHtml = '';
   const scanProblem = sessionScanProblem();
+  const scanOff = state.projectSessionsMeta && state.projectSessionsMeta.processScan === false;
+  const emptyActions =
+    '<div class="sidebar-empty-actions"><button class="link-btn" type="button" data-session-refresh>立即刷新</button><button class="link-btn" type="button" data-session-diagnostics>查看诊断</button></div>';
   if (state.projectSessionsLoading && count === 0) {
     sessionsHtml = '<div class="sidebar-empty">正在扫描当前工程中正在运行的 agent…</div>';
   } else if (count === 0) {
-    const scanOff = state.projectSessionsMeta && state.projectSessionsMeta.processScan === false;
     const message = state.projectSessionsError
       ? `扫描失败：${esc(state.projectSessionsError)}`
       : scanProblem
-        ? `${esc(scanProblem)}。已回退到窗格 / 标题识别，可点击 ↻ 重试或查看「诊断」。`
+        ? `${esc(scanProblem)}。已回退到窗格 / 标题识别。`
         : scanOff
           ? '进程树识别已关闭，当前仅能发现本应用窗格中的 agent。'
           : '当前工程未发现运行中的 agent。在任意终端里进入该工程并运行 claude / codex 等，会自动出现在这里。';
-    sessionsHtml = `<div class="sidebar-empty">${message}</div>`;
+    sessionsHtml = `<div class="sidebar-empty">${message}${emptyActions}</div>`;
   } else {
     sessionsHtml = sessions
       .map((session) => {
@@ -894,7 +897,7 @@ function renderProjectSessions() {
       })
       .join('');
     if (scanProblem) {
-      sessionsHtml += `<div class="session-scan-warning">${esc(scanProblem)} · 已回退到窗格识别</div>`;
+      sessionsHtml += `<button class="session-scan-warning" type="button" data-session-diagnostics><span>${esc(scanProblem)} · 已回退到窗格识别</span><span class="link-btn">查看诊断 →</span></button>`;
     }
   }
   if (state.projectSessionsHtml !== sessionsHtml) {
@@ -902,11 +905,15 @@ function renderProjectSessions() {
     els.projectSessions.innerHTML = sessionsHtml;
   }
 
+  const meta = state.projectSessionsMeta;
   if (els.sessionsRefreshBtn) {
-    els.sessionsRefreshBtn.disabled = Boolean(state.sessionsInFlight || state.projectSessionsLoading);
-    els.sessionsRefreshBtn.classList.toggle('is-busy', Boolean(state.sessionsInFlight));
-    const meta = state.projectSessionsMeta;
-    if (meta?.scannedAt) {
+    const manualRefreshing = Boolean(state.sessionsManualRefresh);
+    els.sessionsRefreshBtn.disabled = manualRefreshing;
+    els.sessionsRefreshBtn.classList.toggle('is-busy', manualRefreshing);
+    els.sessionsRefreshBtn.setAttribute('aria-busy', manualRefreshing ? 'true' : 'false');
+    if (manualRefreshing) {
+      els.sessionsRefreshBtn.title = '正在刷新当前工程 Agent 扫描…';
+    } else if (meta?.scannedAt) {
       let when = '';
       try {
         when = new Date(meta.scannedAt).toLocaleTimeString('zh-CN', { hour12: false });
@@ -917,6 +924,24 @@ function renderProjectSessions() {
     } else {
       els.sessionsRefreshBtn.title = '立即刷新当前工程 Agent 扫描';
     }
+  }
+  if (els.sessionsDiagnosticsBtn) {
+    const hasIssue = Boolean(state.projectSessionsError || scanProblem);
+    const scanLabel = state.projectSessionsError
+      ? '扫描失败'
+      : scanOff
+        ? '进程扫描已关闭'
+        : scanProblem
+          ? scanProblem
+          : meta?.processScanStatus?.healthy
+            ? '扫描正常'
+            : '';
+    els.sessionsDiagnosticsBtn.classList.toggle('has-warning', hasIssue);
+    els.sessionsDiagnosticsBtn.title = `查看 Agent 分析定位诊断${scanLabel ? `（${scanLabel}）` : ''}`;
+    els.sessionsDiagnosticsBtn.setAttribute(
+      'aria-label',
+      `查看 Agent 分析定位诊断${scanLabel ? `，${scanLabel}` : ''}`,
+    );
   }
 
   const badge = els.projectRunningBadge;
@@ -999,6 +1024,7 @@ function openExternalSessionModal(session) {
     </div>
     <div class="modal-foot">
       <button class="btn btn-ghost btn-mini" type="button" id="external-copy-pid">复制 PID</button>
+      ${session.commandLine ? '<button class="btn btn-ghost btn-mini" type="button" id="external-copy-command">复制命令行</button>' : ''}
       <button class="btn btn-ghost btn-mini" type="button" id="external-copy-diagnostics">复制诊断信息</button>
       <span class="foot-spacer"></span>
       <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
@@ -1017,6 +1043,9 @@ function openExternalSessionModal(session) {
         });
       };
       modal.querySelector('#external-copy-pid')?.addEventListener('click', () => copy(String(session.pid), '已复制 PID'));
+      modal
+        .querySelector('#external-copy-command')
+        ?.addEventListener('click', () => copy(String(session.commandLine || ''), '已复制命令行'));
       modal.querySelector('#external-copy-diagnostics')?.addEventListener('click', () => copy(diagnosticText, '已复制会话诊断信息'));
       modal.querySelector('#external-launch').addEventListener('click', () => {
         close({ restoreFocus: false, silent: true });
@@ -1055,8 +1084,9 @@ function openSessionsDiagnosticsModal() {
         const scanProblem = sessionScanProblem(meta);
         const project = state.projectPath || state.defaultCwd || '';
         const scannedAtText = formatLocalTimestamp(meta.scannedAt);
-        const scanState =
-          meta.processScan === false
+        const scanState = state.projectSessionsError
+          ? '扫描失败'
+          : meta.processScan === false
             ? '已关闭（仅窗格识别）'
             : meta.processScan !== true
               ? '尚未扫描'
@@ -1065,6 +1095,16 @@ function openSessionsDiagnosticsModal() {
                   ? '正常'
                   : scanProblem || '等待首次快照'
                 : '扫描状态未知';
+        const scanTone = state.projectSessionsError
+          ? 'bad'
+          : meta.processScan === false || meta.processScan !== true
+            ? 'warn'
+            : scanProblem
+              ? 'bad'
+              : scanStatus?.healthy
+                ? 'good'
+                : 'warn';
+        const scanBadgeHtml = `<span class="diag-status diag-status-${scanTone}">${esc(scanState)}</span>`;
         const lastSnapshotText = scanStatus?.lastSnapshotAt
           ? `${formatLocalTimestamp(scanStatus.lastSnapshotAt)} · ${scanStatus.snapshotProcesses ?? '—'} 个进程 · 耗时 ${scanStatus.lastDurationMs ?? '—'}ms`
           : '—';
@@ -1098,12 +1138,16 @@ function openSessionsDiagnosticsModal() {
                 const location = isPane ? `窗格 ${session.paneId}` : `外部 PID ${session.pid}`;
                 const status = isPane ? STATUS_TEXT[session.status] || '已识别' : '外部会话';
                 const where = session.terminalHint || (isPane ? '本应用' : '外部终端');
+                const identity = identitySourceLabel(session.identitySource, session.identityMatched);
+                const metaLine = [status, where, session.cwd || '—', identity ? `识别：${identity}` : '']
+                  .filter(Boolean)
+                  .join(' · ');
                 return `
                   <button class="diag-session-row" type="button" data-diag-session="${esc(sessionKey(session))}">
                     <span class="row-glyph" style="--agent-color:${esc(session.agent?.color || '#94a3b8')}">${esc(session.agent?.glyph || '•')}</span>
                     <span class="diag-session-main">
                       <strong>${esc(session.agent?.name || 'Agent')} · ${esc(location)}</strong>
-                      <span>${esc(status)} · ${esc(where)} · ${esc(session.cwd || '—')}</span>
+                      <span>${esc(metaLine)}</span>
                     </span>
                     <span class="diag-session-go">${isPane ? '聚焦' : '详情'} →</span>
                   </button>`;
@@ -1114,7 +1158,7 @@ function openSessionsDiagnosticsModal() {
           <div class="detail-list diag-detail-list">
             <div class="detail-key">当前工程</div><div class="detail-val">${esc(project)}</div>
             <div class="detail-key">上次扫描</div><div class="detail-val">${esc(scannedAtText || '尚未扫描')}</div>
-            <div class="detail-key">进程扫描</div><div class="detail-val">${esc(scanState)}</div>
+            <div class="detail-key">进程扫描</div><div class="detail-val">${scanBadgeHtml}</div>
             <div class="detail-key">扫描器</div><div class="detail-val">${esc(scannerText)}</div>
             <div class="detail-key">最近快照</div><div class="detail-val">${esc(lastSnapshotText)}</div>
             <div class="detail-key">本次扫描</div><div class="detail-val">${esc(scanDetailText)}</div>
@@ -1136,13 +1180,21 @@ function openSessionsDiagnosticsModal() {
           `会话 (${sessions.length}):`,
           ...sessions.map((session) => {
             const isPane = session.source === 'pane';
-            return `- ${session.agent?.name || 'Agent'} · ${isPane ? `窗格 ${session.paneId}` : `外部 PID ${session.pid}`} · ${session.cwd || '—'}${session.terminalHint ? ` · ${session.terminalHint}` : ''}`;
+            const identity = identitySourceLabel(session.identitySource, session.identityMatched);
+            const status = isPane ? STATUS_TEXT[session.status] || '已识别' : '外部会话';
+            const where = session.terminalHint || (isPane ? '本应用' : '外部终端');
+            return `- ${session.agent?.name || 'Agent'} · ${isPane ? `窗格 ${session.paneId}` : `外部 PID ${session.pid}`} · ${status} · ${where} · ${session.cwd || '—'}${identity ? ` · 识别 ${identity}` : ''}`;
           }),
         ].join('\n');
       };
+      const setLoading = (busy) => {
+        refreshBtn.disabled = busy;
+        refreshBtn.textContent = busy ? '扫描中…' : '重新扫描';
+        copyBtn.disabled = busy || !diagnosticText;
+        bodyEl.setAttribute('aria-busy', busy ? 'true' : 'false');
+      };
       const load = async (force = true) => {
-        refreshBtn.disabled = true;
-        copyBtn.disabled = true;
+        setLoading(true);
         errorEl.hidden = true;
         if (!state.projectSessionsMeta) bodyEl.innerHTML = '<div class="window-hint">正在刷新并读取诊断信息…</div>';
         try {
@@ -1152,9 +1204,8 @@ function openSessionsDiagnosticsModal() {
           errorEl.hidden = false;
         }
         if (!modal.isConnected) return;
-        refreshBtn.disabled = false;
-        copyBtn.disabled = false;
         renderDiagnostics();
+        setLoading(false);
       };
       bodyEl.addEventListener('click', (event) => {
         const row = event.target.closest('[data-diag-session]');
@@ -4615,7 +4666,7 @@ function openHelpModal() {
           <li><strong>工程文件与搜索</strong>：侧栏「工程文件」默认折叠，点击标题展开并按层加载目录；文件行点击在编辑器中打开，右侧 <kbd>＋</kbd> 把绝对路径插入当前终端；右键文件可先在应用内预览或直接编辑保存（带行号、冲突检测与重新加载/强制保存、可转入外部编辑器），或复制绝对/相对路径、插入相对/绝对路径、在资源管理器中显示或打开所在目录；上方搜索框可搜索文件名与内容（优先使用 ripgrep），支持区分大小写、正则（仅内容）、包含/排除路径与文件类型过滤（筛选条件随界面偏好保存），点击结果定位文件行号，<kbd>＋</kbd> 插入带行号路径。</li>
           <li><strong>工程脚本</strong>：命令面板「运行工程脚本…」读取当前工程 <code>package.json</code> 的 <code>scripts</code>，自动识别 npm / pnpm / yarn / bun（<code>packageManager</code> 字段优先，其次 lockfile），选择脚本后在新分屏 Shell 窗格中运行，并在重启/恢复窗格时保留该启动命令；脚本弹窗与命令面板保留最近运行记录，脚本窗格右键可发送 Ctrl+C 停止脚本并保留 Shell，或打开「查看监听端口」检测该窗格进程树监听的 TCP 端口并在浏览器打开。</li>
           <li><strong>GitHub 写操作</strong>：GitHub 概览内可直接新建 Issue；Issue 详情可发表评论、关闭 / 重新打开；PR 详情可切换草稿、管理标签（仓库标签自动补全）与请求审查人、按文件过滤 Diff、点击 Diff 行发表行内评论，并可选择 Merge / Squash / Rebase 合并（可选删除分支）或 Checkout 到本地；GitHub 通知支持单条标为已读、按类型/仓库/原因过滤及本地静音规则。</li>
-          <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 3 秒自动扫描该工程内正在运行的 agent。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID / PPID、工作目录、终端类型、启动时间、识别依据、父进程链（含 PID）与命令行，并复制 PID 或诊断信息。侧栏标题旁 ↻ 可立即刷新；「诊断」打开分析定位诊断（进程扫描健康度、快照进程数 / 耗时、缺 cwd 候选统计、近期排除 PID 与当前会话）。扫描异常时侧栏会提示已回退到窗格 / 标题识别。仅展示位置，不嵌入、不接管外部进程。</li>
+          <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 3 秒自动扫描该工程内正在运行的 agent。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID / PPID、工作目录、终端类型、启动时间、识别依据、父进程链（含 PID）与命令行，并复制 PID、命令行或诊断信息。侧栏标题旁 ↻ 可立即刷新；「诊断」打开分析定位诊断（进程扫描健康度状态标记、快照进程数 / 耗时、缺 cwd 候选统计、近期排除 PID、带识别依据的当前会话列表）；也可从命令面板搜索「诊断」或「刷新当前工程 Agent 扫描」。扫描异常时侧栏会提示已回退到窗格 / 标题识别，点击警告可直接打开诊断。仅展示位置，不嵌入、不接管外部进程。</li>
           <li>每个窗格标题栏提供：拖动把手（拖到另一窗格中央交换位置，拖到边缘则移动到对应方向重新分屏）、向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例（双击等分，聚焦分隔条后可用方向键微调），顶栏「窗格」菜单提供等分全部窗格。</li>
           <li><strong>终端导出</strong>：窗格右键菜单或命令面板可把完整回滚缓冲区导出为 <code>.log</code>、带 ANSI 颜色的独立 HTML，或把当前会话录制帧导出为可播放/拖动进度的 HTML 回放；窗格搜索栏的 <kbd>⤓</kbd> 按钮可导出当前搜索词的全部匹配行。</li>
           <li>双击窗格标题可重命名；点击智能体徽标可手动指定 agent 或恢复自动识别。</li>
@@ -5818,6 +5869,20 @@ function buildPaletteCommands() {
       hint: '展开 / 收起侧栏工程文件树',
       keywords: 'files tree project sidebar 工程 文件 侧栏',
       run: () => setProjectFilesOpen(!state.projectFilesOpen),
+    },
+    {
+      id: 'sessions-diagnostics',
+      title: 'Agent 分析定位诊断',
+      hint: '查看进程扫描健康度、候选过滤统计与当前会话',
+      keywords: 'diagnose diagnostics scan agent sessions 分析 定位 诊断 扫描 会话',
+      run: () => openSessionsDiagnosticsModal(),
+    },
+    {
+      id: 'sessions-refresh',
+      title: '刷新当前工程 Agent 扫描',
+      hint: '立即重新扫描当前工程内运行的 Agent',
+      keywords: 'refresh scan agent sessions 刷新 扫描 定位 会话',
+      run: () => refreshProjectSessions({ force: true }),
     },
     {
       id: 'onboarding',
@@ -12062,6 +12127,16 @@ function bindGlobalListeners() {
   });
 
   els.projectSessions.addEventListener('click', (event) => {
+    const diagnosticsBtn = event.target.closest('[data-session-diagnostics]');
+    if (diagnosticsBtn) {
+      openSessionsDiagnosticsModal();
+      return;
+    }
+    const refreshBtn = event.target.closest('[data-session-refresh]');
+    if (refreshBtn) {
+      refreshProjectSessions({ force: true });
+      return;
+    }
     const row = event.target.closest('.session-row');
     if (!row) return;
     const session = visibleProjectSessions().find((item) => sessionKey(item) === row.dataset.sessionKey);
