@@ -13,7 +13,7 @@ import { CommandMarkScanner } from './command-marks.js';
 import { ensureShellIntegrationScripts } from './shell-integration.js';
 import { ProcessSampler } from './processes.js';
 import { discoverProjectSessions } from './sessions.js';
-import { embitNeedsInit, embitMagpieRuntimeEnv } from './embit.js';
+import { embitNeedsInit, embitMagpieRuntimeEnv, readEmbitSessions } from './embit.js';
 import { KittyGraphicsBridge } from './kitty.js';
 import { HerdrChannel } from './herdr-channel.js';
 import { ensureAgentSplitExtension, hasAgentSplitExtension } from './omp-pi.js';
@@ -38,6 +38,24 @@ const EMPTY_OSC_EVENTS = Object.freeze({
   clipboardWrites: EMPTY_LIST,
   clipboardReads: EMPTY_LIST,
 });
+
+function embitResumeId(resume) {
+  if (!resume || typeof resume !== 'object') return '';
+  if (typeof resume.id === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(resume.id)) return resume.id;
+  if (typeof resume.path === 'string' && resume.path) {
+    const base = path.basename(resume.path.replace(/[\\/]+$/, ''));
+    if (/^session_[A-Za-z0-9-]+$/i.test(base)) return base;
+  }
+  return '';
+}
+
+function samePaneDirectory(platform, left, right) {
+  const normalize = (value) => {
+    const text = path.resolve(String(value || '')).replace(/\\/g, '/').replace(/\/+$/, '');
+    return platform === 'win32' ? text.toLowerCase() : text;
+  };
+  return normalize(left) === normalize(right);
+}
 
 function httpError(status, message, code) {
   const err = new Error(message);
@@ -342,9 +360,14 @@ export class PaneManager extends EventEmitter {
       else title = `终端 ${++this.shellSeq}`;
     }
     let resumeSession = null;
-    if ((requested === 'pi' || requested === 'omp') && input.resumeSession && typeof input.resumeSession === 'object') {
+    if ((requested === 'pi' || requested === 'omp' || requested === 'embit') && input.resumeSession && typeof input.resumeSession === 'object') {
       const sessionPath = typeof input.resumeSession.path === 'string' && input.resumeSession.path ? input.resumeSession.path : null;
-      const sessionId = typeof input.resumeSession.id === 'string' && input.resumeSession.id ? input.resumeSession.id : null;
+      const sessionId =
+        requested === 'embit'
+          ? embitResumeId(input.resumeSession) || null
+          : typeof input.resumeSession.id === 'string' && input.resumeSession.id
+            ? input.resumeSession.id
+            : null;
       if (sessionPath || sessionId) {
         resumeSession = {
           agent: requested,
@@ -446,7 +469,8 @@ export class PaneManager extends EventEmitter {
       }
       const resume =
         entry.resumeSession && typeof entry.resumeSession === 'object' ? entry.resumeSession : null;
-      const resumeAgent = resume && (resume.agent === 'pi' || resume.agent === 'omp') ? resume.agent : null;
+      const resumeAgent =
+        resume && (resume.agent === 'pi' || resume.agent === 'omp' || resume.agent === 'embit') ? resume.agent : null;
       let requested = typeof entry.requestedAdapterId === 'string' ? entry.requestedAdapterId : 'shell';
       if (requested === 'shell' && resumeAgent) requested = resumeAgent;
       if (requested !== 'shell' && !this.runtime.catalog.byId.has(requested)) requested = resumeAgent || 'shell';
@@ -481,9 +505,9 @@ export class PaneManager extends EventEmitter {
         const session = pane.agentSession;
         const identityAgent = pane.identity.agentId;
         const resumeAgent =
-          identityAgent === 'pi' || identityAgent === 'omp'
+          identityAgent === 'pi' || identityAgent === 'omp' || identityAgent === 'embit'
             ? identityAgent
-            : session?.agent === 'pi' || session?.agent === 'omp'
+            : session?.agent === 'pi' || session?.agent === 'omp' || session?.agent === 'embit'
               ? session.agent
               : null;
         let resumeSession = null;
@@ -594,6 +618,8 @@ export class PaneManager extends EventEmitter {
       agentSession: null,
       resumeSession: resumeSession || null,
       envOverrides,
+      embitSessionBaseline: null,
+      lastEmbitSessionCheck: 0,
       reportProcessSeen: false,
       statusMessage: null,
       screen: '',
@@ -691,6 +717,9 @@ export class PaneManager extends EventEmitter {
       } else if (adapter.id === 'omp' && resumeAgent === 'omp') {
         if (pathExists) launch = `${launch} --resume=${this._quoteArg(resume.path)}`;
         else if (resume.id) launch = `${launch} --session-id=${this._quoteArg(resume.id)}`;
+      } else if (adapter.id === 'embit' && (resumeAgent === 'embit' || pane?.requestedAdapterId === 'embit')) {
+        const sessionId = embitResumeId(resume);
+        if (sessionId) launch = `${launch} --session ${this._quoteArg(sessionId)}`;
       }
     }
     // Load AgentSplit's own state extension for Pi/OMP when it is not already
@@ -707,7 +736,86 @@ export class PaneManager extends EventEmitter {
     return launch;
   }
 
+  _captureEmbitSessionIds(adapter, cwd) {
+    if (!adapter?.executablePath) return new Set();
+    try {
+      const sessions = readEmbitSessions(adapter.executablePath, cwd, this.env, { limit: 50 });
+      return new Set(sessions.map((session) => session.sessionId));
+    } catch {
+      return new Set();
+    }
+  }
+
+  _maybeTrackEmbitSession(pane) {
+    if (!pane || pane.deleted || !pane.running) return;
+    const embitAdapter = this.runtime.catalog?.byId?.get?.('embit');
+    if (!embitAdapter?.executablePath) return;
+    const isEmbit =
+      pane.identity?.agentId === 'embit' ||
+      pane.requestedAdapterId === 'embit' ||
+      pane.agentSession?.agent === 'embit';
+    if (!isEmbit) return;
+    const now = Date.now();
+    if (now - (Number(pane.lastEmbitSessionCheck) || 0) < 1200) return;
+    pane.lastEmbitSessionCheck = now;
+    // With multiple Embit panes in the same directory, assigning new session
+    // index entries to panes would be ambiguous; leave the previous session
+    // untouched instead of resuming the wrong conversation.
+    for (const other of this.panes.values()) {
+      if (other === pane || other.deleted || !other.running) continue;
+      if (!samePaneDirectory(this.platform, other.cwd, pane.cwd)) continue;
+      if (
+        other.identity?.agentId === 'embit' ||
+        other.requestedAdapterId === 'embit' ||
+        other.agentSession?.agent === 'embit'
+      ) {
+        return;
+      }
+    }
+    let sessions;
+    try {
+      sessions = readEmbitSessions(embitAdapter.executablePath, pane.cwd, this.env, { limit: 30 });
+    } catch {
+      return;
+    }
+    if (!sessions.length) return;
+    const baseline = pane.embitSessionBaseline instanceof Set ? pane.embitSessionBaseline : new Set();
+    const currentId = pane.agentSession?.agent === 'embit' ? pane.agentSession.id : null;
+    const startedAt = Number(pane.startedAt) || 0;
+    const candidate = sessions.find(
+      (session) =>
+        !baseline.has(session.sessionId) &&
+        session.sessionId !== currentId &&
+        (!session.updatedAt || !startedAt || session.updatedAt >= startedAt - 5000),
+    );
+    if (!candidate) return;
+    pane.agentSession = {
+      agent: 'embit',
+      id: candidate.sessionId,
+      path: candidate.sessionDir || null,
+      source: 'embit:session-index',
+      updatedAt: now,
+    };
+    pane.resumeSession = null;
+    this._schedulePersist();
+    this._emitPane(pane);
+  }
+
   _startPaneProcess(pane, adapter) {
+    if (adapter?.id === 'embit') {
+      const resumeId = embitResumeId(pane.resumeSession);
+      if (resumeId) {
+        pane.agentSession = {
+          agent: 'embit',
+          id: resumeId,
+          path: pane.resumeSession?.path || null,
+          source: pane.resumeSession?.source || 'embit:session-index',
+          updatedAt: Date.now(),
+        };
+      }
+      pane.embitSessionBaseline = this._captureEmbitSessionIds(adapter, pane.cwd);
+      pane.lastEmbitSessionCheck = 0;
+    }
     let launchCommand = this._launchCommandFor(adapter, pane.cwd, pane);
     if (!launchCommand && !adapter && pane.initialCommand) launchCommand = pane.initialCommand;
     pane.launchCommand = launchCommand || null;
@@ -1065,7 +1173,7 @@ export class PaneManager extends EventEmitter {
     if (!pane) throw httpError(404, '窗格不存在');
     const resumeAgent = pane.identity.agentId || pane.agentSession?.agent || null;
     const resumeSession =
-      pane.agentSession && (resumeAgent === 'pi' || resumeAgent === 'omp')
+      pane.agentSession && (resumeAgent === 'pi' || resumeAgent === 'omp' || resumeAgent === 'embit')
         ? { ...pane.agentSession, agent: resumeAgent }
         : null;
     this._clearTimers(pane);
@@ -1759,6 +1867,7 @@ export class PaneManager extends EventEmitter {
           report.message || null,
         );
       }
+      this._maybeTrackEmbitSession(pane);
     } else {
       this._clearPendingIdle(pane);
       this._setStatus(pane, 'exited', 'none', null, false);

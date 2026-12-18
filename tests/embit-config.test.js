@@ -13,8 +13,11 @@ import {
   initializeAndConfigureEmbitProject,
   inspectEmbitProject,
   readEmbitConfig,
+  readEmbitSessions,
   resolveEmbitRoot,
   saveEmbitProjectCredential,
+  secureEmbitProjectCredential,
+  testEmbitModel,
 } from '../src/embit.js';
 
 function setupProject(initialConfig = null) {
@@ -611,6 +614,179 @@ test('describeEmbit exposes project profile/target, MCP bridge, gateway summary 
     const inspected = inspectEmbitProject(ctx.project);
     assert.equal(inspected.profile, 'esp-idf');
     assert.equal(inspected.target, 'esp32s3');
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test('readEmbitSessions parses project session index newest-first', () => {
+  const ctx = setupProject(BASE_CONFIG);
+  try {
+    const otherProject = path.join(ctx.root, 'other');
+    fs.mkdirSync(otherProject, { recursive: true });
+    const sessionsRoot = path.join(ctx.home, 'sessions', 'wd_test');
+    const firstDir = path.join(sessionsRoot, 'session_first');
+    const secondDir = path.join(sessionsRoot, 'session_second');
+    const otherDir = path.join(sessionsRoot, 'session_other');
+    for (const dir of [firstDir, secondDir, otherDir]) fs.mkdirSync(dir, { recursive: true });
+    const lines = [
+      JSON.stringify({ sessionId: 'session_first', sessionDir: firstDir, workDir: ctx.project, clientKind: 'cli', visibility: ['cli'] }),
+      'not-json',
+      JSON.stringify({ sessionId: 'session_other', sessionDir: otherDir, workDir: otherProject, clientKind: 'cli' }),
+      JSON.stringify({ sessionId: 'session_second', sessionDir: secondDir, workDir: ctx.project, clientKind: 'cli' }),
+    ];
+    fs.writeFileSync(path.join(ctx.home, 'session_index.jsonl'), `${lines.join('\n')}\n`);
+    const sessions = readEmbitSessions(ctx.executable, ctx.project, ctx.env);
+    assert.deepEqual(sessions.map((session) => session.sessionId), ['session_second', 'session_first']);
+    assert.equal(sessions[0].sessionDir, secondDir);
+    assert.equal(sessions[0].workDir, ctx.project);
+    assert.ok(sessions[0].updatedAt > 0);
+    assert.deepEqual(
+      readEmbitSessions(ctx.executable, ctx.project, ctx.env, { limit: 1 }).map((session) => session.sessionId),
+      ['session_second'],
+    );
+    // Session indexes are per project state directory; another project's
+    // index is independent and an entry with a foreign workDir is filtered out.
+    assert.deepEqual(readEmbitSessions(ctx.executable, otherProject, ctx.env), []);
+    assert.deepEqual(readEmbitSessions(ctx.executable, path.join(ctx.root, 'missing'), ctx.env), []);
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test('secureEmbitProjectCredential migrates plaintext credentials to DPAPI format', () => {
+  const ctx = setupProject(BASE_CONFIG);
+  const codec = {
+    protect(value) {
+      return Buffer.from(`dpapi:${value}`, 'utf8').toString('base64');
+    },
+    unprotect(ciphertext) {
+      const text = Buffer.from(ciphertext, 'base64').toString('utf8');
+      if (!text.startsWith('dpapi:')) throw new Error('bad ciphertext');
+      return text.slice(6);
+    },
+  };
+  try {
+    const file = path.join(ctx.home, 'credentials.json');
+    fs.writeFileSync(file, JSON.stringify({ EMBIT_API_KEY: 'plain-key' }));
+    const migrated = secureEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, { credentialCrypto: codec });
+    assert.deepEqual(migrated, { ok: true, migrated: true, credentialStore: 'windows-dpapi' });
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(raw.storage, 'windows-dpapi');
+    assert.equal(JSON.stringify(raw).includes('plain-key'), false);
+    const info = describeEmbit(ctx.executable, ctx.project, ctx.env, { credentialCrypto: codec });
+    assert.equal(info.apiKeySource, 'windows-dpapi');
+    assert.equal(info.apiKeyPresent, true);
+    const again = secureEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, { credentialCrypto: codec });
+    assert.deepEqual(again, { ok: true, migrated: false, credentialStore: 'windows-dpapi' });
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test('testEmbitModel checks /models with redaction and local/environment credentials', async () => {
+  const ctx = setupProject(BASE_CONFIG);
+  try {
+    const requests = [];
+    const okFetch = (models) => async (url, options) => {
+      requests.push({ url: String(url), options });
+      return new Response(JSON.stringify({ data: models.map((id) => ({ id })) }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const result = await testEmbitModel({
+      agentExecutable: ctx.executable,
+      cwd: ctx.project,
+      env: { ...ctx.env, EMBIT_API_KEY: 'env-secret-key' },
+      fetchImpl: okFetch(['old-model', 'other-model']),
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.configuredModelAvailable, true);
+    assert.equal(result.modelCount, 2);
+    assert.equal(result.apiKeySource, 'environment');
+    assert.equal(requests[0].url, 'https://old.example/v1/models');
+    assert.equal(requests[0].options.headers.authorization, 'Bearer env-secret-key');
+    assert.equal(requests[0].options.redirect, 'manual');
+    assert.equal(JSON.stringify(result).includes('env-secret-key'), false);
+
+    fs.writeFileSync(path.join(ctx.home, 'credentials.json'), JSON.stringify({ EMBIT_API_KEY: 'local-secret-key' }));
+    const local = await testEmbitModel({
+      agentExecutable: ctx.executable,
+      cwd: ctx.project,
+      env: ctx.env,
+      fetchImpl: okFetch(['old-model']),
+    });
+    assert.equal(local.ok, true);
+    assert.equal(local.apiKeySource, 'local-file');
+    assert.equal(requests.at(-1).options.headers.authorization, 'Bearer local-secret-key');
+    assert.equal(JSON.stringify(local).includes('local-secret-key'), false);
+
+    const unavailable = await testEmbitModel({
+      agentExecutable: ctx.executable,
+      cwd: ctx.project,
+      env: ctx.env,
+      fetchImpl: okFetch(['other-model']),
+    });
+    assert.equal(unavailable.ok, false);
+    assert.equal(unavailable.configuredModelAvailable, false);
+    assert.equal(unavailable.error.code, 'MODEL_NOT_AVAILABLE');
+
+    fs.rmSync(path.join(ctx.home, 'credentials.json'));
+    const missing = await testEmbitModel({
+      agentExecutable: ctx.executable,
+      cwd: ctx.project,
+      env: ctx.env,
+      fetchImpl: okFetch(['old-model']),
+    });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.error.code, 'API_KEY_MISSING');
+
+    const httpError = await testEmbitModel({
+      agentExecutable: ctx.executable,
+      cwd: ctx.project,
+      env: { ...ctx.env, EMBIT_API_KEY: 'env-secret-key' },
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ error: { message: 'invalid env-secret-key' } }), { status: 401 }),
+    });
+    assert.equal(httpError.ok, false);
+    assert.equal(httpError.error.code, 'MODEL_ENDPOINT_HTTP');
+    assert.match(httpError.error.message, /\[redacted\]/);
+    assert.equal(httpError.error.message.includes('env-secret-key'), false);
+
+    const tooLarge = await testEmbitModel({
+      agentExecutable: ctx.executable,
+      cwd: ctx.project,
+      env: { ...ctx.env, EMBIT_API_KEY: 'env-secret-key' },
+      fetchImpl: async () =>
+        new Response('', { status: 200, headers: { 'content-length': String(2 * 1024 * 1024) } }),
+    });
+    assert.equal(tooLarge.ok, false);
+    assert.equal(tooLarge.error.code, 'MODEL_RESPONSE_TOO_LARGE');
+
+    const anthropicCtx = setupProject(
+      BASE_CONFIG.replace('type = "openai"', 'type = "anthropic"').replace(
+        'https://old.example/v1',
+        'https://old.example/api',
+      ),
+    );
+    try {
+      const anthropic = await testEmbitModel({
+        agentExecutable: anthropicCtx.executable,
+        cwd: anthropicCtx.project,
+        env: { ...anthropicCtx.env, EMBIT_API_KEY: 'anthropic-key' },
+        fetchImpl: async (url, options) => {
+          requests.push({ url: String(url), options });
+          return new Response(JSON.stringify({ data: [{ id: 'old-model' }] }), { status: 200 });
+        },
+      });
+      assert.equal(anthropic.ok, true);
+      assert.equal(requests.at(-1).url, 'https://old.example/api/models');
+      assert.equal(requests.at(-1).options.headers['x-api-key'], 'anthropic-key');
+      assert.equal(requests.at(-1).options.headers['anthropic-version'], '2023-06-01');
+    } finally {
+      fs.rmSync(anthropicCtx.root, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(ctx.root, { recursive: true, force: true });
   }

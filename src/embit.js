@@ -264,6 +264,94 @@ function isMagpieBaseUrl(baseUrl, env = process.env) {
   }
 }
 
+function comparablePathKey(value) {
+  let target = String(value || '').trim();
+  if (!target) return '';
+  try {
+    target = fs.realpathSync(target);
+  } catch {
+    target = path.resolve(target);
+  }
+  target = target.replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? target.toLowerCase() : target;
+}
+
+/**
+ * Read recent Embit sessions for a project from
+ * `<EMBIT_HOME>/projects/<hash>/session_index.jsonl` (newest first).
+ */
+export function readEmbitSessions(agentExecutable, cwd, env = process.env, { limit = 20 } = {}) {
+  if (!agentExecutable) return [];
+  const projectPath = path.resolve(cwd || '.');
+  const projectHome = embitProjectHome(path.resolve(agentExecutable), projectPath, env);
+  const file = path.join(projectHome, 'session_index.jsonl');
+  let stat;
+  try {
+    stat = fs.lstatSync(file);
+  } catch {
+    return [];
+  }
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 4 * 1024 * 1024) return [];
+  const maxRead = 512 * 1024;
+  let text = '';
+  try {
+    if (stat.size <= maxRead) {
+      text = fs.readFileSync(file, 'utf8');
+    } else {
+      const fd = fs.openSync(file, 'r');
+      try {
+        const buffer = Buffer.alloc(maxRead);
+        const bytes = fs.readSync(fd, buffer, 0, maxRead, stat.size - maxRead);
+        text = buffer.subarray(0, bytes).toString('utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+  } catch {
+    return [];
+  }
+  const lines = text.split(/\r?\n/);
+  if (stat.size > maxRead) lines.shift();
+  const projectKey = comparablePathKey(projectPath);
+  const seen = new Set();
+  const sessions = [];
+  const max = Math.max(1, Math.min(200, Math.trunc(Number(limit) || 20)));
+  for (let i = lines.length - 1; i >= 0 && sessions.length < max; i -= 1) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!entry || typeof entry !== 'object' || typeof entry.sessionId !== 'string') continue;
+    const sessionId = entry.sessionId.trim();
+    if (!/^[A-Za-z0-9_.:-]{1,200}$/.test(sessionId) || seen.has(sessionId)) continue;
+    const workDir = typeof entry.workDir === 'string' ? entry.workDir : '';
+    if (!workDir || comparablePathKey(workDir) !== projectKey) continue;
+    const sessionDir =
+      typeof entry.sessionDir === 'string' && path.isAbsolute(entry.sessionDir) ? entry.sessionDir : null;
+    let updatedAt = 0;
+    if (sessionDir) {
+      try {
+        updatedAt = fs.statSync(sessionDir).mtimeMs || 0;
+      } catch {
+        // session directory may have been pruned
+      }
+    }
+    seen.add(sessionId);
+    sessions.push({
+      sessionId,
+      sessionDir,
+      workDir,
+      clientKind: typeof entry.clientKind === 'string' ? entry.clientKind : null,
+      updatedAt,
+    });
+  }
+  return sessions;
+}
+
 /** Read the per-project Embit config.toml (model, provider, base URL, API key env). */
 export function readEmbitConfig(agentExecutable, cwd, env = process.env) {
   if (!agentExecutable) {
@@ -556,6 +644,29 @@ export function clearEmbitProjectCredential(
     writeCredentialStore(home, store, storage, options);
   }
   return { ok: true, removed, apiKeyEnv: cleanKeyEnv, apiKeyPresent: Boolean(env[cleanKeyEnv]) };
+}
+
+export function secureEmbitProjectCredential(
+  agentExecutable,
+  cwd,
+  env = process.env,
+  { credentialCrypto } = {},
+) {
+  if (!agentExecutable) throw httpError(400, '未检测到 Embit 可执行文件', 'EMBIT_UNAVAILABLE');
+  const options = { credentialCrypto };
+  if (!options.credentialCrypto && process.platform !== 'win32') {
+    throw httpError(400, 'Windows DPAPI 仅在 Windows 上可用', 'INVALID_CREDENTIAL_STORE');
+  }
+  const home = embitProjectHome(path.resolve(agentExecutable), path.resolve(cwd || '.'), env);
+  const existing = readCredentialStore(home, { strict: true, ...options });
+  if (existing.source === 'missing') {
+    return { ok: true, migrated: false, credentialStore: 'missing' };
+  }
+  if (existing.source === 'windows-dpapi') {
+    return { ok: true, migrated: false, credentialStore: 'windows-dpapi' };
+  }
+  writeCredentialStore(home, existing.data || {}, 'windows-dpapi', options);
+  return { ok: true, migrated: true, credentialStore: 'windows-dpapi' };
 }
 
 export function copyEmbitProjectCredential({
@@ -852,6 +963,219 @@ export function embitMagpieRuntimeEnv(agentExecutable, cwd, env = process.env) {
   if (!config.initialized || !config.usesMagpie) return {};
   const keyName = API_KEY_ENV_RE.test(config.apiKeyEnv || '') ? config.apiKeyEnv : 'EMBIT_API_KEY';
   return { [keyName]: resolveMagpieApiKey({ env }) };
+}
+
+function redactSecret(value, secret) {
+  const text = String(value ?? '');
+  if (!secret) return text;
+  return text.split(secret).join('[redacted]');
+}
+
+async function readBoundedModelResponse(response, maxBytes = 1024 * 1024) {
+  const declared = Number(response?.headers?.get?.('content-length') ?? 0);
+  if (declared > maxBytes) {
+    try {
+      await response.body?.cancel?.();
+    } catch {
+      // ignore cancellation errors
+    }
+    throw Object.assign(new Error('Model endpoint response exceeds the 1 MiB limit.'), {
+      code: 'MODEL_RESPONSE_TOO_LARGE',
+    });
+  }
+  const chunks = [];
+  let bytes = 0;
+  if (response?.body && typeof response.body[Symbol.asyncIterator] === 'function') {
+    for await (const chunk of response.body) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytes += buffer.length;
+      if (bytes > maxBytes) {
+        throw Object.assign(new Error('Model endpoint response exceeds the 1 MiB limit.'), {
+          code: 'MODEL_RESPONSE_TOO_LARGE',
+        });
+      }
+      chunks.push(buffer);
+    }
+  } else if (typeof response?.arrayBuffer === 'function') {
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.length > maxBytes) {
+      throw Object.assign(new Error('Model endpoint response exceeds the 1 MiB limit.'), {
+        code: 'MODEL_RESPONSE_TOO_LARGE',
+      });
+    }
+    chunks.push(buffer);
+  } else if (typeof response?.text === 'function') {
+    const buffer = Buffer.from(await response.text(), 'utf8');
+    if (buffer.length > maxBytes) {
+      throw Object.assign(new Error('Model endpoint response exceeds the 1 MiB limit.'), {
+        code: 'MODEL_RESPONSE_TOO_LARGE',
+      });
+    }
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * Read-only Embit model endpoint check matching `embit-agent model test`:
+ * GET /models with redirects disabled, bounded response and key redaction.
+ */
+export async function testEmbitModel({
+  agentExecutable,
+  cwd,
+  env = process.env,
+  timeoutMs = 15000,
+  fetchImpl = globalThis.fetch,
+  credentialCrypto,
+} = {}) {
+  if (!agentExecutable) throw httpError(400, '未检测到 Embit 可执行文件', 'EMBIT_UNAVAILABLE');
+  const executable = path.resolve(agentExecutable);
+  const projectPath = path.resolve(cwd || '.');
+  const config = readEmbitConfig(executable, projectPath, env);
+  const apiKeyEnv = API_KEY_ENV_RE.test(config.apiKeyEnv || '') ? config.apiKeyEnv : 'EMBIT_API_KEY';
+  const base = {
+    provider: config.providerType,
+    baseUrl: config.baseUrl,
+    model: config.model,
+  };
+  if (!config.initialized || !config.model || !config.providerType || !config.baseUrl) {
+    return {
+      ok: false,
+      ...base,
+      error: {
+        code: 'MODEL_NOT_CONFIGURED',
+        message: 'Run embit-agent init with --model and --base-url, or embit-agent model configure.',
+      },
+    };
+  }
+  const projectHome = path.dirname(config.configFile);
+  const envKey = env[apiKeyEnv];
+  let apiKey = typeof envKey === 'string' && envKey ? envKey : '';
+  let apiKeySource = apiKey ? 'environment' : 'missing';
+  if (!apiKey) {
+    const store = readCredentialStore(projectHome, { credentialCrypto });
+    if (!store.data) {
+      return {
+        ok: false,
+        ...base,
+        error: { code: 'API_KEY_MISSING', message: `${apiKeyEnv} is missing or the local credential file is invalid.` },
+      };
+    }
+    const localValue = store.data[apiKeyEnv];
+    if (typeof localValue === 'string' && localValue) {
+      apiKey = localValue;
+      apiKeySource = store.source;
+    }
+  }
+  if (!apiKey) {
+    return {
+      ok: false,
+      ...base,
+      error: { code: 'API_KEY_MISSING', message: `Set ${apiKeyEnv} in the environment or run embit-agent model configure.` },
+    };
+  }
+  let url;
+  try {
+    const parsed = new URL(config.baseUrl);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+      return {
+        ok: false,
+        ...base,
+        apiKeySource,
+        error: { code: 'INVALID_BASE_URL', message: 'Base URL must be an HTTP(S) endpoint without embedded credentials.' },
+      };
+    }
+    if (config.providerType === 'anthropic') {
+      const pathname = parsed.pathname.replace(/\/+$/u, '');
+      parsed.pathname = pathname ? `${pathname}/models` : '/v1/models';
+      url = parsed;
+    } else {
+      url = new URL('models', `${config.baseUrl.replace(/\/+$/u, '')}/`);
+    }
+  } catch {
+    return {
+      ok: false,
+      ...base,
+      apiKeySource,
+      error: { code: 'INVALID_BASE_URL', message: 'Base URL is invalid.' },
+    };
+  }
+  const headers = { accept: 'application/json' };
+  if (config.providerType === 'anthropic') {
+    headers['x-api-key'] = apiKey;
+    headers['anthropic-version'] = '2023-06-01';
+  } else {
+    headers.authorization = `Bearer ${apiKey}`;
+  }
+  const redact = (value) => redactSecret(value, apiKey);
+  const started = Date.now();
+  const effectiveTimeout = Number.isFinite(Number(timeoutMs))
+    ? Math.max(1000, Math.min(60000, Math.round(Number(timeoutMs))))
+    : 15000;
+  try {
+    if (typeof fetchImpl !== 'function') throw new Error('fetch is unavailable');
+    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(effectiveTimeout)
+      : undefined;
+    const response = await fetchImpl(url, { method: 'GET', headers, redirect: 'manual', signal });
+    const text = await readBoundedModelResponse(response);
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = undefined;
+    }
+    const entries = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : undefined;
+    const listed = entries?.map((entry) => (typeof entry === 'string' ? entry : entry?.id));
+    const valid = listed !== undefined && listed.every((id) => typeof id === 'string' && id.length > 0);
+    const result = {
+      ok: false,
+      status: response.status,
+      ...base,
+      apiKeySource,
+      modelCount: valid ? listed.length : 0,
+      models: valid ? listed.slice(0, 50).map(redact) : [],
+      durationMs: Date.now() - started,
+    };
+    if (!response.ok) {
+      const detail =
+        typeof data?.error?.message === 'string' ? `: ${redact(data.error.message).slice(0, 200)}` : '';
+      result.error = { code: 'MODEL_ENDPOINT_HTTP', message: redact(`Model endpoint returned HTTP ${response.status}${detail}`) };
+    } else if (!valid) {
+      result.error = { code: 'MODEL_INVALID_RESPONSE', message: 'Model endpoint did not return a valid model catalog.' };
+    } else {
+      result.configuredModelAvailable = listed.includes(config.model);
+      result.ok = result.configuredModelAvailable;
+      if (!result.ok) {
+        result.error = {
+          code: 'MODEL_NOT_AVAILABLE',
+          message: 'The configured model was not found in the endpoint model catalog.',
+        };
+      }
+    }
+    return result;
+  } catch (error) {
+    const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+    return {
+      ok: false,
+      ...base,
+      apiKeySource,
+      durationMs: Date.now() - started,
+      error: {
+        code:
+          timeout
+            ? 'MODEL_TIMEOUT'
+            : error?.code === 'MODEL_RESPONSE_TOO_LARGE'
+              ? error.code
+              : 'MODEL_REQUEST_FAILED',
+        message: redact(
+          timeout
+            ? `Model endpoint did not respond within ${effectiveTimeout} ms.`
+            : error?.message || 'Model request failed.',
+        ),
+      },
+    };
+  }
 }
 
 function commandFailure(err) {
