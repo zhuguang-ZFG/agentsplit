@@ -4,7 +4,10 @@
   "description": "Desktop split-pane terminal for AI coding agents with automatic agent detection",
   "type": "module",
   "license": "MIT",
-  "author": "AgentSplit",
+  "author": {
+    "name": "AgentSplit",
+    "email": "zhuguang-ZFG@users.noreply.github.com"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/zhuguang-ZFG/agentsplit.git"
@@ -20,6 +23,7 @@
     "web": "node bin/agentsplit.js",
     "test": "node --test --test-concurrency=1 tests/*.test.js",
     "check": "node scripts/check.mjs",
+    "postinstall": "node scripts/fix-node-pty.mjs",
     "fetch:magpie": "node scripts/fetch-magpie.mjs",
     "release": "node scripts/release.mjs",
     "pack": "electron-builder --dir --publish never",
