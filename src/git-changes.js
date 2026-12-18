@@ -360,6 +360,15 @@ export async function getProjectFileDiff(
       };
     }
     if (stat && stat.isFile()) {
+      // lstat only checks the final component; reject paths that reach outside
+      // the repository through a symlinked/junction parent directory.
+      const rootReal = await fsp.realpath(gitRoot).catch(() => path.resolve(gitRoot));
+      const fileReal = await fsp.realpath(abs).catch(() => path.resolve(abs));
+      const comparableRoot = process.platform === 'win32' ? rootReal.toLowerCase() : rootReal;
+      const comparableFile = process.platform === 'win32' ? fileReal.toLowerCase() : fileReal;
+      if (comparableFile !== comparableRoot && !comparableFile.startsWith(comparableRoot + path.sep)) {
+        throw httpError(400, '文件路径超出仓库范围', 'INVALID_FILE');
+      }
       untracked = true;
       const { buffer, totalSize } = await readFilePrefix(abs, Math.max(1, synthMaxBytes));
       const syn = synthesizeUntrackedDiff(rel, buffer, totalSize);

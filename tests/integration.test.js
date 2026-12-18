@@ -21,6 +21,11 @@ function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function wsProtocolsForToken(token) {
+  const encoded = Buffer.from(String(token), 'utf8').toString('base64url');
+  return ['agentsplit', `agentsplit.token.${encoded}`];
+}
+
 function requestWithHeaders(baseUrl, requestPath, headers) {
   return new Promise((resolve, reject) => {
     const target = new URL(baseUrl);
@@ -500,6 +505,8 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
 
     const wrong = await fetch(`${handle.baseUrl}/api/state`, { headers: { Authorization: 'Bearer nope' } });
     assert.equal(wrong.status, 401);
+    const queryToken = await fetch(`${handle.baseUrl}/api/state?token=test-secret-token`);
+    assert.equal(queryToken.status, 401);
 
     const crossOrigin = await fetch(`${handle.baseUrl}/api/state`, {
       headers: { Authorization: 'Bearer test-secret-token', Origin: 'https://evil.example' },
@@ -570,9 +577,11 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
     // Cross-origin browser WebSocket upgrades are refused even with a token.
     await assert.rejects(
       new Promise((resolve, reject) => {
-        const ws = new WebSocket(`${handle.baseUrl.replace(/^http/, 'ws')}/ws?token=test-secret-token`, {
-          origin: 'http://evil.example',
-        });
+        const ws = new WebSocket(
+          `${handle.baseUrl.replace(/^http/, 'ws')}/ws`,
+          wsProtocolsForToken('test-secret-token'),
+          { origin: 'http://evil.example' },
+        );
         ws.once('open', () => {
           ws.close();
           resolve();
@@ -593,7 +602,22 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
       }),
     );
 
-    const wsOk = new WebSocket(`${handle.baseUrl.replace(/^http/, 'ws')}/ws?token=test-secret-token`);
+    // Query-string tokens are no longer accepted for WebSocket upgrades either.
+    await assert.rejects(
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(`${handle.baseUrl.replace(/^http/, 'ws')}/ws?token=test-secret-token`);
+        ws.once('open', () => {
+          ws.close();
+          resolve();
+        });
+        ws.once('error', reject);
+      }),
+    );
+
+    const wsOk = new WebSocket(
+      `${handle.baseUrl.replace(/^http/, 'ws')}/ws`,
+      wsProtocolsForToken('test-secret-token'),
+    );
     const hello = await new Promise((resolve, reject) => {
       wsOk.once('message', (raw) => resolve(JSON.parse(raw.toString())));
       wsOk.once('error', reject);
@@ -1917,7 +1941,10 @@ test('clipboard-read broadcasts and clipboard-reply writes OSC 52 responses to t
       processScan: false,
       env: { ...process.env },
     });
-    const ws = new WebSocket(`${handle.baseUrl.replace(/^http/, 'ws')}/ws?token=test-secret-token`);
+    const ws = new WebSocket(
+      `${handle.baseUrl.replace(/^http/, 'ws')}/ws`,
+      wsProtocolsForToken('test-secret-token'),
+    );
     const inbox = [];
     ws.on('message', (raw) => {
       try {

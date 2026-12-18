@@ -215,6 +215,10 @@ function readJsonBody(req, limit = 1024 * 1024) {
   });
 }
 
+const WS_PROTOCOL = 'agentsplit';
+const WS_TOKEN_PROTOCOL_PREFIX = 'agentsplit.token.';
+const MAX_WS_BUFFERED_BYTES = 8 * 1024 * 1024;
+
 function tokensEqual(a, b) {
   const left = Buffer.from(String(a || ''));
   const right = Buffer.from(String(b || ''));
@@ -246,6 +250,21 @@ function originMatchesHost(req) {
   } catch {
     return false;
   }
+}
+
+function wsProtocolToken(req) {
+  const header = req.headers['sec-websocket-protocol'];
+  if (!header) return '';
+  for (const raw of String(header).split(',')) {
+    const protocol = raw.trim();
+    if (!protocol.startsWith(WS_TOKEN_PROTOCOL_PREFIX)) continue;
+    try {
+      return Buffer.from(protocol.slice(WS_TOKEN_PROTOCOL_PREFIX.length), 'base64url').toString('utf8');
+    } catch {
+      return '';
+    }
+  }
+  return '';
 }
 
 export async function startServer(options = {}) {
@@ -339,12 +358,10 @@ export async function startServer(options = {}) {
     return projectsCache;
   };
 
-  const authorized = (req, url) => {
+  const authorized = (req) => {
     if (!token) return true;
     const header = req.headers.authorization || '';
-    if (header.startsWith('Bearer ') && tokensEqual(header.slice(7), token)) return true;
-    const queryToken = url.searchParams.get('token');
-    return Boolean(queryToken) && tokensEqual(queryToken, token);
+    return header.startsWith('Bearer ') && tokensEqual(header.slice(7), token);
   };
 
   const statePayload = () => ({
@@ -390,7 +407,7 @@ export async function startServer(options = {}) {
           sendJson(res, 403, { error: '跨站请求被拒绝', code: 'CROSS_ORIGIN' });
           return;
         }
-        if (!authorized(req, url)) {
+        if (!authorized(req)) {
           sendJson(res, 401, { error: '需要访问令牌', code: 'UNAUTHORIZED' });
           return;
         }
@@ -1923,7 +1940,11 @@ export async function startServer(options = {}) {
   };
 
   const httpServer = http.createServer(handler);
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: 2 * 1024 * 1024,
+    handleProtocols: (protocols) => (protocols.has(WS_PROTOCOL) ? WS_PROTOCOL : false),
+  });
   wss.on('error', (err) => {
     logger.warn?.(`[agentsplit] websocket server error: ${err?.message || err}`);
   });
@@ -1931,12 +1952,21 @@ export async function startServer(options = {}) {
   const broadcast = (message) => {
     const payload = JSON.stringify(message);
     for (const ws of clients) {
-      if (ws.readyState === WebSocket.OPEN && ws.attached) {
+      if (ws.readyState !== WebSocket.OPEN || !ws.attached) continue;
+      if (ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+        // A slow/stalled client would otherwise accumulate an unbounded send queue.
+        // Drop it; it can reconnect and recover from the replay/snapshot buffer.
         try {
-          ws.send(payload);
+          ws.terminate();
         } catch {
           // close handler cleans up
         }
+        continue;
+      }
+      try {
+        ws.send(payload);
+      } catch {
+        // close handler cleans up
       }
     }
   };
@@ -2150,7 +2180,10 @@ export async function startServer(options = {}) {
       socket.destroy();
       return;
     }
-    if (!authorized(req, url)) {
+    const headerAuthorized = authorized(req);
+    const protocolToken = wsProtocolToken(req);
+    const protocolAuthorized = Boolean(token && protocolToken && tokensEqual(protocolToken, token));
+    if (!headerAuthorized && !protocolAuthorized) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
@@ -2203,7 +2236,7 @@ export async function startServer(options = {}) {
   const actualPort = typeof address === 'object' && address ? address.port : port;
   const displayHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
   const baseUrl = `http://${displayHost.includes(':') ? `[${displayHost}]` : displayHost}:${actualPort}`;
-  const url = token ? `${baseUrl}/?token=${encodeURIComponent(token)}` : `${baseUrl}/`;
+  const url = token ? `${baseUrl}/#token=${encodeURIComponent(token)}` : `${baseUrl}/`;
 
   let closing = null;
   const close = () => {

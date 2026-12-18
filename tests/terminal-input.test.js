@@ -19,6 +19,10 @@ test('quoteShellPath quotes paths per platform and shell', () => {
     "'C:\\my dir\\it''s.txt'",
   );
   assert.equal(
+    quoteShellPath("C:\\my dir\\it's.txt", { platform: 'win32', shellKind: 'posix' }),
+    "'C:\\my dir\\it'\\''s.txt'",
+  );
+  assert.equal(
     quoteShellPath('C:\\my dir\\file.txt', { platform: 'win32', shellKind: 'cmd' }),
     '"C:\\my dir\\file.txt"',
   );

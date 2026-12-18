@@ -898,11 +898,17 @@ export async function applyProjectProfileBinding({
   return { applied: true, profile: binding.profile, output: result.output };
 }
 
-export function resolveMagpieApiKey({ env = process.env, home = env.USERPROFILE || env.HOME || os.homedir() } = {}) {
+function explicitMagpieApiKey(env) {
   for (const name of ['AGENTSPLIT_MAGPIE_KEY', 'MAGPIE_API_KEY', 'MAGPIE_KEY']) {
     const value = String(env[name] || '').trim();
     if (value) return value;
   }
+  return '';
+}
+
+export function resolveMagpieApiKey({ env = process.env, home = env.USERPROFILE || env.HOME || os.homedir() } = {}) {
+  const explicit = explicitMagpieApiKey(env);
+  if (explicit) return explicit;
   const candidates = [];
   if (env.MAGPIE_CONFIG_DIR) candidates.push(path.join(path.resolve(env.MAGPIE_CONFIG_DIR), 'local-key'));
   if (env.XDG_CONFIG_HOME) candidates.push(path.join(env.XDG_CONFIG_HOME, 'magpie', 'local-key'));
@@ -931,9 +937,11 @@ export async function probeMagpieGateway({
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(100, timeoutMs));
   try {
+    const headers = { Accept: 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
     const response = await fetchImpl(`${url}/v1/models`, {
       method: 'GET',
-      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+      headers,
       signal: controller.signal,
     });
     if (!response || !response.ok) {
@@ -1006,7 +1014,9 @@ export function createMagpieManager({
     probeMagpieGateway({
       url,
       fetchImpl,
-      apiKey: resolveMagpieApiKey({ env }),
+      // Only attach the local Magpie key file/default to loopback gateways.
+      // A user-supplied remote AGENTSPLIT_MAGPIE_URL needs an explicit env key.
+      apiKey: isLocalUrl(url) ? resolveMagpieApiKey({ env }) : explicitMagpieApiKey(env),
       timeoutMs: timeout,
     });
 

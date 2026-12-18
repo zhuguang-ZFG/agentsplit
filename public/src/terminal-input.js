@@ -15,7 +15,10 @@ export function quoteShellPath(filePath, { platform = 'linux', shellKind = 'posi
   if (platform === 'win32') {
     if (shellKind === 'cmd') return isSafeWindowsPath(raw) ? raw : `"${raw.replace(/"/g, '""')}"`;
     if (isSafeWindowsPath(raw)) return raw;
-    return `'${raw.replace(/'/g, "''")}'`;
+    // PowerShell doubles single quotes; POSIX shells (e.g. Git Bash on Windows)
+    // need the '\'' idiom to embed a literal quote.
+    if (shellKind === 'powershell') return `'${raw.replace(/'/g, "''")}'`;
+    return `'${raw.replace(/'/g, "'\\''")}'`;
   }
   if (SAFE_POSIX.test(raw)) return raw;
   return `'${raw.replace(/'/g, "'\\''")}'`;

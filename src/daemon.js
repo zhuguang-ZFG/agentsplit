@@ -32,7 +32,7 @@ export function readDaemonInfo(file) {
       port,
       token,
       baseUrl,
-      url: typeof raw.url === 'string' ? raw.url : `${baseUrl}/?token=${encodeURIComponent(token)}`,
+      url: `${baseUrl}/#token=${encodeURIComponent(token)}`,
       version: typeof raw.version === 'string' ? raw.version : null,
       startedAt: Number.isFinite(raw.startedAt) ? raw.startedAt : 0,
       logFile: typeof raw.logFile === 'string' ? raw.logFile : null,

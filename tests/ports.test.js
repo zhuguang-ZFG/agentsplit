@@ -29,6 +29,7 @@ test('listListeningPorts filters pane process trees, excludes ports and normaliz
     [100, { pid: 100, ppid: 1, name: 'pwsh.exe', cwd: 'C:/proj' }],
     [200, { pid: 200, ppid: 100, name: 'node.exe', cwd: 'C:/proj' }],
     [300, { pid: 300, ppid: 1, name: 'other.exe', cwd: 'C:/other' }],
+    [400, { pid: 400, ppid: 1, name: 'sibling.exe', cwd: 'C:/other2' }],
   ]);
   const manager = {
     sampler: { snapshot },
@@ -40,6 +41,7 @@ test('listListeningPorts filters pane process trees, excludes ports and normaliz
     '  TCP    0.0.0.0:3000      0.0.0.0:0    LISTENING    200',
     '  TCP    [::1]:3000        [::]:0       LISTENING    200',
     '  TCP    127.0.0.1:8080    0.0.0.0:0    LISTENING    300',
+    '  TCP    127.0.0.1:9090    0.0.0.0:0    LISTENING    400',
   ].join('\n');
   const run = async (command, args) => {
     assert.equal(command, 'netstat');

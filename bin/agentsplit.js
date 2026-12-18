@@ -158,7 +158,10 @@ async function main() {
 
   const installed = handle.runtime.publicAdapters.filter((a) => a.installed);
   console.log(`AgentSplit ${handle.version}`);
-  console.log(`AgentSplit listening on ${handle.url}`);
+  console.log(`AgentSplit listening on ${handle.baseUrl}`);
+  if (handle.token) {
+    console.log('访问令牌已启用；自动打开的浏览器链接通过 URL 片段 #token= 传递令牌（不会发送到服务器或打印到终端）。');
+  }
   console.log(`工作目录: ${handle.manager.defaultCwd}`);
   console.log(`Shell: ${handle.manager.shell.label}`);
   console.log(`窗格上限: ${handle.manager.maxPanes}`);

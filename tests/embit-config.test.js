@@ -287,6 +287,46 @@ test('configureEmbitProject points the project at Magpie while preserving rules 
   }
 });
 
+test('configureEmbitProject preserves TOML comments, trailing-comment headers and a backup', () => {
+  const configText = `telemetry = false # keep me
+default_model = "embit-default" # chosen model
+
+[providers.embit] # embit provider
+type = "openai" # protocol
+base_url = "https://old.example/v1" # old endpoint
+api_key_env = "EMBIT_API_KEY"
+
+[models.embit-default] # model block
+provider = "embit"
+model = "old-model" # previous model
+`;
+  const ctx = setupProject(configText);
+  try {
+    configureEmbitProject({
+      agentExecutable: ctx.executable,
+      cwd: ctx.project,
+      env: ctx.env,
+      model: 'deepseek/deepseek-chat',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+    });
+    const text = fs.readFileSync(ctx.configFile, 'utf8');
+    assert.equal(text.match(/^\[providers\.embit\]/gm)?.length, 1);
+    assert.equal(text.match(/^\[models\.embit-default\]/gm)?.length, 1);
+    assert.match(text, /telemetry = false # keep me/);
+    assert.match(text, /default_model = "embit-default" # chosen model/);
+    assert.match(text, /\[providers\.embit\] # embit provider/);
+    assert.match(text, /base_url = "http:\/\/127\.0\.0\.1:3425\/v1" # old endpoint/);
+    assert.match(text, /\[models\.embit-default\] # model block/);
+    assert.match(text, /model = "deepseek\/deepseek-chat" # previous model/);
+    const config = readEmbitConfig(ctx.executable, ctx.project, ctx.env);
+    assert.equal(config.model, 'deepseek/deepseek-chat');
+    assert.equal(config.baseUrl, 'http://127.0.0.1:3425/v1');
+    assert.equal(fs.readFileSync(`${ctx.configFile}.bak`, 'utf8'), configText);
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
 test('configureEmbitProject adds model sections to an initialized config that had no model', () => {
   const ctx = setupProject(`telemetry = false\n\n[[permission.rules]]\ndecision = "allow"\npattern = "x"\n`);
   try {

@@ -297,10 +297,43 @@ export function describeEmbit(agentExecutable, cwd, env = process.env) {
   };
 }
 
+function isTomlTableHeader(line) {
+  return /^\s*\[{1,2}[^\[\]]+\]{1,2}\s*(?:#.*)?$/.test(line);
+}
+
+function tomlSectionName(line) {
+  const match = /^\s*\[([^\[\]]+)\]\s*(?:#.*)?$/.exec(line);
+  return match ? match[1].trim() : null;
+}
+
+/** Split a TOML line into code and an optional trailing comment outside quotes. */
+function splitTomlInlineComment(line) {
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"') {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '#') {
+      return { code: line.slice(0, i), comment: line.slice(i) };
+    }
+  }
+  return { code: line, comment: '' };
+}
+
 function upsertTomlSection(text, section, pairs, extraPairs = []) {
   const lines = text.split(/\r?\n/);
   const header = `[${section}]`;
-  const headerIndex = lines.findIndex((line) => line.trim() === header);
+  const headerIndex = lines.findIndex((line) => tomlSectionName(line) === section);
   if (headerIndex === -1) {
     while (lines.length && lines[lines.length - 1] === '') lines.pop();
     lines.push('', header, ...[...pairs, ...extraPairs].map(([key, value]) => `${key} = ${value}`), '');
@@ -308,8 +341,7 @@ function upsertTomlSection(text, section, pairs, extraPairs = []) {
   }
   let end = lines.length;
   for (let i = headerIndex + 1; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    if (isTomlTableHeader(lines[i])) {
       end = i;
       break;
     }
@@ -319,7 +351,8 @@ function upsertTomlSection(text, section, pairs, extraPairs = []) {
     let replaced = false;
     for (let i = headerIndex + 1; i < end; i++) {
       if (keyRe.test(lines[i])) {
-        lines[i] = `${key} = ${value}`;
+        const { comment } = splitTomlInlineComment(lines[i]);
+        lines[i] = `${key} = ${value}${comment ? ` ${comment}` : ''}`;
         replaced = true;
         break;
       }
@@ -334,13 +367,27 @@ function upsertTomlSection(text, section, pairs, extraPairs = []) {
 
 function ensureDefaultModel(text, modelKey) {
   const lines = text.split(/\r?\n/);
-  const index = lines.findIndex((line) => /^\s*default_model\s*=/.test(line));
+  let firstSection = lines.length;
+  for (let i = 0; i < lines.length; i++) {
+    if (isTomlTableHeader(lines[i])) {
+      firstSection = i;
+      break;
+    }
+  }
+  let index = -1;
+  for (let i = 0; i < firstSection; i++) {
+    if (/^\s*default_model\s*=/.test(lines[i])) {
+      index = i;
+      break;
+    }
+  }
+  const assignment = `default_model = ${JSON.stringify(modelKey)}`;
   if (index >= 0) {
-    lines[index] = `default_model = ${JSON.stringify(modelKey)}`;
+    const { comment } = splitTomlInlineComment(lines[index]);
+    lines[index] = `${assignment}${comment ? ` ${comment}` : ''}`;
   } else {
-    const firstSection = lines.findIndex((line) => line.trim().startsWith('['));
-    const position = firstSection === -1 ? lines.length : firstSection;
-    lines.splice(position, 0, `default_model = ${JSON.stringify(modelKey)}`, '');
+    const insert = firstSection < lines.length ? [assignment, ''] : [assignment];
+    lines.splice(firstSection, 0, ...insert);
   }
   return lines.join('\n');
 }
@@ -417,6 +464,11 @@ export function configureEmbitProject({
   if (!/\n$/.test(text)) text += '\n';
   const tmp = `${current.configFile}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, text, 'utf8');
+  try {
+    fs.copyFileSync(current.configFile, `${current.configFile}.bak`);
+  } catch {
+    // Backup is best-effort; the atomic rename below still protects the config.
+  }
   fs.renameSync(tmp, current.configFile);
   return {
     ok: true,

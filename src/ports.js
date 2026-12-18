@@ -78,6 +78,20 @@ function isLoopbackHost(host) {
   return host === '127.0.0.1' || host === 'localhost' || host === '::1';
 }
 
+function isPathWithinProject(parent, child, platform) {
+  if (!parent || !child) return false;
+  const caseInsensitive = platform === 'win32';
+  const normalize = (value) => {
+    let text = path.resolve(value).replace(/\\/g, '/');
+    while (text.length > 1 && text.endsWith('/')) text = text.slice(0, -1);
+    return caseInsensitive ? text.toLowerCase() : text;
+  };
+  const root = normalize(parent);
+  const target = normalize(child);
+  if (root === '/') return target.startsWith('/');
+  return target === root || target.startsWith(`${root}/`);
+}
+
 /**
  * List TCP listening ports owned by a pane's process tree (or other panes).
  * Returns `available: false` with a message when the OS command is unavailable.
@@ -154,12 +168,7 @@ export async function listListeningPorts({
     } else {
       const inAnyPane = [...paneTrees.values()].some((set) => set.has(entry.pid));
       const procCwd = snapshot.get(entry.pid)?.cwd || '';
-      const inProject =
-        normalizedProject &&
-        procCwd &&
-        (platform === 'win32'
-          ? path.resolve(procCwd).toLowerCase().startsWith(normalizedProject.toLowerCase())
-          : path.resolve(procCwd).startsWith(normalizedProject));
+      const inProject = Boolean(normalizedProject && procCwd && isPathWithinProject(normalizedProject, procCwd, platform));
       if (normalizedProject) {
         if (!inProject) continue;
       } else if (!inAnyPane) {

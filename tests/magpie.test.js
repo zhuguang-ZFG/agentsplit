@@ -322,6 +322,62 @@ test('manager reuses an external gateway without spawning and refuses to stop it
   }
 });
 
+test('manager does not send the local Magpie key to a remote gateway URL', async () => {
+  const root = makeTempDir();
+  try {
+    const exe = path.join(root, 'magpie.exe');
+    fs.writeFileSync(exe, '');
+    const localKeyDir = path.join(root, '.config', 'magpie');
+    fs.mkdirSync(localKeyDir, { recursive: true });
+    fs.writeFileSync(path.join(localKeyDir, 'local-key'), 'local-secret\n');
+    const gateway = makeGateway({ reachable: false });
+    const manager = createMagpieManager({
+      env: {
+        USERPROFILE: root,
+        HOME: root,
+        AGENTSPLIT_MAGPIE: exe,
+        AGENTSPLIT_MAGPIE_URL: 'http://192.168.1.20:3425',
+      },
+      platform: 'win32',
+      arch: 'x64',
+      repoRoot: path.join(root, 'empty'),
+      fetchImpl: gateway.fetchImpl,
+      spawn: () => makeFakeChild(),
+      timeoutMs: 1000,
+    });
+    await assert.rejects(
+      manager.start({ waitMs: 1000 }),
+      (err) => err.status === 400 && err.code === 'MAGPIE_REMOTE',
+    );
+    assert.ok(gateway.calls.length > 0);
+    for (const call of gateway.calls) {
+      assert.equal(call.options.headers.Authorization, undefined);
+    }
+
+    // An explicitly configured remote key is still sent.
+    const gateway2 = makeGateway({ reachable: false });
+    const manager2 = createMagpieManager({
+      env: {
+        USERPROFILE: root,
+        HOME: root,
+        AGENTSPLIT_MAGPIE: exe,
+        AGENTSPLIT_MAGPIE_URL: 'http://192.168.1.20:3425',
+        AGENTSPLIT_MAGPIE_KEY: 'explicit-remote-key',
+      },
+      platform: 'win32',
+      arch: 'x64',
+      repoRoot: path.join(root, 'empty'),
+      fetchImpl: gateway2.fetchImpl,
+      spawn: () => makeFakeChild(),
+      timeoutMs: 1000,
+    });
+    await assert.rejects(manager2.start({ waitMs: 1000 }), (err) => err.status === 400 && err.code === 'MAGPIE_REMOTE');
+    assert.equal(gateway2.calls[0].options.headers.Authorization, 'Bearer explicit-remote-key');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('manager reports missing executable, remote URLs and early exits as errors', async () => {
   const root = makeTempDir();
   try {

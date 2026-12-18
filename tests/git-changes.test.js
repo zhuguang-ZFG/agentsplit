@@ -258,6 +258,29 @@ test('getProjectFileDiff does not read through untracked symlinks', async () => 
   }
 });
 
+test('getProjectFileDiff does not read through a symlinked/junction parent directory', async () => {
+  const root = makeTempDir();
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  const outsideDir = path.join(root, 'outside');
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'TOP_SECRET_OUTSIDE_REPO');
+  try {
+    try {
+      fs.symlinkSync(outsideDir, path.join(repo, 'linkdir'), process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      return; // Symlink creation may require privileges on some platforms.
+    }
+    const run = async () => ({ stdout: '', stderr: '' });
+    await assert.rejects(
+      getProjectFileDiff(repo, 'linkdir/secret.txt', { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_FILE',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('listBranches parses local/remote branches with tracking state', async () => {
   const root = makeTempDir();
   const repo = path.join(root, 'repo');

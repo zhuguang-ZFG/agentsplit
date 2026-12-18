@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import headless from '@xterm/headless';
 import WebSocket from 'ws';
 import { startServer } from '../src/server.js';
@@ -124,6 +125,44 @@ test('WebSocket output is batched in order and attach flushes without duplicates
     } catch {
       // ignore
     }
+    await handle.close();
+  }
+});
+
+test('broadcast terminates slow WebSocket clients instead of queueing unbounded output', { timeout: 10000 }, async () => {
+  const runtime = loadRuntime({ env: process.env });
+  const manager = new PaneManager({
+    runtime,
+    processScan: false,
+    herdrBridge: false,
+    logger: { warn() {} },
+  });
+  const handle = await startServer({
+    paneManager: manager,
+    host: '127.0.0.1',
+    port: 0,
+    initialPane: false,
+    processScan: false,
+    env: { ...process.env },
+  });
+  try {
+    const fake = new EventEmitter();
+    fake.readyState = WebSocket.OPEN;
+    fake.bufferedAmount = 0;
+    fake.sent = [];
+    fake.terminated = false;
+    fake.send = (payload) => fake.sent.push(payload);
+    fake.terminate = () => {
+      fake.terminated = true;
+    };
+    handle.wss.emit('connection', fake);
+    fake.emit('message', Buffer.from(JSON.stringify({ type: 'attach', seqs: {} })));
+    const sentBefore = fake.sent.length;
+    fake.bufferedAmount = 16 * 1024 * 1024;
+    manager.emit('clipboard-write', { paneId: 'p1', selection: 'c', text: 'slow' });
+    assert.equal(fake.terminated, true);
+    assert.equal(fake.sent.length, sentBefore);
+  } finally {
     await handle.close();
   }
 });

@@ -141,7 +141,6 @@ const rawCatalog = [
     launch: '{executable} chat',
     commandEnv: 'EMBIT_AGENT_CMD',
     searchPaths: [
-      'D:\\Users\\kimi\\embedded-agent\\embit-agent.cmd',
       '~/embedded-agent/embit-agent.cmd',
     ],
     aliases: ['embit-agent', 'embedded-agent'],
@@ -149,7 +148,7 @@ const rawCatalog = [
     manifest: 'embit.toml',
     glyph: 'E',
     color: '#5eead4',
-    tagline: '嵌入式开发 Agent（基于 Kimi Code，D:\\Users\\kimi\\embedded-agent）',
+    tagline: '嵌入式开发 Agent（基于 Kimi Code）',
     titlePatterns: ['\\bembit(?:[\\s-]+agent)?\\b'],
     outputPatterns: ['Welcome to Embit', 'Embit Embedded Development Agent', 'Embit\\s+\\d+\\.\\d+'],
   },

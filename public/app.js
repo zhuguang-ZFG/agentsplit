@@ -3237,6 +3237,7 @@ function openFilePreviewModal(relPath, line = 1) {
   const projectPath = state.projectPath || state.defaultCwd || '';
   const targetLine = Math.max(1, Number(line) || 1);
   let discardTimer = null;
+  let guardClose = null;
   const html = `
     ${modalHeader(relPath, `工程：${projectNameOf(projectPath)}`)}
     <div class="modal-body" id="file-preview-body"><div class="project-empty">正在读取文件…</div></div>
@@ -3252,6 +3253,7 @@ function openFilePreviewModal(relPath, line = 1) {
     </div>`;
   openModal({
     html,
+    onBeforeClose: () => (guardClose ? guardClose() : true),
     onClose: () => {
       clearTimeout(discardTimer);
       discardTimer = null;
@@ -3352,6 +3354,13 @@ function openFilePreviewModal(relPath, line = 1) {
         }
         disarmCancel();
         renderPreview();
+      };
+      guardClose = () => {
+        const textarea = bodyEl.querySelector('#file-edit-content');
+        if (!textarea || !fileData || textarea.value === (fileData.content || '')) return true;
+        const wasArmed = discardArmed;
+        requestCancel();
+        return wasArmed;
       };
       const enterEdit = () => {
         if (!canEdit()) return;
@@ -4437,12 +4446,12 @@ function handleContextMenuAction(action) {
 
 // ------------------------------------------------------------------ modal framework
 
-function openModal({ html, small = false, onMount, onClose }) {
+function openModal({ html, small = false, onMount, onClose, onBeforeClose }) {
   closeModal({ restoreFocus: false, silent: true });
   els.modalRoot.innerHTML = `<div class="modal-backdrop" data-modal-backdrop><div class="modal ${small ? 'modal-sm' : ''}" role="dialog" aria-modal="true">${html}</div></div>`;
   const backdrop = els.modalRoot.firstElementChild;
   const modal = backdrop.querySelector('.modal');
-  modalState = { modal, onClose };
+  modalState = { modal, onClose, onBeforeClose };
   onMount?.(modal, closeModal);
   modal.querySelector('.modal-body')?.scrollTo(0, 0);
   const target =
@@ -4462,14 +4471,22 @@ function openModal({ html, small = false, onMount, onClose }) {
   }
 }
 
-function closeModal({ restoreFocus = true, silent = false } = {}) {
-  if (!modalState) return;
+function closeModal({ restoreFocus = true, silent = false, force = false } = {}) {
+  if (!modalState) return false;
   const current = modalState;
+  if (!force && !silent && typeof current.onBeforeClose === 'function') {
+    try {
+      if (current.onBeforeClose() === false) return false;
+    } catch {
+      // A failing guard must not trap the modal.
+    }
+  }
   modalState = null;
   els.modalRoot.innerHTML = '';
   if (!silent) current.onClose?.();
   if (restoreFocus && state.focusedPaneId) focusTerminal(state.focusedPaneId);
   processOsc52Queue();
+  return true;
 }
 
 function normalizeOsc52Mode(value) {

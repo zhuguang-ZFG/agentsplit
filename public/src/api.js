@@ -2,10 +2,14 @@ const TOKEN_KEY = 'agentsplit.token';
 
 export function initToken() {
   const url = new URL(window.location.href);
-  const queryToken = url.searchParams.get('token');
-  if (queryToken) {
-    sessionStorage.setItem(TOKEN_KEY, queryToken);
-    url.searchParams.delete('token');
+  const hash = url.hash.startsWith('#') ? url.hash.slice(1) : url.hash;
+  const hashParams = new URLSearchParams(hash);
+  const hashToken = hashParams.get('token');
+  if (hashToken) {
+    sessionStorage.setItem(TOKEN_KEY, hashToken);
+    hashParams.delete('token');
+    const remaining = hashParams.toString();
+    url.hash = remaining ? `#${remaining}` : '';
     history.replaceState(null, '', url.pathname + url.search + url.hash);
   }
 }
@@ -118,6 +122,19 @@ export function openExternal(url) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+function encodeWsTokenProtocol(token) {
+  if (!token) return '';
+  try {
+    const bytes = new TextEncoder().encode(String(token));
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    const base64 = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    return `agentsplit.token.${base64}`;
+  } catch {
+    return '';
+  }
+}
+
 /** WebSocket client with automatic reconnect (exponential backoff). */
 export class SocketClient {
   constructor({ onMessage, onOpen, onClose, onStateChange, heartbeatIntervalMs = 15000, heartbeatTimeoutMs = 45000 }) {
@@ -187,10 +204,13 @@ export class SocketClient {
     this._setState('connecting');
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const token = getToken();
-    const url = `${proto}//${window.location.host}/ws${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+    const url = `${proto}//${window.location.host}/ws`;
+    const protocols = ['agentsplit'];
+    const tokenProtocol = encodeWsTokenProtocol(token);
+    if (tokenProtocol) protocols.push(tokenProtocol);
     let ws;
     try {
-      ws = new WebSocket(url);
+      ws = new WebSocket(url, protocols);
     } catch {
       this._scheduleReconnect();
       return;

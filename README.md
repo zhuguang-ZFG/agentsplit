@@ -225,7 +225,7 @@ npm run release -- --build --publish # 一步构建、校验并发布
 | Cline | `cline` | 工具权限、提问、活动回合 |
 | Qwen Code | `qwen` | 标题状态、确认提示、进度、composer |
 | Kimi Code | `kimi` | 审批/提问面板、spinner |
-| Embit | `embit-agent chat` | 基于 Kimi Code 的嵌入式开发 Agent；默认发现 `D:\Users\kimi\embedded-agent\embit-agent.cmd` / `~/embedded-agent/embit-agent.cmd` / PATH，可用 `EMBIT_AGENT_CMD` 覆盖；首次启动自动 `init --project .`（失败时展示真实错误）；启动器内显示 Embit 版本/引擎、工程初始化、模型与 `EMBIT_API_KEY` 状态；项目信任提示、模型未配置引导（`/login` `/provider`）、审批/提问面板、spinner |
+| Embit | `embit-agent chat` | 基于 Kimi Code 的嵌入式开发 Agent；默认发现 `~/embedded-agent/embit-agent.cmd` / PATH，可用 `EMBIT_AGENT_CMD` 覆盖；首次启动自动 `init --project .`（失败时展示真实错误）；启动器内显示 Embit 版本/引擎、工程初始化、模型与 `EMBIT_API_KEY` 状态；项目信任提示、模型未配置引导（`/login` `/provider`）、审批/提问面板、spinner |
 | Kilo Code | `kilo` | 清单规则 |
 | Droid | `droid` | 清单规则 |
 | Devin CLI | `devin` | 清单规则 |
@@ -426,7 +426,7 @@ flowchart LR
 ## 安全
 
 - 默认只监听 `127.0.0.1`；绑定非回环地址必须提供 `--token` / `AGENTSPLIT_TOKEN`，否则拒绝启动。
-- 桌面版每次启动生成随机端口 + 随机 192-bit token；token 存入 `sessionStorage` 并从地址栏移除；REST 用 `Authorization: Bearer`，WS 用 `?token=`。
+- 桌面版每次启动生成随机端口 + 192-bit token；token 通过 URL 片段 `#token=` 引导并存入 `sessionStorage`，随即从地址栏移除；REST 用 `Authorization: Bearer`，WS 用 `Sec-WebSocket-Protocol` 子协议携带 token（不进入 URL）。
 - REST 与 WebSocket 升级都校验 `Origin` 与 `Host` 同源（浏览器跨站请求返回 `403 CROSS_ORIGIN`），防止恶意网页跨站读取/写入本地接口或连接本地终端；绑定回环地址时还要求请求 `Host` 为 `127.0.0.1` / `localhost` / `::1`（否则返回 `403 INVALID_HOST`，防 DNS rebinding）；`/healthz` 之外所有 `/api/*` 均需鉴权。
 - 浏览器启用 CSP（`script-src 'self' 'wasm-unsafe-eval'`，后者仅用于 `@xterm/addon-image` 的 WebAssembly 解码器；其余脚本仍限同源）、`X-Content-Type-Options`、`Referrer-Policy`；Electron 窗口 `contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`，外部导航与新窗口按完整 URL origin 校验后拦截（不会把 `http://127.0.0.1:<port>@evil.example` 之类前缀误判为同源）。
 - OSC 52 支持读写系统剪贴板（仅 clipboard selection `c`）；默认每次询问，用户可在帮助弹窗中设为始终允许/始终拒绝；单次数据上限 96 KiB base64（约 72 KiB 文本）；拒绝读取时返回空剪贴板响应，读取内容不显示在界面。
@@ -459,7 +459,7 @@ flowchart LR
 | `AGENTSPLIT_PROCESS_INTERVAL_MS` | 进程采样间隔（默认 2500ms Windows / 1500ms POSIX） |
 | `AGENTSPLIT_IDLE_SETTLE_MS` | `working/blocked → idle` 稳定确认时间（默认 600ms） |
 | `AGENTSPLIT_OUTPUT_BATCH_MS` | WebSocket 终端输出合批间隔（毫秒，默认 16；`0` 关闭合批） |
-| `EMBIT_AGENT_CMD` | 覆盖 Embit 的 `embit-agent.cmd` 路径（默认依次检查 `D:\Users\kimi\embedded-agent\embit-agent.cmd`、`~/embedded-agent/embit-agent.cmd` 和 PATH） |
+| `EMBIT_AGENT_CMD` | 覆盖 Embit 的 `embit-agent.cmd` 路径（默认依次检查 `~/embedded-agent/embit-agent.cmd` 和 PATH） |
 | `EMBIT_HOME` | Embit 状态目录（默认 `<embit 安装目录>\.embit`，自动 init 检查遵循该变量） |
 | `AGENTSPLIT_SHELL` | 覆盖 Shell 可执行文件 |
 | `AGENTSPLIT_HERDR_BRIDGE=0` | 禁用 Pi / Oh My Pi 的本地 herdr 兼容状态通道与扩展注入（默认启用） |

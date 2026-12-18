@@ -515,6 +515,7 @@ export class PaneManager extends EventEmitter {
       exitCode: null,
       deleted: false,
       seq: 0,
+      restartSeq: null,
       replay: [],
       replayChars: 0,
       term: null,
@@ -771,7 +772,7 @@ export class PaneManager extends EventEmitter {
       const only = pane.replay[0];
       const sliced = only.data.slice(-this.replayLimit);
       pane.replayChars = sliced.length;
-      pane.replay[0] = { seq: only.seq, data: sliced };
+      pane.replay[0] = { seq: only.seq, data: sliced, sliced: true };
     }
 
     try {
@@ -812,9 +813,21 @@ export class PaneManager extends EventEmitter {
       };
     }
     const after = Number(afterSeq);
-    if (after >= seq) return { data: '', seq, reset: false, truncated: false };
+    // Pane restarts clear the replay buffer without resetting seq. A client
+    // re-attaching with a seq at or before the restart boundary still has the
+    // pre-restart screen and must be reset instead of appending to stale output.
+    const crossedRestart =
+      after >= 0 && Number.isFinite(pane.restartSeq) && after <= pane.restartSeq;
+    if (crossedRestart && !pane.replay.length) {
+      return { data: '', seq, reset: true, truncated: false };
+    }
+    if (!crossedRestart && after >= seq) return { data: '', seq, reset: false, truncated: false };
     const first = pane.replay[0];
-    const truncated = Boolean(first && after >= 0 && after + 1 < first.seq);
+    const truncated = Boolean(
+      first &&
+        after >= 0 &&
+        (after + 1 < first.seq || (first.sliced && after < first.seq) || crossedRestart),
+    );
     if (truncated) {
       // The client missed chunks that already fell out of the ring buffer.
       // Prefer a deterministic ANSI screen snapshot of the server mirror;
@@ -936,6 +949,7 @@ export class PaneManager extends EventEmitter {
     pane.term = null;
     pane.osc = new OscScanner();
     pane.kitty = new KittyGraphicsBridge();
+    pane.restartSeq = Number.isFinite(pane.seq) ? pane.seq : 0;
     pane.replay = [];
     pane.replayChars = 0;
     pane.screen = '';

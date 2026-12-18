@@ -57,6 +57,82 @@ test('getReplay resets to the retained buffer when missed chunks were dropped', 
   }
 });
 
+test('getReplay treats a tail-sliced single chunk as truncated for lagging clients', () => {
+  const runtime = loadRuntime({ env: process.env });
+  const manager = new PaneManager({
+    runtime,
+    processScan: false,
+    herdrBridge: false,
+    logger: { warn() {} },
+  });
+  try {
+    manager.panes.set('p1', {
+      seq: 1,
+      restartSeq: null,
+      replay: [{ seq: 1, data: 'tail', sliced: true }],
+    });
+    assert.deepEqual(manager.getReplay('p1', 0), {
+      data: 'tail',
+      seq: 1,
+      reset: true,
+      truncated: true,
+    });
+    // A client that already received chunk 1 must not be told to reset.
+    assert.deepEqual(manager.getReplay('p1', 1), {
+      data: '',
+      seq: 1,
+      reset: false,
+      truncated: false,
+    });
+  } finally {
+    manager.panes.clear();
+    manager.close();
+  }
+});
+
+test('getReplay resets clients whose last seq predates a pane restart', () => {
+  const runtime = loadRuntime({ env: process.env });
+  const manager = new PaneManager({
+    runtime,
+    processScan: false,
+    herdrBridge: false,
+    logger: { warn() {} },
+  });
+  try {
+    manager.panes.set('p1', {
+      seq: 12,
+      restartSeq: 10,
+      replay: [
+        { seq: 11, data: 'new1' },
+        { seq: 12, data: 'new2' },
+      ],
+    });
+    assert.deepEqual(manager.getReplay('p1', 10), {
+      data: 'new1new2',
+      seq: 12,
+      reset: true,
+      truncated: true,
+    });
+    assert.deepEqual(manager.getReplay('p1', 11), {
+      data: 'new2',
+      seq: 12,
+      reset: false,
+      truncated: false,
+    });
+    // Reconnecting right after restart before any new output arrives still resets.
+    manager.panes.set('p1', { seq: 10, restartSeq: 10, replay: [] });
+    assert.deepEqual(manager.getReplay('p1', 10), {
+      data: '',
+      seq: 10,
+      reset: true,
+      truncated: false,
+    });
+  } finally {
+    manager.panes.clear();
+    manager.close();
+  }
+});
+
 test('getReplay uses an ANSI screen snapshot when the replay ring overflowed', async () => {
   const runtime = loadRuntime({ env: process.env });
   const manager = new PaneManager({

@@ -8,8 +8,9 @@ test('SocketClient ignores late close events from a replaced socket', () => {
     static CONNECTING = 0;
     static OPEN = 1;
     static CLOSED = 3;
-    constructor(url) {
+    constructor(url, protocols) {
       this.url = url;
+      this.protocols = protocols;
       this.readyState = FakeWebSocket.CONNECTING;
       created.push(this);
     }
@@ -37,6 +38,8 @@ test('SocketClient ignores late close events from a replaced socket', () => {
     });
     client.connect();
     const first = created[0];
+    assert.equal(first.url, 'ws://127.0.0.1:4310/ws');
+    assert.deepEqual(first.protocols, ['agentsplit']);
     first.readyState = FakeWebSocket.OPEN;
     first.onopen?.();
     assert.equal(client.state, 'open');
@@ -59,6 +62,51 @@ test('SocketClient ignores late close events from a replaced socket', () => {
     second.onclose?.();
     assert.equal(client.state, 'closed');
     assert.equal(closeCalls, 1);
+    client.close();
+  } finally {
+    if (previous.WebSocket === undefined) delete globalThis.WebSocket;
+    else globalThis.WebSocket = previous.WebSocket;
+    if (previous.window === undefined) delete globalThis.window;
+    else globalThis.window = previous.window;
+    if (previous.sessionStorage === undefined) delete globalThis.sessionStorage;
+    else globalThis.sessionStorage = previous.sessionStorage;
+  }
+});
+
+test('SocketClient sends the token via Sec-WebSocket-Protocol instead of the URL', () => {
+  const created = [];
+  class FakeWebSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSED = 3;
+    constructor(url, protocols) {
+      this.url = url;
+      this.protocols = protocols;
+      this.readyState = FakeWebSocket.CONNECTING;
+      created.push(this);
+    }
+    send() {}
+    close() {
+      this.readyState = FakeWebSocket.CLOSED;
+    }
+  }
+  const previous = {
+    WebSocket: globalThis.WebSocket,
+    window: globalThis.window,
+    sessionStorage: globalThis.sessionStorage,
+  };
+  globalThis.WebSocket = FakeWebSocket;
+  globalThis.window = { location: { protocol: 'http:', host: '127.0.0.1:4310' } };
+  globalThis.sessionStorage = { getItem: () => 'test-secret-token' };
+  try {
+    const client = new SocketClient({});
+    client.connect();
+    const socket = created[0];
+    assert.equal(socket.url, 'ws://127.0.0.1:4310/ws');
+    assert.deepEqual(socket.protocols, [
+      'agentsplit',
+      `agentsplit.token.${Buffer.from('test-secret-token', 'utf8').toString('base64url')}`,
+    ]);
     client.close();
   } finally {
     if (previous.WebSocket === undefined) delete globalThis.WebSocket;
