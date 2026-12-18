@@ -40,10 +40,10 @@
 - **自动更新**：集成 `electron-updater`（GitHub Releases provider，仓库 `zhuguang-ZFG/agentsplit`）；安装版启动约 6 秒后自动检查更新，发现新版本发送系统通知并在设置中心「自动更新」区显示，可手动「检查更新 / 下载更新 / 重启并安装」，命令面板或托盘菜单的「检查更新…」可直接打开设置并触发检查。下载安装前会停止后台会话守护以避免文件占用；检测到从 `release/win-unpacked` 免安装目录运行时仍可检查/下载更新，但隐藏安装按钮并提示使用 NSIS 安装版；开发模式（`electron .`）与浏览器模式不执行自动更新。支持 `AGENTSPLIT_DISABLE_UPDATE_CHECK=1` 关闭启动检查、`AGENTSPLIT_UPDATE_FEED_URL` 覆盖 generic 更新源。
 - **CC Switch 迁移检测与一键导入**：检测 `~/.cc-switch`（`AGENTSPLIT_CCS_HOME` 可覆盖）、CCS 本地代理 15721 及 Claude Code / Codex / Embit 配置中的代理占用，提示受影响 Agent 并可备份 CC Switch 数据目录；设置中心「一键导入 Provider 到 Magpie」弹窗读取 `cc-switch.db` 的 Provider，预览协议 / Host / 模型（不返回 API Key），按「协议 + Base URL + Key」标记并默认跳过重复项，默认勾选其余可导入项后逐个调用 `magpie provider add`（Claude/Anthropic → `anthropic=`、Codex/Responses → `responses=`、Gemini → `gemini=`、其余 → `url=`），OAuth / 订阅 / 缺少 Key 或 Base URL 的项跳过并提示到 Magpie 管理界面登录；导入结果可「移除本次导入」回滚该批次创建的 Magpie Provider。
 - **Magpie Provider / Profile 管理**：窗口面板 → 「Provider / Profile 管理」打开内嵌管理弹窗：列出自定义 API Provider（协议、Base URL、模型数、是否已设置 Key，不回显 Key），支持新增、编辑、测试连接与两步确认删除；Profile 区可保存当前 Agent 设置为 Profile、应用 / 删除 Profile、绑定 / 解绑当前工程，切换工程时自动 `magpie use` 该工程绑定的 Profile。
-- **Embit Magpie 配置**：启动器选择 Magpie 模型时同步改写 Embit 项目 `.embit/config.toml` 的默认模型与 `embit` provider 指向本地 Magpie 网关，并在启动 Embit 时自动注入 `EMBIT_BASE_URL` / `EMBIT_MODEL` / `EMBIT_API_KEY`。
+- **Embit 深度适配**：兼容 Embit 0.7 的 `runtime/embit` 与新式 `embit-agent.cmd` 路径 shim（自动解析到真实安装目录，版本/引擎/状态目录/自动初始化保持一致）；读写真实工程状态 `config.toml`、`mcp.json` 与 `gateway-client.json`；支持 Windows DPAPI 与本地明文两种 `credentials.json` 格式（读取/保存/复制/清除均保持原格式，不破坏加密凭据）；启动器与设置中心显示 ESP-IDF/CMake 工程名与目标芯片、运行时、模型就绪/可启动状态、MCP 桥、网关与凭据来源；启动器选择 Magpie 模型时同步改写项目 `.embit/config.toml` 的默认模型与 `embit` provider 指向本地 Magpie 网关，并在启动 Embit 时自动注入 `EMBIT_BASE_URL` / `EMBIT_MODEL` / `EMBIT_API_KEY`。
 - **打开工程自动发现 Agent**：选定工程后，侧栏「当前工程 Agent」自动列出该工程里正在运行的 agent——本应用窗格显示「窗格 pN」（点击聚焦），Windows Terminal / VS Code 等外部终端里的同工程会话显示「外部 · PID」并附带终端类型、工作目录与命令行。标题旁 ↻ 可立即刷新；「诊断」打开分析定位诊断，显示进程扫描健康度、快照耗时 / 进程数、缺 cwd 候选、近期排除 PID 与会话列表；外部会话详情支持复制 PID / 诊断信息。仅展示位置，不嵌入、不接管外部进程。
 - 自动识别：进程树（穿透 `node/npx/bun/python/sh -c` 等包装器）→ OSC 窗口标题 → 屏幕输出；带 [herdr](https://github.com/herdrdev/herdr) 的 23 份状态检测清单（152 条规则，含 Embit 适配）。
-- **Pi / Oh My Pi 深度适配**：内置 herdr 兼容扩展状态通道，并把 AgentSplit 自带状态扩展安装到已有 Pi/OMP 全局扩展目录（Shell 中手动运行、启动器启动都生效；已装 herdr 扩展走桥接模式补全权限/UI 阻塞，未安装走完整模式直接上报状态）；启动器显示配置、模型、扩展、凭据与状态通道状态；应用重启自动恢复窗格列表与 Pi/OMP 会话（Pi `--session` / OMP `--resume`）；OMP 在主目录自动追加 `--allow-home`；修正 `π >`（OMP）与 `π -` / `pi`（Pi）标题识别。
+- **Pi / Oh My Pi 深度适配**：内置 herdr 兼容扩展状态通道，并把 AgentSplit 自带状态扩展安装到已有 Pi/OMP 全局扩展目录（含 `OMP_PROFILE` 配置档目录；Shell 中手动运行、启动器启动都生效；已装 herdr 扩展走桥接模式补全权限/UI 阻塞，未安装走完整模式直接上报状态，嵌套 OMP 会话不覆盖根窗格状态）；支持 OMP 配置档（`OMP_PROFILE` / `--profile`，优先级高于 `PI_CODING_AGENT_DIR`）与工程级 `.omp/config.yml` 叠加；启动器解析 `modelRoles`（默认模型/角色数）、默认思考等级、主题、Provider/扩展/禁用扩展、用户与工程 MCP（区分启用/禁用）、LSP、技能、Agents 与 hooks 数量并显示状态通道模式；应用重启自动恢复窗格列表与 Pi/OMP 会话（Pi `--session` / OMP `--resume`）；OMP 在主目录自动追加 `--allow-home`；修正 `π >`（OMP）与 `π -` / `pi`（Pi）标题识别。
 - 零侵入：不修改任何现有 agent 配置或设置；仅在已存在的 Pi / OMP 扩展目录放置一个可删除的 `agentsplit-state-extension.ts`（`AGENTSPLIT_INSTALL_EXTENSIONS=0` 可关闭）。
 - 刷新 / 重连不丢会话：PTY 运行在本地服务端，输出按序号回放，不会重复写入；实时输出按约 16ms 合批发送（`AGENTSPLIT_OUTPUT_BATCH_MS` 可调，0 关闭），服务端 headless 终端镜像按约 12ms 合并写入并在解析完成后再执行状态检测（`AGENTSPLIT_HEADLESS_FLUSH_MS` 可调）；高吞吐输出积压超过 2MB 时自动暂停 PTY 读取施加背压（`AGENTSPLIT_HEADLESS_MAX_PENDING_CHARS` 可调），回放环同时按 256KB 字符数与 2048 分块数双重限额（`AGENTSPLIT_REPLAY_CHUNK_LIMIT` 可调），并跳过不含转义序列的 OSC / Kitty / 命令标记扫描以降低 CPU 开销；客户端终端写入队列上限 1.5MB，超限时丢弃积压并等待当前解析完成后请求服务端回放重置，避免浏览器渲染队列无限增长；客户端落后超过回放缓冲时改用服务端终端屏幕的 ANSI 快照重置恢复（`snapshot: true`）。
 - **终端搜索增强**：窗格搜索支持区分大小写（Aa / `Alt+C`）、全词（W / `Alt+W`）与正则（.* / `Alt+R`），选项持久化，并记录最近 10 条搜索历史供输入框补全；正则无效时在计数处提示；高亮上限 5000 条，达到上限时计数显示 `5000+` 与提示，避免静默截断；搜索面板打开时新输出到达后匹配高亮与计数会自动刷新且不改变滚动位置；导出搜索结果按当前筛选条件匹配并在文件头记录选项；命令面板「在所有窗格中搜索」可跨窗格搜索并点击结果跳转到对应窗格行。
@@ -233,7 +233,7 @@ npm run release -- --build --publish # 一步构建、校验并发布
 | Cline | `cline` | 工具权限、提问、活动回合 |
 | Qwen Code | `qwen` | 标题状态、确认提示、进度、composer |
 | Kimi Code | `kimi` | 审批/提问面板、spinner |
-| Embit | `embit-agent chat` | 基于 Kimi Code 的嵌入式开发 Agent；默认发现 `~/embedded-agent/embit-agent.cmd` / PATH，可用 `EMBIT_AGENT_CMD` 覆盖；首次启动自动 `init --project .`（失败时展示真实错误）；启动器内显示 Embit 版本/引擎、工程初始化、模型与 `EMBIT_API_KEY` 状态；项目信任提示、模型未配置引导（`/login` `/provider`）、审批/提问面板、spinner |
+| Embit | `embit-agent chat` | Embit 0.7 嵌入式开发 Agent（`runtime/embit`，兼容旧 `runtime/kimi-code`）；支持 PATH `embit-agent.cmd` shim 解析真实安装根、DPAPI/明文凭据、ESP-IDF/CMake 工程名与目标芯片、MCP 桥、网关摘要与启动就绪状态；默认发现 PATH 与 `~/embedded-agent/embit-agent.cmd`，可用 `EMBIT_AGENT_CMD` 覆盖；首次启动自动 `init --project .`（失败时展示真实错误）；项目信任提示、模型未配置引导（`/login` `/provider`）、审批/提问面板、spinner |
 | Kilo Code | `kilo` | 清单规则 |
 | Droid | `droid` | 清单规则 |
 | Devin CLI | `devin` | 清单规则 |
@@ -249,7 +249,7 @@ npm run release -- --build --publish # 一步构建、校验并发布
 
 **仅识别身份（6，无状态规则时显示「已识别」）**：Aider（`aider`）、Goose（`goose`）、Crush（`crush`）、Oh My Pi（`omp`）、Truss（`truss-tui`）、Continue CLI（`cn`）。可通过本地清单为它们补充状态规则（见下）。
 
-> **Oh My Pi（`omp`）深度适配**：无内置屏幕清单，但通过「扩展状态通道」由 `herdr-omp-agent-state.ts` 扩展主动上报 工作中 / 等待输入 / 空闲、工具审批/提问/重试失败原因与会话 ID；标题 `π > ...` 识别为 OMP（不会误判为 Pi）；启动器显示版本/默认模型/扩展/MCP/Herdr 扩展状态；在用户主目录启动时自动追加 `--allow-home`；未安装 herdr 扩展时仅识别身份。
+> **Oh My Pi（`omp`）深度适配**：无内置屏幕清单，但通过「扩展状态通道」由 `herdr-omp-agent-state.ts` 或内置 `agentsplit-state-extension.ts` 主动上报 工作中 / 等待输入 / 空闲、工具审批/提问/重试失败原因与会话 ID（嵌套 OMP 会话忽略上报）；标题 `π > ...` 识别为 OMP（不会误判为 Pi）；支持 `OMP_PROFILE` / `--profile` 隔离配置目录与工程级 `.omp/config.yml` 叠加，启动器解析模型角色、默认思考等级、主题、Provider、扩展/禁用扩展、MCP（含禁用）、LSP、技能、Agents、hooks 与状态扩展模式；在用户主目录启动时自动追加 `--allow-home`。
 
 ## 自定义 agent 与清单
 
@@ -416,8 +416,8 @@ flowchart LR
 | `POST` | `/api/git/stash` | `{ path, action: "push"|"pop"|"apply"|"drop", message?, includeUntracked?, keepIndex?, index? }`：创建或操作 Stash（无变更 `409 NOTHING_TO_STASH`、冲突 `409 STASH_CONFLICT`） |
 | `POST` | `/api/daemon/shutdown` | 停止后台守护（仅供守护自身进程处理；Electron 通过 IPC 查询状态/启动/停止） |
 | `POST` | `/api/embit/configure` | `{ path, model, baseUrl?, providerType?, apiKeyEnv? }`：改写 Embit 项目 `.embit/config.toml` 的默认模型与 provider |
-| `GET` | `/api/embit/status?path=` | Embit 专项就绪检查：安装路径/版本/引擎、工程是否初始化、模型配置、`EMBIT_API_KEY`、`EMBIT_MODEL`/`EMBIT_BASE_URL` 配对与配置目录 |
-| `GET` | `/api/omp/status?path=` / `/api/pi/status?path=` | Oh My Pi / Pi 就绪检查：版本、配置目录、默认模型、扩展/MCP/Herdr 状态扩展、凭据数量（Pi）、是否主目录 |
+| `GET` | `/api/embit/status?path=` | Embit 专项就绪检查：解析 shim 后的安装根、版本/引擎与运行时布局（`runtime/embit` / `runtime/kimi-code`）、工程配置/初始化、模型完整性与 `launchReady`、凭据来源（环境变量/Windows DPAPI/本地明文）、ESP-IDF/CMake 工程名与目标芯片、MCP 桥、网关摘要、`EMBIT_MODEL`/`EMBIT_BASE_URL` 配对与配置目录 |
+| `GET` | `/api/omp/status?path=` / `/api/pi/status?path=` | Oh My Pi / Pi 就绪检查：版本、配置目录/Profile、工程配置、模型角色/默认思考等级/主题、Provider、扩展/MCP/LSP/技能/Agents/hooks、状态通道模式、Herdr/AgentSplit 扩展、凭据数量（Pi）、是否主目录 |
 | `POST` | `/api/panes` | `{ adapterId?, cwd?, cols?, rows?, title? }`；超过 6 个返回 409 `MAX_PANES` |
 | `POST` | `/api/panes/:id/restart` | 重启窗格（同一 ID，重置终端） |
 | `PATCH` | `/api/panes/:id` | `{ title?, agentOverride? }`（`null`/`auto` 恢复自动） |
@@ -469,8 +469,10 @@ flowchart LR
 | `AGENTSPLIT_IDLE_SETTLE_MS` | `working/blocked → idle` 稳定确认时间（默认 600ms） |
 | `AGENTSPLIT_OUTPUT_BATCH_MS` | WebSocket 终端输出合批间隔（毫秒，默认 16；`0` 关闭合批） |
 | 设置中心「终端」 | 字号、光标样式/闪烁、回滚行数（1000–50000）、选中即复制、多行粘贴确认；保存在 `<AGENTSPLIT_HOME>/settings.json` |
-| `EMBIT_AGENT_CMD` | 覆盖 Embit 的 `embit-agent.cmd` 路径（默认依次检查 `~/embedded-agent/embit-agent.cmd` 和 PATH） |
-| `EMBIT_HOME` | Embit 状态目录（默认 `<embit 安装目录>\.embit`，自动 init 检查遵循该变量） |
+| `EMBIT_AGENT_CMD` | 覆盖 Embit 的 `embit-agent.cmd` 路径（默认依次检查 `~/embedded-agent/embit-agent.cmd` 和 PATH；`.cmd` shim 会解析到真实安装目录） |
+| `EMBIT_HOME` | Embit 状态目录（默认 `<embit 安装目录>\.embit`，自动 init、凭据与网关检查均遵循该变量） |
+| `OMP_PROFILE` | Oh My Pi 配置档名称：使用 `~/.omp/profiles/<name>/agent`，优先级高于 `PI_CODING_AGENT_DIR`（与 OMP 一致） |
+| `PI_CODING_AGENT_DIR` | Pi/OMP 配置目录覆盖（OMP 未设置 `OMP_PROFILE` 时生效） |
 | `AGENTSPLIT_SHELL` | 覆盖 Shell 可执行文件 |
 | `AGENTSPLIT_HERDR_BRIDGE=0` | 禁用 Pi / Oh My Pi 的本地 herdr 兼容状态通道与扩展注入（默认启用） |
 | `AGENTSPLIT_INSTALL_EXTENSIONS=0` | 禁用把 `agentsplit-state-extension.ts` 安装到已有 Pi / OMP 全局扩展目录（默认安装，用于 Shell 中手动运行场景） |
@@ -479,14 +481,14 @@ flowchart LR
 ## 测试与验证
 
 ```bash
-npm test                  # 196 个测试：单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作/行内评论 + 工程文件树/搜索过滤/预览编辑 + 工程脚本/端口 + 快捷键 + 变更/Diff/Hunk/提交/推送/Amend/Stash/提交历史筛选/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
+npm test                  # 单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作/行内评论 + 工程文件树/搜索过滤/预览编辑 + 工程脚本/端口 + 快捷键 + 变更/Diff/Hunk/提交/推送/Amend/Stash/提交历史筛选/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
 ```
 
 - 清单引擎：23 份 herdr 清单全部编译（152 条规则），Claude/Codex/Gemini/OpenCode/Embit 状态 fixture，本地覆盖/非法覆盖回退，正则翻译。
-- 识别：包装器穿透、包路径边界、进程树深度/新旧选择、根 Shell 不误判、标题/屏幕回退；Embit 通过 `embit-agent`、`agents/embedded.md` 与 `embedded-agent/runtime/kimi-code` 路径优先识别，不误判为 Kimi Code。
+- 识别：包装器穿透、包路径边界、进程树深度/新旧选择、根 Shell 不误判、标题/屏幕回退；Embit 通过 `embit-agent`、`agents/embedded.md`、`runtime/embit` 与旧 `embedded-agent/runtime/kimi-code` 路径优先识别，不误判为 Kimi Code。
 - Embit 状态：Kimi TUI 规则 + 项目信任提示 `project_trust_prompt` + 模型未配置引导 `model_login_required`（`/login` 或 `/provider`）；状态提示映射为中文说明。
-- Embit 配置与自动初始化：`EMBIT_AGENT_CMD` 路径覆盖、`embitNeedsInit` 与 Embit 项目配置哈希一致；未初始化的工程首次启动时自动执行 `init --project .` 再启动 `chat`，初始化失败时不启动 `chat` 并展示 Embit 的真实错误；`describeEmbit` 与 `/api/embit/status` 检查版本、引擎、工程初始化、模型、API Key 与环境变量配对；启动器显示 Embit 专项状态面板。
-- Pi / Oh My Pi：本地 herdr 兼容状态通道收发 `pane.report_agent` / `pane.report_agent_session`；PaneManager 应用扩展上报的工作/等待/空闲、阻塞原因、会话路径，忽略过期 seq 与未知 pane；`describeOmp` / `describePi` 检查版本、默认模型、扩展、MCP、Herdr 扩展与凭据（不泄露密钥）；OMP `π >` 与 Pi `π -` / `pi` 标题消歧；`/api/omp/status`、`/api/pi/status` 鉴权与状态测试。
+- Embit 配置与自动初始化：`EMBIT_AGENT_CMD` 路径覆盖与 `.cmd` shim 解析、`runtime/embit` 新布局与 `runtime/kimi-code` 兼容、`embitNeedsInit` 与 Embit 项目配置哈希一致；未初始化的工程首次启动时自动经真实安装根执行 `init --project .` 再启动 `chat`，初始化失败时不启动 `chat` 并展示 Embit 的真实错误；DPAPI/明文本地凭据的读取、保存、复制、清除与格式保持、拒绝不安全凭据文件；`describeEmbit` 与 `/api/embit/status` 检查版本、引擎、工程初始化、模型完整性、凭据来源、工程 profile/目标芯片、MCP 桥、网关摘要与 `launchReady`；启动器显示 Embit 专项状态面板。
+- Pi / Oh My Pi：本地 herdr 兼容状态通道收发 `pane.report_agent` / `pane.report_agent_session`；PaneManager 应用扩展上报的工作/等待/空闲、阻塞原因、会话路径，忽略过期 seq 与未知 pane；`describeOmp` / `describePi` 检查版本、默认模型、OMP Profile 与工程配置叠加、模型角色/思考等级/主题/Provider、扩展与禁用扩展、MCP（含禁用）、LSP、技能、Agents、hooks、Herdr/AgentSplit 扩展与凭据（不泄露密钥）；OMP 嵌套会话忽略规则与配置档内 herdr 检测；OMP `π >` 与 Pi `π -` / `pi` 标题消歧；`/api/omp/status`、`/api/pi/status` 鉴权与状态测试。
 - 内置状态扩展：完整模式覆盖 session/agent start/end、UI prompt、工具审批、ask、permissions:ui_prompt/decision、可重试错误与会话路径/ID；桥接模式转发 `herdr:blocked`；启动命令注入/全局安装两种路径，验证 Pi `--session` / `--session-id` 与 OMP `--resume` / `--session-id` 恢复参数。
 - 应用重启恢复：`panes.json` 写入与读取、窗格 ID/标题/目录/会话引用恢复、服务重启后自动重建 Shell 窗格（集成测试）；全局扩展仅写入已存在的 Pi/OMP 扩展目录、不修改配置，禁用开关生效。
 - OscScanner：OSC 52 写入/读取的 BEL/ST 终止、分块拼接、base64/Unicode、超过 8 KiB 的大负载，以及其他 selection、空/非法/超限负载忽略；WebSocket `clipboard-read` 广播与 `clipboard-reply` 写回协议集成测试。

@@ -25,6 +25,11 @@ const ENV_KEYS = [
   'AGENTSPLIT_AGENT_ID',
   'AGENTSPLIT_IDLE_DEBOUNCE_MS',
   'AGENTSPLIT_RETRY_GRACE_MS',
+  'OMP_PROFILE',
+  'OMPCODE',
+  'PI_CODING_AGENT_DIR',
+  'USERPROFILE',
+  'HOME',
 ];
 
 function snapshotEnv() {
@@ -350,6 +355,7 @@ test('installGlobalStateExtensions writes only standalone extension files into e
     fs.mkdirSync(ompAgent, { recursive: true });
     const env = { ...process.env, USERPROFILE: home, HOME: home };
     delete env.PI_CODING_AGENT_DIR;
+    delete env.OMP_PROFILE;
     delete env.AGENTSPLIT_INSTALL_EXTENSIONS;
     const result = installGlobalStateExtensions(env, { warn() {} });
     assert.equal(result.installed.length, 2);
@@ -482,7 +488,9 @@ test('describeOmp and describePi report config, model, extensions and herdr inte
     fs.writeFileSync(path.join(piConfig, 'mcp.json'), JSON.stringify({ mcpServers: { one: {} } }));
     fs.writeFileSync(path.join(piConfig, 'install', 'current-version'), '1.10.0\n');
 
-    const omp = describeOmp(process.execPath, project, { ...process.env, PI_CODING_AGENT_DIR: ompConfig });
+    const ompEnv = { ...process.env, PI_CODING_AGENT_DIR: ompConfig };
+    delete ompEnv.OMP_PROFILE;
+    const omp = describeOmp(process.execPath, project, ompEnv);
     assert.equal(omp.installed, true);
     assert.equal(omp.configExists, true);
     assert.equal(omp.modelLabel, 'zg-newapi/deepseek-v4.1-flash:max');
@@ -491,7 +499,9 @@ test('describeOmp and describePi report config, model, extensions and herdr inte
     assert.equal(omp.mcpServers, 2);
     assert.equal(omp.isHomeDir, false);
 
-    const pi = describePi(process.execPath, project, { ...process.env, PI_CODING_AGENT_DIR: piConfig });
+    const piEnv = { ...process.env, PI_CODING_AGENT_DIR: piConfig };
+    delete piEnv.OMP_PROFILE;
+    const pi = describePi(process.execPath, project, piEnv);
     assert.equal(pi.installed, true);
     assert.equal(pi.version, '1.10.0');
     assert.equal(pi.configExists, true);
@@ -507,6 +517,174 @@ test('describeOmp and describePi report config, model, extensions and herdr inte
     assert.equal(describePi(process.execPath, home, { ...process.env, PI_CODING_AGENT_DIR: piConfig }).isHomeDir, true);
     assert.equal(describeOmp(null, project, {}).installed, false);
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('describeOmp resolves profiles, merges project config and reports MCP/LSP/skills/agents', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-omp-profile-'));
+  try {
+    const home = path.join(dir, 'home');
+    const agentDir = path.join(home, '.omp', 'agent');
+    const workDir = path.join(home, '.omp', 'profiles', 'work', 'agent');
+    const project = path.join(dir, 'project');
+    fs.mkdirSync(path.join(agentDir, 'extensions'), { recursive: true });
+    fs.mkdirSync(path.join(agentDir, 'skills', 'skill-a'), { recursive: true });
+    fs.mkdirSync(path.join(agentDir, 'skills', 'skill-b'), { recursive: true });
+    fs.mkdirSync(path.join(agentDir, 'agents'), { recursive: true });
+    fs.mkdirSync(path.join(agentDir, 'agents-builtin'), { recursive: true });
+    fs.mkdirSync(path.join(agentDir, 'hooks'), { recursive: true });
+    fs.mkdirSync(path.join(workDir, 'extensions'), { recursive: true });
+    fs.mkdirSync(path.join(project, '.omp'), { recursive: true });
+    fs.writeFileSync(
+      path.join(agentDir, 'config.yml'),
+      [
+        'modelRoles:',
+        '  default: global/model:high',
+        '  smol: global/small',
+        '  slow: global/slow',
+        'defaultThinkingLevel: high',
+        'theme:',
+        '  dark: titanium',
+        'providers:',
+        '  openai:',
+        '    baseUrl: "https://example.invalid"',
+        '  custom:',
+        '    baseUrl: "https://custom.invalid"',
+        'extensions:',
+        '  - C:/ext/custom-plugin.js',
+        'disabledExtensions:',
+        '  - C:/ext/disabled-plugin.js',
+        '',
+      ].join('\n'),
+    );
+    fs.writeFileSync(path.join(agentDir, 'extensions', 'herdr-omp-agent-state.ts'), '');
+    fs.writeFileSync(path.join(agentDir, 'extensions', 'helper.js'), '');
+    fs.writeFileSync(
+      path.join(agentDir, 'mcp.json'),
+      JSON.stringify({ mcpServers: { a: {}, b: {}, c: {} }, disabledServers: ['c'] }),
+    );
+    fs.writeFileSync(path.join(agentDir, 'lsp.json'), JSON.stringify({ servers: { ts: {}, py: {}, rust: {} } }));
+    fs.writeFileSync(path.join(agentDir, 'agents', 'one.md'), '');
+    fs.writeFileSync(path.join(agentDir, 'agents', 'two.md'), '');
+    fs.writeFileSync(path.join(agentDir, 'agents', 'ignore.txt'), '');
+    fs.writeFileSync(path.join(agentDir, 'agents-builtin', 'builtin.md'), '');
+    fs.writeFileSync(path.join(agentDir, 'hooks', 'one.js'), '');
+    fs.writeFileSync(path.join(agentDir, 'hooks', 'two.js'), '');
+    fs.writeFileSync(
+      path.join(project, '.omp', 'config.yml'),
+      'modelRoles:\n  default: project/model\n',
+    );
+    fs.writeFileSync(
+      path.join(workDir, 'config.yml'),
+      'modelRoles:\n  default: work/model\ndisabledExtensions: []\n',
+    );
+    fs.writeFileSync(path.join(workDir, 'extensions', 'herdr-omp-agent-state.ts'), '');
+
+    const env = { USERPROFILE: home, HOME: home };
+    const info = describeOmp(process.execPath, project, env);
+    assert.equal(info.configDir, agentDir);
+    assert.equal(info.profile, 'default');
+    assert.equal(info.modelLabel, 'project/model');
+    assert.equal(info.modelRoleCount, 3);
+    assert.equal(info.defaultThinkingLevel, 'high');
+    assert.equal(info.themeName, 'titanium');
+    assert.equal(info.providersCount, 2);
+    assert.equal(info.localExtensions, 2);
+    assert.equal(info.configuredExtensions.length, 1);
+    assert.equal(info.extensionCount, 3);
+    assert.equal(info.disabledExtensions.length, 1);
+    assert.equal(info.herdrExtension, true);
+    assert.equal(info.stateChannelMode, 'bridge');
+    assert.equal(info.mcpServers, 2);
+    assert.equal(info.mcpTotal, 3);
+    assert.equal(info.mcpDisabled, 1);
+    assert.equal(info.lspServers, 3);
+    assert.equal(info.skillsCount, 2);
+    assert.equal(info.agentsCount, 2);
+    assert.equal(info.builtinAgentsCount, 1);
+    assert.equal(info.hooksCount, 2);
+    assert.equal(info.projectConfigExists, true);
+    assert.equal(info.agentSplitExtension, false);
+
+    fs.writeFileSync(
+      path.join(project, '.omp', 'config.yml'),
+      'disabledExtensions:\n  - C:/Users/me/.omp/agent/extensions/herdr-omp-agent-state.ts\n',
+    );
+    const disabledInfo = describeOmp(process.execPath, project, env);
+    assert.equal(disabledInfo.herdrExtension, false);
+    assert.equal(disabledInfo.stateChannelMode, 'full');
+
+    const profileEnv = { USERPROFILE: home, HOME: home, OMP_PROFILE: 'work', PI_CODING_AGENT_DIR: agentDir };
+    const profileInfo = describeOmp(process.execPath, project, profileEnv);
+    assert.equal(profileInfo.profile, 'work');
+    assert.equal(profileInfo.profileSource, 'OMP_PROFILE');
+    assert.equal(profileInfo.configDir, workDir);
+    assert.equal(profileInfo.configExists, true);
+    assert.equal(profileInfo.profiles.includes('work'), true);
+    assert.equal(profileInfo.modelLabel, 'work/model');
+    // Project-level config still disables the herdr extension for this project.
+    assert.equal(profileInfo.herdrExtension, false);
+    const project2 = path.join(dir, 'project2');
+    fs.mkdirSync(project2, { recursive: true });
+    const profileOnly = describeOmp(process.execPath, project2, profileEnv);
+    assert.equal(profileOnly.herdrExtension, true);
+    assert.equal(profileOnly.stateChannelMode, 'bridge');
+
+    const installed = installGlobalStateExtensions(profileEnv, { warn() {} });
+    assert.ok(installed.installed.includes(path.join(agentDir, 'extensions', 'agentsplit-state-extension.ts')));
+    assert.ok(installed.installed.includes(path.join(workDir, 'extensions', 'agentsplit-state-extension.ts')));
+    assert.equal(hasAgentSplitExtension('omp', profileEnv), true);
+    assert.equal(hasHerdrExtension('omp', profileEnv), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('state extension ignores nested OMP and detects herdr extension inside OMP profile', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-omp-ext-profile-'));
+  const saved = snapshotEnv();
+  try {
+    const home = path.join(dir, 'home');
+    const profileDir = path.join(home, '.omp', 'profiles', 'work', 'agent');
+    fs.mkdirSync(path.join(profileDir, 'extensions'), { recursive: true });
+    fs.writeFileSync(path.join(profileDir, 'extensions', 'herdr-omp-agent-state.ts'), '');
+    fs.writeFileSync(path.join(profileDir, 'config.yml'), 'disabledExtensions: []\n');
+    process.env.HERDR_ENV = '1';
+    process.env.HERDR_SOCKET_PATH = 'unused-pipe';
+    process.env.HERDR_PANE_ID = 'p1';
+    process.env.AGENTSPLIT_STATE_MODE = '';
+    process.env.AGENTSPLIT_AGENT_ID = 'omp';
+    process.env.OMP_PROFILE = 'work';
+    process.env.USERPROFILE = home;
+    process.env.HOME = home;
+    delete process.env.PI_CODING_AGENT_DIR;
+    delete process.env.OMPCODE;
+
+    const fake = createFakePi();
+    agentsplitStateExtension(fake);
+    const emitted = [];
+    fake.events.on('herdr:blocked', (data) => emitted.push(data));
+    fake.events.emit('permissions:ui_prompt', { requestId: 'r1', surface: 'bash', value: 'git push' });
+    assert.deepEqual(emitted, [{ active: true, label: 'bash: git push' }]);
+
+    process.env.OMPCODE = '1';
+    let calls = 0;
+    const nested = {
+      on() {
+        calls += 1;
+      },
+      events: {
+        on() {
+          calls += 1;
+        },
+        emit() {},
+      },
+    };
+    agentsplitStateExtension(nested);
+    assert.equal(calls, 0);
+  } finally {
+    restoreEnv(saved);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

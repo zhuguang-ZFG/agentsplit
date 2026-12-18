@@ -1797,6 +1797,10 @@ export async function startServer(options = {}) {
               apiKey: typeof body.apiKey === 'string' ? body.apiKey : '',
               credentialSourceProject:
                 typeof body.credentialSourceProject === 'string' ? body.credentialSourceProject.trim() : '',
+              credentialStore:
+                body.credentialStore === 'file' || body.credentialStore === 'windows-dpapi'
+                  ? body.credentialStore
+                  : undefined,
             });
             sendJson(res, 200, { ...data, info: describeEmbit(executable, target, env) });
           } catch (err) {
@@ -1824,6 +1828,10 @@ export async function startServer(options = {}) {
               data = saveEmbitProjectCredential(executable, target, env, {
                 apiKeyEnv: body.apiKeyEnv || 'EMBIT_API_KEY',
                 apiKey: body.apiKey,
+                credentialStore:
+                  body.credentialStore === 'file' || body.credentialStore === 'windows-dpapi'
+                    ? body.credentialStore
+                    : undefined,
               });
             } else if (action === 'clear') {
               data = clearEmbitProjectCredential(executable, target, env, {

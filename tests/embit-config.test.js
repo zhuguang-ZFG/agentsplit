@@ -11,7 +11,9 @@ import {
   embitMagpieRuntimeEnv,
   embitProjectHome,
   initializeAndConfigureEmbitProject,
+  inspectEmbitProject,
   readEmbitConfig,
+  resolveEmbitRoot,
   saveEmbitProjectCredential,
 } from '../src/embit.js';
 
@@ -102,6 +104,7 @@ test('Embit project credentials save, clear, copy and reject unsafe files', () =
     const saved = saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
       apiKeyEnv: 'EMBIT_API_KEY',
       apiKey: ' secret-token ',
+      credentialStore: 'file',
     });
     assert.equal(saved.ok, true);
     assert.equal(saved.apiKeyPresent, true);
@@ -115,6 +118,7 @@ test('Embit project credentials save, clear, copy and reject unsafe files', () =
       toCwd: targetProject,
       env: ctx.env,
       apiKeyEnv: 'EMBIT_API_KEY',
+      credentialStore: 'file',
     });
     assert.equal(copied, true);
     assert.equal(describeEmbit(ctx.executable, targetProject, ctx.env).apiKeySource, 'local-file');
@@ -204,6 +208,7 @@ model = ${JSON.stringify(model)}
       providerType: 'openai',
       apiKeyEnv: 'EMBIT_API_KEY',
       apiKey: 'local-token',
+      credentialStore: 'file',
       run,
     });
     assert.equal(result.initializedNow, true);
@@ -419,5 +424,194 @@ test('configureEmbitProject rejects invalid inputs and uninitialized projects', 
   } finally {
     fs.rmSync(ctx.root, { recursive: true, force: true });
     fs.rmSync(missingCtx.root, { recursive: true, force: true });
+  }
+});
+
+test('resolveEmbitRoot follows cmd shims and supports the runtime/embit layout', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-embit-root-'));
+  try {
+    const realRoot = path.join(root, 'Embit');
+    const shimDir = path.join(root, '.local', 'bin');
+    const project = path.join(root, 'project');
+    fs.mkdirSync(path.join(realRoot, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(realRoot, 'runtime', 'embit', 'dist'), { recursive: true });
+    fs.mkdirSync(path.join(realRoot, 'tools'), { recursive: true });
+    fs.mkdirSync(path.join(realRoot, 'agents'), { recursive: true });
+    fs.mkdirSync(shimDir, { recursive: true });
+    fs.mkdirSync(project, { recursive: true });
+    fs.writeFileSync(
+      path.join(realRoot, 'package.json'),
+      JSON.stringify({ name: 'embit-embedded-agent', version: '0.7.0' }),
+    );
+    fs.writeFileSync(
+      path.join(realRoot, 'runtime', 'embit', 'embit-runtime.json'),
+      JSON.stringify({ engineVersion: '2.10.1' }),
+    );
+    fs.writeFileSync(path.join(realRoot, 'runtime', 'embit', 'dist', 'main.mjs'), '');
+    fs.writeFileSync(path.join(realRoot, 'bin', 'embit-agent.mjs'), '');
+    fs.writeFileSync(path.join(realRoot, 'tools', process.platform === 'win32' ? 'node.exe' : 'node'), '');
+    fs.writeFileSync(path.join(realRoot, 'agents', 'embedded.md'), '');
+    fs.writeFileSync(path.join(realRoot, 'embit-agent.cmd'), '@echo off\r\n');
+    const realWrapper = path.join(realRoot, 'embit-agent.cmd');
+    const shim = path.join(shimDir, 'embit-agent.cmd');
+    fs.writeFileSync(shim, `@echo off\r\ncall "${realWrapper}" %*\r\n`);
+
+    assert.equal(resolveEmbitRoot(shim), realRoot);
+    const defaultHome = embitProjectHome(shim, project, {});
+    assert.ok(defaultHome.startsWith(path.join(realRoot, '.embit')));
+    const info = describeEmbit(shim, project, {});
+    assert.equal(info.path, shim);
+    assert.equal(info.root, realRoot);
+    assert.equal(info.version, '0.7.0');
+    assert.equal(info.runtimeLayout, 'embit');
+    assert.equal(info.engineVersion, '2.10.1');
+    assert.equal(info.enginePresent, true);
+    assert.equal(info.agentPresent, true);
+    assert.equal(info.nodePresent, true);
+
+    const env = { EMBIT_HOME: path.join(root, 'embit-home') };
+    const calls = [];
+    const result = await initializeAndConfigureEmbitProject({
+      agentExecutable: shim,
+      cwd: project,
+      env,
+      model: 'deepseek-v4.1-flash',
+      baseUrl: 'https://example.invalid/v1',
+      run: async (command, args) => {
+        calls.push({ command, args });
+        const home = embitProjectHome(shim, project, env);
+        fs.mkdirSync(home, { recursive: true });
+        fs.writeFileSync(
+          path.join(home, 'config.toml'),
+          'telemetry = false\ndefault_model = "embit-default"\n\n[providers.embit]\ntype = "openai"\nbase_url = "https://example.invalid/v1"\napi_key_env = "EMBIT_API_KEY"\n\n[models.embit-default]\nprovider = "embit"\nmodel = "deepseek-v4.1-flash"\n',
+        );
+      },
+    });
+    assert.equal(result.initializedNow, true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].command, path.join(realRoot, 'tools', process.platform === 'win32' ? 'node.exe' : 'node'));
+    assert.equal(calls[0].args[0], path.join(realRoot, 'bin', 'embit-agent.mjs'));
+    assert.ok(calls[0].args.includes('init'));
+    assert.ok(calls[0].args.includes('--project'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Embit DPAPI credential envelope supports describe, copy and clear with preserved format', () => {
+  const ctx = setupProject(BASE_CONFIG);
+  const targetProject = path.join(ctx.root, 'project-target');
+  fs.mkdirSync(targetProject, { recursive: true });
+  const codec = {
+    protect(value) {
+      return Buffer.from(`enc:${value}`, 'utf8').toString('base64');
+    },
+    unprotect(ciphertext) {
+      const text = Buffer.from(ciphertext, 'base64').toString('utf8');
+      if (!text.startsWith('enc:')) throw new Error('bad ciphertext');
+      return text.slice(4);
+    },
+  };
+  try {
+    const saved = saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+      apiKeyEnv: 'EMBIT_API_KEY',
+      apiKey: 'dpapi-secret',
+      credentialStore: 'windows-dpapi',
+      credentialCrypto: codec,
+    });
+    assert.equal(saved.credentialStore, 'windows-dpapi');
+    const file = path.join(ctx.home, 'credentials.json');
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(Object.keys(raw).sort(), ['ciphertext', 'schemaVersion', 'storage']);
+    assert.equal(raw.storage, 'windows-dpapi');
+    assert.equal(raw.schemaVersion, 1);
+    assert.equal(JSON.stringify(raw).includes('dpapi-secret'), false);
+
+    const info = describeEmbit(ctx.executable, ctx.project, ctx.env, { credentialCrypto: codec });
+    assert.equal(info.apiKeyPresent, true);
+    assert.equal(info.apiKeySource, 'windows-dpapi');
+    assert.equal(info.credentialStore, 'windows-dpapi');
+    assert.equal(JSON.stringify(info).includes('dpapi-secret'), false);
+
+    const copied = copyEmbitProjectCredential({
+      agentExecutable: ctx.executable,
+      fromCwd: ctx.project,
+      toCwd: targetProject,
+      env: ctx.env,
+      apiKeyEnv: 'EMBIT_API_KEY',
+      credentialCrypto: codec,
+    });
+    assert.equal(copied, true);
+    const targetInfo = describeEmbit(ctx.executable, targetProject, ctx.env, { credentialCrypto: codec });
+    assert.equal(targetInfo.apiKeySource, 'windows-dpapi');
+
+    assert.throws(
+      () =>
+        clearEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+          apiKeyEnv: 'EMBIT_API_KEY',
+          credentialCrypto: {
+            protect: codec.protect,
+            unprotect() {
+              throw new Error('wrong account');
+            },
+          },
+        }),
+      (err) => err.status === 400 && err.code === 'INVALID_CREDENTIALS',
+    );
+
+    const cleared = clearEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+      apiKeyEnv: 'EMBIT_API_KEY',
+      credentialCrypto: codec,
+    });
+    assert.equal(cleared.removed, true);
+    assert.equal(fs.existsSync(file), false);
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test('describeEmbit exposes project profile/target, MCP bridge, gateway summary and launch readiness', () => {
+  const ctx = setupProject(BASE_CONFIG);
+  try {
+    fs.writeFileSync(
+      path.join(ctx.project, 'CMakeLists.txt'),
+      'include("$ENV{IDF_PATH}/tools/cmake/project.cmake")\nproject(MyFirmware)\n',
+    );
+    fs.writeFileSync(path.join(ctx.project, 'sdkconfig'), 'CONFIG_IDF_TARGET="esp32s3"\n');
+    fs.writeFileSync(path.join(ctx.home, 'mcp.json'), JSON.stringify({ mcpServers: { embit: {} } }));
+    const stateRoot = path.dirname(path.dirname(ctx.home));
+    const token = `embit_${'a'.repeat(64)}`;
+    fs.writeFileSync(
+      path.join(stateRoot, 'gateway-client.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        url: 'https://embit.example',
+        token,
+        sshTunnel: {},
+        fallbacks: [{ url: 'https://fallback.example' }],
+      }),
+    );
+    const info = describeEmbit(ctx.executable, ctx.project, ctx.env);
+    assert.equal(info.projectInfo.profile, 'esp-idf');
+    assert.equal(info.projectInfo.name, 'MyFirmware');
+    assert.equal(info.projectInfo.target, 'esp32s3');
+    assert.equal(info.projectInfo.targetSource, 'sdkconfig');
+    assert.equal(info.mcpConfigured, true);
+    assert.equal(info.gatewayConfigured, true);
+    assert.equal(info.gatewayHost, 'embit.example');
+    assert.equal(info.gatewayFallbacks, 1);
+    assert.equal(info.managedModel, true);
+    assert.equal(info.modelReady, true);
+    assert.equal(info.launchReady, false);
+    assert.equal(JSON.stringify(info).includes(token), false);
+
+    const ready = describeEmbit(ctx.executable, ctx.project, { ...ctx.env, EMBIT_API_KEY: 'test-key' });
+    assert.equal(ready.apiKeyPresent, true);
+    assert.equal(ready.launchReady, true);
+    const inspected = inspectEmbitProject(ctx.project);
+    assert.equal(inspected.profile, 'esp-idf');
+    assert.equal(inspected.target, 'esp32s3');
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
   }
 });

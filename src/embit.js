@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
@@ -9,6 +9,11 @@ const PROVIDER_TYPES = new Set(['openai', 'openai_responses', 'kimi', 'anthropic
 const MODEL_RE = /^[A-Za-z0-9_.@+:/[\]-]{1,200}$/;
 const API_KEY_ENV_RE = /^[A-Z_][A-Z0-9_]{1,60}$/;
 const MODEL_KEY_RE = /^[A-Za-z0-9._-]+$/;
+const MAX_CREDENTIAL_BYTES = 128 * 1024;
+const CREDENTIAL_ENTROPY = 'Embit.credentials.v1';
+const CREDENTIAL_KEY_RE = /^[A-Z_][A-Z0-9_]*$/;
+const CREDENTIAL_STORES = new Set(['file', 'windows-dpapi']);
+const RUNTIME_LAYOUTS = ['embit', 'kimi-code'];
 
 function httpError(status, message, code) {
   const err = new Error(message);
@@ -17,13 +22,218 @@ function httpError(status, message, code) {
   return err;
 }
 
+function readJsonFile(file, maxBytes = 2 * 1024 * 1024) {
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > maxBytes) return null;
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function isEmbitInstallRoot(dir) {
+  try {
+    if (fs.existsSync(path.join(dir, 'bin', 'embit-agent.mjs'))) return true;
+    if (fs.existsSync(path.join(dir, 'runtime', 'embit')) || fs.existsSync(path.join(dir, 'runtime', 'kimi-code'))) {
+      return true;
+    }
+    return readJsonFile(path.join(dir, 'package.json'), 256 * 1024)?.name === 'embit-embedded-agent';
+  } catch {
+    return false;
+  }
+}
+
+function wrapperTargetFile(file) {
+  if (!/\.(cmd|bat)$/i.test(file)) return null;
+  let stat;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    return null;
+  }
+  if (!stat.isFile() || stat.size > 16 * 1024) return null;
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith(':') || /^(?:rem\b|@echo\b|setlocal\b|endlocal\b|exit\b|if\b)/i.test(trimmed)) {
+      continue;
+    }
+    const quoted = /"([^"\r\n]+\.(?:cmd|bat|mjs|js|exe))"/i.exec(trimmed);
+    const bare = /(?:^|\s)([A-Za-z]:[\\/][^\s"]+\.(?:cmd|bat|mjs|js))/i.exec(trimmed);
+    const candidate = quoted?.[1] || bare?.[1] || '';
+    if (!candidate || candidate.includes('%')) continue;
+    try {
+      if (path.isAbsolute(candidate) && fs.existsSync(candidate)) return candidate;
+    } catch {
+      // ignore broken wrapper targets
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolve the real Embit installation root through PATH shims such as
+ * `~/.local/bin/embit-agent.cmd -> D:/.../Embit/embit-agent.cmd`.
+ */
+export function resolveEmbitRoot(agentExecutable) {
+  if (!agentExecutable) return '';
+  let current = path.resolve(agentExecutable);
+  try {
+    current = fs.realpathSync(current);
+  } catch {
+    // keep the resolved path when realpath is unavailable
+  }
+  const seen = new Set();
+  for (let hop = 0; hop < 4; hop += 1) {
+    const visitKey = process.platform === 'win32' ? current.toLowerCase() : current;
+    if (seen.has(visitKey)) break;
+    seen.add(visitKey);
+    let dir = path.dirname(current);
+    const base = path.basename(current).toLowerCase();
+    if ((base === 'embit-agent.mjs' || base === 'embit-agent.js') && path.basename(dir).toLowerCase() === 'bin') {
+      dir = path.dirname(dir);
+    }
+    if (isEmbitInstallRoot(dir)) return dir;
+    const next = wrapperTargetFile(current);
+    if (!next) return dir;
+    current = next;
+  }
+  return path.dirname(current);
+}
+
+function embitRuntimeInfo(root) {
+  for (const layout of RUNTIME_LAYOUTS) {
+    const dir = path.join(root, 'runtime', layout);
+    const main = path.join(dir, 'dist', 'main.mjs');
+    const meta = readJsonFile(path.join(dir, 'embit-runtime.json'), 256 * 1024);
+    if (!fs.existsSync(dir) && !fs.existsSync(main) && !meta) continue;
+    return {
+      layout,
+      dir,
+      enginePresent: fs.existsSync(main),
+      engineVersion: typeof meta?.engineVersion === 'string' ? meta.engineVersion : null,
+    };
+  }
+  return { layout: null, dir: null, enginePresent: false, engineVersion: null };
+}
+
+function withinDirectory(root, candidate) {
+  const rel = path.relative(root, candidate);
+  return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
+}
+
+function readProjectFile(projectRoot, relative, maxBytes = 1024 * 1024) {
+  try {
+    const root = fs.realpathSync(projectRoot);
+    const candidate = path.resolve(root, relative);
+    if (!withinDirectory(root, candidate)) return null;
+    const real = fs.realpathSync(candidate);
+    if (!withinDirectory(root, real)) return null;
+    const stat = fs.statSync(real);
+    if (!stat.isFile() || stat.size > maxBytes) return null;
+    return fs.readFileSync(real, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function withoutCmakeComments(source) {
+  const stripped = String(source || '').replace(/#\[(=*)\[[\s\S]*?\]\1\]/g, '');
+  let quoted = false;
+  let out = '';
+  for (let i = 0; i < stripped.length; i += 1) {
+    const ch = stripped[i];
+    if (ch === '\\' && quoted && i + 1 < stripped.length) {
+      out += ch + stripped[++i];
+    } else if (ch === '"') {
+      quoted = !quoted;
+      out += ch;
+    } else if (ch === '#' && !quoted) {
+      while (i < stripped.length && stripped[i] !== '\n') i += 1;
+      out += '\n';
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/** Read-only project profile/target summary matching Embit's `inspect --project`. */
+export function inspectEmbitProject(projectPath) {
+  const root = path.resolve(projectPath || '.');
+  const base = { profile: 'unknown', name: path.basename(root), manifest: null };
+  try {
+    if (!fs.statSync(root).isDirectory()) return base;
+  } catch {
+    return base;
+  }
+  const manifestText = readProjectFile(root, 'CMakeLists.txt');
+  const source = withoutCmakeComments(manifestText || '');
+  const idfInclude =
+    /\binclude\s*\(\s*"?(?:\$ENV\{IDF_PATH\}|\$\{IDF_PATH\})[\\/]tools[\\/]cmake[\\/]project\.cmake"?\s*\)/i;
+  const declaration = /\bproject\s*\(\s*(?:"([^"\r\n]+)"|([^\s)]+))/i.exec(source);
+  const declared = declaration?.[1] ?? declaration?.[2];
+  const result = {
+    ...base,
+    name: declared && !declared.includes('$') ? declared : base.name,
+    profile: idfInclude.test(source) && declaration ? 'esp-idf' : 'unknown',
+    manifest: manifestText === null ? null : path.join(root, 'CMakeLists.txt'),
+  };
+  const targets = [];
+  for (const relative of ['sdkconfig', 'build/CMakeCache.txt', 'sdkconfig.defaults']) {
+    const text = readProjectFile(root, relative);
+    if (text === null) continue;
+    const match = relative.endsWith('CMakeCache.txt')
+      ? /^IDF_TARGET(?::[^=\r\n]+)?=([^\s\r\n]+)/m.exec(text)
+      : /^CONFIG_IDF_TARGET="([^"\r\n]+)"/m.exec(text);
+    if (match) targets.push({ target: match[1], source: relative });
+  }
+  if (targets.length) {
+    result.target = targets[0].target;
+    result.targetSource = targets[0].source;
+    const configured = targets.filter(({ source: file }) => file !== 'sdkconfig.defaults');
+    if (new Set(configured.map(({ target }) => target)).size > 1) result.targetConflicts = configured;
+  }
+  return result;
+}
+
+function readEmbitGatewaySummary(stateRoot) {
+  const data = readJsonFile(path.join(stateRoot, 'gateway-client.json'), 128 * 1024);
+  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.url !== 'string') return null;
+  let host = '';
+  try {
+    const parsed = new URL(data.url);
+    if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+    host = parsed.host;
+  } catch {
+    return null;
+  }
+  return {
+    configured: true,
+    host,
+    tunneled: Boolean(data.sshTunnel),
+    fallbacks: Array.isArray(data.fallbacks) ? data.fallbacks.length : 0,
+  };
+}
+
+function embitProjectMcpConfigured(projectHome) {
+  const data = readJsonFile(path.join(projectHome, 'mcp.json'), 128 * 1024);
+  return Boolean(data?.mcpServers && typeof data.mcpServers === 'object' && data.mcpServers.embit);
+}
+
 /**
  * Embit stores per-project state under <EMBIT_HOME or <agentRoot>/.embit>/projects/<sha256-prefix>
  * (see embedded-agent/src/launcher.mjs). Keep this check in sync so the app can
  * initialize a project before launching `chat` for the first time.
  */
 export function embitProjectHome(agentExecutable, cwd, env = process.env) {
-  const agentRoot = path.dirname(path.resolve(agentExecutable));
+  const agentRoot = resolveEmbitRoot(agentExecutable) || path.dirname(path.resolve(agentExecutable));
   const stateRoot = path.resolve(cwd, env.EMBIT_HOME || path.join(agentRoot, '.embit'));
   let canonical;
   try {
@@ -125,44 +335,160 @@ export function readEmbitConfig(agentExecutable, cwd, env = process.env) {
   };
 }
 
-const MAX_CREDENTIAL_BYTES = 64 * 1024;
+const credentialCache = new Map();
 
-function loadCredentialStore(home, { strict = false } = {}) {
+function runWindowsDpapi(inputBase64, action) {
+  if (process.platform !== 'win32' || !['Protect', 'Unprotect'].includes(action)) {
+    throw new Error('Windows DPAPI credential protection is unavailable.');
+  }
+  const script = `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Security; $bytes = [Convert]::FromBase64String([Console]::In.ReadToEnd()); $entropy = [Text.Encoding]::UTF8.GetBytes('${CREDENTIAL_ENTROPY}'); $result = [Security.Cryptography.ProtectedData]::${action}($bytes, $entropy, [Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([Convert]::ToBase64String($result))`;
+  const powershell = path.join(
+    process.env.SystemRoot || 'C:/Windows',
+    'System32/WindowsPowerShell/v1.0/powershell.exe',
+  );
+  const result = spawnSync(
+    powershell,
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
+    { input: inputBase64, encoding: 'utf8', windowsHide: true, timeout: 15000, maxBuffer: 256 * 1024 },
+  );
+  const output = String(result.stdout || '').trim();
+  if (result.error || result.status !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(output)) {
+    throw new Error('Windows DPAPI credential operation failed; the existing file has been preserved.');
+  }
+  return output;
+}
+
+const defaultCredentialCrypto = Object.freeze({
+  protect(value) {
+    return runWindowsDpapi(Buffer.from(String(value), 'utf8').toString('base64'), 'Protect');
+  },
+  unprotect(ciphertext) {
+    const output = runWindowsDpapi(String(ciphertext), 'Unprotect');
+    return Buffer.from(output, 'base64').toString('utf8');
+  },
+});
+
+function credentialCodec(options = {}) {
+  const custom = options.credentialCrypto;
+  if (custom && typeof custom.protect === 'function' && typeof custom.unprotect === 'function') return custom;
+  return defaultCredentialCrypto;
+}
+
+function validateCredentialData(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  return Object.entries(data).every(([name, value]) => CREDENTIAL_KEY_RE.test(name) && typeof value === 'string');
+}
+
+function invalidCredentialError() {
+  return httpError(400, 'Embit 凭据文件不合法或无法解锁（保持原文件不变）', 'INVALID_CREDENTIALS');
+}
+
+function readCredentialStore(home, { strict = false, ...options } = {}) {
   const file = path.join(home, 'credentials.json');
   let stat;
   try {
     stat = fs.lstatSync(file);
   } catch (err) {
-    if (err?.code === 'ENOENT') return {};
+    if (err?.code === 'ENOENT') return { data: {}, source: 'missing', file };
     if (strict) throw httpError(400, 'Embit 凭据文件不可读', 'INVALID_CREDENTIALS');
-    return null;
+    return { data: null, source: null, file, error: true };
   }
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_CREDENTIAL_BYTES) {
-    if (strict) throw httpError(400, 'Embit 凭据文件不合法', 'INVALID_CREDENTIALS');
-    return null;
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > MAX_CREDENTIAL_BYTES) {
+    if (strict) throw invalidCredentialError();
+    return { data: null, source: null, file, error: true };
   }
+  let parsed;
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
-    return parsed;
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch {
     if (strict) throw httpError(400, 'Embit 凭据文件不是合法 JSON', 'INVALID_CREDENTIALS');
-    return null;
+    return { data: null, source: null, file, error: true };
   }
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.storage !== undefined) {
+    const codec = credentialCodec(options);
+    const validEnvelope =
+      parsed.storage === 'windows-dpapi' &&
+      parsed.schemaVersion === 1 &&
+      typeof parsed.ciphertext === 'string' &&
+      /^[A-Za-z0-9+/]+={0,2}$/.test(parsed.ciphertext);
+    if (!validEnvelope) {
+      if (strict) throw invalidCredentialError();
+      return { data: null, source: null, file, error: true };
+    }
+    let plain;
+    const cacheKey =
+      codec === defaultCredentialCrypto ? parsed.ciphertext : `custom:${parsed.ciphertext}`;
+    if (codec === defaultCredentialCrypto && credentialCache.has(cacheKey)) {
+      plain = credentialCache.get(cacheKey);
+    } else {
+      try {
+        plain = JSON.parse(codec.unprotect(parsed.ciphertext));
+      } catch {
+        if (strict) throw invalidCredentialError();
+        return { data: null, source: null, file, error: true };
+      }
+      if (codec === defaultCredentialCrypto) {
+        if (credentialCache.size >= 8) credentialCache.delete(credentialCache.keys().next().value);
+        credentialCache.set(cacheKey, plain);
+      }
+    }
+    if (!validateCredentialData(plain)) {
+      if (strict) throw invalidCredentialError();
+      return { data: null, source: null, file, error: true };
+    }
+    return { data: plain, source: 'windows-dpapi', file };
+  }
+  if (!validateCredentialData(parsed)) {
+    if (strict) throw invalidCredentialError();
+    return { data: null, source: null, file, error: true };
+  }
+  return { data: parsed, source: 'local-file', file };
 }
 
-function writeCredentialStore(home, store) {
+function resolveCredentialStore(existingSource, explicit, options = {}) {
+  if (explicit !== undefined && explicit !== null && explicit !== '') {
+    if (!CREDENTIAL_STORES.has(explicit)) {
+      throw httpError(400, '不支持的 Embit 凭据存储类型', 'INVALID_CREDENTIAL_STORE');
+    }
+    if (explicit === 'windows-dpapi' && !options.credentialCrypto && process.platform !== 'win32') {
+      throw httpError(400, 'Windows DPAPI 仅在 Windows 上可用', 'INVALID_CREDENTIAL_STORE');
+    }
+    return explicit;
+  }
+  if (existingSource === 'local-file' || existingSource === 'windows-dpapi') return existingSource;
+  return process.platform === 'win32' ? 'windows-dpapi' : 'file';
+}
+
+function writeCredentialStore(home, store, storage = 'file', options = {}) {
   const file = path.join(home, 'credentials.json');
-  const keys = Object.keys(store).filter((key) => typeof store[key] === 'string' && store[key]);
+  const keys = Object.keys(store).filter((key) => CREDENTIAL_KEY_RE.test(key) && typeof store[key] === 'string' && store[key]);
   if (!keys.length) {
     fs.rmSync(file, { force: true });
     return;
   }
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  const payload = `${JSON.stringify(Object.fromEntries(keys.map((key) => [key, store[key]])), null, 2)}\n`;
   try {
-    fs.writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 });
+    if (fs.lstatSync(home).isSymbolicLink()) throw new Error('credential directory must not be a link');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw httpError(400, 'Embit 凭据目录不合法', 'INVALID_CREDENTIALS');
+  }
+  const values = Object.fromEntries(keys.map((key) => [key, store[key]]));
+  let payload;
+  try {
+    payload =
+      storage === 'windows-dpapi'
+        ? {
+            schemaVersion: 1,
+            storage,
+            ciphertext: credentialCodec(options).protect(JSON.stringify(values)),
+          }
+        : values;
+  } catch (err) {
+    throw httpError(500, `写入 Embit 凭据失败：${err?.message || err}`, 'CREDENTIAL_WRITE_FAILED');
+  }
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmp, file);
   } catch (err) {
     try {
@@ -174,17 +500,25 @@ function writeCredentialStore(home, store) {
   }
 }
 
-function hasLocalApiKey(home, apiKeyEnv) {
-  if (!home || !API_KEY_ENV_RE.test(apiKeyEnv || '')) return false;
-  const store = loadCredentialStore(home);
-  return Boolean(store && typeof store[apiKeyEnv] === 'string' && store[apiKeyEnv]);
+function localCredentialState(home, apiKeyEnv, options = {}) {
+  if (!home || !API_KEY_ENV_RE.test(apiKeyEnv || '')) {
+    return { present: false, source: 'missing', error: false, data: {} };
+  }
+  const store = readCredentialStore(home, options);
+  if (!store.data) return { present: false, source: 'missing', error: Boolean(store.error), data: {} };
+  return {
+    present: typeof store.data[apiKeyEnv] === 'string' && Boolean(store.data[apiKeyEnv]),
+    source: store.source,
+    error: false,
+    data: store.data,
+  };
 }
 
 export function saveEmbitProjectCredential(
   agentExecutable,
   cwd,
   env = process.env,
-  { apiKeyEnv = 'EMBIT_API_KEY', apiKey } = {},
+  { apiKeyEnv = 'EMBIT_API_KEY', apiKey, credentialStore, credentialCrypto } = {},
 ) {
   if (!agentExecutable) throw httpError(400, '未检测到 Embit 可执行文件', 'EMBIT_UNAVAILABLE');
   const cleanKeyEnv = String(apiKeyEnv || 'EMBIT_API_KEY').trim();
@@ -193,28 +527,33 @@ export function saveEmbitProjectCredential(
   if (!cleanKey || cleanKey.length > 4096 || /[\x00-\x1f\x7f]/.test(cleanKey)) {
     throw httpError(400, 'API Key 不能为空且不能包含控制字符', 'INVALID_API_KEY');
   }
+  const options = { credentialCrypto };
   const home = embitProjectHome(path.resolve(agentExecutable), path.resolve(cwd || '.'), env);
-  const store = loadCredentialStore(home, { strict: true }) || {};
-  store[cleanKeyEnv] = cleanKey;
-  writeCredentialStore(home, store);
-  return { ok: true, apiKeyEnv: cleanKeyEnv, apiKeyPresent: true };
+  const existing = readCredentialStore(home, { strict: true, ...options });
+  const storage = resolveCredentialStore(existing.source, credentialStore, options);
+  const store = { ...(existing.data || {}), [cleanKeyEnv]: cleanKey };
+  writeCredentialStore(home, store, storage, options);
+  return { ok: true, apiKeyEnv: cleanKeyEnv, apiKeyPresent: true, credentialStore: storage };
 }
 
 export function clearEmbitProjectCredential(
   agentExecutable,
   cwd,
   env = process.env,
-  { apiKeyEnv = 'EMBIT_API_KEY' } = {},
+  { apiKeyEnv = 'EMBIT_API_KEY', credentialCrypto } = {},
 ) {
   if (!agentExecutable) throw httpError(400, '未检测到 Embit 可执行文件', 'EMBIT_UNAVAILABLE');
   const cleanKeyEnv = String(apiKeyEnv || 'EMBIT_API_KEY').trim();
   if (!API_KEY_ENV_RE.test(cleanKeyEnv)) throw httpError(400, 'API Key 环境变量名不合法', 'INVALID_KEY_ENV');
+  const options = { credentialCrypto };
   const home = embitProjectHome(path.resolve(agentExecutable), path.resolve(cwd || '.'), env);
-  const store = loadCredentialStore(home, { strict: true }) || {};
+  const existing = readCredentialStore(home, { strict: true, ...options });
+  const store = { ...(existing.data || {}) };
   const removed = Object.prototype.hasOwnProperty.call(store, cleanKeyEnv);
   if (removed) {
     delete store[cleanKeyEnv];
-    writeCredentialStore(home, store);
+    const storage = resolveCredentialStore(existing.source, undefined, options);
+    writeCredentialStore(home, store, storage, options);
   }
   return { ok: true, removed, apiKeyEnv: cleanKeyEnv, apiKeyPresent: Boolean(env[cleanKeyEnv]) };
 }
@@ -225,73 +564,99 @@ export function copyEmbitProjectCredential({
   toCwd,
   env = process.env,
   apiKeyEnv = 'EMBIT_API_KEY',
+  credentialStore,
+  credentialCrypto,
 } = {}) {
   if (!agentExecutable || !fromCwd || !toCwd) return false;
   const cleanKeyEnv = API_KEY_ENV_RE.test(apiKeyEnv || '') ? apiKeyEnv : 'EMBIT_API_KEY';
+  const options = { credentialCrypto };
   const executable = path.resolve(agentExecutable);
   const fromHome = embitProjectHome(executable, path.resolve(fromCwd), env);
   const toHome = embitProjectHome(executable, path.resolve(toCwd), env);
   if (fromHome === toHome) return false;
-  const source = loadCredentialStore(fromHome);
-  const value = source && typeof source[cleanKeyEnv] === 'string' ? source[cleanKeyEnv] : '';
+  const source = readCredentialStore(fromHome, options);
+  const value = source.data && typeof source.data[cleanKeyEnv] === 'string' ? source.data[cleanKeyEnv] : '';
   if (!value) return false;
-  const target = loadCredentialStore(toHome, { strict: true }) || {};
-  if (typeof target[cleanKeyEnv] === 'string' && target[cleanKeyEnv]) return false;
-  target[cleanKeyEnv] = value;
-  writeCredentialStore(toHome, target);
+  const target = readCredentialStore(toHome, { strict: true, ...options });
+  if (target.data && typeof target.data[cleanKeyEnv] === 'string' && target.data[cleanKeyEnv]) return false;
+  const storage = resolveCredentialStore(
+    target.source === 'missing' ? source.source : target.source,
+    credentialStore,
+    options,
+  );
+  writeCredentialStore(toHome, { ...(target.data || {}), [cleanKeyEnv]: value }, storage, options);
   return true;
 }
 
 /** Read-only Embit installation/project readiness for the launch UI. */
-export function describeEmbit(agentExecutable, cwd, env = process.env) {
+export function describeEmbit(agentExecutable, cwd, env = process.env, options = {}) {
   const projectPath = path.resolve(cwd || '.');
   if (!agentExecutable) {
     return { installed: false, name: 'Embit', projectPath };
   }
   const executable = path.resolve(agentExecutable);
-  const agentRoot = path.dirname(executable);
-  let version = null;
-  try {
-    version = JSON.parse(fs.readFileSync(path.join(agentRoot, 'package.json'), 'utf8')).version || null;
-  } catch {
-    // version is optional
+  const agentRoot = resolveEmbitRoot(executable) || path.dirname(executable);
+  let version = readJsonFile(path.join(agentRoot, 'package.json'), 256 * 1024)?.version || null;
+  const runtime = embitRuntimeInfo(agentRoot);
+  if (!version && runtime.dir) {
+    version = readJsonFile(path.join(runtime.dir, 'package.json'), 256 * 1024)?.version || null;
   }
-  let engineVersion = null;
-  try {
-    engineVersion =
-      JSON.parse(fs.readFileSync(path.join(agentRoot, 'runtime', 'kimi-code', 'embit-runtime.json'), 'utf8')).engineVersion ||
-      null;
-  } catch {
-    // engine metadata is optional
-  }
-  const enginePresent = fs.existsSync(path.join(agentRoot, 'runtime', 'kimi-code', 'dist', 'main.mjs'));
   const config = readEmbitConfig(executable, projectPath, env);
   const modelEnv = Boolean(env.EMBIT_MODEL);
   const baseUrlEnv = Boolean(env.EMBIT_BASE_URL);
   const apiKeyEnv = API_KEY_ENV_RE.test(config.apiKeyEnv || '') ? config.apiKeyEnv : 'EMBIT_API_KEY';
   const envKeyPresent = Boolean(env[apiKeyEnv]);
   const projectHome = config.configFile ? path.dirname(config.configFile) : embitProjectHome(executable, projectPath, env);
-  const localKeyPresent = !envKeyPresent && hasLocalApiKey(projectHome, apiKeyEnv);
+  const stateRoot = path.resolve(projectPath, env.EMBIT_HOME || path.join(agentRoot, '.embit'));
+  const localKey = envKeyPresent
+    ? { present: false, source: 'missing', error: false }
+    : localCredentialState(projectHome, apiKeyEnv, { credentialCrypto: options.credentialCrypto });
+  const localSource = localKey.present ? localKey.source : null;
+  const apiKeyPresent = envKeyPresent || localKey.present;
+  const modelReady = Boolean(config.model && config.providerType && config.baseUrl);
+  const managedModel = config.defaultModelKey === 'embit-default';
+  const launchReady =
+    config.initialized &&
+    Boolean(config.defaultModelKey) &&
+    (!managedModel || (modelReady && apiKeyPresent));
+  const gateway = readEmbitGatewaySummary(stateRoot);
   return {
     installed: true,
     name: 'Embit',
     path: executable,
+    root: agentRoot,
     version,
-    engineVersion,
-    enginePresent,
+    engineVersion: runtime.engineVersion,
+    enginePresent: runtime.enginePresent,
+    runtimeLayout: runtime.layout,
+    agentPresent: fs.existsSync(path.join(agentRoot, 'agents', 'embedded.md')),
+    nodePresent:
+      Boolean(env.EMBIT_NODE && fs.existsSync(env.EMBIT_NODE)) ||
+      fs.existsSync(path.join(agentRoot, 'tools', process.platform === 'win32' ? 'node.exe' : 'node')),
     projectPath,
-    configHome: path.dirname(config.configFile || ''),
+    projectInfo: inspectEmbitProject(projectPath),
+    configHome: projectHome,
     configFile: config.configFile,
     initialized: config.initialized,
     modelConfigured: config.modelConfigured,
+    modelReady,
+    managedModel,
+    launchReady,
     defaultModelKey: config.defaultModelKey,
     model: config.model,
     providerType: config.providerType,
     baseUrl: config.baseUrl,
     apiKeyEnv,
     usesMagpie: config.usesMagpie,
-    apiKeyPresent: envKeyPresent || localKeyPresent,
-    apiKeySource: envKeyPresent ? 'environment' : localKeyPresent ? 'local-file' : 'missing',
+    apiKeyPresent,
+    apiKeySource: envKeyPresent ? 'environment' : localSource || 'missing',
+    credentialStore: envKeyPresent ? null : localSource,
+    credentialError: localKey.error,
+    mcpConfigured: embitProjectMcpConfigured(projectHome),
+    gatewayConfigured: Boolean(gateway?.configured),
+    gatewayHost: gateway?.host || null,
+    gatewayTunneled: Boolean(gateway?.tunneled),
+    gatewayFallbacks: gateway?.fallbacks || 0,
     modelEnvConfigured: modelEnv && baseUrlEnv,
     modelEnvMismatch: modelEnv !== baseUrlEnv,
   };
@@ -518,7 +883,7 @@ function defaultEmbitRun(command, args, { env = process.env, cwd, timeout = 3000
 }
 
 function resolveEmbitInitInvocation(agentExecutable) {
-  const root = path.dirname(agentExecutable);
+  const root = resolveEmbitRoot(agentExecutable) || path.dirname(agentExecutable);
   const entry = path.join(root, 'bin', 'embit-agent.mjs');
   if (fs.existsSync(entry)) {
     const bundledNode = path.join(root, 'tools', process.platform === 'win32' ? 'node.exe' : 'node');
@@ -554,6 +919,8 @@ export async function initializeAndConfigureEmbitProject({
   apiKeyEnv = 'EMBIT_API_KEY',
   apiKey = '',
   credentialSourceProject = '',
+  credentialStore,
+  credentialCrypto,
   run = defaultEmbitRun,
 } = {}) {
   if (!agentExecutable) throw httpError(400, '未检测到 Embit 可执行文件', 'EMBIT_UNAVAILABLE');
@@ -623,7 +990,12 @@ export async function initializeAndConfigureEmbitProject({
   let credentialSaved = false;
   let credentialCopied = false;
   if (apiKey) {
-    saveEmbitProjectCredential(executable, projectPath, env, { apiKeyEnv: cleanKeyEnv, apiKey });
+    saveEmbitProjectCredential(executable, projectPath, env, {
+      apiKeyEnv: cleanKeyEnv,
+      apiKey,
+      credentialStore,
+      credentialCrypto,
+    });
     credentialSaved = true;
   } else if (credentialSourceProject) {
     credentialCopied = copyEmbitProjectCredential({
@@ -632,6 +1004,8 @@ export async function initializeAndConfigureEmbitProject({
       toCwd: projectPath,
       env,
       apiKeyEnv: cleanKeyEnv,
+      credentialStore,
+      credentialCrypto,
     });
   }
   return { ...result, initializedNow, credentialSaved, credentialCopied };

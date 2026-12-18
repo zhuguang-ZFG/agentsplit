@@ -85,6 +85,7 @@ test('describeEmbit reports install, project initialization and env readiness', 
     assert.equal(fresh.version, '0.5.0');
     assert.equal(fresh.engineVersion, '2.10.1');
     assert.equal(fresh.enginePresent, true);
+    assert.equal(fresh.runtimeLayout, 'kimi-code');
     assert.equal(fresh.initialized, false);
     assert.equal(fresh.modelConfigured, false);
     assert.equal(fresh.apiKeyPresent, false);
@@ -154,6 +155,9 @@ test('identifyArgv recognizes Embit branded Kimi runtime without stealing Kimi C
   const embitRuntime =
     '"D:\\Users\\kimi\\embedded-agent\\tools\\node.exe" "D:\\Users\\kimi\\embedded-agent\\runtime\\kimi-code\\dist\\main.mjs" --agent-file "D:\\Users\\kimi\\embedded-agent\\agents\\embedded.md"';
   assert.equal(identifyArgv(embitRuntime, index)?.agentId, 'embit');
+  const embitRuntime07 =
+    '"D:\\Users\\kimi\\Embit\\tools\\node.exe" "D:\\Users\\kimi\\Embit\\runtime\\embit\\dist\\main.mjs" --session "C:\\Users\\me\\.embit\\sessions\\s1.jsonl"';
+  assert.equal(identifyArgv(embitRuntime07, index)?.agentId, 'embit');
   assert.equal(identifyArgv('cmd.exe /c D:\\Users\\kimi\\embedded-agent\\embit-agent.cmd chat --project D:\\proj', index)?.agentId, 'embit');
   assert.equal(identifyArgv('node C:\\Users\\kimi\\embedded-agent\\bin\\embit-agent.mjs chat', index)?.agentId, 'embit');
   assert.equal(identifyArgv('node /usr/local/lib/node_modules/@moonshot-ai/kimi-code/dist/main.mjs', index)?.agentId, 'kimi');

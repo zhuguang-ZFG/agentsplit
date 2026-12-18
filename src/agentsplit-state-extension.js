@@ -32,8 +32,15 @@ export default function agentsplitStateExtension(pi) {
     return 'pi';
   };
   const agent = detectAgent();
+  // Nested OMP sessions inherit OMPCODE=1 from their parent; they must not
+  // overwrite the root pane's state/session with a short-lived child session.
+  if (agent === 'omp' && env.OMPCODE === '1') return;
   const detectConfigDir = () => {
     const home = env.USERPROFILE || env.HOME || '';
+    const profile = agent === 'omp' ? String(env.OMP_PROFILE || '').trim() : '';
+    if (profile && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(profile)) {
+      return path.join(home, '.omp', 'profiles', profile, 'agent');
+    }
     const override = env.PI_CODING_AGENT_DIR;
     if (override) {
       const expanded = String(override).replace(/^~(?=$|[\\/])/, home);
@@ -45,14 +52,24 @@ export default function agentsplitStateExtension(pi) {
     const dir = detectConfigDir();
     const extDir = path.join(dir, 'extensions');
     if (agent === 'omp') {
-      if (!fs.existsSync(path.join(extDir, 'herdr-omp-agent-state.ts'))) return false;
-      try {
-        const config = fs.readFileSync(path.join(dir, 'config.yml'), 'utf8');
-        const disabled = config.match(/^disabledExtensions:\s*\[([^\]]*)\]/m)?.[1] || '';
-        return !disabled.includes('herdr-omp-agent-state');
-      } catch {
-        return true;
-      }
+      const readConfig = (file) => {
+        try {
+          return fs.readFileSync(file, 'utf8');
+        } catch {
+          return '';
+        }
+      };
+      const globalConfig = readConfig(path.join(dir, 'config.yml'));
+      const projectConfig = readConfig(path.join(process.cwd(), '.omp', 'config.yml'));
+      const configured =
+        fs.existsSync(path.join(extDir, 'herdr-omp-agent-state.ts')) ||
+        `${globalConfig}\n${projectConfig}`.includes('herdr-omp-agent-state');
+      if (!configured) return false;
+      const disabledText = `${globalConfig}\n${projectConfig}`
+        .split(/\r?\n/)
+        .filter((line) => /herdr-omp-agent-state/i.test(line) && /disabledExtensions|^\s*-\s*/.test(line))
+        .join('\n');
+      return !disabledText;
     }
     return fs.existsSync(path.join(extDir, 'herdr-agent-state.ts'));
   };

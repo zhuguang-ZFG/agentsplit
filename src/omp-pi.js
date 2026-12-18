@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const OMP_PROFILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 function homeDir(env) {
   return env.USERPROFILE || env.HOME || os.homedir();
@@ -50,24 +51,238 @@ function countExtensionFiles(dir) {
   }
 }
 
+function extensionFileNames(dir) {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && /\.(?:[cm]?[jt]s)$/i.test(entry.name) && !/\.bak/i.test(entry.name))
+      .map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+}
+
+function countDirectoryEntries(dir, predicate = () => true) {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => !entry.name.startsWith('.') && predicate(entry)).length;
+  } catch {
+    return 0;
+  }
+}
+
+function stripYamlComment(line) {
+  let quote = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"') {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
+  }
+  return line;
+}
+
+function parseYamlScalar(raw) {
+  const text = stripYamlComment(String(raw || '')).trim();
+  if (!text) return '';
+  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
+    return text.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+  }
+  if (text.length >= 2 && text.startsWith("'") && text.endsWith("'")) {
+    return text.slice(1, -1).replace(/''/g, "'");
+  }
+  return text;
+}
+
+function parseInlineYamlList(raw) {
+  const text = stripYamlComment(String(raw || '')).trim();
+  if (!text.startsWith('[') || !text.endsWith(']')) return null;
+  const inner = text.slice(1, -1);
+  const items = [];
+  let current = '';
+  let quote = null;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (quote) {
+      current += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < inner.length) {
+        current += inner[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === ',') {
+      const value = parseYamlScalar(current);
+      if (value) items.push(value);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  const last = parseYamlScalar(current);
+  if (last) items.push(last);
+  return items;
+}
+
+function topLevelMatch(lines, key) {
+  const re = new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\s*(.*)$`);
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = re.exec(lines[i]);
+    if (match) return { index: i, rest: match[1] };
+  }
+  return null;
+}
+
+function indentedBlock(lines, startIndex) {
+  const block = [];
+  for (let i = startIndex + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line.trim()) {
+      block.push(line);
+      continue;
+    }
+    if (!/^[ \t]/.test(line)) break;
+    block.push(line);
+  }
+  return block;
+}
+
+function parseYamlField(text, key) {
+  const lines = String(text || '').split(/\r?\n/);
+  const found = topLevelMatch(lines, key);
+  if (!found || !found.rest.trim()) return '';
+  return parseYamlScalar(found.rest);
+}
+
+function parseYamlMap(text, key) {
+  const lines = String(text || '').split(/\r?\n/);
+  const found = topLevelMatch(lines, key);
+  if (!found) return {};
+  const out = {};
+  const inline = parseInlineYamlList(found.rest);
+  if (inline) return out;
+  if (found.rest.trim().startsWith('{') && found.rest.trim().endsWith('}')) {
+    for (const part of found.rest.trim().slice(1, -1).split(',')) {
+      const match = /^\s*([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(part);
+      if (match) out[match[1]] = parseYamlScalar(match[2]);
+    }
+    return out;
+  }
+  let childIndent = null;
+  for (const line of indentedBlock(lines, found.index)) {
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const indent = /^[ \t]*/.exec(line)[0].length;
+    if (childIndent === null) childIndent = indent;
+    if (indent !== childIndent) continue;
+    const match = /^[ \t]+([A-Za-z0-9_.-]+):\s*(.*)$/.exec(line);
+    if (!match) continue;
+    out[match[1]] = parseYamlScalar(match[2]);
+  }
+  return out;
+}
+
+function parseYamlList(text, key) {
+  const lines = String(text || '').split(/\r?\n/);
+  const found = topLevelMatch(lines, key);
+  if (!found) return [];
+  const rest = found.rest.trim();
+  if (rest.startsWith('[')) return parseInlineYamlList(rest) || [];
+  const items = [];
+  for (const line of indentedBlock(lines, found.index)) {
+    const match = /^[ \t]+-\s*(.*)$/.exec(line);
+    if (!match) continue;
+    const value = parseYamlScalar(match[1]);
+    if (value) items.push(value);
+  }
+  return items;
+}
+
+function parseOmpConfig(text) {
+  const source = String(text || '');
+  if (!source.trim()) {
+    return {
+      modelRoles: {},
+      defaultModel: '',
+      defaultThinkingLevel: '',
+      themeName: '',
+      providers: {},
+      extensions: [],
+      disabledExtensions: [],
+    };
+  }
+  const modelRoles = parseYamlMap(source, 'modelRoles');
+  const defaultModel = parseYamlField(source, 'defaultModel');
+  const themeScalar = parseYamlField(source, 'theme');
+  const themeMap = parseYamlMap(source, 'theme');
+  return {
+    modelRoles,
+    defaultModel,
+    defaultThinkingLevel: parseYamlField(source, 'defaultThinkingLevel'),
+    themeName: themeScalar || themeMap.dark || themeMap.light || '',
+    providers: parseYamlMap(source, 'providers'),
+    extensions: parseYamlList(source, 'extensions'),
+    disabledExtensions: parseYamlList(source, 'disabledExtensions'),
+  };
+}
+
+function ompProfileName(env) {
+  const raw = String(env.OMP_PROFILE || '').trim();
+  return OMP_PROFILE_RE.test(raw) ? raw : '';
+}
+
 function configDirFor(agent, env) {
+  if (agent === 'omp') {
+    const profile = ompProfileName(env);
+    if (profile) return path.join(homeDir(env), '.omp', 'profiles', profile, 'agent');
+    const override = env.PI_CODING_AGENT_DIR ? expandHome(env.PI_CODING_AGENT_DIR, env) : '';
+    if (override) return path.resolve(override);
+    return path.join(homeDir(env), '.omp', 'agent');
+  }
   const override = env.PI_CODING_AGENT_DIR ? expandHome(env.PI_CODING_AGENT_DIR, env) : '';
   if (override) return path.resolve(override);
-  return path.join(homeDir(env), agent === 'pi' ? '.pi' : '.omp', 'agent');
+  return path.join(homeDir(env), '.pi', 'agent');
+}
+
+function herdrExtensionDisabled(config, marker = 'herdr-omp-agent-state') {
+  return (config.disabledExtensions || []).some((entry) => entry.toLowerCase().includes(marker));
 }
 
 /** True when the user already has the matching herdr state extension installed and enabled. */
-export function hasHerdrExtension(agentId, env = process.env) {
+export function hasHerdrExtension(agentId, env = process.env, projectPath = '') {
   const configDir = configDirFor(agentId, env);
   if (agentId === 'pi') {
     return fs.existsSync(path.join(configDir, 'extensions', 'herdr-agent-state.ts'));
   }
   if (agentId === 'omp') {
-    const file = path.join(configDir, 'extensions', 'herdr-omp-agent-state.ts');
-    if (!fs.existsSync(file)) return false;
-    const config = readTextCapped(path.join(configDir, 'config.yml'), 512 * 1024) || '';
-    const disabled = config.match(/^disabledExtensions:\s*\[([^\]]*)\]/m)?.[1] || '';
-    return !disabled.includes('herdr-omp-agent-state');
+    const configText = readTextCapped(path.join(configDir, 'config.yml'), 512 * 1024) || '';
+    const config = parseOmpConfig(configText);
+    const projectConfigText = projectPath
+      ? readTextCapped(path.join(path.resolve(projectPath), '.omp', 'config.yml'), 512 * 1024) || ''
+      : '';
+    const projectConfig = parseOmpConfig(projectConfigText);
+    const local = extensionFileNames(path.join(configDir, 'extensions'));
+    const candidates = [
+      ...local,
+      ...(config.extensions || []),
+      ...(projectConfig.extensions || []),
+    ].map((entry) => String(entry || '').replace(/\\/g, '/'));
+    const active = candidates.some((entry) => entry.toLowerCase().includes('herdr-omp-agent-state'));
+    if (!active) return false;
+    return !herdrExtensionDisabled(config) && !herdrExtensionDisabled(projectConfig);
   }
   return false;
 }
@@ -99,6 +314,11 @@ export function installGlobalStateExtensions(env = process.env, logger = console
   } else {
     if (fs.existsSync(path.join(home, '.pi', 'agent'))) targets.push(path.join(home, '.pi', 'agent'));
     if (fs.existsSync(path.join(home, '.omp', 'agent'))) targets.push(path.join(home, '.omp', 'agent'));
+  }
+  const profile = ompProfileName(env);
+  if (profile) {
+    const profileDir = path.join(home, '.omp', 'profiles', profile, 'agent');
+    if (fs.existsSync(profileDir)) targets.push(profileDir);
   }
   const installed = [];
   for (const dir of new Set(targets)) {
@@ -151,9 +371,43 @@ function sameDirectory(a, b) {
   return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
 }
 
-function mcpServerCount(configDir) {
-  const mcp = readJsonFile(path.join(configDir, 'mcp.json'));
-  return mcp?.mcpServers && typeof mcp.mcpServers === 'object' ? Object.keys(mcp.mcpServers).length : 0;
+function mcpServerCount(configDir, projectPath) {
+  const servers = new Set();
+  const disabled = new Set();
+  for (const file of [path.join(configDir, 'mcp.json'), path.join(projectPath, '.omp', 'mcp.json')]) {
+    const doc = readJsonFile(file);
+    if (!doc || typeof doc !== 'object') continue;
+    if (doc.mcpServers && typeof doc.mcpServers === 'object' && !Array.isArray(doc.mcpServers)) {
+      for (const name of Object.keys(doc.mcpServers)) servers.add(name);
+    }
+    if (Array.isArray(doc.disabledServers)) {
+      for (const name of doc.disabledServers) {
+        if (typeof name === 'string') disabled.add(name);
+      }
+    }
+  }
+  const active = [...servers].filter((name) => !disabled.has(name));
+  return { total: servers.size, active: active.length, disabled: servers.size - active.length };
+}
+
+function lspServerCount(configDir) {
+  const doc = readJsonFile(path.join(configDir, 'lsp.json'));
+  if (!doc || typeof doc !== 'object') return 0;
+  if (Array.isArray(doc.servers)) return doc.servers.length;
+  if (doc.servers && typeof doc.servers === 'object') return Object.keys(doc.servers).length;
+  return 0;
+}
+
+function ompProfileList(env) {
+  try {
+    return fs
+      .readdirSync(path.join(homeDir(env), '.omp', 'profiles'), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+  } catch {
+    return [];
+  }
 }
 
 const ompVersionCache = new Map();
@@ -210,6 +464,7 @@ export function describePi(executablePath, cwd, env = process.env) {
   const localExtensions = countExtensionFiles(path.join(configDir, 'extensions'));
   const credentialProviders = auth && typeof auth === 'object' ? Object.keys(auth).length : 0;
   const herdrExtension = hasHerdrExtension('pi', env);
+  const mcp = mcpServerCount(configDir, projectPath);
   return {
     installed: true,
     id: 'pi',
@@ -228,9 +483,26 @@ export function describePi(executablePath, cwd, env = process.env) {
     extensionPackages: packages,
     localExtensions,
     herdrExtension,
-    mcpServers: mcpServerCount(configDir),
+    mcpServers: mcp.active,
+    mcpTotal: mcp.total,
     isHomeDir: sameDirectory(projectPath, homeDir(env)),
   };
+}
+
+function configuredExtensionCount(configDir, configured) {
+  const localNames = new Set(extensionFileNames(path.join(configDir, 'extensions')).map((name) => name.toLowerCase()));
+  const seen = new Set();
+  let extra = 0;
+  for (const entry of configured || []) {
+    const normalized = String(entry || '').trim();
+    if (!normalized) continue;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const base = path.basename(normalized.replace(/\\/g, '/')).toLowerCase();
+    if (!localNames.has(base)) extra += 1;
+  }
+  return extra;
 }
 
 /** Read-only Oh My Pi installation/model/extension readiness for the launch UI. */
@@ -240,21 +512,29 @@ export function describeOmp(executablePath, cwd, env = process.env) {
   const executable = path.resolve(executablePath);
   const configDir = configDirFor('omp', env);
   const configFile = path.join(configDir, 'config.yml');
-  const configText = readTextCapped(configFile, 512 * 1024) || '';
-  let modelLabel = null;
-  const rolesBlock = configText.match(/^modelRoles:\s*\r?\n((?:[ \t]+.*(?:\r?\n|$))*)/m);
-  if (rolesBlock) {
-    const defaultRole = rolesBlock[1].match(/^[ \t]+default:\s*["']?([^"'\r\n#]+?)["']?\s*(?:#.*)?$/m);
-    if (defaultRole) modelLabel = defaultRole[1].trim();
-  }
-  if (!modelLabel) {
-    const fallback = configText.match(/^defaultModel:\s*["']?([^"'\r\n#]+?)["']?\s*(?:#.*)?$/m);
-    if (fallback) modelLabel = fallback[1].trim();
-  }
+  const globalText = readTextCapped(configFile, 512 * 1024) || '';
+  const projectConfigFile = path.join(projectPath, '.omp', 'config.yml');
+  const projectText = readTextCapped(projectConfigFile, 512 * 1024) || '';
+  const globalConfig = parseOmpConfig(globalText);
+  const projectConfig = parseOmpConfig(projectText);
+  const modelRoles = { ...globalConfig.modelRoles, ...projectConfig.modelRoles };
+  const modelLabel = modelRoles.default || projectConfig.defaultModel || globalConfig.defaultModel || null;
+  const configuredExtensions = [...new Set([...globalConfig.extensions, ...projectConfig.extensions])];
+  const disabledExtensions = [...new Set([...globalConfig.disabledExtensions, ...projectConfig.disabledExtensions])];
   const localExtensions = countExtensionFiles(path.join(configDir, 'extensions'));
-  const herdrExtension = hasHerdrExtension('omp', env);
+  const configuredExtra = configuredExtensionCount(configDir, configuredExtensions);
+  const herdrExtension = hasHerdrExtension('omp', env, projectPath);
+  const mcp = mcpServerCount(configDir, projectPath);
   const modelsPresent =
     fs.existsSync(path.join(configDir, 'models.yml')) || fs.existsSync(path.join(configDir, 'models.json'));
+  const profiles = ompProfileList(env);
+  const profile = ompProfileName(env) || 'default';
+  const profileSource = ompProfileName(env)
+    ? 'OMP_PROFILE'
+    : env.PI_CODING_AGENT_DIR
+      ? 'PI_CODING_AGENT_DIR'
+      : 'default';
+  const projectConfigExists = fs.existsSync(projectConfigFile);
   return {
     installed: true,
     id: 'omp',
@@ -263,13 +543,38 @@ export function describeOmp(executablePath, cwd, env = process.env) {
     version: detectOmpVersion(executable),
     projectPath,
     configDir,
+    configFile,
     configExists: fs.existsSync(configFile),
+    profile,
+    profileSource,
+    profiles,
+    projectConfigExists,
+    projectConfigFile,
     modelLabel,
+    modelRoles,
+    modelRoleCount: Object.keys(modelRoles).length,
+    defaultThinkingLevel: projectConfig.defaultThinkingLevel || globalConfig.defaultThinkingLevel || null,
+    themeName: projectConfig.themeName || globalConfig.themeName || null,
+    providersCount: new Set([...Object.keys(globalConfig.providers), ...Object.keys(projectConfig.providers)]).size,
     modelsPresent,
-    extensionCount: localExtensions,
+    extensionCount: localExtensions + configuredExtra,
     localExtensions,
+    configuredExtensions,
+    disabledExtensions,
     herdrExtension,
-    mcpServers: mcpServerCount(configDir),
+    agentSplitExtension: hasAgentSplitExtension('omp', env),
+    stateChannelMode: herdrExtension ? 'bridge' : 'full',
+    mcpServers: mcp.active,
+    mcpTotal: mcp.total,
+    mcpDisabled: mcp.disabled,
+    lspServers: lspServerCount(configDir),
+    skillsCount: countDirectoryEntries(path.join(configDir, 'skills')),
+    agentsCount: countDirectoryEntries(path.join(configDir, 'agents'), (entry) => entry.isFile() && /\.md$/i.test(entry.name)),
+    builtinAgentsCount: countDirectoryEntries(
+      path.join(configDir, 'agents-builtin'),
+      (entry) => entry.isFile() && /\.md$/i.test(entry.name),
+    ),
+    hooksCount: countDirectoryEntries(path.join(configDir, 'hooks'), (entry) => entry.isFile()),
     isHomeDir: sameDirectory(projectPath, homeDir(env)),
   };
 }

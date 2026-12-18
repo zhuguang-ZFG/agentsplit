@@ -144,7 +144,7 @@ const rawCatalog = [
       '~/embedded-agent/embit-agent.cmd',
     ],
     aliases: ['embit-agent', 'embedded-agent'],
-    packageHints: ['embedded-agent/runtime/kimi-code', 'agents/embedded.md', 'embit-agent'],
+    packageHints: ['embedded-agent/runtime/kimi-code', 'runtime/embit', 'agents/embedded.md', 'embit-agent'],
     manifest: 'embit.toml',
     glyph: 'E',
     color: '#5eead4',
