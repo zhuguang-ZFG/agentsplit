@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { resolveMagpieApiKey, resolveMagpieUrl } from './magpie.js';
@@ -8,7 +9,6 @@ import { resolveMagpieApiKey, resolveMagpieUrl } from './magpie.js';
 const PROVIDER_TYPES = new Set(['openai', 'openai_responses', 'kimi', 'anthropic']);
 const MODEL_RE = /^[A-Za-z0-9_.@+:/[\]-]{1,200}$/;
 const API_KEY_ENV_RE = /^[A-Z_][A-Z0-9_]{1,60}$/;
-const MODEL_KEY_RE = /^[A-Za-z0-9._-]+$/;
 const MAX_CREDENTIAL_BYTES = 128 * 1024;
 const CREDENTIAL_ENTROPY = 'Embit.credentials.v1';
 const CREDENTIAL_KEY_RE = /^[A-Z_][A-Z0-9_]*$/;
@@ -917,8 +917,9 @@ export function configureEmbitProject({
     throw httpError(409, 'Embit 工程尚未初始化，请先启动一次 Embit（首次启动会自动初始化）或运行 embit-agent init', 'EMBIT_NOT_INITIALIZED');
   }
   let text = fs.readFileSync(current.configFile, 'utf8');
-  const candidateKey = /^\s*default_model\s*=\s*"([^"]+)"/m.exec(text)?.[1];
-  const modelKey = candidateKey && MODEL_KEY_RE.test(candidateKey) ? candidateKey : 'embit-default';
+  // Match `embit-agent model configure`: always manage the canonical
+  // embit-default model key/provider pair that Embit's model status/test read.
+  const modelKey = 'embit-default';
   text = ensureDefaultModel(text, modelKey);
   text = upsertTomlSection(text, 'providers.embit', [
     ['type', JSON.stringify(cleanProvider)],
@@ -963,6 +964,373 @@ export function embitMagpieRuntimeEnv(agentExecutable, cwd, env = process.env) {
   if (!config.initialized || !config.usesMagpie) return {};
   const keyName = API_KEY_ENV_RE.test(config.apiKeyEnv || '') ? config.apiKeyEnv : 'EMBIT_API_KEY';
   return { [keyName]: resolveMagpieApiKey({ env }) };
+}
+
+function existingDirectory(candidate) {
+  if (typeof candidate !== 'string' || !candidate || candidate.includes('\0')) return null;
+  try {
+    const resolved = path.resolve(candidate);
+    return fs.statSync(resolved).isDirectory() ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+function existingFile(candidate) {
+  if (typeof candidate !== 'string' || !candidate || candidate.includes('\0')) return null;
+  try {
+    const resolved = path.resolve(candidate);
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) return null;
+    if (process.platform !== 'win32') fs.accessSync(resolved, fs.constants.X_OK);
+    return resolved;
+  } catch {
+    return null;
+  }
+}
+
+function pathLookup(name, env = process.env, extraDirs = []) {
+  if (!name || /[\\/]/.test(name)) return existingFile(name);
+  const pathValue =
+    Object.entries(env).find(([key]) => key.toLowerCase() === 'path')?.[1] ?? '';
+  const extensions =
+    process.platform === 'win32'
+      ? String(env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
+      : [''];
+  const directories = [
+    ...extraDirs.filter(Boolean),
+    ...String(pathValue).split(path.delimiter).filter(Boolean),
+  ];
+  for (const directory of directories) {
+    for (const extension of extensions) {
+      const candidate = path.join(directory, path.extname(name) ? name : `${name}${extension}`);
+      const found = existingFile(candidate);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function inspectEmbitToolchain(env = process.env) {
+  const missing = [];
+  const home = env.USERPROFILE || env.HOME || os.homedir();
+  const toolsPath = path.resolve(env.IDF_TOOLS_PATH || path.join(home, '.espressif'));
+  const metadata = readJsonFile(path.join(toolsPath, 'idf-env.json'), 4 * 1024 * 1024);
+  const installations = Object.entries(
+    metadata?.idfInstalled && typeof metadata.idfInstalled === 'object' ? metadata.idfInstalled : {},
+  ).filter(([, value]) => value && typeof value === 'object');
+  const selected = metadata?.idfSelectedId || metadata?.idfSelected;
+  installations.sort(([first], [second]) => Number(second === selected) - Number(first === selected));
+  const isIdfDirectory = (candidate) => {
+    const dir = existingDirectory(candidate);
+    return dir && existingFile(path.join(dir, 'tools', 'idf.py')) ? dir : null;
+  };
+  let idfPath = null;
+  if (env.IDF_PATH) idfPath = isIdfDirectory(env.IDF_PATH);
+  else {
+    const candidates = [
+      ...installations.map(([, value]) => value.path),
+      path.join(home, 'esp', 'esp-idf'),
+      path.join(home, 'esp-idf'),
+      path.join(toolsPath, 'esp-idf'),
+    ];
+    for (const candidate of candidates) {
+      idfPath = isIdfDirectory(candidate);
+      if (idfPath) break;
+    }
+  }
+  if (!idfPath) missing.push('IDF_PATH');
+  const entry = installations.find(
+    ([, value]) => idfPath && comparablePathKey(value.path) === comparablePathKey(idfPath),
+  )?.[1];
+  let version = null;
+  if (idfPath) {
+    try {
+      const match = /v?(\d+\.\d+(?:\.\d+)?)/.exec(fs.readFileSync(path.join(idfPath, 'version.txt'), 'utf8'));
+      if (match) version = match[1];
+    } catch {
+      // version metadata is optional
+    }
+  }
+  if (!version && typeof entry?.version === 'string') version = entry.version;
+  const pythonCandidates = (dir) =>
+    process.platform === 'win32'
+      ? [path.join(dir, 'Scripts', 'python.exe'), path.join(dir, 'python.exe')]
+      : [path.join(dir, 'bin', 'python'), path.join(dir, 'bin', 'python3')];
+  let python = null;
+  let pythonEnvPath = null;
+  if (env.IDF_PYTHON_ENV_PATH) {
+    pythonEnvPath = existingDirectory(env.IDF_PYTHON_ENV_PATH);
+    if (pythonEnvPath) python = pythonCandidates(pythonEnvPath).map(existingFile).find(Boolean) || null;
+  } else {
+    python = existingFile(entry?.python ?? entry?.pythonPath);
+    if (python) {
+      const parentName = path.basename(path.dirname(python)).toLowerCase();
+      if (['scripts', 'bin'].includes(parentName)) {
+        pythonEnvPath = existingDirectory(path.dirname(path.dirname(python)));
+      }
+    } else {
+      const base = path.join(toolsPath, 'python_env');
+      const branch = /^(\d+\.\d+)/.exec(version || '')?.[1];
+      try {
+        const names = fs
+          .readdirSync(base, { withFileTypes: true })
+          .filter(
+            (item) =>
+              item.isDirectory() &&
+              (branch ? item.name.startsWith(`idf${branch}_`) : /^idf[^/\\]+_env$/.test(item.name)),
+          )
+          .map((item) => item.name)
+          .sort((first, second) => second.localeCompare(first, undefined, { numeric: true }));
+        for (const name of names) {
+          const dir = path.join(base, name);
+          const exe = pythonCandidates(dir).map(existingFile).find(Boolean);
+          if (exe) {
+            python = exe;
+            pythonEnvPath = existingDirectory(dir);
+            break;
+          }
+        }
+      } catch {
+        // python_env directory not present
+      }
+    }
+  }
+  if (!python) missing.push('IDF_PYTHON_ENV_PATH');
+  return {
+    available: missing.length === 0,
+    ...(idfPath ? { idfPath } : {}),
+    ...(python ? { python } : {}),
+    toolsPath,
+    ...(pythonEnvPath ? { pythonEnvPath } : {}),
+    ...(version ? { version } : {}),
+    missing,
+    warnings: [],
+    verification: 'paths-only',
+  };
+}
+
+function enumerateSerialPorts(env, options = {}) {
+  if (Array.isArray(options.serialPorts)) {
+    return { ports: [...new Set(options.serialPorts.map((port) => String(port).trim()).filter(Boolean))] };
+  }
+  if (process.platform === 'win32') {
+    const powershell = path.join(
+      env.SystemRoot || env.WINDIR || 'C:\\Windows',
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe',
+    );
+    if (!existingFile(powershell)) {
+      return { ports: [], warning: 'Windows PowerShell was not found; serial port enumeration is unavailable.' };
+    }
+    const script = '[Console]::Out.WriteLine(([System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object -Unique) -join "`n")';
+    const result = spawnSync(
+      powershell,
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      { env, timeout: 10000, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 },
+    );
+    if (result.error || result.status !== 0) {
+      return { ports: [], warning: 'Serial port enumeration failed.' };
+    }
+    const ports = String(result.stdout || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim().toUpperCase())
+      .filter((line) => /^COM\d{1,3}$/.test(line));
+    return { ports: [...new Set(ports)] };
+  }
+  const ports = [];
+  try {
+    for (const name of fs.readdirSync('/dev')) {
+      if (/^(?:ttyUSB|ttyACM|ttyAMA|ttyS\d|cu\.usb|tty\.usb)/.test(name)) ports.push(`/dev/${name}`);
+    }
+  } catch {
+    // /dev unavailable
+  }
+  return { ports: ports.sort() };
+}
+
+function inspectEmbitHardware(env = process.env, { projectInfo = {}, toolchain = null } = {}, options = {}) {
+  const serial = enumerateSerialPorts(env, options);
+  const summary = toolchain || inspectEmbitToolchain(env);
+  const pythonEnvPath = summary.pythonEnvPath || null;
+  const pythonBinDir = pythonEnvPath
+    ? path.join(pythonEnvPath, process.platform === 'win32' ? 'Scripts' : 'bin')
+    : null;
+  let esptool = null;
+  if (env.EMBIT_ESPTOOL_PATH) {
+    const explicit = existingFile(env.EMBIT_ESPTOOL_PATH);
+    if (explicit) esptool = { available: true, executable: explicit, args: [], source: 'EMBIT_ESPTOOL_PATH' };
+  }
+  if (!esptool) {
+    const found = pathLookup(process.platform === 'win32' ? 'esptool.exe' : 'esptool', env, [pythonBinDir]);
+    if (found) esptool = { available: true, executable: found, args: [], source: 'PATH' };
+    else if (summary.python) esptool = { available: true, executable: summary.python, args: ['-m', 'esptool'], source: 'python -m esptool' };
+    else esptool = { available: false };
+  }
+  let openocd = null;
+  if (env.EMBIT_OPENOCD_PATH) {
+    const explicit = existingFile(env.EMBIT_OPENOCD_PATH);
+    if (explicit) openocd = { available: true, path: explicit, source: 'EMBIT_OPENOCD_PATH' };
+  }
+  if (!openocd && summary.toolsPath) {
+    try {
+      const base = path.join(summary.toolsPath, 'tools', 'openocd-esp32');
+      const binary = process.platform === 'win32' ? 'openocd.exe' : 'openocd';
+      const versions = fs
+        .readdirSync(base, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort((first, second) => second.localeCompare(first, undefined, { numeric: true }));
+      for (const version of versions) {
+        const found = existingFile(path.join(base, version, 'openocd-esp32', 'bin', binary));
+        if (found) {
+          openocd = { available: true, path: found, source: 'newest-toolchain' };
+          break;
+        }
+      }
+    } catch {
+      // openocd not installed under toolchain
+    }
+  }
+  if (!openocd) {
+    const found = pathLookup(process.platform === 'win32' ? 'openocd.exe' : 'openocd', env, [pythonBinDir]);
+    if (found) openocd = { available: true, path: found, source: 'PATH' };
+    else openocd = { available: false };
+  }
+  let gdb = null;
+  if (env.EMBIT_GDB_PATH) {
+    const explicit = existingFile(env.EMBIT_GDB_PATH);
+    if (explicit) gdb = { available: true, path: explicit, source: 'EMBIT_GDB_PATH' };
+  }
+  if (!gdb) {
+    const target = String(projectInfo.target || '');
+    const names =
+      process.platform === 'win32'
+        ? target === 'esp32'
+          ? ['xtensa-esp32-elf-gdb.exe']
+          : /^esp32(c2|c3|c5|c6|h2|h4|p4)/.test(target)
+            ? ['riscv32-esp-elf-gdb.exe']
+            : ['xtensa-esp32s3-elf-gdb.exe', 'xtensa-esp32-elf-gdb.exe', 'riscv32-esp-elf-gdb.exe', 'gdb.exe']
+        : /^esp32(c2|c3|c5|c6|h2|h4|p4)/.test(target)
+          ? ['riscv32-esp-elf-gdb', 'gdb']
+          : ['xtensa-esp32-elf-gdb', 'riscv32-esp-elf-gdb', 'gdb'];
+    for (const name of names) {
+      const found = pathLookup(name, env, [pythonBinDir]);
+      if (found) {
+        gdb = { available: true, path: found, source: 'toolchain-or-PATH' };
+        break;
+      }
+    }
+    if (!gdb) gdb = { available: false };
+  }
+  const tools = {
+    idf: summary.available
+      ? { available: true, version: summary.version || null, python: summary.python || null, idfPath: summary.idfPath || null }
+      : { available: false },
+    esptool,
+    openocd,
+    gdb,
+  };
+  const remediation = [];
+  if (!summary.available) {
+    remediation.push({
+      tool: 'idf',
+      code: 'IDF_UNAVAILABLE',
+      message: 'Install ESP-IDF or set IDF_TOOLS_PATH / IDF_PATH / IDF_PYTHON_ENV_PATH.',
+    });
+  }
+  if (!esptool.available) remediation.push({ tool: 'esptool', code: 'ESPTOOL_UNAVAILABLE', message: 'Install ESP-IDF Python tools or set EMBIT_ESPTOOL_PATH.' });
+  if (!openocd.available) remediation.push({ tool: 'openocd', code: 'OPENOCD_UNAVAILABLE', message: 'Install ESP-IDF OpenOCD or set EMBIT_OPENOCD_PATH.' });
+  if (!gdb.available) remediation.push({ tool: 'gdb', code: 'GDB_UNAVAILABLE', message: 'Install ESP-IDF GDB or set EMBIT_GDB_PATH.' });
+  if (!serial.ports.length) {
+    remediation.push({
+      tool: 'serial',
+      code: 'NO_SERIAL_PORTS',
+      message: 'No serial ports were enumerated; connect the board and check its USB cable/driver.',
+    });
+  }
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    serialPorts: serial.ports,
+    ...(serial.warning ? { warnings: [serial.warning] } : {}),
+    tools,
+    ...(remediation.length ? { remediation } : {}),
+  };
+}
+
+export function inspectEmbitDoctor(agentExecutable, cwd, env = process.env, options = {}) {
+  if (!agentExecutable) throw httpError(400, '未检测到 Embit 可执行文件', 'EMBIT_UNAVAILABLE');
+  const executable = path.resolve(agentExecutable);
+  const projectPath = path.resolve(cwd || '.');
+  const agentRoot = resolveEmbitRoot(executable) || path.dirname(executable);
+  const runtime = embitRuntimeInfo(agentRoot);
+  const version =
+    readJsonFile(path.join(agentRoot, 'package.json'), 256 * 1024)?.version ||
+    (runtime.dir ? readJsonFile(path.join(runtime.dir, 'package.json'), 256 * 1024)?.version : null) ||
+    null;
+  const config = readEmbitConfig(executable, projectPath, env);
+  const apiKeyEnv = API_KEY_ENV_RE.test(config.apiKeyEnv || '') ? config.apiKeyEnv : 'EMBIT_API_KEY';
+  const envKeyPresent = Boolean(env[apiKeyEnv]);
+  const projectHome = config.configFile ? path.dirname(config.configFile) : embitProjectHome(executable, projectPath, env);
+  const stateRoot = path.resolve(projectPath, env.EMBIT_HOME || path.join(agentRoot, '.embit'));
+  const local = envKeyPresent
+    ? { present: false, source: 'missing', error: false }
+    : localCredentialState(projectHome, apiKeyEnv, { credentialCrypto: options.credentialCrypto });
+  const apiKeyPresent = envKeyPresent || local.present;
+  const modelReady = Boolean(config.model && config.providerType && config.baseUrl);
+  const projectInfo = inspectEmbitProject(projectPath);
+  const toolchain = inspectEmbitToolchain(env);
+  const hardware = inspectEmbitHardware(env, { projectInfo, toolchain }, options);
+  const gateway = readEmbitGatewaySummary(stateRoot);
+  const nodePresent =
+    Boolean(env.EMBIT_NODE && fs.existsSync(env.EMBIT_NODE)) ||
+    fs.existsSync(path.join(agentRoot, 'tools', process.platform === 'win32' ? 'node.exe' : 'node'));
+  const agentPresent = fs.existsSync(path.join(agentRoot, 'agents', 'embedded.md'));
+  const logoPresent = fs.existsSync(path.join(agentRoot, 'assets', 'embit-256.png'));
+  const checks = {
+    node: nodePresent,
+    engine: runtime.enginePresent,
+    agent: agentPresent,
+    logo: logoPresent,
+    config: config.initialized,
+    modelConfig: config.modelConfigured && modelReady,
+    apiKey: apiKeyPresent,
+    mcpBridge: embitProjectMcpConfigured(projectHome),
+    gateway: Boolean(gateway?.configured),
+    toolchain: toolchain.available,
+  };
+  return {
+    ok: Object.values(checks).every(Boolean),
+    name: 'Embit',
+    version,
+    engineVersion: runtime.engineVersion,
+    runtimeLayout: runtime.layout,
+    projectPath,
+    projectInfo,
+    home: projectHome,
+    configFile: config.configFile,
+    checks,
+    model: {
+      initialized: config.initialized,
+      configured: config.modelConfigured,
+      modelReady,
+      managedModel: config.defaultModelKey === 'embit-default',
+      provider: config.providerType,
+      baseUrl: config.baseUrl,
+      model: config.model,
+      apiKeyEnv,
+      apiKeyPresent,
+      apiKeySource: envKeyPresent ? 'environment' : local.present ? local.source : 'missing',
+      credentialStore: envKeyPresent ? null : local.present ? local.source : null,
+      credentialError: local.error,
+      usesMagpie: config.usesMagpie,
+    },
+    toolchain,
+    hardware,
+  };
 }
 
 function redactSecret(value, secret) {

@@ -84,6 +84,7 @@ import {
   clearEmbitProjectCredential,
   secureEmbitProjectCredential,
   testEmbitModel,
+  inspectEmbitDoctor,
 } from './embit.js';
 import { readSettings, writeSettings } from './settings.js';
 import { ensureShellIntegrationScripts } from './shell-integration.js';
@@ -1849,6 +1850,30 @@ export async function startServer(options = {}) {
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, {
               error: err?.message || '更新 Embit 凭据失败',
+              code: err?.code,
+            });
+          }
+          return;
+        }
+        if (pathname === '/api/embit/doctor') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const adapter = runtime.catalog.byId.get('embit');
+            const executable = adapter?.executablePath;
+            if (!executable) {
+              sendJson(res, 400, { error: '未检测到 Embit 可执行文件', code: 'EMBIT_UNAVAILABLE' });
+              return;
+            }
+            const result = inspectEmbitDoctor(executable, target, env);
+            sendJson(res, 200, result);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, {
+              error: err?.message || '读取 Embit 诊断失败',
               code: err?.code,
             });
           }

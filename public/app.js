@@ -11124,6 +11124,7 @@ function openSettingsModal(options = {}) {
       let magpieStatus = null;
       let embitBusy = false;
       let embitTestResult = null;
+      let embitDoctorResult = null;
       const renderEmbitSettings = () => {
         if (!modal.isConnected) return;
         const info = embitStatus;
@@ -11167,6 +11168,30 @@ function openSettingsModal(options = {}) {
           ? embitTestResult.ok
             ? `<div class="magpie-line"><span class="magpie-badge">模型测试通过</span><span class="window-hint">可用模型 ${esc(embitTestResult.modelCount)} 个 · ${esc(embitTestResult.durationMs)} ms</span></div>`
             : `<div class="magpie-line is-error">模型测试失败：${esc(embitTestResult.error?.message || '未知错误')}</div>`
+          : '';
+        const doctorResultLine = embitDoctorResult
+          ? (() => {
+              const ports = Array.isArray(embitDoctorResult.hardware?.serialPorts)
+                ? embitDoctorResult.hardware.serialPorts
+                : [];
+              const missing = Array.isArray(embitDoctorResult.toolchain?.missing)
+                ? embitDoctorResult.toolchain.missing
+                : [];
+              const remediation = Array.isArray(embitDoctorResult.hardware?.remediation)
+                ? embitDoctorResult.hardware.remediation.map((item) => item.message).filter(Boolean)
+                : [];
+              const summary = [
+                `运行时 ${embitDoctorResult.engineVersion || (embitDoctorResult.checks?.engine ? '就绪' : '缺失')}`,
+                `模型 ${embitDoctorResult.model?.modelReady ? '就绪' : '未配置'}`,
+                `工具链 ${embitDoctorResult.toolchain?.available ? `就绪${embitDoctorResult.toolchain.version ? ` ${embitDoctorResult.toolchain.version}` : ''}` : `缺少 ${missing.join('/') || '依赖'}`}`,
+                `串口 ${ports.length ? ports.join(', ') : '未发现'}`,
+              ].join(' · ');
+              const detail = remediation.slice(0, 2).join('；');
+              return `<div class="magpie-line">
+                <span class="magpie-badge">${embitDoctorResult.ok ? '本地诊断通过' : '本地诊断有提示'}</span>
+                <span class="window-hint" title="${esc(detail)}">${esc(summary)}${detail ? ` · ${esc(detail)}` : ''}</span>
+              </div>`;
+            })()
           : '';
         const statusLine = initialized
           ? `<div class="magpie-line">
@@ -11217,10 +11242,12 @@ function openSettingsModal(options = {}) {
             </div>
           </div>
           ${testResultLine}
+          ${doctorResultLine}
           <div class="config-actions">
             <button class="btn btn-primary btn-mini" type="button" id="settings-embit-save">${initialized ? '保存 Embit 配置' : '初始化并保存配置'}</button>
             <button class="btn btn-mini" type="button" id="settings-embit-save-key">仅保存 API Key</button>
             <button class="btn btn-mini" type="button" id="settings-embit-test">测试模型连接</button>
+            <button class="btn btn-mini" type="button" id="settings-embit-doctor">运行本地诊断</button>
             ${canSecureCredential ? '<button class="btn btn-mini" type="button" id="settings-embit-secure">加密为 Windows DPAPI</button>' : ''}
             ${hasLocalCredential ? '<button class="btn btn-danger btn-mini" type="button" id="settings-embit-clear-key">清除本地凭据</button>' : ''}
             <span class="window-hint">${info.apiKeyPresent ? esc(hasLocalCredential ? `${localCredentialLabel || `本地凭据 ${keyEnvName}`} 已保存` : `${keyEnvName} 已在环境中设置`) : '配置指向 Magpie 时，启动 Embit 会自动补 Magpie 本机 key'}</span>
@@ -11243,13 +11270,14 @@ function openSettingsModal(options = {}) {
         const saveBtn = embitBody.querySelector('#settings-embit-save');
         const saveKeyBtn = embitBody.querySelector('#settings-embit-save-key');
         const testBtn = embitBody.querySelector('#settings-embit-test');
+        const doctorBtn = embitBody.querySelector('#settings-embit-doctor');
         const secureBtn = embitBody.querySelector('#settings-embit-secure');
         const clearKeyBtn = embitBody.querySelector('#settings-embit-clear-key');
         const saveDefaultBtn = embitBody.querySelector('#settings-embit-save-default');
         const applyDefaultBtn = embitBody.querySelector('#settings-embit-apply-default');
         const clearDefaultBtn = embitBody.querySelector('#settings-embit-clear-default');
         const errorEl = embitBody.querySelector('#settings-embit-error');
-        const actionButtons = [saveBtn, saveKeyBtn, testBtn, secureBtn, clearKeyBtn, saveDefaultBtn, applyDefaultBtn, clearDefaultBtn].filter(Boolean);
+        const actionButtons = [saveBtn, saveKeyBtn, testBtn, doctorBtn, secureBtn, clearKeyBtn, saveDefaultBtn, applyDefaultBtn, clearDefaultBtn].filter(Boolean);
         const setErr = (message = '') => {
           errorEl.textContent = message;
           errorEl.hidden = !message;
@@ -11307,6 +11335,7 @@ function openSettingsModal(options = {}) {
             const result = await apiFetch('/api/embit/configure', { method: 'POST', body: payload });
             if (result?.info) embitStatus = result.info;
             embitTestResult = null;
+            embitDoctorResult = null;
             if (notice) {
               const title = successTitle || (result?.initializedNow ? 'Embit 工程已初始化并保存配置' : 'Embit 配置已保存');
               showToast({ tone: 'success', title, text: result?.configFile || '', timeout: 3200 });
@@ -11343,6 +11372,20 @@ function openSettingsModal(options = {}) {
             setBusy(false);
           }
         });
+        doctorBtn.addEventListener('click', async () => {
+          if (embitBusy) return;
+          setErr('');
+          setBusy(true);
+          try {
+            const result = await apiFetch('/api/embit/doctor', { method: 'POST', body: { path: projectPath } });
+            embitDoctorResult = result;
+            renderEmbitSettings();
+          } catch (err) {
+            setErr(err?.message || '读取 Embit 诊断失败');
+          } finally {
+            setBusy(false);
+          }
+        });
         if (secureBtn) {
           secureBtn.addEventListener('click', async () => {
             if (embitBusy) return;
@@ -11355,6 +11398,7 @@ function openSettingsModal(options = {}) {
               });
               if (result?.info) embitStatus = result.info;
               embitTestResult = null;
+              embitDoctorResult = null;
               showToast({
                 tone: result?.migrated ? 'success' : 'info',
                 title: result?.migrated ? '本地凭据已加密为 Windows DPAPI' : '本地凭据已是 DPAPI 或无需迁移',
@@ -11391,6 +11435,7 @@ function openSettingsModal(options = {}) {
             });
             if (result?.info) embitStatus = result.info;
             embitTestResult = null;
+            embitDoctorResult = null;
             showToast({ tone: 'success', title: 'Embit API Key 已保存到本地凭据', text: keyEnv, timeout: 2800 });
             renderEmbitSettings();
             await offerEmbitPaneRestart(projectPath);
@@ -11424,6 +11469,7 @@ function openSettingsModal(options = {}) {
               });
               if (result?.info) embitStatus = result.info;
               embitTestResult = null;
+              embitDoctorResult = null;
               showToast({ tone: 'success', title: '已清除本地 Embit 凭据', timeout: 2600 });
               renderEmbitSettings();
               await offerEmbitPaneRestart(projectPath);

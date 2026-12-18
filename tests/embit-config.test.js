@@ -11,6 +11,7 @@ import {
   embitMagpieRuntimeEnv,
   embitProjectHome,
   initializeAndConfigureEmbitProject,
+  inspectEmbitDoctor,
   inspectEmbitProject,
   readEmbitConfig,
   readEmbitSessions,
@@ -358,6 +359,33 @@ test('configureEmbitProject adds model sections to an initialized config that ha
     assert.match(text, /max_context_size = 131072/);
     assert.match(text, /pattern = "x"/);
     assert.deepEqual(embitMagpieRuntimeEnv(ctx.executable, ctx.project, ctx.env), { CUSTOM_KEY: 'magpie' });
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test('configureEmbitProject normalizes custom default_model to embit-default', () => {
+  const customConfig = BASE_CONFIG.replace('default_model = "embit-default"', 'default_model = "legacy-model"').replace(
+    '[models.embit-default]',
+    '[models.legacy-model]',
+  );
+  const ctx = setupProject(customConfig);
+  try {
+    const result = configureEmbitProject({
+      agentExecutable: ctx.executable,
+      cwd: ctx.project,
+      env: ctx.env,
+      model: 'new-model',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+    });
+    assert.equal(result.modelKey, 'embit-default');
+    const text = fs.readFileSync(ctx.configFile, 'utf8');
+    assert.match(text, /default_model = "embit-default"/);
+    assert.match(text, /\[models\.legacy-model\]/);
+    assert.match(text, /\[models\.embit-default\]/);
+    const config = readEmbitConfig(ctx.executable, ctx.project, ctx.env);
+    assert.equal(config.defaultModelKey, 'embit-default');
+    assert.equal(config.model, 'new-model');
   } finally {
     fs.rmSync(ctx.root, { recursive: true, force: true });
   }
@@ -787,6 +815,102 @@ test('testEmbitModel checks /models with redaction and local/environment credent
     } finally {
       fs.rmSync(anthropicCtx.root, { recursive: true, force: true });
     }
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test('inspectEmbitDoctor reports local checks, toolchain, hardware and remediation without secrets', () => {
+  const ctx = setupProject(BASE_CONFIG);
+  try {
+    const agentRoot = path.dirname(ctx.executable);
+    const makeExecutable = (file) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '');
+      if (process.platform !== 'win32') fs.chmodSync(file, 0o755);
+      return file;
+    };
+    fs.mkdirSync(path.join(agentRoot, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(agentRoot, 'agents'), { recursive: true });
+    fs.mkdirSync(path.join(agentRoot, 'assets'), { recursive: true });
+    fs.mkdirSync(path.join(agentRoot, 'runtime', 'embit', 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(agentRoot, 'package.json'), JSON.stringify({ name: 'embit-embedded-agent', version: '0.7.0' }));
+    fs.writeFileSync(path.join(agentRoot, 'bin', 'embit-agent.mjs'), '');
+    makeExecutable(path.join(agentRoot, 'tools', process.platform === 'win32' ? 'node.exe' : 'node'));
+    fs.writeFileSync(path.join(agentRoot, 'agents', 'embedded.md'), '');
+    fs.writeFileSync(path.join(agentRoot, 'assets', 'embit-256.png'), '');
+    fs.writeFileSync(path.join(agentRoot, 'runtime', 'embit', 'embit-runtime.json'), JSON.stringify({ engineVersion: '2.10.1' }));
+    fs.writeFileSync(path.join(agentRoot, 'runtime', 'embit', 'dist', 'main.mjs'), '');
+    fs.writeFileSync(path.join(ctx.home, 'mcp.json'), JSON.stringify({ mcpServers: { embit: {} } }));
+    const stateRoot = path.dirname(path.dirname(ctx.home));
+    fs.writeFileSync(
+      path.join(stateRoot, 'gateway-client.json'),
+      JSON.stringify({ schemaVersion: 1, url: 'https://gw.example', token: `embit_${'b'.repeat(64)}` }),
+    );
+
+    const idfRoot = path.join(ctx.root, 'esp-idf');
+    fs.mkdirSync(path.join(idfRoot, 'tools'), { recursive: true });
+    fs.writeFileSync(path.join(idfRoot, 'tools', 'idf.py'), '');
+    fs.writeFileSync(path.join(idfRoot, 'version.txt'), 'v5.5.1\n');
+    const pythonEnv = path.join(ctx.root, 'idf-python-env');
+    const pythonBin =
+      process.platform === 'win32'
+        ? path.join(pythonEnv, 'Scripts', 'python.exe')
+        : path.join(pythonEnv, 'bin', 'python');
+    makeExecutable(pythonBin);
+    const esptoolPath = makeExecutable(
+      path.join(ctx.root, 'bin', process.platform === 'win32' ? 'esptool.exe' : 'esptool'),
+    );
+    const openocdPath = makeExecutable(
+      path.join(ctx.root, 'bin', process.platform === 'win32' ? 'openocd.exe' : 'openocd'),
+    );
+    const gdbPath = makeExecutable(path.join(ctx.root, 'bin', process.platform === 'win32' ? 'gdb.exe' : 'gdb'));
+    const env = {
+      ...ctx.env,
+      EMBIT_API_KEY: 'secret-doctor-key',
+      IDF_PATH: idfRoot,
+      IDF_PYTHON_ENV_PATH: pythonEnv,
+      EMBIT_ESPTOOL_PATH: esptoolPath,
+      EMBIT_OPENOCD_PATH: openocdPath,
+      EMBIT_GDB_PATH: gdbPath,
+    };
+    const doctor = inspectEmbitDoctor(ctx.executable, ctx.project, env, { serialPorts: ['COM8'] });
+    assert.equal(doctor.ok, true);
+    assert.equal(doctor.version, '0.7.0');
+    assert.equal(doctor.checks.engine, true);
+    assert.equal(doctor.checks.logo, true);
+    assert.equal(doctor.checks.mcpBridge, true);
+    assert.equal(doctor.checks.gateway, true);
+    assert.equal(doctor.model.modelReady, true);
+    assert.equal(doctor.model.apiKeyPresent, true);
+    assert.equal(doctor.model.apiKeySource, 'environment');
+    assert.equal(doctor.toolchain.available, true);
+    assert.equal(doctor.toolchain.version, '5.5.1');
+    assert.deepEqual(doctor.toolchain.missing, []);
+    assert.deepEqual(doctor.hardware.serialPorts, ['COM8']);
+    assert.equal(doctor.hardware.tools.idf.available, true);
+    assert.equal(doctor.hardware.tools.esptool.available, true);
+    assert.equal(doctor.hardware.tools.openocd.available, true);
+    assert.equal(doctor.hardware.tools.gdb.available, true);
+    assert.equal(JSON.stringify(doctor).includes('secret-doctor-key'), false);
+    assert.equal(JSON.stringify(doctor).includes('b'.repeat(64)), false);
+
+    const bareEnv = {
+      EMBIT_HOME: ctx.env.EMBIT_HOME,
+      USERPROFILE: path.join(ctx.root, 'empty-home'),
+      HOME: path.join(ctx.root, 'empty-home'),
+      PATH: '',
+    };
+    const missing = inspectEmbitDoctor(ctx.executable, ctx.project, bareEnv, { serialPorts: [] });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.model.apiKeyPresent, false);
+    assert.equal(missing.toolchain.available, false);
+    const codes = (missing.hardware.remediation || []).map((item) => item.code);
+    assert.ok(codes.includes('IDF_UNAVAILABLE'));
+    assert.ok(codes.includes('ESPTOOL_UNAVAILABLE'));
+    assert.ok(codes.includes('OPENOCD_UNAVAILABLE'));
+    assert.ok(codes.includes('GDB_UNAVAILABLE'));
+    assert.ok(codes.includes('NO_SERIAL_PORTS'));
   } finally {
     fs.rmSync(ctx.root, { recursive: true, force: true });
   }
