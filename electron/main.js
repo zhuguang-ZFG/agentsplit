@@ -568,10 +568,36 @@ async function installUpdate() {
     const info = readDaemonInfo(infoFile);
     if (info) {
       await requestDaemonShutdown(info);
+      const waitForExit = async (timeoutMs) => {
+        const deadline = Date.now() + timeoutMs;
+        while (isProcessAlive(info.pid) && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return !isProcessAlive(info.pid);
+      };
+      if (!(await waitForExit(3000)) && isProcessAlive(info.pid)) {
+        try {
+          process.kill(info.pid, 'SIGTERM');
+        } catch {
+          // The process may have exited between the liveness check and signal.
+        }
+        await waitForExit(2000);
+      }
+      if (isProcessAlive(info.pid)) {
+        return setUpdateState({
+          status: 'downloaded',
+          message: '\u540e\u53f0\u670d\u52a1\u6ca1\u6709\u5173\u95ed\uff0c\u5c1a\u672a\u542f\u52a8\u66f4\u65b0\u5b89\u88c5',
+          error: '\u540e\u53f0\u5b88\u62a4\u8fdb\u7a0b\u4ecd\u5728\u8fd0\u884c\uff0c\u8bf7\u5148\u9000\u51fa\u6216\u91cd\u542f AgentSplit \u540e\u91cd\u8bd5',
+        });
+      }
       clearDaemonInfo(infoFile, info.pid);
     }
-  } catch {
-    // Best-effort: the installer can still close running app processes.
+  } catch (err) {
+    return setUpdateState({
+      status: 'downloaded',
+      message: '\u66f4\u65b0\u5b89\u88c5\u672a\u542f\u52a8',
+      error: String(err?.message || err || '\u5173\u95ed\u540e\u53f0\u670d\u52a1\u5931\u8d25').slice(0, 400),
+    });
   }
   setTimeout(() => {
     try {
