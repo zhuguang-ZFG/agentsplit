@@ -463,9 +463,10 @@ export async function startServer(options = {}) {
   });
 
   const handler = async (req, res) => {
-    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    let url;
     let pathname;
     try {
+      url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
       pathname = decodeURIComponent(url.pathname);
     } catch {
       sendText(res, 400, 'Bad request');

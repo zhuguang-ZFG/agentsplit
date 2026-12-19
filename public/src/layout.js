@@ -137,12 +137,16 @@ export function removePane(root, paneId) {
 }
 
 /** Remove leaves not present in `validIds`. */
-export function pruneLayout(root, validIds) {
+export function pruneLayout(root, validIds, seen = new Set()) {
   const valid = validIds instanceof Set ? validIds : new Set(validIds);
   if (!root) return null;
-  if (root.type === 'leaf') return valid.has(root.paneId) ? root : null;
-  const a = pruneLayout(root.a, valid);
-  const b = pruneLayout(root.b, valid);
+  if (root.type === 'leaf') {
+    if (!valid.has(root.paneId) || seen.has(root.paneId)) return null;
+    seen.add(root.paneId);
+    return root;
+  }
+  const a = pruneLayout(root.a, valid, seen);
+  const b = pruneLayout(root.b, valid, seen);
   if (!a) return b;
   if (!b) return a;
   if (a === root.a && b === root.b) return root;

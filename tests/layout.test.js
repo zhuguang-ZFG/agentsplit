@@ -80,6 +80,12 @@ test('reconcileLayout recovers from corrupt or missing saved layouts', () => {
   assert.equal(isValidLayoutNode({ type: 'split', dir: 'diagonal', ratio: 0.5, a: leaf('a'), b: leaf('b') }), false);
 });
 
+test('reconcileLayout removes duplicate pane leaves and restores missing panes once', () => {
+  const saved = split('row', leaf('p1'), leaf('p1'));
+  const layout = reconcileLayout(saved, ['p1', 'p2']);
+  assert.deepEqual(collectPaneIds(layout), ['p1', 'p2']);
+});
+
 test('clampRatio bounds draggable sizes', () => {
   assert.equal(clampRatio(-5), 0.12);
   assert.equal(clampRatio(2), 0.88);

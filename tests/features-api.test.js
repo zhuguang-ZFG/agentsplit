@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
@@ -94,6 +95,38 @@ test('snippet, project workspace and resource endpoints work over HTTP', { timeo
     assert.equal(settings.status, 200);
     assert.equal(settings.data.settings.autoRestartPanes, true);
     assert.equal(handle.manager.autoRestartPanes, true);
+  } finally {
+    await handle?.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('malformed Host headers return 400 without stopping the server', { timeout: 10000 }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-bad-host-'));
+  let handle = null;
+  try {
+    handle = await startServer({
+      host: '127.0.0.1',
+      port: 0,
+      initialPane: false,
+      processScan: false,
+      configDir: path.join(root, 'config'),
+      env: { ...process.env, AGENTSPLIT_MAGPIE_AUTOSTART: '0' },
+      logger: { warn() {}, error() {} },
+    });
+    const response = await new Promise((resolve, reject) => {
+      const socket = net.connect(handle.port, '127.0.0.1');
+      let text = '';
+      socket.on('connect', () => {
+        socket.write('GET / HTTP/1.1\r\nHost: example.com:abc\r\nConnection: close\r\n\r\n');
+      });
+      socket.on('data', (chunk) => { text += chunk.toString('utf8'); });
+      socket.on('error', reject);
+      socket.on('end', () => resolve(text));
+    });
+    assert.match(response, /^HTTP\/1\.1 400 /);
+    const health = await fetch(`${handle.baseUrl}/healthz`);
+    assert.equal(health.status, 200);
   } finally {
     await handle?.close();
     fs.rmSync(root, { recursive: true, force: true });
