@@ -15,12 +15,14 @@ function setup() {
     env: { USERPROFILE: root, HOME: root, PATH: '' },
     configDir: root,
   });
-  const artifact = (name, text = 'original skill') => {
+  const artifact = (name, text = 'original skill', { stale = true } = {}) => {
     const full = path.join(dir, name);
     fs.mkdirSync(full);
     fs.writeFileSync(path.join(full, 'SKILL.md'), text);
-    const stale = new Date(Date.now() - 2 * 60 * 60 * 1000);
-    fs.utimesSync(full, stale, stale);
+    if (stale) {
+      const timestamp = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      fs.utimesSync(full, timestamp, timestamp);
+    }
     return full;
   };
   return { root, dir, service, artifact };
@@ -29,7 +31,7 @@ function setup() {
 test('skill listing recovers the only backup after an interrupted replacement', async () => {
   const ctx = setup();
   try {
-    ctx.artifact('.agentsplit-old-example-1234abcd');
+    ctx.artifact('.agentsplit-old-example-1234abcd', 'original skill', { stale: false });
     const temp = ctx.artifact('.agentsplit-tmp-example-5678abcd', 'incomplete update');
     const result = await ctx.service.getAgentResources({ agentId: 'claude' });
     assert.deepEqual(result.skills.items.map((item) => item.name), ['example']);

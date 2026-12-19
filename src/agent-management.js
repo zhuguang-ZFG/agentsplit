@@ -551,7 +551,6 @@ function cleanupStaleSkillArtifacts(dir, { name = '' } = {}) {
     if (ACTIVE_SKILL_ARTIFACTS.has(path.resolve(full)) || artifactLockIsLive(lockFile)) continue;
     try {
       const stat = fs.lstatSync(path.join(dir, entry.name));
-      if (now - stat.mtimeMs < STALE_SKILL_ARTIFACT_AGE_MS) continue;
       if (artifact) {
         if (artifact[1].toLowerCase() === 'old') {
           // A backup may be the only complete copy after a crash or failed rollback.
@@ -573,10 +572,12 @@ function cleanupStaleSkillArtifacts(dir, { name = '' } = {}) {
           if (!destinationStat.isDirectory() || destinationStat.isSymbolicLink()) continue;
           if (!fs.statSync(path.join(destination, 'SKILL.md')).isFile()) continue;
         }
+        if (now - stat.mtimeMs < STALE_SKILL_ARTIFACT_AGE_MS) continue;
         fs.rmSync(full, { recursive: true, force: true });
         fs.rmSync(lockFile, { force: true });
         removed += 1;
       } else {
+        if (now - stat.mtimeMs < STALE_SKILL_ARTIFACT_AGE_MS) continue;
         fs.rmSync(path.join(dir, entry.name), { force: true });
       }
     } catch {
