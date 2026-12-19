@@ -197,6 +197,24 @@ test('readProjectFile returns text previews, truncates and rejects binary/traver
   }
 });
 
+test('concurrent project saves with the same hash reject the stale writer', async () => {
+  const root = makeProject();
+  try {
+    const initial = await readProjectFile(root, 'README.md');
+    const results = await Promise.allSettled([
+      writeProjectFile(root, 'README.md', 'first writer\n', { expectedHash: initial.hash }),
+      writeProjectFile(root, 'README.md', 'second writer\n', { expectedHash: initial.hash }),
+    ]);
+    assert.equal(results.filter((item) => item.status === 'fulfilled').length, 1);
+    const rejected = results.find((item) => item.status === 'rejected');
+    assert.equal(rejected.reason.code, 'FILE_CHANGED');
+    const final = await readProjectFile(root, 'README.md');
+    assert.ok(['first writer\n', 'second writer\n'].includes(final.content));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('searchProjectFiles finds file names and content, skips binary and ignored dirs', async () => {
   const root = makeProject();
   try {

@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { findExecutable } from './catalog.js';
-import { renameWithRetry } from './file-store.js';
+import { renameWithRetry, serializeFileMutation } from './file-store.js';
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'release', 'dist', '.next', '.cache', '__pycache__']);
 const MAX_ENTRIES = 200;
@@ -431,10 +431,20 @@ export async function writeProjectFile(
   projectPath,
   file,
   content,
-  { expectedHash = '', force = false, maxBytes = 2 * 1024 * 1024 } = {},
+  options = {},
 ) {
   const { root } = await resolveProjectTarget(projectPath, '');
   const { rel, abs } = normalizeProjectFile(root, file);
+  return serializeFileMutation(abs, () => writeProjectFileUnlocked(root, rel, abs, content, options));
+}
+
+async function writeProjectFileUnlocked(
+  root,
+  rel,
+  abs,
+  content,
+  { expectedHash = '', force = false, maxBytes = 2 * 1024 * 1024 } = {},
+) {
   let stat;
   try {
     stat = await fsp.lstat(abs);
