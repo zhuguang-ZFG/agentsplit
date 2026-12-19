@@ -9801,9 +9801,9 @@ body.is-resizing-sidebar .sidebar-resizer::after {
 }
 
 .pane-exit {
-  background: rgba(248, 250, 253, 0.88);
-  -webkit-backdrop-filter: blur(8px) saturate(110%);
-  backdrop-filter: blur(8px) saturate(110%);
+  background: rgba(248, 250, 253, 0.94);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .pane-exit-card {
@@ -9967,9 +9967,9 @@ kbd {
 /* Light modals, cards, menus and toasts */
 
 .modal-backdrop {
-  background: rgba(18, 24, 42, 0.26);
-  -webkit-backdrop-filter: blur(8px) saturate(115%);
-  backdrop-filter: blur(8px) saturate(115%);
+  background: rgba(18, 24, 42, 0.34);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
 }
 
 .modal {
@@ -10114,8 +10114,8 @@ kbd {
   border-color: var(--border);
   border-radius: 12px;
   background: #ffffff;
-  -webkit-backdrop-filter: blur(16px) saturate(130%);
-  backdrop-filter: blur(16px) saturate(130%);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   box-shadow: 0 14px 36px -12px rgba(16, 24, 40, 0.2), 0 2px 6px rgba(16, 24, 40, 0.06);
 }
 
@@ -10145,9 +10145,9 @@ kbd {
 .toast {
   border-color: var(--border);
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.97);
-  -webkit-backdrop-filter: blur(16px) saturate(130%);
-  backdrop-filter: blur(16px) saturate(130%);
+  background: rgba(255, 255, 255, 0.985);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   box-shadow: 0 16px 40px -14px rgba(16, 24, 40, 0.2), 0 2px 6px rgba(16, 24, 40, 0.05);
 }
 
@@ -10358,9 +10358,9 @@ kbd {
 }
 
 .boot-overlay {
-  background: rgba(18, 24, 42, 0.3);
-  -webkit-backdrop-filter: blur(10px) saturate(115%);
-  backdrop-filter: blur(10px) saturate(115%);
+  background: rgba(18, 24, 42, 0.36);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
 }
 
 .boot-card {

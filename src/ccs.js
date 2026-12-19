@@ -5,6 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
+import { writeFileAtomicSync } from './file-store.js';
 import { resolveMagpieExecutable, runMagpieCli } from './magpie.js';
 
 const CCS_PROXY_PORT = 15721;
@@ -576,10 +577,7 @@ function readCcsImportHistory(file) {
 
 function writeCcsImportHistory(file, batches) {
   if (!file) return;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify({ batches }, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmp, file);
+  writeFileAtomicSync(file, `${JSON.stringify({ batches }, null, 2)}\n`, { encoding: 'utf8' });
 }
 
 const PENDING_PROVIDER_KEY = '__agentsplit_pending__';

@@ -1,12 +1,22 @@
 #!/usr/bin/env node
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/server.js';
-import { clearDaemonInfo, daemonPaths, resolveDaemonConfigDir, writeDaemonInfo } from '../src/daemon.js';
+import {
+  clearDaemonInfo,
+  computeAppBuildId,
+  daemonPaths,
+  resolveDaemonConfigDir,
+  writeDaemonInfo,
+} from '../src/daemon.js';
 
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const configDir = resolveDaemonConfigDir({ env: process.env });
 const { infoFile, logFile } = daemonPaths(configDir);
-const version = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+const buildId = computeAppBuildId(ROOT);
 const token = crypto.randomBytes(24).toString('hex');
 const cwd = process.env.AGENTSPLIT_DAEMON_CWD ? process.env.AGENTSPLIT_DAEMON_CWD : undefined;
 
@@ -53,6 +63,8 @@ try {
     baseUrl: handle.baseUrl,
     url: handle.url,
     version,
+    appPath: ROOT,
+    buildId,
     startedAt: Date.now(),
     logFile,
   });

@@ -519,12 +519,16 @@ html[data-ui-theme='dark'] .context-menu,
 html[data-ui-theme='dark'] .app-menu {
   border-color: var(--border);
   background: #181c28;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   box-shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.7), 0 2px 6px rgba(0, 0, 0, 0.4);
 }
 
 html[data-ui-theme='dark'] .toast {
   border-color: var(--border);
-  background: rgba(24, 28, 40, 0.97);
+  background: rgba(24, 28, 40, 0.985);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   box-shadow: 0 16px 40px -14px rgba(0, 0, 0, 0.65), 0 2px 6px rgba(0, 0, 0, 0.35);
 }
 

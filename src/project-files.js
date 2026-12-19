@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { findExecutable } from './catalog.js';
+import { renameWithRetry } from './file-store.js';
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'release', 'dist', '.next', '.cache', '__pycache__']);
 const MAX_ENTRIES = 200;
@@ -54,6 +55,18 @@ function isIgnoredDir(name) {
   return IGNORED_DIRS.has(name) || name.startsWith('.tmp');
 }
 
+function comparablePath(value, platform = process.platform) {
+  const resolved = path.resolve(String(value || '.'));
+  return platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isRealPathInside(rootReal, targetReal, platform = process.platform) {
+  const rootCmp = comparablePath(rootReal, platform);
+  const targetCmp = comparablePath(targetReal, platform);
+  const rootPrefix = rootCmp.endsWith(path.sep) ? rootCmp : `${rootCmp}${path.sep}`;
+  return targetCmp === rootCmp || targetCmp.startsWith(rootPrefix);
+}
+
 async function resolveProjectTarget(projectPath, relativeDir = '') {
   const root = path.resolve(String(projectPath || '.').trim() || '.');
   let rootStat;
@@ -82,7 +95,13 @@ export async function listProjectTree(projectPath, { dir = '', limit = MAX_ENTRI
   } catch {
     throw httpError(404, '目录不存在', 'DIR_NOT_FOUND');
   }
+  if (stat.isSymbolicLink()) throw httpError(400, '不支持读取符号链接目录', 'INVALID_PATH');
   if (!stat.isDirectory()) throw httpError(400, '目标不是目录', 'INVALID_DIR');
+  const rootReal = await fsp.realpath(root).catch(() => path.resolve(root));
+  const resolvedReal = await fsp.realpath(resolved).catch(() => path.resolve(resolved));
+  if (!isRealPathInside(rootReal, resolvedReal)) {
+    throw httpError(400, '目录超出当前工程范围', 'INVALID_PATH');
+  }
   const maxEntries = Math.max(1, Math.min(MAX_ENTRIES, Number(limit) || MAX_ENTRIES));
   let dirents;
   try {
@@ -379,7 +398,7 @@ export async function readProjectFile(
   if (!stat.isFile()) throw httpError(400, '目标不是文件', 'INVALID_FILE');
   const rootReal = await fsp.realpath(root).catch(() => path.resolve(root));
   const fileReal = await fsp.realpath(abs).catch(() => path.resolve(abs));
-  if (fileReal !== rootReal && !fileReal.startsWith(rootReal + path.sep)) {
+  if (!isRealPathInside(rootReal, fileReal)) {
     throw httpError(400, '文件路径超出工程范围', 'INVALID_FILE');
   }
   const limit = Math.max(1, Math.min(2 * 1024 * 1024, Number(maxBytes) || 512 * 1024));
@@ -426,7 +445,7 @@ export async function writeProjectFile(
   if (!stat.isFile()) throw httpError(400, '目标不是文件', 'INVALID_FILE');
   const rootReal = await fsp.realpath(root).catch(() => path.resolve(root));
   const fileReal = await fsp.realpath(abs).catch(() => path.resolve(abs));
-  if (fileReal !== rootReal && !fileReal.startsWith(rootReal + path.sep)) {
+  if (!isRealPathInside(rootReal, fileReal)) {
     throw httpError(400, '文件路径超出工程范围', 'INVALID_FILE');
   }
   const limit = Math.max(1024, Math.min(4 * 1024 * 1024, Number(maxBytes) || 2 * 1024 * 1024));
@@ -445,7 +464,7 @@ export async function writeProjectFile(
   const tempFile = `${abs}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
     await fsp.writeFile(tempFile, nextBuffer);
-    await fsp.rename(tempFile, abs);
+    await renameWithRetry(tempFile, abs);
   } catch (err) {
     await fsp.rm(tempFile, { force: true }).catch(() => {});
     if (['EPERM', 'EEXIST', 'EBUSY', 'EACCES'].includes(err?.code)) {

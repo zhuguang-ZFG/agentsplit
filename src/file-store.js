@@ -8,7 +8,7 @@ const DEFAULT_ASYNC_DELAYS = [25, 50, 100, 200, 400];
 const DEFAULT_SYNC_DELAYS = [10, 25, 50, 100];
 const writeQueues = new Map();
 
-function sleepSync(ms) {
+export function sleepSync(ms) {
   try {
     const view = new Int32Array(new SharedArrayBuffer(4));
     Atomics.wait(view, 0, 0, ms);
@@ -63,6 +63,24 @@ export function renameSyncWithRetry(from, to, { delays = DEFAULT_SYNC_DELAYS } =
       if (!RETRYABLE_RENAME_CODES.has(err?.code) || attempt >= delays.length) throw err;
       sleepSync(delays[attempt]);
     }
+  }
+}
+
+/** Synchronously write a file through a unique temp file and a retrying atomic rename. */
+export function writeFileAtomicSync(filePath, content, { encoding = 'utf8', mode } = {}) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    const options = mode !== undefined ? { encoding, mode } : encoding;
+    fs.writeFileSync(tmp, content, options);
+    renameSyncWithRetry(tmp, filePath);
+  } catch (err) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // ignore temp cleanup errors
+    }
+    throw err;
   }
 }
 

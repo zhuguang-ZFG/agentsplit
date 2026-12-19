@@ -1,7 +1,5 @@
-import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
-import path from 'node:path';
-import { renameWithRetry } from './file-store.js';
+import { serializeFileMutation, writeFileAtomic } from './file-store.js';
 
 export const DEFAULT_SHORTCUTS = Object.freeze({
   commandPalette: 'Ctrl+Shift+P',
@@ -291,26 +289,25 @@ export async function readSettings(filePath) {
   }
 }
 
-export async function writeSettings(filePath, patch = {}) {
-  const current = await readSettings(filePath);
-  const cleanPatch = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
-  const mergedShortcuts =
-    cleanPatch.shortcuts && typeof cleanPatch.shortcuts === 'object' && !Array.isArray(cleanPatch.shortcuts)
-      ? { ...(current.shortcuts || DEFAULT_SHORTCUTS), ...cleanPatch.shortcuts }
-      : current.shortcuts;
-  const mergedEmbitDefault =
-    cleanPatch.embitDefault && typeof cleanPatch.embitDefault === 'object' && !Array.isArray(cleanPatch.embitDefault)
-      ? { ...(current.embitDefault || DEFAULT_EMBIT_DEFAULT), ...cleanPatch.embitDefault }
-      : current.embitDefault;
-  const next = normalizeSettings({
-    ...current,
-    ...cleanPatch,
-    shortcuts: mergedShortcuts,
-    embitDefault: mergedEmbitDefault,
+export function writeSettings(filePath, patch = {}) {
+  return serializeFileMutation(filePath, async () => {
+    const current = await readSettings(filePath);
+    const cleanPatch = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
+    const mergedShortcuts =
+      cleanPatch.shortcuts && typeof cleanPatch.shortcuts === 'object' && !Array.isArray(cleanPatch.shortcuts)
+        ? { ...(current.shortcuts || DEFAULT_SHORTCUTS), ...cleanPatch.shortcuts }
+        : current.shortcuts;
+    const mergedEmbitDefault =
+      cleanPatch.embitDefault && typeof cleanPatch.embitDefault === 'object' && !Array.isArray(cleanPatch.embitDefault)
+        ? { ...(current.embitDefault || DEFAULT_EMBIT_DEFAULT), ...cleanPatch.embitDefault }
+        : current.embitDefault;
+    const next = normalizeSettings({
+      ...current,
+      ...cleanPatch,
+      shortcuts: mergedShortcuts,
+      embitDefault: mergedEmbitDefault,
+    });
+    await writeFileAtomic(filePath, `${JSON.stringify(next, null, 2)}\n`);
+    return next;
   });
-  await fsp.mkdir(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  await fsp.writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
-  await renameWithRetry(tmp, filePath);
-  return next;
 }

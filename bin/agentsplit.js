@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/server.js';
@@ -17,7 +18,8 @@ const HELP = `AgentSplit — 分屏 AI agent 终端
       --host <host>       绑定地址（默认 127.0.0.1）
   -C, --cwd <dir>         新窗格的默认工作目录（默认当前目录）
       --max-panes <n>     每个工程的最大窗格数（默认 6，可选 1-${MAX_PANES_LIMIT}）
-      --token <token>     访问令牌（绑定非回环地址时必填）
+      --token <token>     访问令牌（默认交互启动自动生成；绑定非回环地址时必填）
+      --no-token          回环地址下禁用访问令牌
       --no-open           不自动打开浏览器
       --no-initial-pane   启动时不自动创建 Shell 窗格
       --no-process-scan   禁用进程树识别，仅使用标题/屏幕识别
@@ -31,6 +33,7 @@ function parseArgs(argv) {
     host: undefined,
     cwd: undefined,
     token: undefined,
+    noToken: false,
     open: true,
     initialPane: true,
     processScan: true,
@@ -78,6 +81,9 @@ function parseArgs(argv) {
       }
       case '--token':
         opts.token = next();
+        break;
+      case '--no-token':
+        opts.noToken = true;
         break;
       case '--no-open':
         opts.open = false;
@@ -146,11 +152,21 @@ async function main() {
     } catch {
       // Extension installation is best-effort.
     }
+    const shouldOpen = opts.open && process.env.AGENTSPLIT_NO_OPEN !== '1';
+    const effectiveToken = opts.noToken
+      ? ''
+      : opts.token !== undefined
+        ? opts.token
+        : process.env.AGENTSPLIT_TOKEN !== undefined
+          ? process.env.AGENTSPLIT_TOKEN
+          : shouldOpen && process.env.AGENTSPLIT_NO_TOKEN !== '1'
+            ? crypto.randomBytes(24).toString('hex')
+            : undefined;
     handle = await startServer({
       port: opts.port,
       host: opts.host,
       cwd: opts.cwd,
-      token: opts.token,
+      token: effectiveToken,
       initialPane: opts.initialPane,
       restorePanes: opts.initialPane !== false,
       processScan: opts.processScan,

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeFileAtomicSync } from './file-store.js';
 
 export const DEFAULT_VERSION_TIMEOUT_MS = 4000;
 export const DEFAULT_SELF_CHECK_TIMEOUT_MS = 15000;
@@ -256,18 +256,10 @@ export function createAgentVersionService(options = {}) {
 
   const saveCache = () => {
     if (!cacheFile) return;
-    const tmp = `${cacheFile}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
-      fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
       const entries = Object.fromEntries(latestCache.entries());
-      fs.writeFileSync(tmp, `${JSON.stringify({ version: 1, entries }, null, 2)}\n`, 'utf8');
-      fs.renameSync(tmp, cacheFile);
+      writeFileAtomicSync(cacheFile, `${JSON.stringify({ version: 1, entries }, null, 2)}\n`, { encoding: 'utf8' });
     } catch (err) {
-      try {
-        fs.rmSync(tmp, { force: true });
-      } catch {
-        // ignore temp cleanup failures
-      }
       logger?.warn?.(`[agentsplit] could not persist agent update cache: ${err?.message || err}`);
     }
   };

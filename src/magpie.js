@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findExecutable } from './catalog.js';
+import { writeFileAtomicSync } from './file-store.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(MODULE_DIR, '..');
@@ -979,10 +980,7 @@ function readProjectProfileStore(file) {
 }
 
 function writeProjectProfileStore(file, bindings) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify({ bindings }, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmp, file);
+  writeFileAtomicSync(file, `${JSON.stringify({ bindings }, null, 2)}\n`, { encoding: 'utf8' });
 }
 
 /** Update all project bindings that reference a renamed profile. */

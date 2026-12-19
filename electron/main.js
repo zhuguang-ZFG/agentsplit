@@ -11,11 +11,14 @@ import { installGlobalStateExtensions } from '../src/omp-pi.js';
 import {
   checkDaemonHealth,
   clearDaemonInfo,
+  computeAppBuildId,
+  daemonMatchesApp,
   daemonPaths,
   isProcessAlive,
   readDaemonInfo,
   resolveDaemonConfigDir,
 } from '../src/daemon.js';
+import { writeFileAtomicSync } from '../src/file-store.js';
 import {
   clampZoom,
   normalizeWindowState,
@@ -45,6 +48,7 @@ const { autoUpdater } = updaterPkg;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const ICON_PATH = path.join(ROOT, 'assets', 'icon.png');
+const APP_BUILD_ID = computeAppBuildId(ROOT);
 
 if (!process.env.AGENTSPLIT_MAX_PANES) {
   process.env.AGENTSPLIT_MAX_PANES = '12';
@@ -132,8 +136,7 @@ function loadWindowState() {
 function saveWindowStateNow() {
   if (!windowStateFile) return;
   try {
-    fs.mkdirSync(path.dirname(windowStateFile), { recursive: true });
-    fs.writeFileSync(windowStateFile, `${JSON.stringify(windowState, null, 2)}\n`, 'utf8');
+    writeFileAtomicSync(windowStateFile, `${JSON.stringify(windowState, null, 2)}\n`, { encoding: 'utf8' });
   } catch {
     // Persisting window state is best-effort.
   }
@@ -238,13 +241,34 @@ function rebuildTrayMenu() {
     { label: '检查更新…', click: () => sendTrayAction('settings-update') },
     { label: 'Magpie 管理…', click: () => sendTrayAction('magpie-manage') },
     { type: 'separator' },
-    {
-      label: '退出 AgentSplit',
-      click: () => {
-        quitting = true;
-        app.quit();
-      },
-    },
+    ...(usedDaemon
+      ? [
+          {
+            label: '仅退出界面（保留后台终端）',
+            click: () => {
+              quitting = true;
+              app.quit();
+            },
+          },
+          {
+            label: '彻底退出（关闭所有终端与守护）',
+            click: () => {
+              quitting = true;
+              clearInterval(daemonWatchdogTimer);
+              daemonWatchdogTimer = null;
+              stopDaemonProcess().finally(() => app.quit());
+            },
+          },
+        ]
+      : [
+          {
+            label: '退出 AgentSplit（关闭所有终端）',
+            click: () => {
+              quitting = true;
+              app.quit();
+            },
+          },
+        ]),
   ];
   try {
     tray.setContextMenu(Menu.buildFromTemplate(template));
@@ -313,8 +337,17 @@ function isPortableUnpacked() {
   if (process.platform !== 'win32' || !app.isPackaged) return false;
   try {
     const executable = path.resolve(process.execPath);
-    const dir = path.dirname(executable).toLowerCase();
-    return path.basename(dir) === 'win-unpacked' || /[\\/]release[\\/]win-unpacked([\\/]|$)/.test(dir);
+    const execDir = path.dirname(executable);
+    const dir = execDir.toLowerCase();
+    const base = path.basename(dir);
+    if (
+      base === 'win-unpacked' ||
+      base.startsWith('win-unpacked-') ||
+      /[\\/]release[\\/]win-unpacked(?:-[^\\/]+)?([\\/]|$)/.test(dir)
+    ) {
+      return true;
+    }
+    return !fs.existsSync(path.join(execDir, 'Uninstall AgentSplit.exe'));
   } catch {
     return false;
   }
@@ -677,9 +710,10 @@ async function requestDaemonShutdown(info) {
 async function ensureDaemonServer() {
   if (process.env.AGENTSPLIT_NO_DAEMON === '1') return null;
   const { configDir, infoFile, logFile } = daemonContext();
+  const expectedApp = { version: app.getVersion(), appPath: ROOT, buildId: APP_BUILD_ID };
   const existing = readDaemonInfo(infoFile);
   if (existing) {
-    if (existing.version === app.getVersion()) {
+    if (daemonMatchesApp(existing, expectedApp)) {
       // A live daemon can briefly miss a health probe while under heavy
       // multi-pane load. Retry with a grace period before shutting it down,
       // otherwise every transient probe failure kills all active PTYs.
@@ -751,7 +785,7 @@ async function ensureDaemonServer() {
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 200));
     const info = readDaemonInfo(infoFile);
-    if (info && info.version === app.getVersion() && (await checkDaemonHealth(info, { timeoutMs: 800 }))) {
+    if (info && daemonMatchesApp(info, expectedApp) && (await checkDaemonHealth(info, { timeoutMs: 800 }))) {
       return info;
     }
     if (child && child.exitCode !== null && child.exitCode !== undefined) break;
@@ -795,6 +829,7 @@ function startDaemonWatchdog() {
       const recovered = await ensureDaemonServer();
       if (!recovered) return;
       usedDaemon = true;
+      rebuildTrayMenu();
       const previousBase = appBaseUrl;
       appUrl = recovered.url;
       appBaseUrl = recovered.baseUrl;
@@ -818,6 +853,9 @@ async function stopDaemonProcess() {
   const { infoFile } = daemonContext();
   const info = readDaemonInfo(infoFile);
   if (!info) return { ok: false, error: '未检测到后台守护进程' };
+  quitting = true;
+  clearInterval(daemonWatchdogTimer);
+  daemonWatchdogTimer = null;
   const stopped = await requestDaemonShutdown(info);
   if (!stopped && isProcessAlive(info.pid)) {
     try {

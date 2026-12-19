@@ -5,6 +5,7 @@ import path from 'node:path';
 import { findExecutable } from './catalog.js';
 import { defaultRunCommand, detectInstallSource } from './agent-versions.js';
 import { refreshRuntimeAdapters, resolveConfigDir } from './config.js';
+import { renameSyncWithRetry, writeFileAtomicSync } from './file-store.js';
 
 const DEFAULT_ACTION_TIMEOUT_MS = 180000;
 const DEFAULT_RESOURCE_TIMEOUT_MS = 30000;
@@ -223,17 +224,9 @@ function readJsonObject(file) {
 }
 
 function writeJsonAtomic(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
-    fs.renameSync(tmp, file);
+    writeFileAtomicSync(file, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8' });
   } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      // ignore cleanup failures
-    }
     throw httpError(500, `写入配置文件失败 ${file}：${err?.message || err}`, 'CONFIG_WRITE_FAILED');
   }
 }
@@ -630,17 +623,9 @@ export function createAgentManagementService(options = {}) {
   };
 
   const writeSources = (registry) => {
-    fs.mkdirSync(path.dirname(sourcesFile), { recursive: true });
-    const tmp = `${sourcesFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
-      fs.writeFileSync(tmp, `${JSON.stringify(registry, null, 2)}\n`, 'utf8');
-      fs.renameSync(tmp, sourcesFile);
+      writeFileAtomicSync(sourcesFile, `${JSON.stringify(registry, null, 2)}\n`, { encoding: 'utf8' });
     } catch (err) {
-      try {
-        fs.rmSync(tmp, { force: true });
-      } catch {
-        // ignore cleanup failures
-      }
       logger?.warn?.(`[agentsplit] could not save resource source registry: ${err?.message || err}`);
     }
   };
@@ -982,15 +967,15 @@ export function createAgentManagementService(options = {}) {
       if (update) {
         backup = path.join(dir, `.agentsplit-old-${cleanName}-${crypto.randomBytes(4).toString('hex')}`);
         protectArtifact(backup);
-        fs.renameSync(destination, backup);
+        renameSyncWithRetry(destination, backup);
       }
       try {
-        fs.renameSync(tempClone, destination);
+        renameSyncWithRetry(tempClone, destination);
         tempClone = '';
       } catch (err) {
         if (backup) {
           try {
-            fs.renameSync(backup, destination);
+            renameSyncWithRetry(backup, destination);
             backup = '';
           } catch {
             // ignore restore failure and report original error

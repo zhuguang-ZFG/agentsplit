@@ -23,7 +23,7 @@ import { KittyGraphicsBridge } from './kitty.js';
 import { HerdrChannel } from './herdr-channel.js';
 import { ensureAgentSplitExtension, hasAgentSplitExtension } from './omp-pi.js';
 import { serializeTerminalSnapshotWithInfo } from './terminal-snapshot.js';
-import { renameSyncWithRetry } from './file-store.js';
+import { renameSyncWithRetry, sleepSync } from './file-store.js';
 import {
   MAX_PANES,
   MAX_PANES_LIMIT,
@@ -902,8 +902,17 @@ export class PaneManager extends EventEmitter {
         AGENTSPLIT_PANE_ID: pane.id,
       };
       // Do not let a pane launched from inside OMP inherit the nested marker
-      // (the OMP herdr extension intentionally ignores nested sessions).
+      // or OMP's touch-hook NODE_OPTIONS preload (which wraps fs.openSync and
+      // breaks single-instance Windows ConPTY named pipes in child Node CLIs).
       delete childEnv.OMPCODE;
+      if (typeof childEnv.NODE_OPTIONS === 'string' && childEnv.NODE_OPTIONS.includes('_omp_preload')) {
+        const cleaned = childEnv.NODE_OPTIONS.replace(
+          /--require\s+(?:"[^"]*_omp_preload[^"]*"|'[^']*_omp_preload[^']*'|\S*_omp_preload\S*)/g,
+          '',
+        ).trim();
+        if (cleaned) childEnv.NODE_OPTIONS = cleaned;
+        else delete childEnv.NODE_OPTIONS;
+      }
       if (pane.envOverrides && typeof pane.envOverrides === 'object') {
         for (const [key, value] of Object.entries(pane.envOverrides)) {
           if (typeof value === 'string') childEnv[key] = value;
@@ -933,6 +942,7 @@ export class PaneManager extends EventEmitter {
         delete childEnv.HERDR_SOCKET_PATH;
         delete childEnv.HERDR_PANE_ID;
       }
+      const ptyBackoffsMs = [35, 90];
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           proc = pty.spawn(spec.file, spec.args, {
@@ -950,6 +960,7 @@ export class PaneManager extends EventEmitter {
             this.logger?.warn?.(
               `[agentsplit] PTY spawn failed for ${pane.id} (attempt ${attempt + 1}/3): ${err?.message || err}; retrying`,
             );
+            sleepSync(ptyBackoffsMs[attempt] || 60);
           }
         }
       }

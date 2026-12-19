@@ -31,27 +31,7 @@ import {
   editPullRequest,
   addPullRequestLineComment,
 } from './github.js';
-import {
-  listProjectChanges,
-  getProjectFileDiff,
-  listBranches,
-  createBranch,
-  switchBranch,
-  stageFile,
-  unstageFile,
-  discardFile,
-  stageAllFiles,
-  commitChanges,
-  amendCommit,
-  pushChanges,
-  listCommits,
-  getCommitDetails,
-  listStashes,
-  stashChanges,
-  stashAction,
-  getStashDiff,
-  applyFileHunk,
-} from './git-changes.js';
+import { handleGitApiRoute } from './routes-git.js';
 import { saveClipboardImage } from './clipboard-image.js';
 import { openFileLocation, revealFileLocation } from './open-file.js';
 import { listTemplates, saveTemplate, deleteTemplate } from './templates.js';
@@ -261,14 +241,30 @@ function hostHeaderIsLoopback(req) {
 }
 
 function originMatchesHost(req) {
-  const origin = req.headers.origin;
-  if (!origin) return true;
-  try {
-    const parsed = new URL(origin);
-    return parsed.host.toLowerCase() === String(req.headers.host || '').toLowerCase();
-  } catch {
+  const fetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
     return false;
   }
+  const host = String(req.headers.host || '').toLowerCase();
+  const origin = req.headers.origin;
+  if (origin) {
+    try {
+      const parsed = new URL(origin);
+      return parsed.host.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+  const referer = req.headers.referer;
+  if (referer) {
+    try {
+      const parsed = new URL(referer);
+      return parsed.host.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function wsProtocolToken(req) {
@@ -1320,257 +1316,21 @@ export async function startServer(options = {}) {
           }
           return;
         }
-        if (pathname === '/api/git/changes') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const data = await listProjectChanges(target, { env, run: options.gitRun || options.githubRun });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, {
-              error: err?.message || '无法读取 Git 变更',
-              code: err?.code,
-            });
-          }
-          return;
-        }
-        if (pathname === '/api/git/diff') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const file = url.searchParams.get('file') || '';
-            const stagedValue = url.searchParams.get('staged');
-            const data = await getProjectFileDiff(target, file, {
-              staged: stagedValue === '1' || stagedValue === 'true',
-              env,
-              run: options.gitRun || options.githubRun,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, {
-              error: err?.message || '无法读取文件 Diff',
-              code: err?.code,
-            });
-          }
-          return;
-        }
-        if (pathname === '/api/git/branches') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const data = await listBranches(target, { env, run: options.gitRun || options.githubRun });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '无法读取分支', code: err?.code });
-          }
-          return;
-        }
         if (
-          (pathname === '/api/git/branch' ||
-            pathname === '/api/git/switch' ||
-            pathname === '/api/git/stage' ||
-            pathname === '/api/git/unstage' ||
-            pathname === '/api/git/stage-all' ||
-            pathname === '/api/git/discard') &&
-          method === 'POST'
+          await handleGitApiRoute({
+            pathname,
+            method,
+            url,
+            req,
+            res,
+            env,
+            defaultCwd: manager.defaultCwd,
+            run: options.gitRun || options.githubRun,
+            readJsonBody,
+            sendJson,
+            onMutated: () => githubProjectCache.clear(),
+          })
         ) {
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const run = options.gitRun || options.githubRun;
-            if (pathname === '/api/git/branch') {
-              const data = await createBranch(target, body.name, { env, run });
-              githubProjectCache.clear();
-              sendJson(res, 200, data);
-            } else if (pathname === '/api/git/switch') {
-              const data = await switchBranch(target, body.name, { env, run });
-              githubProjectCache.clear();
-              sendJson(res, 200, data);
-            } else if (pathname === '/api/git/stage') {
-              const changes = await stageFile(target, body.file, { env, run });
-              githubProjectCache.clear();
-              sendJson(res, 200, { ok: true, changes });
-            } else if (pathname === '/api/git/unstage') {
-              const changes = await unstageFile(target, body.file, { env, run });
-              githubProjectCache.clear();
-              sendJson(res, 200, { ok: true, changes });
-            } else if (pathname === '/api/git/stage-all') {
-              const changes = await stageAllFiles(target, { env, run });
-              githubProjectCache.clear();
-              sendJson(res, 200, { ok: true, changes });
-            } else {
-              const changes = await discardFile(target, body.file, { env, run });
-              githubProjectCache.clear();
-              sendJson(res, 200, { ok: true, changes });
-            }
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Git 操作失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/git/commit' && method === 'POST') {
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await commitChanges(target, body.message, {
-              env,
-              run: options.gitRun || options.githubRun,
-            });
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Git 提交失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/git/push' && method === 'POST') {
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await pushChanges(target, { env, run: options.gitRun || options.githubRun });
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Git 推送失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/git/amend' && method === 'POST') {
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await amendCommit(target, body.message, { env, run: options.gitRun || options.githubRun });
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Amend 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/git/commits' && method === 'GET') {
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const data = await listCommits(target, {
-              file: url.searchParams.get('file') || '',
-              limit: url.searchParams.get('limit') || 20,
-              author: url.searchParams.get('author') || '',
-              since: url.searchParams.get('since') || '',
-              until: url.searchParams.get('until') || '',
-              branch: url.searchParams.get('branch') || '',
-              env,
-              run: options.gitRun || options.githubRun,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取提交历史失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/git/commit' && method === 'GET') {
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const data = await getCommitDetails(target, url.searchParams.get('hash') || '', {
-              env,
-              run: options.gitRun || options.githubRun,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取提交详情失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/git/stash/diff' && method === 'GET') {
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const data = await getStashDiff(target, url.searchParams.get('index') || 0, {
-              env,
-              run: options.gitRun || options.githubRun,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 Stash Diff 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/git/hunk' && method === 'POST') {
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await applyFileHunk(target, body.file, body.hunkIndex, {
-              reverse: body.reverse === true,
-              env,
-              run: options.gitRun || options.githubRun,
-            });
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '应用 Change Hunk 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/git/stashes' && method === 'GET') {
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const data = await listStashes(target, { env, run: options.gitRun || options.githubRun });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 Stash 列表失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/git/stash' && method === 'POST') {
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const action = String(body.action || 'push').trim();
-            const run = options.gitRun || options.githubRun;
-            const data =
-              action === 'push'
-                ? await stashChanges(
-                    target,
-                    {
-                      message: body.message,
-                      includeUntracked: body.includeUntracked !== false,
-                      keepIndex: Boolean(body.keepIndex),
-                    },
-                    { env, run },
-                  )
-                : await stashAction(target, action, body.index, { env, run });
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Stash 操作失败', code: err?.code });
-          }
           return;
         }
         if (pathname === '/api/templates') {
