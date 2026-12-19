@@ -120,6 +120,7 @@ export class PaneManager extends EventEmitter {
     );
     this.idleSettleMs = Math.max(0, Number(options.idleSettleMs ?? this.env.AGENTSPLIT_IDLE_SETTLE_MS ?? 600));
     this.evalDebounceMs = Math.max(0, Number(options.evalDebounceMs ?? 60));
+    this.terminalScrollback = clampInt(options.terminalScrollback, 1000, 50000, 8000);
     // Coalesce PTY output before feeding the headless mirror so high-throughput
     // programs do not trigger one parser write per PTY read.
     const rawHeadlessFlushMs = Number(
@@ -236,6 +237,19 @@ export class PaneManager extends EventEmitter {
     const profile = findShellProfile(this.shellProfiles, id);
     if (!profile) throw httpError(400, `未知的 Shell 类型：${id}`, 'UNKNOWN_SHELL_PROFILE');
     return profile;
+  }
+
+  setTerminalScrollback(value) {
+    this.terminalScrollback = clampInt(value, 1000, 50000, this.terminalScrollback);
+    for (const pane of this.panes.values()) {
+      if (!pane.term) continue;
+      try {
+        pane.term.options.scrollback = this.terminalScrollback;
+      } catch {
+        // Keep the active PTY usable if the mirror rejects an option update.
+      }
+    }
+    return this.terminalScrollback;
   }
 
   getPane(paneId) {
@@ -939,13 +953,7 @@ export class PaneManager extends EventEmitter {
     if (!launchCommand && !adapter && pane.initialCommand) launchCommand = pane.initialCommand;
     pane.launchCommand = launchCommand || null;
     const spec = this._spawnSpecForPane(pane, adapter, launchCommand);
-    const term = new HeadlessTerminal({
-      cols: pane.cols,
-      rows: pane.rows,
-      // Keep enough mirror scrollback for the replay-overflow ANSI snapshot.
-      scrollback: 1000,
-      allowProposedApi: true,
-    });
+    const term = this._createHeadlessTerminal(pane.cols, pane.rows);
     let proc = null;
     let spawnError = null;
     try {
@@ -1056,6 +1064,16 @@ export class PaneManager extends EventEmitter {
           this._emitPane(pane);
         }
       }
+    });
+  }
+
+  _createHeadlessTerminal(cols, rows) {
+    return new HeadlessTerminal({
+      cols,
+      rows,
+      // Match the renderer so replay snapshots retain the configured history.
+      scrollback: this.terminalScrollback,
+      allowProposedApi: true,
     });
   }
 
@@ -1279,7 +1297,9 @@ export class PaneManager extends EventEmitter {
         !pane.headlessPending &&
         !pane.headlessWriting &&
         !(Array.isArray(pane.headlessQueue) && pane.headlessQueue.length);
-      const snapshot = pane.term && mirrorReady ? serializeTerminalSnapshotWithInfo(pane.term) : null;
+      const snapshot = pane.term && mirrorReady
+        ? serializeTerminalSnapshotWithInfo(pane.term, { maxLines: this.terminalScrollback + pane.rows })
+        : null;
       if (snapshot?.data) {
         const commandMarks = this._commandMarksForSnapshot(
           pane,

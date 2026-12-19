@@ -222,6 +222,44 @@ test('getReplay uses an ANSI screen snapshot when the replay ring overflowed', a
   }
 });
 
+test('replay snapshots retain configured history beyond the old 1000-line cap', async () => {
+  const manager = new PaneManager({
+    runtime: { catalog: { byId: new Map(), index: [] } },
+    processScan: false,
+    herdrBridge: false,
+    terminalScrollback: 1600,
+    replayLimit: 4096,
+    headlessFlushMs: 0,
+    logger: { warn() {} },
+  });
+  const pane = manager._newPaneRecord({
+    id: 'history',
+    title: 'history',
+    cwd: process.cwd(),
+    cols: 40,
+    rows: 5,
+    requestedAdapterId: 'shell',
+  });
+  pane.term = manager._createHeadlessTerminal(pane.cols, pane.rows);
+  manager.panes.set(pane.id, pane);
+  try {
+    const output = Array.from({ length: 1200 }, (_, index) => `row${String(index).padStart(4, '0')}`).join('\r\n') + '\r\n';
+    manager._onData(pane, output);
+    for (let attempt = 0; attempt < 50 && pane.headlessWriting; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const replay = manager.getReplay(pane.id, 0);
+    assert.equal(replay.snapshot, true);
+    assert.match(replay.data, /row0000/);
+    assert.match(replay.data, /row1199/);
+  } finally {
+    manager.panes.clear();
+    manager._resetHeadless(pane);
+    pane.term.dispose();
+    manager.close();
+  }
+});
+
 test('getReplay treats a tail-sliced single chunk as truncated on fresh attach', () => {
   const manager = new PaneManager({
     runtime: { catalog: { byId: new Map(), index: [] } },

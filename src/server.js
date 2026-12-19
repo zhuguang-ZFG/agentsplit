@@ -329,6 +329,7 @@ export async function startServer(options = {}) {
       idleSettleMs: options.idleSettleMs,
       maxPanes: options.maxPanes,
       evalDebounceMs: options.evalDebounceMs,
+      terminalScrollback: initialSettings.terminalScrollback,
       shellAutoIntegration: initialSettings.shellAutoIntegration === true,
       autoRestartPanes: initialSettings.autoRestartPanes === true,
       paneStateFile,
@@ -592,6 +593,9 @@ export async function startServer(options = {}) {
               }
               if (Object.prototype.hasOwnProperty.call(body, 'autoRestartPanes')) {
                 manager.autoRestartPanes = settings.autoRestartPanes === true;
+              }
+              if (Object.prototype.hasOwnProperty.call(body, 'terminalScrollback')) {
+                manager.setTerminalScrollback?.(settings.terminalScrollback);
               }
               if (Object.prototype.hasOwnProperty.call(body, 'magpieAutoStart')) {
                 const enabled = settings.magpieAutoStart !== false;

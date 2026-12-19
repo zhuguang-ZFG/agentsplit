@@ -41,6 +41,25 @@ function createTestPane(manager, term) {
   return pane;
 }
 
+test('headless replay mirrors preserve configured scrollback and follow setting changes', () => {
+  const manager = createManager({ terminalScrollback: 2400 });
+  const term = manager._createHeadlessTerminal(40, 5);
+  const pane = createTestPane(manager, term);
+  manager.panes.set(pane.id, pane);
+  try {
+    assert.equal(term.options.scrollback, 2400);
+    assert.equal(manager.setTerminalScrollback(5000), 5000);
+    assert.equal(term.options.scrollback, 5000);
+    assert.equal(manager.setTerminalScrollback(90000), 50000);
+    assert.equal(term.options.scrollback, 50000);
+  } finally {
+    manager.panes.clear();
+    manager._resetHeadless(pane);
+    term.dispose();
+    manager.close();
+  }
+});
+
 test('headless mirror coalesces rapid output into one parser write', async () => {
   const manager = createManager({ headlessFlushMs: 10 });
   const term = new HeadlessTerminal({ cols: 40, rows: 5, scrollback: 100, allowProposedApi: true });
