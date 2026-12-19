@@ -521,7 +521,7 @@ function artifactLockIsLive(lockFile) {
 }
 
 /**
- * Remove leftover hidden temp/backup directories from interrupted skill operations.
+ * Recover interrupted replacements before removing leftover temp/backup directories.
  * Only artifacts older than an hour are touched; live operations in any process are protected.
  */
 function cleanupStaleSkillArtifacts(dir, { name = '' } = {}) {
@@ -532,6 +532,14 @@ function cleanupStaleSkillArtifacts(dir, { name = '' } = {}) {
     return 0;
   }
   const now = Date.now();
+  const backupCounts = new Map();
+  const nameKey = (value) => process.platform === 'win32' ? value.toLowerCase() : value;
+  for (const entry of entries) {
+    const match = SKILL_ARTIFACT_RE.exec(entry.name);
+    if (match?.[1].toLowerCase() !== 'old') continue;
+    const key = nameKey(match[2]);
+    backupCounts.set(key, (backupCounts.get(key) || 0) + 1);
+  }
   let removed = 0;
   for (const entry of entries) {
     const artifact = SKILL_ARTIFACT_RE.exec(entry.name);
@@ -545,6 +553,26 @@ function cleanupStaleSkillArtifacts(dir, { name = '' } = {}) {
       const stat = fs.lstatSync(path.join(dir, entry.name));
       if (now - stat.mtimeMs < STALE_SKILL_ARTIFACT_AGE_MS) continue;
       if (artifact) {
+        if (artifact[1].toLowerCase() === 'old') {
+          // A backup may be the only complete copy after a crash or failed rollback.
+          if (!NAME_RE.test(artifactName)) continue;
+          const destination = path.join(dir, artifactName);
+          let destinationStat;
+          try {
+            destinationStat = fs.lstatSync(destination);
+          } catch (err) {
+            if (err?.code !== 'ENOENT') throw err;
+          }
+          if (!destinationStat) {
+            if (backupCounts.get(nameKey(artifactName)) !== 1 || !stat.isDirectory() || stat.isSymbolicLink()) continue;
+            if (!fs.statSync(path.join(full, 'SKILL.md')).isFile()) continue;
+            renameSyncWithRetry(full, destination);
+            fs.rmSync(lockFile, { force: true });
+            continue;
+          }
+          if (!destinationStat.isDirectory() || destinationStat.isSymbolicLink()) continue;
+          if (!fs.statSync(path.join(destination, 'SKILL.md')).isFile()) continue;
+        }
         fs.rmSync(full, { recursive: true, force: true });
         fs.rmSync(lockFile, { force: true });
         removed += 1;
@@ -943,14 +971,14 @@ export function createAgentManagementService(options = {}) {
       const cleanName = validateSkillName(cleanNameInput || manifest.name || derivedName);
       const destination = path.join(dir, cleanName);
       if (!insideDir(dir, destination)) throw httpError(400, 'Skill 名称不合法', 'INVALID_NAME');
+      fs.mkdirSync(dir, { recursive: true });
+      cleanupStaleSkillArtifacts(dir, { name: cleanName });
       if (!update && fs.existsSync(destination)) {
         throw httpError(409, `Skill「${cleanName}」已存在，请使用更新`, 'RESOURCE_EXISTS');
       }
       if (update && !fs.existsSync(destination)) {
         throw httpError(404, `Skill「${cleanName}」不存在`, 'RESOURCE_NOT_FOUND');
       }
-      fs.mkdirSync(dir, { recursive: true });
-      cleanupStaleSkillArtifacts(dir, { name: cleanName });
       tempClone = path.join(dir, `.agentsplit-tmp-${cleanName}-${crypto.randomBytes(4).toString('hex')}`);
       protectArtifact(tempClone);
       if (sourceFile) {
