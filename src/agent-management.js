@@ -1070,6 +1070,7 @@ export function createAgentManagementService(options = {}) {
       const updateArgs = SELF_UPDATE_ARGS[adapter.id] || null;
       const uninstallArgs = SELF_UNINSTALL_ARGS[adapter.id] || null;
       const source = installed ? detectInstallSource(pub.path) : null;
+      const canManageWithNpm = source === 'npm' && Boolean(npmPackage && npm);
       const skillsSupported = SKILL_AGENTS.includes(adapter.id);
       const mcpSupported = MCP_AGENTS.includes(adapter.id) && (adapter.id !== 'codex' || installed);
       const pluginsSupported = Boolean(PLUGIN_CLI[adapter.id]) && installed;
@@ -1086,8 +1087,8 @@ export function createAgentManagementService(options = {}) {
         package: npmPackage,
         capabilities: {
           install: Boolean(npmPackage && npm),
-          update: Boolean((npmPackage && npm) || (updateArgs && installed)),
-          uninstall: Boolean((npmPackage && npm && (source === 'npm' || !uninstallArgs)) || (uninstallArgs && installed)),
+          update: Boolean(canManageWithNpm || (updateArgs && installed)),
+          uninstall: Boolean(canManageWithNpm || (uninstallArgs && installed)),
         },
         resourceSupport: {
           skills: skillsSupported,
@@ -1133,7 +1134,7 @@ export function createAgentManagementService(options = {}) {
           if (!command) throw httpError(400, 'Agent 未安装，无法升级', 'NOT_INSTALLED');
           args = selfArgs.slice();
           label = `升级 ${adapter.name}`;
-        } else if (npmPackage && npm) {
+        } else if (npmPackage && npm && source === 'npm') {
           useNpm = true;
           command = npm;
           args = ['install', '-g', `${npmPackage}@latest`];
@@ -1149,7 +1150,7 @@ export function createAgentManagementService(options = {}) {
       } else {
         if (!installed) throw httpError(400, 'Agent 未安装，无法卸载', 'NOT_INSTALLED');
         const selfArgs = SELF_UNINSTALL_ARGS[id];
-        if (npmPackage && npm && (source === 'npm' || !selfArgs)) {
+        if (npmPackage && npm && source === 'npm') {
           useNpm = true;
           command = npm;
           args = ['uninstall', '-g', npmPackage];
@@ -1158,11 +1159,6 @@ export function createAgentManagementService(options = {}) {
           command = executableFor(id);
           if (!command) throw httpError(400, 'Agent 未安装，无法卸载', 'NOT_INSTALLED');
           args = selfArgs.slice();
-          label = `卸载 ${adapter.name}`;
-        } else if (npmPackage && npm) {
-          useNpm = true;
-          command = npm;
-          args = ['uninstall', '-g', npmPackage];
           label = `卸载 ${adapter.name}`;
         } else {
           throw httpError(400, '该 Agent 未提供可自动卸载的来源', 'ACTION_UNSUPPORTED');
