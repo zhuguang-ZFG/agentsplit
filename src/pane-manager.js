@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -267,6 +268,28 @@ export class PaneManager extends EventEmitter {
    * app and external processes (Windows Terminal, VS Code, other shells)
    * whose working directory is inside the project.
    */
+  _collectPaneProcessTreePids(rootPid) {
+    const result = [];
+    const snapshot = this.sampler?.snapshot;
+    if (!Number.isInteger(rootPid) || rootPid <= 0 || !snapshot || !snapshot.size) return result;
+    const children = new Map();
+    for (const proc of snapshot.values()) {
+      if (!proc || !Number.isInteger(proc.pid)) continue;
+      if (!children.has(proc.ppid)) children.set(proc.ppid, []);
+      children.get(proc.ppid).push(proc.pid);
+    }
+    const queue = [...(children.get(rootPid) || [])];
+    const visited = new Set();
+    while (queue.length) {
+      const pid = queue.shift();
+      if (pid === rootPid || visited.has(pid)) continue;
+      visited.add(pid);
+      result.push(pid);
+      for (const child of children.get(pid) || []) queue.push(child);
+    }
+    return result;
+  }
+
   _rememberPaneProcessTree(pane) {
     if (!pane || !pane.rootPid) return;
     const now = Date.now();
@@ -275,21 +298,53 @@ export class PaneManager extends EventEmitter {
     }
     const expiresAt = now + 15000;
     this.recentPanePids.set(pane.rootPid, expiresAt);
-    const snapshot = this.sampler?.snapshot;
-    if (!snapshot || !snapshot.size) return;
-    const children = new Map();
-    for (const proc of snapshot.values()) {
-      if (!children.has(proc.ppid)) children.set(proc.ppid, []);
-      children.get(proc.ppid).push(proc.pid);
-    }
-    const queue = [...(children.get(pane.rootPid) || [])];
-    const visited = new Set();
-    while (queue.length) {
-      const pid = queue.shift();
-      if (visited.has(pid)) continue;
-      visited.add(pid);
+    for (const pid of this._collectPaneProcessTreePids(pane.rootPid)) {
       this.recentPanePids.set(pid, expiresAt);
-      for (const child of children.get(pid) || []) queue.push(child);
+    }
+  }
+
+  _terminatePaneProcess(pane, proc) {
+    if (!proc) return;
+    const pid = Number(proc.pid || 0);
+    if (!Number.isInteger(pid) || pid <= 0) {
+      try {
+        proc.kill?.();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    if (process.platform === 'win32') {
+      const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+      const taskkill = path.join(systemRoot, 'System32', 'taskkill.exe');
+      try {
+        spawnSync(fs.existsSync(taskkill) ? taskkill : 'taskkill', ['/PID', String(pid), '/T', '/F'], {
+          windowsHide: true,
+          timeout: 3000,
+          stdio: 'ignore',
+        });
+      } catch {
+        // fall back to node-pty's own kill below
+      }
+    } else {
+      const descendants = this._collectPaneProcessTreePids(pid);
+      try {
+        process.kill(-pid, 'SIGHUP');
+      } catch {
+        // Process may not be a group leader; fall back below.
+      }
+      for (const childPid of descendants) {
+        try {
+          process.kill(childPid, 'SIGHUP');
+        } catch {
+          // child may already have exited
+        }
+      }
+    }
+    try {
+      proc.kill?.();
+    } catch {
+      // ignore
     }
   }
 
@@ -1030,7 +1085,7 @@ export class PaneManager extends EventEmitter {
   _spawnSpecForPane(pane, adapter, launchCommand) {
     const effectiveShell = adapter ? this.shell : pane.shellProfile || this.shell;
     let shellIntegration = null;
-    if (!adapter && !launchCommand && effectiveShell.kind === 'cmd') {
+    if (!adapter && effectiveShell.kind === 'cmd') {
       if (this.shellAutoIntegration) {
         const clinkLauncher = detectClink({ env: this.env });
         if (clinkLauncher) {
@@ -1377,13 +1432,7 @@ export class PaneManager extends EventEmitter {
     pane.exitedAt = 0;
     pane.lastInputAt = 0;
     if (!auto) pane.quickExitRetried = false;
-    if (oldProc) {
-      try {
-        oldProc.kill();
-      } catch {
-        // ignore
-      }
-    }
+    if (oldProc) this._terminatePaneProcess(pane, oldProc);
     try {
       pane.term?.dispose();
     } catch {
@@ -1456,13 +1505,7 @@ export class PaneManager extends EventEmitter {
     pane.proc = null;
     pane.running = false;
     this.panes.delete(pane.id);
-    if (proc) {
-      try {
-        proc.kill();
-      } catch {
-        // ignore
-      }
-    }
+    if (proc) this._terminatePaneProcess(pane, proc);
     try {
       pane.term?.dispose();
     } catch {

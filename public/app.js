@@ -854,6 +854,9 @@ function projectWorkspacePayload(projectPath) {
 function persistProjectWorkspaceNow(projectPath = state.projectPath) {
   if (!state.ready || !projectPath) return Promise.resolve(null);
   const payload = projectWorkspacePayload(projectPath);
+  // Switching to a project whose panes are not running must not overwrite a
+  // saved snapshot with an empty layout before the user can restore it.
+  if (!payload.panes.length) return Promise.resolve(null);
   workspaceSyncSeq++;
   return apiFetch('/api/project/workspace', { method: 'PUT', body: payload }).catch(() => null);
 }
@@ -5697,6 +5700,22 @@ function projectAbsolutePath(relPath) {
   return base ? `${base}${sep}${rel}` : rel;
 }
 
+function detectTextLineEnding(text) {
+  const value = String(text ?? '');
+  if (value.includes('\r\n')) return '\r\n';
+  if (value.includes('\r') && !value.includes('\n')) return '\r';
+  return '\n';
+}
+
+function normalizeTextForEditor(text) {
+  return String(text ?? '').replace(/\r\n?/g, '\n');
+}
+
+function applyTextLineEnding(text, eol) {
+  const normalized = normalizeTextForEditor(text);
+  return eol === '\n' ? normalized : normalized.replace(/\n/g, eol);
+}
+
 function openFilePreviewModal(relPath, line = 1) {
   const projectPath = state.projectPath || state.defaultCwd || '';
   const targetLine = Math.max(1, Number(line) || 1);
@@ -5731,10 +5750,12 @@ function openFilePreviewModal(relPath, line = 1) {
       const saveBtn = modal.querySelector('#file-preview-save');
       const cancelBtn = modal.querySelector('#file-preview-cancel');
       let fileData = null;
+      let fileEol = '\n';
       let saving = false;
       let discardArmed = false;
       let editApi = null;
       const canEdit = () => Boolean(fileData && !fileData.binary && !fileData.truncated && fileData.hash);
+      const normalizedFileContent = () => normalizeTextForEditor(fileData?.content || '');
       const disarmCancel = () => {
         discardArmed = false;
         clearTimeout(discardTimer);
@@ -5746,7 +5767,7 @@ function openFilePreviewModal(relPath, line = 1) {
       };
       const updateEditHint = (textarea, hintEl) => {
         if (!textarea || !hintEl) return;
-        const dirty = textarea.value !== (fileData?.content || '');
+        const dirty = textarea.value !== normalizedFileContent();
         hintEl.textContent = dirty
           ? '已修改 · Ctrl+S 保存 · Ctrl+Z 撤销 · Ctrl+Y / Ctrl+Shift+Z 重做 · Esc 取消'
           : 'Ctrl+S 保存 · Ctrl+Z 撤销 · Ctrl+Y / Ctrl+Shift+Z 重做 · Esc 取消编辑';
@@ -5784,7 +5805,7 @@ function openFilePreviewModal(relPath, line = 1) {
           .join('');
         bodyEl.innerHTML = `
           <div class="file-preview-meta">${esc(formatFileSize(fileData.size))}${rawLines.length ? ` · ${rawLines.length} 行` : ''}${fileData.truncated ? ' · 已截断' : ''}</div>
-          ${fileData.truncated ? '<div class="gh-notice">文件较大，仅预览前 512 KB，无法在应用内编辑。</div>' : ''}
+          ${fileData.truncated ? '<div class="gh-notice">文件超过 2 MB，仅预览部分内容，无法在应用内编辑。</div>' : ''}
           <pre class="file-preview">${linesHtml || '<span class="project-empty">（空文件）</span>'}</pre>
           ${rawLines.length > maxLines ? `<div class="window-hint">仅显示前 ${maxLines} 行（共 ${rawLines.length} 行）。</div>` : ''}`;
         const targetEl = bodyEl.querySelector('.file-preview-line.is-target');
@@ -5796,7 +5817,7 @@ function openFilePreviewModal(relPath, line = 1) {
           renderPreview();
           return;
         }
-        const dirty = textarea.value !== (fileData?.content || '');
+        const dirty = textarea.value !== normalizedFileContent();
         if (!dirty) {
           disarmCancel();
           renderPreview();
@@ -5821,7 +5842,7 @@ function openFilePreviewModal(relPath, line = 1) {
       };
       guardClose = () => {
         const textarea = bodyEl.querySelector('#file-edit-content');
-        if (!textarea || !fileData || textarea.value === (fileData.content || '')) return true;
+        if (!textarea || !fileData || textarea.value === normalizedFileContent()) return true;
         const wasArmed = discardArmed;
         requestCancel();
         return wasArmed;
@@ -5837,7 +5858,7 @@ function openFilePreviewModal(relPath, line = 1) {
           <div class="form-error" id="file-edit-error" hidden></div>`;
         const textarea = bodyEl.querySelector('#file-edit-content');
         const hintEl = bodyEl.querySelector('#file-edit-hint');
-        const history = new TextEditHistory(fileData.content || '');
+        const history = new TextEditHistory(normalizedFileContent());
         const updateButtons = () => {
           undoBtn.disabled = !history.canUndo;
           redoBtn.disabled = !history.canRedo;
@@ -5847,7 +5868,7 @@ function openFilePreviewModal(relPath, line = 1) {
         };
         const applyEntry = (entry) => {
           if (!entry) return false;
-          textarea.value = entry.value;
+          textarea.value = normalizeTextForEditor(entry.value);
           try {
             textarea.setSelectionRange(entry.selectionStart, entry.selectionEnd);
           } catch {
@@ -5909,6 +5930,7 @@ function openFilePreviewModal(relPath, line = 1) {
           `/api/project/file?path=${encodeURIComponent(projectPath)}&file=${encodeURIComponent(relPath)}`,
         );
         fileData = data;
+        fileEol = detectTextLineEnding(data?.content);
         return data;
       };
       const reloadFromDisk = async () => {
@@ -5933,7 +5955,8 @@ function openFilePreviewModal(relPath, line = 1) {
         if (saving || !fileData) return;
         const textarea = bodyEl.querySelector('#file-edit-content');
         if (!textarea) return;
-        const content = textarea.value;
+        const draftContent = textarea.value;
+        const content = applyTextLineEnding(draftContent, fileEol);
         const errorEl = bodyEl.querySelector('#file-edit-error');
         const conflictEl = bodyEl.querySelector('#file-edit-conflict');
         if (errorEl) errorEl.hidden = true;
@@ -5941,7 +5964,7 @@ function openFilePreviewModal(relPath, line = 1) {
           conflictEl.hidden = true;
           conflictEl.innerHTML = '';
         }
-        if (!force && content === fileData.content) {
+        if (!force && draftContent === normalizedFileContent()) {
           renderPreview();
           return;
         }

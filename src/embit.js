@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
+import { resolveCommandInvocation } from './command-launch.js';
 import { renameSyncWithRetry } from './file-store.js';
 import { resolveMagpieApiKey, resolveMagpieUrl } from './magpie.js';
 
@@ -1565,12 +1566,20 @@ function commandFailure(err) {
   return (lines.slice(-3).join(' | ') || '未知错误').slice(0, 500);
 }
 
-function defaultEmbitRun(command, args, { env = process.env, cwd, timeout = 30000 } = {}) {
+function defaultEmbitRun(command, args, { env = process.env, cwd, timeout = 30000, windowsVerbatimArguments = false } = {}) {
   return new Promise((resolve, reject) => {
     execFile(
       command,
       args,
-      { env, cwd, timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' },
+      {
+        env,
+        cwd,
+        timeout,
+        windowsHide: true,
+        maxBuffer: 4 * 1024 * 1024,
+        encoding: 'utf8',
+        ...(windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      },
       (err, stdout, stderr) => {
         if (err) {
           err.stdout = String(stdout || '');
@@ -1590,20 +1599,16 @@ function resolveEmbitInitInvocation(agentExecutable) {
   if (fs.existsSync(entry)) {
     const bundledNode = path.join(root, 'tools', process.platform === 'win32' ? 'node.exe' : 'node');
     if (fs.existsSync(bundledNode)) {
-      return { command: bundledNode, prefixArgs: [entry], env: {}, cwd: root, shellCmd: false };
+      return { command: bundledNode, prefixArgs: [entry], env: {}, cwd: root };
     }
     return {
       command: process.execPath,
       prefixArgs: [entry],
       env: process.versions?.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {},
       cwd: root,
-      shellCmd: false,
     };
   }
-  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(agentExecutable)) {
-    return { command: process.env.ComSpec || 'cmd.exe', prefixArgs: [], env: {}, cwd: root, shellCmd: true };
-  }
-  return { command: agentExecutable, prefixArgs: [], env: {}, cwd: root, shellCmd: false };
+  return { command: agentExecutable, prefixArgs: [], env: {}, cwd: root };
 }
 
 /**
@@ -1639,38 +1644,24 @@ export async function initializeAndConfigureEmbitProject({
   let initializedNow = false;
   if (!current.initialized) {
     const cli = resolveEmbitInitInvocation(executable);
-    let args;
-    if (cli.shellCmd) {
-      const quote = (value) => `"${String(value).replace(/"/g, '""')}"`;
-      const line = [
-        quote(executable),
-        'init',
-        '--project',
-        quote(projectPath),
-        '--model',
-        quote(cleanModel),
-        '--base-url',
-        quote(cleanBaseUrl),
-        '--provider',
-        quote(cleanProvider),
-      ].join(' ');
-      args = ['/d', '/s', '/c', line];
-    } else {
-      args = [
-        ...cli.prefixArgs,
-        'init',
-        '--project',
-        projectPath,
-        '--model',
-        cleanModel,
-        '--base-url',
-        cleanBaseUrl,
-        '--provider',
-        cleanProvider,
-      ];
-    }
+    const runEnv = { ...env, ...cli.env };
+    const args = [
+      ...cli.prefixArgs,
+      'init',
+      '--project',
+      projectPath,
+      '--model',
+      cleanModel,
+      '--base-url',
+      cleanBaseUrl,
+      '--provider',
+      cleanProvider,
+    ];
+    const invocation = resolveCommandInvocation(cli.command, args, { env: runEnv });
+    const runOptions = { cwd: cli.cwd, env: runEnv, timeout: 30000 };
+    if (invocation.windowsVerbatimArguments) runOptions.windowsVerbatimArguments = true;
     try {
-      await run(cli.command, args, { cwd: cli.cwd, env: { ...env, ...cli.env }, timeout: 30000 });
+      await run(invocation.command, invocation.args, runOptions);
     } catch (err) {
       throw httpError(502, `初始化 Embit 工程失败：${commandFailure(err)}`, 'EMBIT_INIT_FAILED');
     }

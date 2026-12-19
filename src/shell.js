@@ -82,6 +82,16 @@ function quotePosix(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
+function withExec(command, execLine) {
+  const trimmed = String(command || '').trimEnd();
+  if (/[;&\\]$/.test(trimmed) || /(?:^|\s)#[^'"\n]*$/.test(trimmed)) {
+    // A trailing command separator or comment would turn `; exec` into a
+    // syntax error or comment out the fallback shell; use a newline boundary.
+    return `${trimmed}\n${execLine}`;
+  }
+  return `${command}; ${execLine}`;
+}
+
 /**
  * Build argv for node-pty. `launchCommand` is an agent CLI invocation such as
  * "claude" or a full custom launch string; null means an interactive shell.
@@ -90,13 +100,14 @@ function quotePosix(value) {
 export function buildSpawnSpec(shell, launchCommand = null, { env = process.env, shellIntegration = null } = {}) {
   const command = launchCommand ? String(launchCommand).trim() : '';
   if (shell.kind === 'cmd') {
-    if (!command && shellIntegration?.clinkLauncher) {
+    if (shellIntegration?.clinkLauncher) {
       const launcher = String(shellIntegration.clinkLauncher).replace(/"/g, '');
       // cmd.exe does not understand backslash-escaped quotes from node-pty;
       // pass the quoted path through an environment variable instead.
+      const inject = 'call %AGENTSPLIT_CLINK_LAUNCHER% inject';
       return {
         file: shell.executable,
-        args: ['/K', 'call %AGENTSPLIT_CLINK_LAUNCHER% inject'],
+        args: ['/K', command ? `${inject} & ${command}` : inject],
         env: { AGENTSPLIT_CLINK_LAUNCHER: `"${launcher}"` },
       };
     }
@@ -124,7 +135,7 @@ export function buildSpawnSpec(shell, launchCommand = null, { env = process.env,
     if (!command) return { file: shell.executable, args: [] };
     return {
       file: shell.executable,
-      args: ['--', 'bash', '-lc', `${command}; exec bash -l`],
+      args: ['--', 'bash', '-lc', withExec(command, 'exec bash -l')],
     };
   }
   if (shell.kind === 'fish' || shell.basename === 'fish') {
@@ -133,7 +144,7 @@ export function buildSpawnSpec(shell, launchCommand = null, { env = process.env,
       const scriptPath = String(shellIntegration.scriptPath).replace(/\\/g, '/').replace(/'/g, "\\'");
       args.push('-C', `source '${scriptPath}'`);
     }
-    if (command) args.push('-c', `${command}; exec ${quotePosix(shell.executable)} -l`);
+    if (command) args.push('-c', withExec(command, `exec ${quotePosix(shell.executable)} -l`));
     return { file: shell.executable, args };
   }
 
@@ -162,7 +173,7 @@ export function buildSpawnSpec(shell, launchCommand = null, { env = process.env,
   }
   return {
     file: shell.executable,
-    args: ['-l', '-c', `${command}; exec ${quotePosix(shell.executable)} -l`],
+    args: ['-l', '-c', withExec(command, `exec ${quotePosix(shell.executable)} -l`)],
   };
 }
 

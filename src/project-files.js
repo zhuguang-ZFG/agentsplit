@@ -384,7 +384,7 @@ async function searchProjectFilesWithNode(
 export async function readProjectFile(
   projectPath,
   file,
-  { maxBytes = 512 * 1024 } = {},
+  { maxBytes = 2 * 1024 * 1024 } = {},
 ) {
   const { root } = await resolveProjectTarget(projectPath, '');
   const { rel, abs } = normalizeProjectFile(root, file);
@@ -401,7 +401,7 @@ export async function readProjectFile(
   if (!isRealPathInside(rootReal, fileReal)) {
     throw httpError(400, '文件路径超出工程范围', 'INVALID_FILE');
   }
-  const limit = Math.max(1, Math.min(2 * 1024 * 1024, Number(maxBytes) || 512 * 1024));
+  const limit = Math.max(1, Math.min(2 * 1024 * 1024, Number(maxBytes) || 2 * 1024 * 1024));
   const handle = await fsp.open(abs, 'r');
   let buffer;
   try {

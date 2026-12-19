@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findExecutable } from './catalog.js';
+import { resolveCommandInvocation } from './command-launch.js';
 import { writeFileAtomicSync } from './file-store.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -165,18 +166,21 @@ export function parseMagpieModels(payload) {
 }
 
 function cliRun(command, args, { env, cwd, timeout = 25000, input } = {}) {
+  const effectiveEnv = env || process.env;
+  const invocation = resolveCommandInvocation(command, args, { env: effectiveEnv });
   if (input === undefined) {
     return new Promise((resolve, reject) => {
       execFile(
-        command,
-        args,
+        invocation.command,
+        invocation.args,
         {
-          env: env || process.env,
+          env: effectiveEnv,
           cwd,
           timeout,
           windowsHide: true,
           maxBuffer: 4 * 1024 * 1024,
           encoding: 'utf8',
+          ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         },
         (err, stdout, stderr) => {
           if (err) {
@@ -191,10 +195,11 @@ function cliRun(command, args, { env, cwd, timeout = 25000, input } = {}) {
     });
   }
   return new Promise((resolve, reject) => {
-    const child = nodeSpawn(command, args, {
-      env: env || process.env,
+    const child = nodeSpawn(invocation.command, invocation.args, {
+      env: effectiveEnv,
       cwd,
       windowsHide: true,
+      ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     let stdout = '';
     let stderr = '';
@@ -1311,10 +1316,12 @@ export function createMagpieManager({
       startedAt = 0;
       let spawned;
       try {
-        spawned = spawn(executable.path, args, {
+        const invocation = resolveCommandInvocation(executable.path, args, { platform, env: childEnv });
+        spawned = spawn(invocation.command, invocation.args, {
           env: childEnv,
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
+          ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         });
       } catch (err) {
         lastError = `启动 Magpie 失败：${err?.message || err}`;

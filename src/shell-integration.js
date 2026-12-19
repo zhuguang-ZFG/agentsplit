@@ -44,26 +44,58 @@ function global:prompt {
   return $global:__AgentSplitOsc133Esc + ']133;A' + $global:__AgentSplitOsc133Bel + $basePrompt + $global:__AgentSplitOsc133Esc + ']133;B' + $global:__AgentSplitOsc133Bel
 }
 try { Import-Module PSReadLine -ErrorAction SilentlyContinue | Out-Null } catch {}
-if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
-  Set-PSReadLineKeyHandler -Key Enter -ScriptBlock {
-    $line = $null; $cursor = $null
-    [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
-    if ($line -and $line.Trim().Length -gt 0) {
-      [Console]::Write($global:__AgentSplitOsc133Esc + ']133;C' + $global:__AgentSplitOsc133Bel)
-      $global:__AgentSplitOsc133Active = $true
-      $global:__AgentSplitOsc133Started = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+$__agentSplitHistoryHook = $false
+try {
+  $__agentSplitSetOption = Get-Command Set-PSReadLineOption -ErrorAction SilentlyContinue
+  if ($__agentSplitSetOption -and $__agentSplitSetOption.Parameters.ContainsKey('AddToHistoryHandler')) {
+    $global:__AgentSplitPrevHistoryHandler = $null
+    try { $global:__AgentSplitPrevHistoryHandler = (Get-PSReadLineOption).AddToHistoryHandler } catch {}
+    Set-PSReadLineOption -AddToHistoryHandler {
+      param($line)
+      if ($line -and $line.Trim().Length -gt 0) {
+        [Console]::Write($global:__AgentSplitOsc133Esc + ']133;C' + $global:__AgentSplitOsc133Bel)
+        $global:__AgentSplitOsc133Active = $true
+        $global:__AgentSplitOsc133Started = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      }
+      if ($global:__AgentSplitPrevHistoryHandler) {
+        try {
+          if ($global:__AgentSplitPrevHistoryHandler -is [scriptblock]) {
+            return & $global:__AgentSplitPrevHistoryHandler $line
+          }
+          return $global:__AgentSplitPrevHistoryHandler.Invoke($line)
+        } catch {}
+      }
+      return $true
     }
-    [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
+    $__agentSplitHistoryHook = $true
   }
-} elseif ($Host.UI -and $Host.UI.RawUI -and [Environment]::UserInteractive) {
-  function global:PSConsoleHostReadLine {
-    $line = $Host.UI.ReadLine()
-    if ($line -and $line.Trim().Length -gt 0) {
-      [Console]::Write($global:__AgentSplitOsc133Esc + ']133;C' + $global:__AgentSplitOsc133Bel)
-      $global:__AgentSplitOsc133Active = $true
-      $global:__AgentSplitOsc133Started = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+} catch { $__agentSplitHistoryHook = $false }
+if (-not $__agentSplitHistoryHook) {
+  if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
+    $__agentSplitEnter = $null
+    try { $__agentSplitEnter = Get-PSReadLineKeyHandler -Key Enter -ErrorAction SilentlyContinue } catch {}
+    if (-not $__agentSplitEnter -or $__agentSplitEnter.Function -eq 'AcceptLine') {
+      Set-PSReadLineKeyHandler -Key Enter -ScriptBlock {
+        $line = $null; $cursor = $null
+        [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+        if ($line -and $line.Trim().Length -gt 0) {
+          [Console]::Write($global:__AgentSplitOsc133Esc + ']133;C' + $global:__AgentSplitOsc133Bel)
+          $global:__AgentSplitOsc133Active = $true
+          $global:__AgentSplitOsc133Started = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        }
+        [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
+      }
     }
-    return $line
+  } elseif ($Host.UI -and $Host.UI.RawUI -and [Environment]::UserInteractive) {
+    function global:PSConsoleHostReadLine {
+      $line = $Host.UI.ReadLine()
+      if ($line -and $line.Trim().Length -gt 0) {
+        [Console]::Write($global:__AgentSplitOsc133Esc + ']133;C' + $global:__AgentSplitOsc133Bel)
+        $global:__AgentSplitOsc133Active = $true
+        $global:__AgentSplitOsc133Started = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      }
+      return $line
+    }
   }
 }
 `;
@@ -132,11 +164,16 @@ function __agentsplit_postexec --on-event fish_postexec
     printf '\\033]133;D;%s\\007' $status
 end
 `;
-const BASH_BOOTSTRAP = `if [ -r /etc/profile ]; then . /etc/profile; fi
-if [ -r "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile"
-elif [ -r "$HOME/.bash_login" ]; then . "$HOME/.bash_login"
-elif [ -r "$HOME/.profile" ]; then . "$HOME/.profile"
-elif [ -r "$HOME/.bashrc" ]; then . "$HOME/.bashrc"
+const BASH_BOOTSTRAP = `# Interactive non-login bash loads ~/.bashrc. Fall back to the login profile
+# chain only when ~/.bashrc does not exist so profile-only setups still work.
+if [ -r "$HOME/.bashrc" ]; then
+  . "$HOME/.bashrc"
+else
+  if [ -r /etc/profile ]; then . /etc/profile; fi
+  if [ -r "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile"
+  elif [ -r "$HOME/.bash_login" ]; then . "$HOME/.bash_login"
+  elif [ -r "$HOME/.profile" ]; then . "$HOME/.profile"
+  fi
 fi
 if [ -r "\${AGENTSPLIT_OSC133_SCRIPT:-}" ]; then . "$AGENTSPLIT_OSC133_SCRIPT"; fi
 `;

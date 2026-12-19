@@ -358,7 +358,7 @@ flowchart LR
 | `GET` | `/api/fs/list?path=` | 目录浏览（目录列表、Git 标记、父目录、快捷入口） |
 | `GET` | `/api/project/tree?path=&dir=&limit=` | 工程文件树单层目录（过滤忽略目录、跳过符号链接、目录优先排序） |
 | `GET` | `/api/project/search?path=&q=&limit=&case=1&regex=1&include=&exclude=&type=` | 工程文件名 / 文本内容搜索（`case=1` 区分大小写、`regex=1` 正则且仅搜内容、`include/exclude` 路径 glob、`type` 扩展名列表；跳过二进制与忽略目录、结果上限与截断标记；返回 `filters` 与 `engine`） |
-| `GET` | `/api/project/file?path=&file=&maxBytes=` | 读取工程内单文件文本预览/编辑（拒绝绝对路径/`..`/符号链接，默认最多 512 KB，检测二进制并返回 `truncated/binary/hash/content`） |
+| `GET` | `/api/project/file?path=&file=&maxBytes=` | 读取工程内单文件文本预览/编辑（拒绝绝对路径/`..`/符号链接，默认最多 2 MB，检测二进制并返回 `truncated/binary/hash/content`） |
 | `PUT` | `/api/project/file` | `{ path, file, content, expectedHash?, force? }`：保存文本文件（sha256 冲突返回 `409 FILE_CHANGED`；原子临时文件替换；上限 2 MB） |
 | `GET` | `/api/project/scripts?path=` | 读取 `package.json` scripts 与包管理器（npm/pnpm/yarn/bun），返回 `{ isNodeProject, packageManager, scripts, skipped }` |
 | `POST` | `/api/project/run-script` | `{ path, name }`：校验脚本名后在新 Shell 窗格执行 `pm run <name>`（分屏、标题 `脚本: <name>`，`scriptCommand` 纳入窗格元数据并随 `panes.json` 恢复） |
@@ -519,7 +519,7 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 - GitHub 工程概览：非 Git 工程与缺失路径、Git 状态/领先落后/脏文件解析、最近提交、`gh repo view`/`pr list`/`issue list`/`run list` 归一化（含 Issue 标签）、非 GitHub origin 不调用 `gh`、无 origin/游离 HEAD、未登录 `gh` 保留本地信息并剥离 remote 凭据、`gh` 部分失败保留本地信息、API 鉴权/405/端到端读取。
 - 工作区变更与 Diff：`git status --porcelain=v1 -z` 解析（暂存/未暂存/未跟踪/重命名/冲突/截断/失败降级）、unified diff（staged 参数、未跟踪文本/二进制合成、二进制识别、截断、路径穿越与仓库外拒绝、未跟踪符号链接不跟随读取目标）；全部暂存、提交（校验消息/无暂存变更/输出 hash）、Amend（`--no-edit` / 新消息）、推送（无上游自动 `push -u origin <branch>`）、Stash 列表/创建/弹出/应用/删除/冲突与无变更错误、提交历史/文件历史/提交详情（文件统计与 Diff 截断）与仅暂存文件丢弃保护；仅暂存文件不显示丢弃按钮。
 - 工程搜索过滤：区分大小写、正则（校验非法正则）、包含/排除路径 glob、文件类型过滤，ripgrep 与 Node 回退路径结果一致；只匹配路径/内容过滤与非法过滤模式错误；筛选条件写入界面偏好并在刷新后恢复。
-- 工程文件预览与脚本：文本预览、512 KB 截断、二进制检测、路径穿越/符号链接拒绝；sha256 保存与 `409 FILE_CHANGED` 冲突/强制保存；`package.json` scripts 读取、packageManager/lockfile 探测、非法脚本名跳过、脚本命令解析、API 鉴权与真实 PTY 窗格创建（标题/启动命令）。
+- 工程文件预览与脚本：文本预览、2 MB 截断、二进制检测、路径穿越/符号链接拒绝；sha256 保存与 `409 FILE_CHANGED` 冲突/强制保存；`package.json` scripts 读取、packageManager/lockfile 探测、非法脚本名跳过、脚本命令解析、API 鉴权与真实 PTY 窗格创建（标题/启动命令）。
 - Hunk / Stash / 历史筛选：`applyFileHunk` 单 Hunk `--cached [--reverse]` stdin 补丁与无 Hunk/冲突错误；Stash unidiff、截断与元数据；提交历史 `author/since/until/branch` 过滤参数与非法分支拒绝。
 - 端口与导出增强：`netstat -ano` / `lsof` 解析、进程树过滤、端口排除、URL 规范化与命令缺失降级；ANSI 调色板、带样式转义的 HTML 日志导出、含 `</script>` 安全转义的回放 HTML 导出。
 - GitHub PR 行内协作：PR 详情解析 `headRefOid`/行内评论/仓库标签；`addPullRequestLineComment` 校验与 `gh api` 参数；集成测试覆盖 PR 评论、文件保存冲突与端口 API。

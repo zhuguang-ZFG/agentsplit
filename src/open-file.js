@@ -2,6 +2,7 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { findExecutable } from './catalog.js';
+import { resolveCommandInvocation } from './command-launch.js';
 
 function httpError(status, message, code) {
   const err = new Error(message);
@@ -36,23 +37,38 @@ export function resolveFileEditor({ env = process.env, platform = process.platfo
   }
 
   const candidates = [];
+  const addCandidate = (candidate) => {
+    if (candidate && !candidates.includes(candidate)) candidates.push(candidate);
+  };
   if (platform === 'win32') {
-    const local = env.LOCALAPPDATA;
-    if (local) {
-      candidates.push(path.join(local, 'Programs', 'Microsoft VS Code', 'Code.exe'));
-      candidates.push(path.join(local, 'Programs', 'cursor', 'Cursor.exe'));
+    const roots = [
+      env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, 'Programs') : '',
+      env.ProgramFiles || '',
+      env['ProgramFiles(x86)'] || '',
+    ].filter(Boolean);
+    const appDirs = [
+      ['Microsoft VS Code', 'Code.exe'],
+      ['Microsoft VS Code Insiders', 'Code - Insiders.exe'],
+      ['Cursor', 'Cursor.exe'],
+      ['cursor', 'Cursor.exe'],
+      ['Windsurf', 'Windsurf.exe'],
+    ];
+    for (const root of roots) {
+      for (const [dir, exe] of appDirs) addCandidate(path.join(root, dir, exe));
     }
-    if (env.ProgramFiles) candidates.push(path.join(env.ProgramFiles, 'Microsoft VS Code', 'Code.exe'));
-    if (env['ProgramFiles(x86)']) {
-      candidates.push(path.join(env['ProgramFiles(x86)'], 'Microsoft VS Code', 'Code.exe'));
+    for (const name of ['code', 'code-insiders', 'cursor', 'windsurf']) {
+      const found = findExecutable(name, { env, platform });
+      if (found) addCandidate(found);
     }
   } else if (platform === 'darwin') {
-    candidates.push('/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code');
-    candidates.push('/Applications/Cursor.app/Contents/Resources/app/bin/cursor');
+    addCandidate('/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code');
+    addCandidate('/Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code');
+    addCandidate('/Applications/Cursor.app/Contents/Resources/app/bin/cursor');
+    addCandidate('/Applications/Windsurf.app/Contents/Resources/app/bin/windsurf');
   } else {
-    for (const name of ['code', 'cursor']) {
+    for (const name of ['code', 'code-insiders', 'cursor', 'windsurf']) {
       const found = findExecutable(name, { env, platform });
-      if (found) candidates.push(found);
+      if (found) addCandidate(found);
     }
   }
   for (const candidate of candidates) {
@@ -90,11 +106,14 @@ export async function openFileLocation(
 
   const launch = (command, args, extraEnv) => {
     try {
-      const child = spawn(command, args, {
+      const childEnv = extraEnv ? { ...process.env, ...env, ...extraEnv } : { ...process.env, ...env };
+      const invocation = resolveCommandInvocation(command, args, { platform, env: childEnv });
+      const child = spawn(invocation.command, invocation.args, {
         detached: true,
         stdio: 'ignore',
         windowsHide: false,
-        ...(extraEnv ? { env: { ...process.env, ...env, ...extraEnv } } : {}),
+        ...(extraEnv ? { env: childEnv } : {}),
+        ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
       child?.on?.('error', () => {});
       child?.unref?.();
