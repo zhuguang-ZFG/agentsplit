@@ -552,6 +552,18 @@ function resolveCredentialStore(existingSource, explicit, options = {}) {
 function writeCredentialStore(home, store, storage = 'file', options = {}) {
   const file = path.join(home, 'credentials.json');
   const keys = Object.keys(store).filter((key) => CREDENTIAL_KEY_RE.test(key) && typeof store[key] === 'string' && store[key]);
+  // Validate the parent before deleting the final credential as well as before writing.
+  try {
+    const stat = fs.lstatSync(home);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw httpError(400, 'Credential directory must be a real directory.', 'INVALID_CREDENTIALS');
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      if (err?.status) throw err;
+      throw httpError(400, 'Credential directory is invalid.', 'INVALID_CREDENTIALS');
+    }
+  }
   if (!keys.length) {
     fs.rmSync(file, { force: true });
     return;
@@ -604,6 +616,14 @@ function localCredentialState(home, apiKeyEnv, options = {}) {
   };
 }
 
+function validateEmbitApiKey(apiKey) {
+  const cleanKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+  if (!cleanKey || cleanKey.length > 4096 || /[\x00-\x1f\x7f]/.test(cleanKey)) {
+    throw httpError(400, 'API Key 不能为空且不能包含控制字符', 'INVALID_API_KEY');
+  }
+  return cleanKey;
+}
+
 export function saveEmbitProjectCredential(
   agentExecutable,
   cwd,
@@ -613,10 +633,7 @@ export function saveEmbitProjectCredential(
   if (!agentExecutable) throw httpError(400, '未检测到 Embit 可执行文件', 'EMBIT_UNAVAILABLE');
   const cleanKeyEnv = String(apiKeyEnv || 'EMBIT_API_KEY').trim();
   if (!API_KEY_ENV_RE.test(cleanKeyEnv)) throw httpError(400, 'API Key 环境变量名不合法', 'INVALID_KEY_ENV');
-  const cleanKey = typeof apiKey === 'string' ? apiKey.trim() : '';
-  if (!cleanKey || cleanKey.length > 4096 || /[\x00-\x1f\x7f]/.test(cleanKey)) {
-    throw httpError(400, 'API Key 不能为空且不能包含控制字符', 'INVALID_API_KEY');
-  }
+  const cleanKey = validateEmbitApiKey(apiKey);
   const options = { credentialCrypto };
   const home = embitProjectHome(path.resolve(agentExecutable), path.resolve(cwd || '.'), env);
   const existing = readCredentialStore(home, { strict: true, ...options });
@@ -1640,6 +1657,11 @@ export async function initializeAndConfigureEmbitProject({
     providerType,
     apiKeyEnv,
   });
+  // Reject credential input before initialization or model configuration changes.
+  if (apiKey) validateEmbitApiKey(apiKey);
+  if (apiKey || credentialSourceProject) {
+    resolveCredentialStore('missing', credentialStore, { credentialCrypto });
+  }
   const current = readEmbitConfig(executable, projectPath, env);
   let initializedNow = false;
   if (!current.initialized) {

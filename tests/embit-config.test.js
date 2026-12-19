@@ -173,6 +173,30 @@ test('Embit project credentials save, clear, copy and reject unsafe files', () =
   }
 });
 
+test('clearing credentials rejects a symlinked project credential directory without deleting its target', () => {
+  const ctx = setupProject(BASE_CONFIG);
+  try {
+    saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+      apiKeyEnv: 'EMBIT_API_KEY',
+      apiKey: 'preserve-this-secret',
+      credentialStore: 'file',
+    });
+    const redirectedEnv = { ...ctx.env, EMBIT_HOME: path.join(ctx.root, 'redirected-state') };
+    const redirectedHome = embitProjectHome(ctx.executable, ctx.project, redirectedEnv);
+    fs.mkdirSync(path.dirname(redirectedHome), { recursive: true });
+    fs.symlinkSync(ctx.home, redirectedHome, 'junction');
+
+    assert.throws(
+      () => clearEmbitProjectCredential(ctx.executable, ctx.project, redirectedEnv),
+      (err) => err.code === 'INVALID_CREDENTIALS',
+    );
+    const file = path.join(ctx.home, 'credentials.json');
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).EMBIT_API_KEY, 'preserve-this-secret');
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
 test('initializeAndConfigureEmbitProject initializes missing projects and validates before spawning', async () => {
   const ctx = setupProject(null);
   try {
@@ -260,6 +284,35 @@ model = ${JSON.stringify(model)}
     );
   } finally {
     fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test('Embit configuration rejects invalid credential input before initialization or config changes', async () => {
+  for (const initialConfig of [null, BASE_CONFIG]) {
+    const ctx = setupProject(initialConfig);
+    try {
+      for (const credential of [
+        { apiKey: 'invalid\nkey', credentialStore: 'file', code: 'INVALID_API_KEY' },
+        { apiKey: 'valid-key', credentialStore: 'unsupported', code: 'INVALID_CREDENTIAL_STORE' },
+      ]) {
+        let spawned = false;
+        await assert.rejects(initializeAndConfigureEmbitProject({
+          agentExecutable: ctx.executable,
+          cwd: ctx.project,
+          env: ctx.env,
+          model: 'replacement-model',
+          baseUrl: 'https://replacement.example/v1',
+          ...credential,
+          run: async () => { spawned = true; },
+        }), (err) => err.code === credential.code);
+        assert.equal(spawned, false);
+        assert.equal(fs.existsSync(ctx.configFile), initialConfig !== null);
+        if (initialConfig !== null) assert.equal(fs.readFileSync(ctx.configFile, 'utf8'), initialConfig);
+        assert.equal(fs.existsSync(`${ctx.configFile}.bak`), false);
+      }
+    } finally {
+      fs.rmSync(ctx.root, { recursive: true, force: true });
+    }
   }
 });
 
