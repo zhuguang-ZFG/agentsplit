@@ -387,6 +387,18 @@ export function createAgentVersionService(options = {}) {
         }
         return { cachedEntry: latestCache.get(key) || null, error: null };
       } catch (err) {
+        // Parse output even when a CLI uses a non-zero exit code for updates.
+        const output = `${err?.stdout || ''}\n${err?.stderr || ''}`.trim();
+        const latestVersion = parseSelfUpdateOutput(output, currentVersion);
+        if (latestVersion) {
+          const entry = { kind: 'self', package: null, latestVersion, checkedAt: clock() };
+          if (currentEpoch(updateEpochs, key) === epoch) {
+            latestCache.set(key, entry);
+            lastCheckAt = entry.checkedAt;
+            return { cachedEntry: entry, error: null };
+          }
+          return { cachedEntry: latestCache.get(key) || null, error: null };
+        }
         const message = err?.name === 'AbortError' ? '检查超时' : String(err?.message || err || '检查失败');
         return { cachedEntry: latestCache.get(key) || null, error: message.slice(0, MAX_ERROR_LENGTH) };
       } finally {
