@@ -61,17 +61,26 @@ const KEY_ALIASES = {
   down: 'ArrowDown',
   left: 'ArrowLeft',
   right: 'ArrowRight',
+  arrowup: 'ArrowUp',
+  arrowdown: 'ArrowDown',
+  arrowleft: 'ArrowLeft',
+  arrowright: 'ArrowRight',
 };
 
+// Keep this allowlist in sync with SHORTCUT_RE in src/settings.js so the
+// renderer never reports success for a shortcut the server will reject.
+const ALLOWED_SHORTCUT_KEY_RE =
+  /^(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Arrow(?:Up|Down|Left|Right)|Enter|Escape|Tab|Space|Backspace|Delete|Insert)$/;
+
 function normalizeKey(rawKey) {
-  const key = String(rawKey || '').trim();
+  const raw = String(rawKey ?? '');
+  const key = raw === ' ' ? ' ' : raw.trim();
   if (!key) return '';
   const lower = key.toLowerCase();
-  if (KEY_ALIASES[lower]) return KEY_ALIASES[lower];
-  if (/^f([1-9]|1[0-2])$/i.test(key)) return key.toUpperCase();
-  if (key.length === 1) return key.toUpperCase();
-  if (/^[a-z][a-z0-9]*$/i.test(key) && key.length <= 12) return key[0].toUpperCase() + key.slice(1);
-  return '';
+  let candidate = KEY_ALIASES[lower] || '';
+  if (!candidate && /^f(?:[1-9]|1[0-2])$/i.test(key)) candidate = key.toUpperCase();
+  if (!candidate && /^[a-z0-9]$/i.test(key)) candidate = key.toUpperCase();
+  return ALLOWED_SHORTCUT_KEY_RE.test(candidate) ? candidate : '';
 }
 
 /** Normalize a shortcut string like "ctrl+shift+p" to "Ctrl+Shift+P"; returns fallback or "" if invalid. */

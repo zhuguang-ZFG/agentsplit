@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
-import path from 'node:path';
+import { serializeFileMutation, writeFileAtomic } from './file-store.js';
 
 const MAX_TEMPLATE_PANES = 6;
 const MAX_TEMPLATE_DEPTH = 8;
@@ -117,13 +117,9 @@ export async function readTemplateStore(filePath, options = {}) {
 }
 
 async function writeTemplateStore(filePath, templates) {
-  const dir = path.dirname(filePath);
-  await fsp.mkdir(dir, { recursive: true });
   const sorted = templates.slice().sort((a, b) => b.updatedAt - a.updatedAt);
   const payload = `${JSON.stringify({ version: 1, templates: sorted }, null, 2)}\n`;
-  const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  await fsp.writeFile(tmp, payload, 'utf8');
-  await fsp.rename(tmp, filePath);
+  await writeFileAtomic(filePath, payload);
 }
 
 export async function listTemplates(filePath, options = {}) {
@@ -131,7 +127,11 @@ export async function listTemplates(filePath, options = {}) {
   return store.templates;
 }
 
-export async function saveTemplate(
+export function saveTemplate(filePath, { name, layout } = {}, options = {}) {
+  return serializeFileMutation(filePath, () => saveTemplateUnlocked(filePath, { name, layout }, options));
+}
+
+async function saveTemplateUnlocked(
   filePath,
   { name, layout } = {},
   {
@@ -160,11 +160,13 @@ export async function saveTemplate(
   return saved;
 }
 
-export async function deleteTemplate(filePath, id, options = {}) {
-  const store = await readTemplateStore(filePath, options);
-  const index = store.templates.findIndex((item) => item.id === id);
-  if (index < 0) return false;
-  store.templates.splice(index, 1);
-  await writeTemplateStore(filePath, store.templates);
-  return true;
+export function deleteTemplate(filePath, id, options = {}) {
+  return serializeFileMutation(filePath, async () => {
+    const store = await readTemplateStore(filePath, options);
+    const index = store.templates.findIndex((item) => item.id === id);
+    if (index < 0) return false;
+    store.templates.splice(index, 1);
+    await writeTemplateStore(filePath, store.templates);
+    return true;
+  });
 }

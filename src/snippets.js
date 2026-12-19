@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
-import path from 'node:path';
+import { serializeFileMutation, writeFileAtomic } from './file-store.js';
 
 export const MAX_SNIPPETS = 200;
 const ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -69,13 +69,14 @@ export async function readSnippets(filePath) {
 }
 
 async function writeSnippets(filePath, snippets) {
-  await fsp.mkdir(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  await fsp.writeFile(tmp, `${JSON.stringify({ version: 1, snippets }, null, 2)}\n`, 'utf8');
-  await fsp.rename(tmp, filePath);
+  await writeFileAtomic(filePath, `${JSON.stringify({ version: 1, snippets }, null, 2)}\n`);
 }
 
-export async function upsertSnippet(filePath, input) {
+export function upsertSnippet(filePath, input) {
+  return serializeFileMutation(filePath, () => upsertSnippetUnlocked(filePath, input));
+}
+
+async function upsertSnippetUnlocked(filePath, input) {
   const snippets = await readSnippets(filePath);
   const inputId = typeof input?.id === 'string' ? input.id.trim() : '';
   const index = inputId ? snippets.findIndex((item) => item.id === inputId) : -1;
@@ -96,12 +97,14 @@ export async function upsertSnippet(filePath, input) {
   return { snippet, snippets };
 }
 
-export async function deleteSnippet(filePath, id) {
-  const cleanId = typeof id === 'string' ? id.trim() : '';
-  if (!ID_RE.test(cleanId)) throw httpError(400, '片段 ID 不合法', 'INVALID_SNIPPET_ID');
-  const snippets = await readSnippets(filePath);
-  const next = snippets.filter((item) => item.id !== cleanId);
-  if (next.length === snippets.length) throw httpError(404, '命令片段不存在', 'SNIPPET_NOT_FOUND');
-  await writeSnippets(filePath, next);
-  return { deleted: cleanId, snippets: next };
+export function deleteSnippet(filePath, id) {
+  return serializeFileMutation(filePath, async () => {
+    const cleanId = typeof id === 'string' ? id.trim() : '';
+    if (!ID_RE.test(cleanId)) throw httpError(400, '片段 ID 不合法', 'INVALID_SNIPPET_ID');
+    const snippets = await readSnippets(filePath);
+    const next = snippets.filter((item) => item.id !== cleanId);
+    if (next.length === snippets.length) throw httpError(404, '命令片段不存在', 'SNIPPET_NOT_FOUND');
+    await writeSnippets(filePath, next);
+    return { deleted: cleanId, snippets: next };
+  });
 }

@@ -23,6 +23,7 @@ import { KittyGraphicsBridge } from './kitty.js';
 import { HerdrChannel } from './herdr-channel.js';
 import { ensureAgentSplitExtension, hasAgentSplitExtension } from './omp-pi.js';
 import { serializeTerminalSnapshotWithInfo } from './terminal-snapshot.js';
+import { renameSyncWithRetry } from './file-store.js';
 import {
   MAX_PANES,
   MAX_PANES_LIMIT,
@@ -619,7 +620,7 @@ export class PaneManager extends EventEmitter {
       } catch {
         // backup is best-effort
       }
-      fs.renameSync(temp, this.paneStateFile);
+      renameSyncWithRetry(temp, this.paneStateFile);
       this.lastPersistedJson = payload;
     } catch (err) {
       try {
@@ -1390,7 +1391,9 @@ export class PaneManager extends EventEmitter {
     pane.agentReport = null;
     pane.agentSession = null;
     pane.resumeSession = resumeSession;
-    pane.envOverrides = null;
+    // Keep spawn-time environment overrides across restarts: Embit panes
+    // launched with a Magpie model receive model/base/key env before the
+    // project config is initialized, and losing them breaks the relaunch.
     pane.reportProcessSeen = false;
     pane.identity = { agentId: null, source: 'none', via: null, process: null };
     pane.status = 'unknown';

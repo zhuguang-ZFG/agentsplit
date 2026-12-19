@@ -84,33 +84,42 @@ export function serializeTerminalSnapshotWithInfo(term, { maxLines = 1000, maxCh
   const lineLimit = Math.max(1, Math.min(100000, Math.trunc(Number(maxLines) || 1000)));
   const charLimit = Math.max(256, Math.min(4 * 1024 * 1024, Math.trunc(Number(maxChars) || 256 * 1024)));
 
-  const lines = [];
-  for (let y = 0; y < buffer.length; y++) {
+  const lineText = (y) => {
     const line = buffer.getLine(y);
-    lines.push(line ? lineToAnsi(line, cols) : '');
+    return line ? lineToAnsi(line, cols) : '';
+  };
+  // Find the last non-empty row first so large scrollbacks do not get fully
+  // converted to ANSI only to be sliced back to the tail limits below.
+  let lastLine = -1;
+  let lastText = '';
+  for (let y = buffer.length - 1; y >= 0; y -= 1) {
+    const text = lineText(y);
+    if (text !== '') {
+      lastLine = y;
+      lastText = text;
+      break;
+    }
   }
-  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-  if (!lines.length) return { data: '', startLine: 0, lineCount: 0, omitted: false };
+  if (lastLine < 0) return { data: '', startLine: 0, lineCount: 0, omitted: false };
 
-  let omitted = false;
-  let baseStart = 0;
-  if (lines.length > lineLimit) {
-    baseStart = lines.length - lineLimit;
-    lines.splice(0, baseStart);
-    omitted = true;
-  }
+  const totalLines = lastLine + 1;
+  let omitted = totalLines > lineLimit;
+  const baseStart = omitted ? totalLines - lineLimit : 0;
   let used = 0;
-  let start = lines.length;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const cost = lines[i].length + 2;
-    if (start < lines.length && used + cost > charLimit) {
+  let startLine = lastLine + 1;
+  const keptReversed = [];
+  for (let y = lastLine; y >= baseStart; y -= 1) {
+    const text = y === lastLine ? lastText : lineText(y);
+    const cost = text.length + 2;
+    if (keptReversed.length > 0 && used + cost > charLimit) {
       omitted = true;
       break;
     }
     used += cost;
-    start = i;
+    keptReversed.push(text);
+    startLine = y;
   }
-  const kept = lines.slice(start);
+  const kept = keptReversed.reverse();
   const body = omitted ? ['\x1b[2m[AgentSplit] 较早内容已省略\x1b[0m', ...kept] : kept;
 
   const cursorX = Math.max(0, Math.min(cols - 1, Number(buffer.cursorX) || 0));
@@ -119,7 +128,7 @@ export function serializeTerminalSnapshotWithInfo(term, { maxLines = 1000, maxCh
     buffer.type === 'alternate' ? '\x1b[?1049h\x1b[2J\x1b[H' : '\x1b[2J\x1b[3J\x1b[H';
   return {
     data: `${header}${RESET}${body.join('\r\n')}${RESET}\x1b[${cursorY + 1};${cursorX + 1}H`,
-    startLine: baseStart + start,
+    startLine,
     lineCount: kept.length,
     omitted,
   };

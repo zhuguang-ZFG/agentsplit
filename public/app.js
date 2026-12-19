@@ -221,10 +221,26 @@ async function setUiThemePreference(value) {
   }
 }
 
+function currentPlatformLabel() {
+  return String(state.platform || (typeof navigator !== 'undefined' ? navigator.platform || '' : ''));
+}
+
+function shortcutDisplayLabel(action, fallbackShortcut = '') {
+  const shortcut =
+    fallbackShortcut ||
+    state.settings?.shortcuts?.[action] ||
+    DEFAULT_SHORTCUTS[action] ||
+    '';
+  return formatShortcutLabel(shortcut, currentPlatformLabel());
+}
+
+function shortcutKbd(action, fallbackShortcut = '') {
+  const label = shortcutDisplayLabel(action, fallbackShortcut);
+  return label ? `<kbd>${esc(label)}</kbd>` : '';
+}
+
 function updateShortcutHints() {
-  const shortcut = state.settings?.shortcuts?.commandPalette || DEFAULT_SHORTCUTS.commandPalette;
-  const platform = String(state.platform || (typeof navigator !== 'undefined' ? navigator.platform || '' : ''));
-  const label = formatShortcutLabel(shortcut, platform);
+  const label = shortcutDisplayLabel('commandPalette');
   if (!label) return;
   const keyEl = document.querySelector('.topbar-command-key');
   if (keyEl) keyEl.textContent = label;
@@ -3548,7 +3564,9 @@ function openAllPanesSearchModal(initialQuery = '') {
           resultsEl.innerHTML = '';
           return;
         }
-        summaryEl.textContent = `共找到 ${total} 行匹配${truncated ? `，仅显示前 ${items.length} 条` : ''}。`;
+        summaryEl.textContent = truncated
+          ? `已找到至少 ${total} 行匹配，仅显示前 ${items.length} 条。`
+          : `共找到 ${total} 行匹配。`;
         resultsEl.innerHTML = items
           .map(
             (item) => `
@@ -5375,6 +5393,9 @@ function sidebarFocusableElements() {
 }
 
 function setDrawerBackgroundInert(inert) {
+  // Keep the activity rail (including #sidebar-toggle and section jump
+  // buttons) usable while the narrow drawer is open; the drawer covers the
+  // topbar and workspace, which must not receive focus or clicks.
   for (const selector of ['.topbar', '.workspace-area']) {
     const el = document.querySelector(selector);
     if (!el) continue;
@@ -5385,6 +5406,16 @@ function setDrawerBackgroundInert(inert) {
 
 function syncSidebarDrawer({ focusSidebar = false, restoreFocus = false } = {}) {
   const open = isNarrowSidebarViewport() && Boolean(state.sidebarOpen);
+  const wasOpen = sidebarDrawerOpen;
+  // Capture the focused element before marking background regions inert: an
+  // inert ancestor can blur the active element immediately.
+  if (open && !wasOpen) {
+    const active = document.activeElement;
+    sidebarDrawerReturnFocus =
+      active instanceof HTMLElement && active !== document.body && !els.sidebar?.contains(active)
+        ? active
+        : null;
+  }
   setDrawerBackgroundInert(open);
   if (els.sidebar) {
     if (open) {
@@ -5395,11 +5426,7 @@ function syncSidebarDrawer({ focusSidebar = false, restoreFocus = false } = {}) 
       els.sidebar.removeAttribute('aria-modal');
     }
   }
-  if (open && !sidebarDrawerOpen) {
-    sidebarDrawerReturnFocus =
-      document.activeElement instanceof HTMLElement && document.activeElement !== document.body
-        ? document.activeElement
-        : null;
+  if (open && !wasOpen) {
     if (focusSidebar) {
       const focusWhenVisible = (attempt = 0) => {
         if (!sidebarDrawerOpen) return;
@@ -5412,7 +5439,7 @@ function syncSidebarDrawer({ focusSidebar = false, restoreFocus = false } = {}) 
       };
       requestAnimationFrame(() => focusWhenVisible());
     }
-  } else if (!open && sidebarDrawerOpen) {
+  } else if (!open && wasOpen) {
     if (restoreFocus) {
       const target =
         sidebarDrawerReturnFocus && document.contains(sidebarDrawerReturnFocus)
@@ -5482,8 +5509,15 @@ function syncRailSectionFromScroll() {
   if (performance.now() < railScrollLockUntil) return;
   const scroller = document.querySelector('.sidebar-scroll');
   if (!scroller) return;
-  const scrollerTop = scroller.getBoundingClientRect().top;
   const scrollTop = scroller.scrollTop;
+  if (
+    scroller.scrollHeight > scroller.clientHeight + 1 &&
+    scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1
+  ) {
+    setActiveRailSection(RAIL_SECTIONS[RAIL_SECTIONS.length - 1].id);
+    return;
+  }
+  const scrollerTop = scroller.getBoundingClientRect().top;
   let active = RAIL_SECTIONS[0].id;
   for (const section of RAIL_SECTIONS) {
     const el = document.getElementById(section.id);
@@ -5525,11 +5559,22 @@ function syncResponsiveSidebar() {
 }
 
 function toggleSidebar() {
+  const wasOpen = state.sidebarOpen;
+  const focusInsideSidebar = Boolean(
+    wasOpen && els.sidebar && els.sidebar.contains(document.activeElement),
+  );
   state.sidebarOpen = !state.sidebarOpen;
   if (narrowSidebarAutoHidden) narrowSidebarRestore = state.sidebarOpen;
   els.app.classList.toggle('sidebar-hidden', !state.sidebarOpen);
   applySidebarA11y();
   syncSidebarDrawer({ focusSidebar: state.sidebarOpen && isNarrowSidebarViewport() });
+  if (!state.sidebarOpen && focusInsideSidebar) {
+    try {
+      els.sidebarToggle?.focus({ preventScroll: true });
+    } catch {
+      els.sidebarToggle?.focus?.();
+    }
+  }
   savePrefsDebounced();
   scheduleFitAll();
   setTimeout(() => fitAll(), 200);
@@ -6495,11 +6540,33 @@ function insertPane(meta, { targetId = null, dir = 'row', focus = true } = {}) {
   scheduleSessionsRefresh(300);
 }
 
+function beginPendingSpawn(pending) {
+  const token = { ...pending };
+  state.pendingSpawn = token;
+  return token;
+}
+
+function clearPendingSpawn(token = null) {
+  if (!token || state.pendingSpawn === token) state.pendingSpawn = null;
+}
+
+function isAbsolutePathLike(value) {
+  return /^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(String(value || '').trim());
+}
+
 function upsertPane(meta) {
   const prev = state.panes.get(meta.id);
   if (!prev) {
-    if (state.pendingSpawn && state.pendingSpawn.adapterId === meta.requestedAdapterId) {
-      const pending = state.pendingSpawn;
+    const pending = state.pendingSpawn;
+    // Only compare when both sides are absolute: relative launcher input is
+    // resolved on the server, so its client-side path is not comparable.
+    const projectMatches =
+      !pending?.projectPath ||
+      !meta.projectPath ||
+      !isAbsolutePathLike(pending.projectPath) ||
+      !isAbsolutePathLike(meta.projectPath) ||
+      normalizeProjectKey(pending.projectPath) === normalizeProjectKey(meta.projectPath);
+    if (pending && pending.adapterId === meta.requestedAdapterId && projectMatches) {
       state.pendingSpawn = null;
       insertPane(meta, { targetId: pending.targetId, dir: pending.dir, focus: pending.focus !== false });
       return;
@@ -6539,7 +6606,7 @@ function resetForNewServer() {
   state.prevStatus.clear();
   state.focusedPaneId = null;
   state.maximizedPaneId = null;
-  state.pendingSpawn = null;
+  clearPendingSpawn();
   els.workspace.innerHTML = '';
 }
 
@@ -6589,7 +6656,12 @@ async function spawnSplit(dir, targetPaneId = null) {
   }
   const focused = state.panes.get(targetPaneId || state.focusedPaneId) || null;
   const targetId = focused?.id && findLeaf(state.layout, focused.id) ? focused.id : rightmostLeaf(state.layout)?.paneId || null;
-  state.pendingSpawn = { targetId, dir, adapterId: 'shell' };
+  const pendingSpawn = beginPendingSpawn({
+    targetId,
+    dir,
+    adapterId: 'shell',
+    projectPath: state.projectPath || state.defaultCwd,
+  });
   try {
     const { pane } = await apiFetch('/api/panes', {
       method: 'POST',
@@ -6600,7 +6672,7 @@ async function spawnSplit(dir, targetPaneId = null) {
         shellProfileId: state.lastShellProfileId || 'default',
       },
     });
-    state.pendingSpawn = null;
+    clearPendingSpawn(pendingSpawn);
     if (state.panes.has(pane.id)) {
       upsertPane(pane);
     } else {
@@ -6610,7 +6682,7 @@ async function spawnSplit(dir, targetPaneId = null) {
     // not steal focus for a pane that now lives in a background project.
     if (paneBelongsToProject(pane)) focusTerminal(pane.id);
   } catch (err) {
-    state.pendingSpawn = null;
+    clearPendingSpawn(pendingSpawn);
     showToast({ tone: 'error', title: '打开窗格失败', text: err.message });
   }
 }
@@ -6916,8 +6988,8 @@ function openPaneMenu(anchor) {
   const broadcasting = Boolean(state.broadcast && state.broadcastTargets.length);
   els.appMenu.innerHTML = `
     <div class="menu-label">窗格管理</div>
-    <button class="menu-item" type="button" data-app-action="new-shell">新建 Shell 分屏<span class="shortcut">Ctrl+Shift+T</span></button>
-    <button class="menu-item" type="button" data-app-action="next-pane" ${activePanes().length > 1 ? '' : 'disabled'}>聚焦下一个窗格<span class="shortcut">Ctrl+Shift+→</span></button>
+    <button class="menu-item" type="button" data-app-action="new-shell">新建 Shell 分屏<span class="shortcut">${esc(shortcutDisplayLabel('newShell'))}</span></button>
+    <button class="menu-item" type="button" data-app-action="next-pane" ${activePanes().length > 1 ? '' : 'disabled'}>聚焦下一个窗格<span class="shortcut">${esc(shortcutDisplayLabel('nextPane'))}</span></button>
     <button class="menu-item" type="button" data-app-action="maximize-pane" ${paneId ? '' : 'disabled'}>${state.maximizedPaneId ? '还原当前窗格' : '最大化当前窗格'}</button>
     <button class="menu-item" type="button" data-app-action="equalize-layout" ${activePanes().length > 1 ? '' : 'disabled'}>等分全部窗格</button>
     <button class="menu-item" type="button" data-app-action="templates">布局模板…</button>
@@ -7194,7 +7266,10 @@ function openModal({ html, small = false, onMount, onClose, onBeforeClose }) {
     modal.setAttribute('aria-describedby', subtitleEl.id);
   }
   modalState = { modal, onClose, onBeforeClose, previousFocus };
-  onMount?.(modal, closeModal);
+  // Bind close to this modal instance so a late async callback from a closed
+  // modal cannot close a different modal that opened afterwards.
+  const closeSelf = (options) => (modalState?.modal === modal ? closeModal(options) : false);
+  onMount?.(modal, closeSelf);
   modal.querySelector('.modal-body')?.scrollTo(0, 0);
   const target =
     modal.querySelector('[autofocus]') ||
@@ -7473,7 +7548,7 @@ function showOnboardingModal({ force = false } = {}) {
           <span class="onboarding-step-main"><strong>管理窗格</strong><span>在窗格标题栏分屏或最大化；拖动把手到其他窗格边缘可重排，拖到中央则交换；拖动分隔条调整大小，双击分隔条等分；顶栏「窗格」菜单可等分布局、打开模板或配置广播范围。</span></span>
         </div>
       </div>
-      <div class="onboarding-tip">按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 打开命令面板。随时可在「帮助」中重新查看本引导。</div>
+      <div class="onboarding-tip">按 ${shortcutKbd('commandPalette')} 打开命令面板。随时可在「帮助」中重新查看本引导。</div>
     </div>
     <div class="modal-foot">
       <span class="window-hint">之后可在「更多 → 新手引导」再次打开</span>
@@ -7511,7 +7586,7 @@ function openHelpModal() {
             <span>2</span><strong>启动 Agent</strong><em>顶栏「启动 Agent」支持搜索、收藏与最近使用</em>
           </button>
           <div class="help-quick-step is-static">
-            <span>3</span><strong>管理窗格</strong><em>顶栏「窗格」菜单 / 标题栏按钮 / 拖动分隔条；Ctrl+Shift+P 打开命令面板</em>
+            <span>3</span><strong>管理窗格</strong><em>顶栏「窗格」菜单 / 标题栏按钮 / 拖动分隔条；${esc(shortcutDisplayLabel('commandPalette'))} 打开命令面板</em>
           </div>
         </div>
         <div class="help-links">
@@ -7532,11 +7607,11 @@ function openHelpModal() {
             <tr><td>鼠标右键</td><td>复制、粘贴、全选、滚动到底部（向上滚动时）、清空终端视图、上一条/下一条命令、命令记录、重命名、最大化、指定智能体、导出回滚日志、关闭窗格</td></tr>
             <tr><td>鼠标中键</td><td>粘贴剪贴板内容</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd></td><td>全选当前终端缓冲区</td></tr>
-            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭；搜索历史自动补全；高亮上限 5000 条并提示；Aa / W / .* 或 Alt+C / Alt+W / Alt+R 切换选项，可导出当前筛选结果；命令面板「在所有窗格中搜索」支持跨窗格搜索）</td></tr>
-            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd></td><td>打开命令面板：快速切换工程、启动窗格、打开模板 / GitHub / Magpie / 设置，或切换侧栏 / 广播 / 最大化 / 搜索（可在设置中心「快捷键」中自定义）</td></tr>
-            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>ArrowLeft/Right</kbd></td><td>直接新建 Shell 窗格 / 在窗格间循环聚焦（均可在设置中心自定义）</td></tr>
-            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd> / <kbd>M</kbd> / <kbd>E</kbd> / <kbd>X</kbd></td><td>广播输入 / 最大化 / 重启当前窗格 / 关闭当前窗格（可在设置中心自定义）</td></tr>
-            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd></td><td>按 OSC 133 命令标记跳到上一条 / 下一条命令（可在设置中心「快捷键」中自定义）</td></tr>
+            <tr><td>${shortcutKbd('paneSearch')}</td><td>在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭；搜索历史自动补全；高亮上限 5000 条并提示；Aa / W / .* 或 Alt+C / Alt+W / Alt+R 切换选项，可导出当前筛选结果；命令面板「在所有窗格中搜索」支持跨窗格搜索）</td></tr>
+            <tr><td>${shortcutKbd('commandPalette')}</td><td>打开命令面板：快速切换工程、启动窗格、打开模板 / GitHub / Magpie / 设置，或切换侧栏 / 广播 / 最大化 / 搜索（可在设置中心「快捷键」中自定义）</td></tr>
+            <tr><td>${shortcutKbd('newShell')} / ${shortcutKbd('prevPane')} / ${shortcutKbd('nextPane')}</td><td>直接新建 Shell 窗格 / 在窗格间循环聚焦（均可在设置中心自定义）</td></tr>
+            <tr><td>${shortcutKbd('toggleBroadcast')} / ${shortcutKbd('maximizePane')} / ${shortcutKbd('restartPane')} / ${shortcutKbd('closePane')}</td><td>广播输入 / 最大化 / 重启当前窗格 / 关闭当前窗格（可在设置中心自定义）</td></tr>
+            <tr><td>${shortcutKbd('prevCommand')} / ${shortcutKbd('nextCommand')}</td><td>按 OSC 133 命令标记跳到上一条 / 下一条命令（可在设置中心「快捷键」中自定义）</td></tr>
             <tr><td>其余按键</td><td>原样送入 PTY：<kbd>Ctrl</kbd>+<kbd>D</kbd>、<kbd>Ctrl</kbd>+<kbd>Z</kbd>、<kbd>Tab</kbd>、方向键、<kbd>Shift</kbd>+<kbd>Enter</kbd>、<kbd>Esc</kbd>、IME 组合输入等均不被应用劫持</td></tr>
           </tbody>
         </table>
@@ -7553,7 +7628,7 @@ function openHelpModal() {
           <li><strong>布局模板</strong>：顶栏「窗格」菜单或命令面板 → 布局模板，把当前分屏布局、各窗格智能体与目录保存为模板（存储在 <code>&lt;AGENTSPLIT_HOME&gt;/templates.json</code>）；应用模板会确认后关闭当前窗格，并按保存的布局与智能体一键重建多 Agent 工作区。</li>
           <li><strong>Agent 管理</strong>：「更多」菜单 → 本机 Agent → Agent 管理（或命令面板搜索「Agent 管理」）可安装 / 升级 / 卸载本机 Agent（npm 或工具自带更新命令），并按 Agent 管理 Skills、MCP 服务器（stdio / HTTP，环境变量与请求头只显示键名）和 Plugins；卸载前会二次确认，命令输出截断显示。</li>
           <li><strong>窗口与缩放 / 内置 Magpie 网关</strong>：「更多」菜单 → 窗口与缩放 / Magpie 打开窗口面板——界面/终端原生缩放（50%–200%）、全屏、始终置顶、移动到下一显示器、回到主屏居中、可选全局快捷键（Ctrl+Alt+↑/↓ 缩放、Ctrl+Alt+0 重置、Ctrl+Alt+F 全屏、Ctrl+Alt+T 置顶）；窗口状态保存到 <code>&lt;AGENTSPLIT_HOME&gt;/window-state.json</code>。面板同时管理内置 yetone/magpie 网关：自动/手动启动与停止、查看网关地址与模型列表、打开 Magpie 管理界面；检测到已有外部 Magpie 网关时直接复用，不重复启动。</li>
-          <li><strong>命令面板与系统托盘</strong>：顶栏命令图标或 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 打开命令面板（↑↓ 选择、Enter 执行、Esc 关闭），可快速切换最近工程、启动智能体、打开模板 / GitHub / Magpie 管理 / 设置等。桌面版关闭主窗口会隐藏到系统托盘（不结束守护与窗格）；托盘菜单可显示主窗口、新建窗格、打开命令面板、选择工程、快速切换最近工程、打开设置 / Magpie 管理，或退出应用。</li>
+          <li><strong>命令面板与系统托盘</strong>：顶栏命令图标或 ${shortcutKbd('commandPalette')} 打开命令面板（↑↓ 选择、Enter 执行、Esc 关闭），可快速切换最近工程、启动智能体、打开模板 / GitHub / Magpie 管理 / 设置等。桌面版关闭主窗口会隐藏到系统托盘（不结束守护与窗格）；托盘菜单可显示主窗口、新建窗格、打开命令面板、选择工程、快速切换最近工程、打开设置 / Magpie 管理，或退出应用。</li>
           <li><strong>自动更新</strong>：安装版启动约 6 秒后自动检查 GitHub Releases，发现新版本会发送系统通知并在设置中心「自动更新」区提示，可手动检查更新、下载并「重启并安装」（命令面板 / 托盘菜单「检查更新…」可直接打开设置并检查）；可用 <code>AGENTSPLIT_DISABLE_UPDATE_CHECK=1</code> 关闭启动检查，或用 <code>AGENTSPLIT_UPDATE_FEED_URL</code> 指定自定义 generic 更新源。</li>
           <li>选中的工程会设为「当前工程」并带入启动窗口，新建的智能体与终端默认在该工程目录中启动；启动成功后也会自动记住该工程。</li>
           <li><strong>工程文件与搜索</strong>：侧栏「工程文件」默认折叠，点击标题展开并按层加载目录；文件行点击在编辑器中打开，右侧 <kbd>＋</kbd> 把绝对路径插入当前终端；右键文件可先在应用内预览或直接编辑保存（带行号、冲突检测与重新加载/强制保存、可转入外部编辑器），或复制绝对/相对路径、插入相对/绝对路径、在资源管理器中显示或打开所在目录；上方搜索框可搜索文件名与内容（优先使用 ripgrep），支持区分大小写、正则（仅内容）、包含/排除路径与文件类型过滤（筛选条件随界面偏好保存），点击结果定位文件行号，<kbd>＋</kbd> 插入带行号路径。</li>
@@ -7567,7 +7642,7 @@ function openHelpModal() {
           <li><strong>无障碍与终端响铃</strong>：弹窗支持 <code>Esc</code> 关闭、<code>Tab</code> / <code>Shift+Tab</code> 焦点循环并在关闭后回到打开它的控件；菜单支持方向键 / Home / End 导航与 Esc 返回；侧栏宽度可用方向键调整（Hold Shift 大步进，Enter 重置），命令面板与快速打开提供组合框 / 列表语义；界面尊重系统「减少动态效果」并适配 Windows 高对比度（forced-colors）；设置中心「终端」可开启「屏幕阅读器模式」，启用 xterm 无障碍文本层供辅助技术读取终端内容；终端 BEL 默认闪烁窗格，可选择在窗口失焦时发送响铃通知（3 秒内最多一次）；WebGL 上下文丢失时立即回退 DOM 渲染器，随后自动尝试重建。</li>
           <li><strong>文件编辑器撤销/重做</strong>：文件预览的编辑模式支持撤销 / 重做按钮与 <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>（连续输入会合并为一步），有未保存修改时按 Esc 或点取消会先要求确认放弃。</li>
           <li><strong>广播输入范围</strong>：顶栏「窗格」菜单 → 广播输入…，先勾选接收窗格再开启；只有从已选中的窗格输入时才会广播到选中的目标，从其他窗格输入仍只发送到当前窗格。开启后顶部横幅会列出接收范围的窗格名称，可随时「调整范围」或关闭；终端的自动应答（如光标位置回复）不会广播。</li>
-          <li>最多同时打开 6 个窗格。关闭窗格会结束其中的进程；agent 运行中关闭前会二次确认。</li>
+          <li>最多同时打开 ${esc(String(state.maxPanes))} 个窗格。关闭窗格会结束其中的进程；agent 运行中关闭前会二次确认。</li>
         </ul>
       </div>
       <div class="help-section">
@@ -8633,7 +8708,7 @@ function buildPaletteCommands() {
     {
       id: 'quick-open',
       title: '快速打开工程文件…',
-      hint: '按文件名 / 路径片段快速预览或编辑当前工程文件 (Ctrl+Shift+O)',
+      hint: `按文件名 / 路径片段快速预览或编辑当前工程文件 (${shortcutDisplayLabel('quickOpen')})`,
       keywords: 'quick open file project search 快速 打开 文件',
       run: () => openQuickOpenModal(),
     },
@@ -8908,7 +8983,7 @@ function buildPaletteCommands() {
     {
       id: 'search-pane',
       title: '搜索当前窗格',
-      hint: '在终端回滚缓冲区中搜索（默认 Ctrl+Shift+F）',
+      hint: `在终端回滚缓冲区中搜索（${shortcutDisplayLabel('paneSearch')}）`,
       keywords: 'search find terminal 搜索',
       run: () => {
         if (!paneId) {
@@ -9273,7 +9348,7 @@ function openCommandPalette() {
       <div class="command-list" id="command-list" role="listbox" aria-label="命令列表"></div>
     </div>
     <div class="modal-foot">
-      <span class="window-hint">Ctrl+Shift+P 打开 · ↑↓ 选择 · Enter 执行 · Esc 关闭</span>
+      <span class="window-hint">${esc(shortcutDisplayLabel('commandPalette'))} 打开 · ↑↓ 选择 · Enter 执行 · Esc 关闭</span>
       <span class="foot-spacer"></span>
       <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
     </div>`;
@@ -10185,13 +10260,18 @@ async function spawnProjectScript(projectPath, name) {
   const focused = state.panes.get(state.focusedPaneId) || null;
   const targetId =
     focused?.id && findLeaf(state.layout, focused.id) ? focused.id : rightmostLeaf(state.layout)?.paneId || null;
-  state.pendingSpawn = { targetId, dir: 'row', adapterId: 'shell' };
+  const pendingSpawn = beginPendingSpawn({
+    targetId,
+    dir: 'row',
+    adapterId: 'shell',
+    projectPath,
+  });
   try {
     const result = await apiFetch('/api/project/run-script', {
       method: 'POST',
       body: { path: projectPath, name, projectPath },
     });
-    state.pendingSpawn = null;
+    clearPendingSpawn(pendingSpawn);
     const pane = result.pane;
     if (state.panes.has(pane.id)) upsertPane(pane);
     else insertPane(pane, { targetId, dir: 'row' });
@@ -10205,7 +10285,7 @@ async function spawnProjectScript(projectPath, name) {
     });
     return result;
   } catch (err) {
-    state.pendingSpawn = null;
+    clearPendingSpawn(pendingSpawn);
     throw err;
   }
 }
@@ -12260,7 +12340,7 @@ function openSettingsModal(options = {}) {
           <h3 class="settings-title">快捷键</h3>
           <span class="magpie-badge">${SHORTCUT_DEFS.length} 项</span>
         </div>
-        <div class="window-hint">至少包含一个修饰键（Ctrl / Alt / Shift / Meta），例如 Ctrl+Shift+P；修改后立即生效并保存。</div>
+        <div class="window-hint">至少包含一个修饰键（Ctrl / Alt / Shift / Meta），例如 ${esc(shortcutDisplayLabel('commandPalette'))}；修改后立即生效并保存。</div>
         <div class="settings-grid">
           ${SHORTCUT_DEFS.map(
             (def) => `
@@ -12429,11 +12509,18 @@ function openSettingsModal(options = {}) {
           if (navRaf) return;
           navRaf = requestAnimationFrame(() => {
             navRaf = 0;
-            const threshold = settingsBodyEl.getBoundingClientRect().top + 28;
+            const atBottom =
+              settingsBodyEl.scrollHeight > settingsBodyEl.clientHeight + 2 &&
+              settingsBodyEl.scrollTop + settingsBodyEl.clientHeight >= settingsBodyEl.scrollHeight - 2;
             let current = settingsNavButtons[0]?.dataset.settingsTarget || '';
-            for (const button of settingsNavButtons) {
-              const section = modal.querySelector(`#${button.dataset.settingsTarget}`);
-              if (section && section.getBoundingClientRect().top <= threshold) current = button.dataset.settingsTarget;
+            if (atBottom) {
+              current = settingsNavButtons[settingsNavButtons.length - 1]?.dataset.settingsTarget || current;
+            } else {
+              const threshold = settingsBodyEl.getBoundingClientRect().top + 28;
+              for (const button of settingsNavButtons) {
+                const section = modal.querySelector(`#${button.dataset.settingsTarget}`);
+                if (section && section.getBoundingClientRect().top <= threshold) current = button.dataset.settingsTarget;
+              }
             }
             if (current) setActiveSettingsNav(current);
           });
@@ -12734,15 +12821,17 @@ function openSettingsModal(options = {}) {
       );
       const saveShortcuts = async (shortcuts, message = '快捷键已保存') => {
         try {
-          await saveSettings({ shortcuts });
+          const saved = await saveSettings({ shortcuts });
           for (const input of shortcutInputs) {
             const value = state.settings.shortcuts?.[input.dataset.shortcut];
             if (value) input.value = value;
           }
           updateShortcutHints();
           shortcutHintEl.textContent = message;
+          return saved;
         } catch (err) {
           shortcutHintEl.textContent = err?.message || '保存快捷键失败';
+          return null;
         }
       };
       for (const input of shortcutInputs) {
@@ -12751,7 +12840,7 @@ function openSettingsModal(options = {}) {
           const current = { ...(state.settings.shortcuts || DEFAULT_SHORTCUTS) };
           const normalized = normalizeShortcut(input.value);
           if (!normalized) {
-            shortcutHintEl.textContent = '格式无效，示例：Ctrl+Shift+P';
+            shortcutHintEl.textContent = `格式无效，示例：${formatShortcutLabel(DEFAULT_SHORTCUTS.commandPalette, currentPlatformLabel())}`;
             input.value = current[action] || DEFAULT_SHORTCUTS[action];
             return;
           }
@@ -12763,7 +12852,14 @@ function openSettingsModal(options = {}) {
             return;
           }
           current[action] = normalized;
-          await saveShortcuts(current);
+          const saved = await saveShortcuts(current);
+          if (!saved) return;
+          const persisted = saved.shortcuts?.[action];
+          if (persisted !== normalized) {
+            const shown = formatShortcutLabel(persisted || DEFAULT_SHORTCUTS[action] || '', currentPlatformLabel());
+            shortcutHintEl.textContent = `该快捷键组合不受支持，已保持为 ${shown}`;
+            if (persisted) input.value = persisted;
+          }
         });
       }
       shortcutsResetBtn.addEventListener('click', () => saveShortcuts({ ...DEFAULT_SHORTCUTS }, '已恢复默认快捷键'));
@@ -14295,7 +14391,7 @@ async function closeAllPanesForTemplate() {
     clearPendingForPane(id);
     state.prevStatus.delete(id);
   }
-  state.pendingSpawn = null;
+  clearPendingSpawn();
   state.layout = null;
   state.focusedPaneId = null;
   state.maximizedPaneId = null;
@@ -16516,13 +16612,17 @@ function openLaunchModal(preselectId, options = {}) {
         const targetId = focused?.id && findLeaf(state.layout, focused.id) ? focused.id : rightmostLeaf(state.layout)?.paneId || null;
         const chosenMagpieModel = magpieBox.hidden ? '' : magpieSelect.value;
         const magpieAgentId = MAGPIE_AGENT_IDS[selectedTool] || null;
-        state.pendingSpawn = { targetId, dir: placement, adapterId: selectedTool };
+        let pendingSpawn = null;
         try {
           if (chosenMagpieModel && magpieAgentId && selectedTool !== 'embit') {
             await apiFetch('/api/magpie/select-model', {
               method: 'POST',
               body: { agent: magpieAgentId, model: chosenMagpieModel },
             });
+            if (!modal.isConnected) {
+              // Cancelled while the model-selection request was in flight.
+              return;
+            }
           }
           const paneBody = { adapterId: selectedTool, cwd, projectPath: cwd };
           if (selectedTool === 'shell') {
@@ -16532,23 +16632,41 @@ function openLaunchModal(preselectId, options = {}) {
             saveShellProfilePref();
           }
           if (chosenMagpieModel && selectedTool === 'embit') paneBody.magpieModel = chosenMagpieModel;
+          pendingSpawn = beginPendingSpawn({
+            targetId,
+            dir: placement,
+            adapterId: selectedTool,
+            projectPath: cwd,
+            focus: false,
+          });
           const { pane } = await apiFetch('/api/panes', {
             method: 'POST',
             body: paneBody,
           });
+          if (!modal.isConnected) {
+            // The launcher was dismissed while the request was in flight:
+            // add the pane quietly without switching project/focus or closing
+            // whichever modal the user opened meanwhile.
+            clearPendingSpawn(pendingSpawn);
+            rememberRecentAgent(selectedTool);
+            if (state.panes.has(pane.id)) upsertPane(pane);
+            else insertPane(pane, { targetId, dir: placement, focus: false });
+            return;
+          }
           setProjectPath(pane.cwd || cwd);
           rememberRecentAgent(selectedTool);
           if (state.panes.has(pane.id)) {
-            state.pendingSpawn = null;
+            clearPendingSpawn(pendingSpawn);
             upsertPane(pane);
           } else {
-            state.pendingSpawn = null;
-            insertPane(pane, { targetId, dir: placement });
+            clearPendingSpawn(pendingSpawn);
+            insertPane(pane, { targetId, dir: placement, focus: false });
           }
           close({ restoreFocus: false });
           focusTerminal(pane.id);
         } catch (err) {
-          state.pendingSpawn = null;
+          if (pendingSpawn) clearPendingSpawn(pendingSpawn);
+          if (!modal.isConnected) return;
           submitBtn.disabled = false;
           submitBtn.textContent = '启动';
           errorEl.textContent = err.message;

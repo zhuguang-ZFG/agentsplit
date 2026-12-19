@@ -1086,9 +1086,34 @@ export async function discardFile(rawPath, file, { env = process.env, run = defa
     throw httpError(409, '该文件没有未暂存的改动可丢弃；如需撤回暂存请使用「取消暂存」', 'NOTHING_TO_DISCARD');
   }
   if (entry?.untracked) {
+    // lstat/rm must never follow a symlinked/junction parent directory out of
+    // the repository; verify the resolved parent stays inside gitRoot.
+    let rootReal;
+    let parentReal;
+    try {
+      rootReal = await fsp.realpath(gitRoot);
+    } catch {
+      rootReal = path.resolve(gitRoot);
+    }
+    try {
+      parentReal = await fsp.realpath(path.dirname(abs));
+    } catch {
+      throw httpError(404, `文件不存在：${rel}`, 'FILE_NOT_FOUND');
+    }
+    const comparable = (value) => {
+      const resolved = path.resolve(value);
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+    const rootCmp = comparable(rootReal);
+    const parentCmp = comparable(parentReal);
+    const rootPrefix = rootCmp.endsWith(path.sep) ? rootCmp : `${rootCmp}${path.sep}`;
+    if (parentCmp !== rootCmp && !parentCmp.startsWith(rootPrefix)) {
+      throw httpError(400, '文件路径超出仓库范围', 'INVALID_FILE');
+    }
+    const safeAbs = path.join(parentReal, path.basename(abs));
     let stat = null;
     try {
-      stat = fs.lstatSync(abs);
+      stat = fs.lstatSync(safeAbs);
     } catch {
       stat = null;
     }
@@ -1096,7 +1121,7 @@ export async function discardFile(rawPath, file, { env = process.env, run = defa
     if (!stat.isFile() && !stat.isSymbolicLink()) {
       throw httpError(400, `只能丢弃普通文件：${rel}`, 'INVALID_FILE');
     }
-    await fsp.rm(abs, { force: true });
+    await fsp.rm(safeAbs, { force: true });
   } else {
     const args = entry?.status === 'added' && entry?.staged
       ? ['restore', '--staged', '--worktree', '--', rel]

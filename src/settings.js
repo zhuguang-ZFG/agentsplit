@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { renameWithRetry } from './file-store.js';
 
 export const DEFAULT_SHORTCUTS = Object.freeze({
   commandPalette: 'Ctrl+Shift+P',
@@ -310,6 +311,6 @@ export async function writeSettings(filePath, patch = {}) {
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   await fsp.writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
-  await fsp.rename(tmp, filePath);
+  await renameWithRetry(tmp, filePath);
   return next;
 }
