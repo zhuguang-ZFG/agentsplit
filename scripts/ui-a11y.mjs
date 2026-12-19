@@ -344,6 +344,32 @@ async function openOverlay(cdp, kind) {
   await wait(250);
 }
 
+async function stabilizeSettingsModal(cdp) {
+  // Mask volatile text (last update-check timestamp) so visual baselines stay stable.
+  await evaluate(
+    cdp,
+    `(() => {
+      const root = document.querySelector('.modal');
+      if (!root) return false;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let changed = false;
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (!node.nodeValue || !node.nodeValue.includes('上次检查')) continue;
+        const next = node.nodeValue.replace(
+          /上次检查 \\d{4}\\/\\d{1,2}\\/\\d{1,2} \\d{1,2}:\\d{2}:\\d{2}/,
+          '上次检查 2026/01/01 00:00:00',
+        );
+        if (next !== node.nodeValue) {
+          node.nodeValue = next;
+          changed = true;
+        }
+      }
+      return changed;
+    })()`,
+  );
+}
+
 async function closeOverlay(cdp) {
   await evaluate(cdp, `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
   await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'overlay closed');
@@ -441,30 +467,41 @@ async function main() {
     const failures = [];
     const report = [];
 
-    for (const viewport of VIEWPORTS) {
-      const name = `workspace-${viewport.width}x${viewport.height}.png`;
-      await setViewport(cdp, viewport.width, viewport.height);
-      if (skipScreens) continue;
+    const recordScreenshot = async (name) => {
+      if (skipScreens) return;
       const current = await capturePng(cdp);
       const baselinePath = path.join(BASELINE_ROOT, name);
       if (updateBaselines) {
         fs.mkdirSync(BASELINE_ROOT, { recursive: true });
         fs.writeFileSync(baselinePath, current);
         report.push(`screenshot ${name}: baseline updated`);
-        continue;
+        return;
       }
       if (!fs.existsSync(baselinePath)) {
         failures.push(`missing screenshot baseline ${path.relative(ROOT, baselinePath)} (run with --update)`);
-        continue;
+        return;
       }
       const diff = comparePng(fs.readFileSync(baselinePath), current);
       if (diff.widthMismatch) {
         failures.push(`screenshot ${name}: dimension mismatch ${diff.a.join('x')} -> ${diff.b.join('x')}`);
-        continue;
+        return;
       }
       const summary = `screenshot ${name}: ${diff.differing}/${diff.total} px differ (${(diff.ratio * 100).toFixed(3)}%, maxDelta=${diff.maxDelta})`;
       if (diff.ratio > maxDiffRatio) failures.push(`${summary} exceeds max-diff=${(maxDiffRatio * 100).toFixed(3)}%`);
       else report.push(summary);
+    };
+
+    for (const viewport of VIEWPORTS) {
+      await setViewport(cdp, viewport.width, viewport.height);
+      await recordScreenshot(`workspace-${viewport.width}x${viewport.height}.png`);
+    }
+    for (const viewport of VIEWPORTS) {
+      await setViewport(cdp, viewport.width, viewport.height);
+      await openOverlay(cdp, 'settings');
+      await stabilizeSettingsModal(cdp);
+      await wait(250);
+      await recordScreenshot(`settings-${viewport.width}x${viewport.height}.png`);
+      await closeOverlay(cdp);
     }
 
     if (!skipAxe) {
@@ -478,6 +515,11 @@ async function main() {
       await openOverlay(cdp, 'settings');
       runs.push(await runAxe(cdp, 'settings-modal@1365x860'));
       await closeOverlay(cdp);
+      await setViewport(cdp, 520, 860);
+      await openOverlay(cdp, 'settings');
+      runs.push(await runAxe(cdp, 'settings-modal@520x860'));
+      await closeOverlay(cdp);
+      await setViewport(cdp, 1365, 860);
       await openOverlay(cdp, 'palette');
       runs.push(await runAxe(cdp, 'command-palette@1365x860'));
       await closeOverlay(cdp);

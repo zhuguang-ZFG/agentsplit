@@ -12132,33 +12132,92 @@ function openAgentVersionsModal(options = {}) {
 
 function openSettingsModal(options = {}) {
   const projectPath = state.projectPath || state.defaultCwd || '';
+  const uiThemeValue = normalizeUiTheme(state.settings.uiTheme);
+  const settingsNavIcon = (name) => {
+    const icons = {
+      appearance: '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path>',
+      notify: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.7 21a2 2 0 0 1-3.4 0"></path>',
+      update: '<polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15"></path>',
+      agent: '<rect x="4" y="4" width="16" height="16" rx="3"></rect><rect x="9" y="9" width="6" height="6"></rect><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"></path>',
+      keyboard: '<rect x="2" y="5" width="20" height="14" rx="2.5"></rect><path d="M6 9h1M10 9h1M14 9h1M18 9h1M6 13h1M18 13h1M9 13h6"></path>',
+      terminal: '<polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line>',
+      chip: '<rect x="7" y="7" width="10" height="10" rx="2"></rect><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 15h3M1 9h3M1 15h3"></path>',
+      swap: '<path d="M7 4 3 8l4 4"></path><path d="M3 8h18"></path><path d="M17 20l4-4-4-4"></path><path d="M21 16H3"></path>',
+      shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><path d="M9 12l2 2 4-4"></path>',
+    };
+    return `<svg class="settings-nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${icons[name] || ''}</svg>`;
+  };
+  const settingsNavGroups = [
+    {
+      label: '常规',
+      items: [
+        ['settings-section-appearance', '外观', 'appearance'],
+        ['settings-section-notify', '通知', 'notify'],
+        ['settings-section-update', '更新', 'update'],
+      ],
+    },
+    {
+      label: '工具与终端',
+      items: [
+        ['settings-section-agents', 'Agent 版本', 'agent'],
+        ['settings-section-shortcuts', '快捷键', 'keyboard'],
+        ['settings-section-terminal', '终端', 'terminal'],
+      ],
+    },
+    {
+      label: '集成',
+      items: [
+        ['settings-section-embit', 'Embit', 'chip'],
+        ['settings-section-ccs', 'CCS', 'swap'],
+      ],
+    },
+    {
+      label: '系统',
+      items: [['settings-section-daemon', '守护', 'shield']],
+    },
+  ];
+  const settingsNavHtml = settingsNavGroups
+    .map(
+      (group) =>
+        `<div class="settings-nav-group"><span class="settings-nav-group-label">${group.label}</span>${group.items
+          .map(
+            ([target, label, icon]) =>
+              `<button class="settings-nav-btn" type="button" data-settings-target="${target}">${settingsNavIcon(icon)}<span>${label}</span></button>`,
+          )
+          .join('')}</div>`,
+    )
+    .join('');
+  const uiThemeCard = (value, title, description) => {
+    const active = uiThemeValue === value;
+    return `<button type="button" class="settings-theme-card${active ? ' is-active' : ''}" role="radio" aria-checked="${active ? 'true' : 'false'}" data-ui-theme-choice="${value}" tabindex="${active ? '0' : '-1'}">
+      <span class="settings-theme-preview" aria-hidden="true"><span class="tp-rail"></span><span class="tp-side"></span><span class="tp-main"><span class="tp-line"></span><span class="tp-line"></span><span class="tp-line short"></span></span></span>
+      <span class="settings-theme-meta"><strong>${title}</strong><small>${description}</small></span>
+      <span class="settings-theme-check" aria-hidden="true">✓</span>
+    </button>`;
+  };
+  const uiThemeLabel = uiThemeValue === 'light' ? '浅色' : uiThemeValue === 'dark' ? '深色' : '跟随系统';
   const html = `
-    ${modalHeader('设置', '系统通知、自动更新、快捷键、终端字号、Magpie / Embit、CCS 迁移与后台守护')}
+    ${modalHeader('设置', '外观、通知、更新、快捷键、终端、Agent / Embit / CCS 与后台守护')}
     <nav class="settings-nav" aria-label="设置分区">
-      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-appearance">外观</button>
-      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-notify">通知</button>
-      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-update">更新</button>
-      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-agents">Agent 版本</button>
-      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-shortcuts">快捷键</button>
-      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-terminal">终端</button>
-      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-embit">Embit</button>
-      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-ccs">CCS</button>
-      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-daemon">守护</button>
+      ${settingsNavHtml}
     </nav>
     <div class="modal-body">
       <section class="settings-section" id="settings-section-appearance">
-        <h3 class="settings-title">外观</h3>
-        <div class="settings-grid">
-          <div>
-            <label class="form-label" for="settings-ui-theme"><span>界面外观</span><span class="hint">浅色 / 深色 / 跟随系统</span></label>
-            <select class="text-input" id="settings-ui-theme">
-              <option value="light" ${normalizeUiTheme(state.settings.uiTheme) === 'light' ? 'selected' : ''}>浅色</option>
-              <option value="dark" ${normalizeUiTheme(state.settings.uiTheme) === 'dark' ? 'selected' : ''}>深色</option>
-              <option value="system" ${normalizeUiTheme(state.settings.uiTheme) === 'system' ? 'selected' : ''}>跟随系统</option>
-            </select>
-          </div>
+        <div class="settings-title-row">
+          <h3 class="settings-title">外观</h3>
+          <span class="magpie-badge" id="settings-ui-theme-badge">${uiThemeLabel}</span>
         </div>
-        <div class="window-hint">界面外观立即生效并保存；终端配色保持独立，可在「终端」分区启用跟随界面。</div>
+        <div class="window-hint">界面外观立即生效并保存，可用方向键在选项间切换；终端配色保持独立，可在「终端」分区启用跟随界面。</div>
+        <div class="settings-theme-picker" role="radiogroup" aria-label="界面外观">
+          ${uiThemeCard('light', '浅色', '明亮清透，适合日间')}
+          ${uiThemeCard('dark', '深色', '低亮度深色界面')}
+          ${uiThemeCard('system', '跟随系统', '自动匹配系统外观')}
+        </div>
+        <select class="text-input" id="settings-ui-theme" hidden aria-label="界面外观">
+          <option value="light" ${uiThemeValue === 'light' ? 'selected' : ''}>浅色</option>
+          <option value="dark" ${uiThemeValue === 'dark' ? 'selected' : ''}>深色</option>
+          <option value="system" ${uiThemeValue === 'system' ? 'selected' : ''}>跟随系统</option>
+        </select>
       </section>
       <section class="settings-section" id="settings-section-notify">
         <h3 class="settings-title">系统通知</h3>
@@ -12197,14 +12256,17 @@ function openSettingsModal(options = {}) {
         </div>
       </section>
       <section class="settings-section" id="settings-section-shortcuts">
-        <h3 class="settings-title">快捷键</h3>
+        <div class="settings-title-row">
+          <h3 class="settings-title">快捷键</h3>
+          <span class="magpie-badge">${SHORTCUT_DEFS.length} 项</span>
+        </div>
         <div class="window-hint">至少包含一个修饰键（Ctrl / Alt / Shift / Meta），例如 Ctrl+Shift+P；修改后立即生效并保存。</div>
         <div class="settings-grid">
           ${SHORTCUT_DEFS.map(
             (def) => `
           <div>
             <label class="form-label" for="shortcut-${def.id}"><span>${esc(def.label)}</span><span class="hint">${esc(def.hint)}</span></label>
-            <input class="text-input" id="shortcut-${def.id}" data-shortcut="${esc(def.id)}" type="text" value="${esc(state.settings.shortcuts?.[def.id] || DEFAULT_SHORTCUTS[def.id])}" spellcheck="false" autocomplete="off" />
+            <input class="text-input shortcut-input" id="shortcut-${def.id}" data-shortcut="${esc(def.id)}" type="text" value="${esc(state.settings.shortcuts?.[def.id] || DEFAULT_SHORTCUTS[def.id])}" spellcheck="false" autocomplete="off" />
           </div>`,
           ).join('')}
         </div>
@@ -12214,19 +12276,22 @@ function openSettingsModal(options = {}) {
         </div>
       </section>
       <section class="settings-section" id="settings-section-terminal">
-        <h3 class="settings-title">终端与 Magpie</h3>
-        <div class="settings-grid">
-          <div class="settings-grid-wide">
-            <label class="form-label" for="settings-font-family"><span>终端字体</span><span class="hint">留空使用内置 Nerd Font 字体栈；未安装字体会自动回退</span></label>
-            <input class="text-input" id="settings-font-family" type="text" list="settings-font-family-presets" value="${esc(state.settings.terminalFontFamily || '')}" placeholder="例如：JetBrains Mono, Cascadia Code, monospace" spellcheck="false" autocomplete="off" />
-            <datalist id="settings-font-family-presets">
-              <option value="'JetBrains Mono', 'Cascadia Code', Consolas, monospace"></option>
-              <option value="'Cascadia Mono', 'Cascadia Code', Consolas, monospace"></option>
-              <option value="'CaskaydiaCove Nerd Font Mono', 'JetBrainsMono Nerd Font', monospace"></option>
-              <option value="'Fira Code', Consolas, monospace"></option>
-            </datalist>
-            <div class="font-preview" id="settings-font-preview">AgentSplit 终端字体预览 — The quick brown fox 0123456789</div>
-          </div>
+        <div class="settings-title-row">
+          <h3 class="settings-title">终端与 Magpie</h3>
+          <span class="magpie-badge">实时生效</span>
+        </div>
+        <div class="settings-subpanel settings-font-panel">
+          <label class="form-label" for="settings-font-family"><span>终端字体</span><span class="hint">留空使用内置 Nerd Font 字体栈；未安装字体会自动回退</span></label>
+          <input class="text-input" id="settings-font-family" type="text" list="settings-font-family-presets" value="${esc(state.settings.terminalFontFamily || '')}" placeholder="例如：JetBrains Mono, Cascadia Code, monospace" spellcheck="false" autocomplete="off" />
+          <datalist id="settings-font-family-presets">
+            <option value="'JetBrains Mono', 'Cascadia Code', Consolas, monospace"></option>
+            <option value="'Cascadia Mono', 'Cascadia Code', Consolas, monospace"></option>
+            <option value="'CaskaydiaCove Nerd Font Mono', 'JetBrainsMono Nerd Font', monospace"></option>
+            <option value="'Fira Code', Consolas, monospace"></option>
+          </datalist>
+          <div class="font-preview" id="settings-font-preview">AgentSplit 终端字体预览 — The quick brown fox 0123456789</div>
+        </div>
+        <div class="settings-grid settings-grid-three settings-metric-grid">
           <div>
             <label class="form-label" for="settings-font-size"><span>终端字号</span><span class="hint">10–22 px</span></label>
             <input class="text-input settings-input-narrow" id="settings-font-size" type="number" min="10" max="22" step="1" value="${esc(state.settings.terminalFontSize)}" />
@@ -12235,6 +12300,12 @@ function openSettingsModal(options = {}) {
             <label class="form-label" for="settings-line-height"><span>行高</span><span class="hint">1.00–2.00</span></label>
             <input class="text-input settings-input-narrow" id="settings-line-height" type="number" min="1" max="2" step="0.05" value="${esc(clampTerminalLineHeight(state.settings.terminalLineHeight))}" />
           </div>
+          <div>
+            <label class="form-label" for="settings-scrollback"><span>回滚行数</span><span class="hint">1000–50000</span></label>
+            <input class="text-input" id="settings-scrollback" type="number" min="1000" max="50000" step="500" value="${esc(clampTerminalScrollback(state.settings.terminalScrollback))}" />
+          </div>
+        </div>
+        <div class="settings-grid settings-grid-two settings-theme-grid">
           <div>
             <label class="form-label" for="settings-theme"><span>配色主题</span></label>
             <select class="text-input" id="settings-theme">
@@ -12246,7 +12317,6 @@ function openSettingsModal(options = {}) {
                 .join('')}
               <option value="custom" ${normalizeTerminalTheme(state.settings.terminalTheme) === 'custom' ? 'selected' : ''}>自定义主题…</option>
             </select>
-            <label class="settings-check" for="settings-terminal-follow-ui"><input type="checkbox" id="settings-terminal-follow-ui" ${state.settings.terminalThemeFollowUi === true ? 'checked' : ''} /><span>终端配色跟随界面外观（浅色界面用浅色终端，深色界面用深色终端）</span></label>
           </div>
           <div>
             <label class="form-label" for="settings-cursor-style"><span>光标样式</span></label>
@@ -12256,33 +12326,34 @@ function openSettingsModal(options = {}) {
               <option value="underline" ${normalizeTerminalCursorStyle(state.settings.terminalCursorStyle) === 'underline' ? 'selected' : ''}>下划线（_）</option>
             </select>
           </div>
-          <div>
-            <label class="form-label" for="settings-scrollback"><span>回滚行数</span><span class="hint">1000–50000</span></label>
-            <input class="text-input" id="settings-scrollback" type="number" min="1000" max="50000" step="500" value="${esc(clampTerminalScrollback(state.settings.terminalScrollback))}" />
-          </div>
-          <div class="settings-grid-wide">
-            <label class="form-label" for="settings-theme-json"><span>自定义主题 JSON</span><span class="hint">颜色键与可选 label；未填写的键沿用对应深浅基础主题</span></label>
-            <textarea class="text-input settings-theme-json" id="settings-theme-json" rows="5" spellcheck="false"></textarea>
-            <div class="config-actions">
-              <button class="btn btn-mini" type="button" id="settings-theme-load">从当前主题填充</button>
-              <button class="btn btn-primary btn-mini" type="button" id="settings-theme-apply">应用自定义主题</button>
-              <button class="btn btn-mini" type="button" id="settings-theme-export">导出当前主题</button>
-              <span class="window-hint" id="settings-theme-hint"></span>
-            </div>
+        </div>
+        <label class="settings-check settings-check-card" for="settings-terminal-follow-ui">
+          <input type="checkbox" id="settings-terminal-follow-ui" ${state.settings.terminalThemeFollowUi === true ? 'checked' : ''} />
+          <span class="settings-check-copy"><strong>终端配色跟随界面外观</strong><small>浅色界面使用浅色终端，深色界面使用深色终端；开启后无需单独选择配色主题</small></span>
+        </label>
+        <div class="settings-subpanel settings-theme-editor">
+          <label class="form-label" for="settings-theme-json"><span>自定义主题 JSON</span><span class="hint">颜色键与可选 label；未填写的键沿用对应深浅基础主题</span></label>
+          <textarea class="text-input settings-theme-json" id="settings-theme-json" rows="5" spellcheck="false"></textarea>
+          <div class="config-actions">
+            <button class="btn btn-mini" type="button" id="settings-theme-load">从当前主题填充</button>
+            <button class="btn btn-primary btn-mini" type="button" id="settings-theme-apply">应用自定义主题</button>
+            <button class="btn btn-mini" type="button" id="settings-theme-export">导出当前主题</button>
+            <span class="window-hint" id="settings-theme-hint"></span>
           </div>
         </div>
-        <div class="window-hint">浅色主题会同步调整窗格标题栏与搜索栏；自定义主题可粘贴 JSON 后点击应用。</div>
-        <label class="settings-check"><input type="checkbox" id="settings-cursor-blink" ${state.settings.terminalCursorBlink !== false ? 'checked' : ''} /><span>光标闪烁（仅聚焦窗格）</span></label>
-        <label class="settings-check"><input type="checkbox" id="settings-screen-reader-mode" ${state.settings.terminalScreenReaderMode ? 'checked' : ''} /><span>屏幕阅读器模式（启用 xterm 无障碍文本层，便于辅助技术读取终端内容）</span></label>
-        <label class="settings-check"><input type="checkbox" id="settings-terminal-bell" ${state.settings.terminalBell !== false ? 'checked' : ''} /><span>终端响铃（BEL）时闪烁窗格</span></label>
-        <label class="settings-check"><input type="checkbox" id="settings-terminal-bell-notify" ${state.settings.terminalBellNotify === true ? 'checked' : ''} /><span>窗口失焦时发送终端响铃系统通知（3 秒内最多一次）</span></label>
-        <label class="settings-check"><input type="checkbox" id="settings-copy-on-select" ${state.settings.copyOnSelect === true ? 'checked' : ''} /><span>选中文本后自动复制到剪贴板</span></label>
-        <label class="settings-check"><input type="checkbox" id="settings-confirm-paste" ${state.settings.confirmMultilinePaste !== false ? 'checked' : ''} /><span>粘贴多行内容前确认（防止误执行多条命令）</span></label>
-        <label class="settings-check"><input type="checkbox" id="settings-magpie-autostart" ${state.settings.magpieAutoStart ? 'checked' : ''} /><span>启动 AgentSplit 时自动启动内置 Magpie 网关</span></label>
-        <label class="settings-check"><input type="checkbox" id="settings-shell-auto-integration" ${state.settings.shellAutoIntegration ? 'checked' : ''} /><span>自动加载 Shell 集成：OSC 133 命令标记 + OSC 7 目录跟踪（PowerShell / Bash / Zsh / Fish / Git Bash，新开窗格生效）</span></label>
-        <label class="settings-check"><input type="checkbox" id="settings-auto-restart-panes" ${state.settings.autoRestartPanes ? 'checked' : ''} /><span>窗格异常退出时自动重启（仅非零退出码；连续失败 3 次后停止自动重启）</span></label>
-        <div class="window-hint">终端外观设置立即生效；Shell 自动集成仅对随后新建的匹配 Shell 窗格生效（不改写用户 profile；Bash 使用临时 --rcfile，Zsh 使用临时 ZDOTDIR，Fish 使用临时 --init-command）；cmd/Clink 优先通过已安装的 Clink 启动并写入独立的 <code>agentsplit-osc133.lua</code>（不覆盖用户脚本）。集成同时通过 OSC 7 跟踪 <code>cd</code> 后的当前工作目录，用于相对文件链接、新分屏目录与持久化；窗格异常自动重启与 Magpie 自动启动修改即时生效。</div>
-        <div class="config-actions">
+        <div class="settings-checks-grid">
+          <label class="settings-check"><input type="checkbox" id="settings-cursor-blink" ${state.settings.terminalCursorBlink !== false ? 'checked' : ''} /><span>光标闪烁（仅聚焦窗格）</span></label>
+          <label class="settings-check"><input type="checkbox" id="settings-screen-reader-mode" ${state.settings.terminalScreenReaderMode ? 'checked' : ''} /><span>屏幕阅读器模式（启用 xterm 无障碍文本层，便于辅助技术读取终端内容）</span></label>
+          <label class="settings-check"><input type="checkbox" id="settings-terminal-bell" ${state.settings.terminalBell !== false ? 'checked' : ''} /><span>终端响铃（BEL）时闪烁窗格</span></label>
+          <label class="settings-check"><input type="checkbox" id="settings-terminal-bell-notify" ${state.settings.terminalBellNotify === true ? 'checked' : ''} /><span>窗口失焦时发送终端响铃系统通知（3 秒内最多一次）</span></label>
+          <label class="settings-check"><input type="checkbox" id="settings-copy-on-select" ${state.settings.copyOnSelect === true ? 'checked' : ''} /><span>选中文本后自动复制到剪贴板</span></label>
+          <label class="settings-check"><input type="checkbox" id="settings-confirm-paste" ${state.settings.confirmMultilinePaste !== false ? 'checked' : ''} /><span>粘贴多行内容前确认（防止误执行多条命令）</span></label>
+          <label class="settings-check"><input type="checkbox" id="settings-magpie-autostart" ${state.settings.magpieAutoStart ? 'checked' : ''} /><span>启动 AgentSplit 时自动启动内置 Magpie 网关</span></label>
+          <label class="settings-check"><input type="checkbox" id="settings-shell-auto-integration" ${state.settings.shellAutoIntegration ? 'checked' : ''} /><span>自动加载 Shell 集成：OSC 133 命令标记 + OSC 7 目录跟踪（PowerShell / Bash / Zsh / Fish / Git Bash，新开窗格生效）</span></label>
+          <label class="settings-check"><input type="checkbox" id="settings-auto-restart-panes" ${state.settings.autoRestartPanes ? 'checked' : ''} /><span>窗格异常退出时自动重启（仅非零退出码；连续失败 3 次后停止自动重启）</span></label>
+        </div>
+        <div class="window-hint">浅色主题会同步调整窗格标题栏与搜索栏；自定义主题可粘贴 JSON 后点击应用。Shell 自动集成仅对随后新建的匹配 Shell 窗格生效（不改写用户 profile；Bash 使用临时 --rcfile，Zsh 使用临时 ZDOTDIR，Fish 使用临时 --init-command）；cmd/Clink 优先通过已安装的 Clink 启动并写入独立的 <code>agentsplit-osc133.lua</code>（不覆盖用户脚本）；OSC 7 跟踪 <code>cd</code> 后的当前工作目录，用于相对文件链接、新分屏目录与持久化。</div>
+        <div class="config-actions settings-terminal-reset-row">
           <button class="btn btn-mini" type="button" id="settings-terminal-reset">恢复默认外观</button>
           <span class="window-hint">重置字体、字号、行高、光标样式与主题，不影响 Shell 类型与快捷键。</span>
         </div>
@@ -12305,6 +12376,7 @@ function openSettingsModal(options = {}) {
       </section>
     </div>
     <div class="modal-foot">
+      <span class="window-hint settings-foot-note">更改自动保存到本机配置</span>
       <span class="foot-spacer"></span>
       <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
     </div>`;
@@ -12316,16 +12388,29 @@ function openSettingsModal(options = {}) {
     },
     onMount(modal) {
       const settingsBodyEl = modal.querySelector('.modal-body');
+      const settingsNavEl = modal.querySelector('.settings-nav');
       const settingsNavButtons = Array.from(modal.querySelectorAll('[data-settings-target]'));
       for (const button of settingsNavButtons) {
         if (button.dataset.settingsTarget) button.setAttribute('aria-controls', button.dataset.settingsTarget);
       }
       const setActiveSettingsNav = (targetId) => {
+        let activeButton = null;
         for (const button of settingsNavButtons) {
           const active = button.dataset.settingsTarget === targetId;
           button.classList.toggle('is-active', active);
-          if (active) button.setAttribute('aria-current', 'true');
-          else button.removeAttribute('aria-current');
+          if (active) {
+            activeButton = button;
+            button.setAttribute('aria-current', 'true');
+          } else {
+            button.removeAttribute('aria-current');
+          }
+        }
+        if (activeButton && settingsNavEl && settingsNavEl.scrollWidth > settingsNavEl.clientWidth + 1) {
+          try {
+            activeButton.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+          } catch {
+            // ignore scroll failures
+          }
         }
       };
       const jumpToSettingsSection = (targetId) => {
@@ -12426,6 +12511,45 @@ function openSettingsModal(options = {}) {
       uiThemeEl?.addEventListener('change', () =>
         persist({ uiTheme: normalizeUiTheme(uiThemeEl.value) }, '界面外观已更新'),
       );
+      const uiThemeBadgeEl = modal.querySelector('#settings-ui-theme-badge');
+      const uiThemeChoices = Array.from(modal.querySelectorAll('[data-ui-theme-choice]'));
+      const uiThemeLabels = { light: '浅色', dark: '深色', system: '跟随系统' };
+      const syncUiThemeChoices = () => {
+        const value = normalizeUiTheme(uiThemeEl?.value);
+        for (const choice of uiThemeChoices) {
+          const active = choice.dataset.uiThemeChoice === value;
+          choice.classList.toggle('is-active', active);
+          choice.setAttribute('aria-checked', active ? 'true' : 'false');
+          choice.tabIndex = active ? 0 : -1;
+        }
+        if (uiThemeBadgeEl) uiThemeBadgeEl.textContent = uiThemeLabels[value] || '浅色';
+      };
+      for (const choice of uiThemeChoices) {
+        choice.addEventListener('click', () => {
+          const value = normalizeUiTheme(choice.dataset.uiThemeChoice);
+          if (uiThemeEl && uiThemeEl.value !== value) {
+            uiThemeEl.value = value;
+            uiThemeEl.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          syncUiThemeChoices();
+        });
+        choice.addEventListener('keydown', (event) => {
+          const step =
+            event.key === 'ArrowRight' || event.key === 'ArrowDown'
+              ? 1
+              : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+                ? -1
+                : 0;
+          if (!step) return;
+          event.preventDefault();
+          const index = uiThemeChoices.indexOf(choice);
+          const next = uiThemeChoices[(index + step + uiThemeChoices.length) % uiThemeChoices.length];
+          next?.focus();
+          next?.click();
+        });
+      }
+      uiThemeEl?.addEventListener('change', syncUiThemeChoices);
+      syncUiThemeChoices();
       terminalFollowUiEl?.addEventListener('change', () => {
         syncTerminalThemeControl();
         persist(
