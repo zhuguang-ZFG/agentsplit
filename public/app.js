@@ -5310,6 +5310,17 @@ function agentVersionUpdateTag(agent) {
   return '<span class="tool-card-tag is-missing">未检查更新</span>';
 }
 
+function applyRuntimeAdapters(adapters, { render = true } = {}) {
+  if (!Array.isArray(adapters)) return;
+  state.adapters = adapters;
+  state.adapterMap = new Map(state.adapters.map((a) => [a.id, a]));
+  if (state.shellAdapter) state.adapterMap.set('shell', state.shellAdapter);
+  if (render) {
+    renderSidebar();
+    updateTopbar();
+  }
+}
+
 function applyAgentStatus(data) {
   state.agentStatus = data && typeof data === 'object' ? data : null;
   const map = new Map();
@@ -11929,6 +11940,7 @@ function openAgentManagerModal() {
         try {
           const result = await apiFetch('/api/agents/action', { method: 'POST', body: { agentId, action } });
           if (Array.isArray(result?.agents)) agents = result.agents;
+          if (Array.isArray(result?.adapters)) applyRuntimeAdapters(result.adapters);
           output = result?.output || `${verb}完成`;
           showToast({ tone: 'success', title: `${agent.name} 已${verb}`, text: result?.usedNpm ? '使用 npm 完成' : undefined });
           refreshAgentStatus({ refresh: true, silent: true }).catch(() => {});
@@ -16929,9 +16941,7 @@ function applyInitialState(data) {
     state.lastShellProfileId = 'default';
     saveShellProfilePref();
   }
-  state.adapters = Array.isArray(data.adapters) ? data.adapters : [];
-  state.adapterMap = new Map(state.adapters.map((a) => [a.id, a]));
-  state.adapterMap.set('shell', state.shellAdapter);
+  applyRuntimeAdapters(data.adapters, { render: false });
   for (const pane of data.panes || []) {
     state.panes.set(pane.id, pane);
     state.prevStatus.set(pane.id, pane.status);

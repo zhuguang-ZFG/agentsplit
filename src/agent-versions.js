@@ -226,6 +226,9 @@ export function createAgentVersionService(options = {}) {
   const versionCache = new Map();
   const latestCache = new Map();
   const inflight = new Map();
+  const versionEpochs = new Map();
+  const updateEpochs = new Map();
+  const currentEpoch = (epochs, key) => epochs.get(key) || 0;
   let lastCheckAt = null;
 
   const loadCache = () => {
@@ -291,6 +294,7 @@ export function createAgentVersionService(options = {}) {
     if (!refresh && cached && cached.path === executable && cached.statKey === statKey && clock() - cached.checkedAt < versionTtlMs) {
       return cached;
     }
+    const epoch = currentEpoch(versionEpochs, adapter.id);
     try {
       const result = await run(executable, ['--version'], { timeoutMs: versionTimeoutMs, env, platform });
       const text = `${result?.stdout || ''}\n${result?.stderr || ''}`.trim();
@@ -304,7 +308,7 @@ export function createAgentVersionService(options = {}) {
         error: version ? null : '无法从 --version 输出解析版本',
         checkedAt: clock(),
       };
-      versionCache.set(adapter.id, entry);
+      if (currentEpoch(versionEpochs, adapter.id) === epoch) versionCache.set(adapter.id, entry);
       return entry;
     } catch (err) {
       const output = `${err?.stdout || ''}\n${err?.stderr || ''}`.trim();
@@ -318,7 +322,7 @@ export function createAgentVersionService(options = {}) {
         error: message.slice(0, MAX_ERROR_LENGTH),
         checkedAt: clock(),
       };
-      versionCache.set(adapter.id, entry);
+      if (currentEpoch(versionEpochs, adapter.id) === epoch) versionCache.set(adapter.id, entry);
       return entry;
     }
   };
@@ -328,7 +332,8 @@ export function createAgentVersionService(options = {}) {
     const cached = latestCache.get(key) || null;
     if (!refresh && cached && clock() - cached.checkedAt < updateTtlMs) return { cachedEntry: cached, error: null };
     if (inflight.has(key)) return inflight.get(key);
-    const task = (async () => {
+    const epoch = currentEpoch(updateEpochs, key);
+    const task = Promise.resolve().then(async () => {
       try {
         if (typeof fetchImpl !== 'function') throw new Error('当前环境不支持网络请求');
         const controller = new AbortController();
@@ -349,16 +354,19 @@ export function createAgentVersionService(options = {}) {
           typeof data?.version === 'string' ? extractVersion(data.version) || data.version.trim().slice(0, MAX_VERSION_LENGTH) : '';
         if (!latestVersion) throw new Error('registry 响应缺少版本号');
         const entry = { kind: 'npm', package: meta.package, latestVersion, checkedAt: clock() };
-        latestCache.set(key, entry);
-        lastCheckAt = entry.checkedAt;
-        return { cachedEntry: entry, error: null };
+        if (currentEpoch(updateEpochs, key) === epoch) {
+          latestCache.set(key, entry);
+          lastCheckAt = entry.checkedAt;
+          return { cachedEntry: entry, error: null };
+        }
+        return { cachedEntry: latestCache.get(key) || null, error: null };
       } catch (err) {
         const message = err?.name === 'AbortError' ? '检查超时' : String(err?.message || err || '检查失败');
         return { cachedEntry: latestCache.get(key) || null, error: message.slice(0, MAX_ERROR_LENGTH) };
       } finally {
-        inflight.delete(key);
+        if (inflight.get(key) === task) inflight.delete(key);
       }
-    })();
+    });
     inflight.set(key, task);
     return task;
   };
@@ -368,7 +376,8 @@ export function createAgentVersionService(options = {}) {
     const cached = latestCache.get(key) || null;
     if (!refresh && cached && clock() - cached.checkedAt < updateTtlMs) return { cachedEntry: cached, error: null };
     if (inflight.has(key)) return inflight.get(key);
-    const task = (async () => {
+    const epoch = currentEpoch(updateEpochs, key);
+    const task = Promise.resolve().then(async () => {
       try {
         const result = await run(adapter.path, meta.checkArgs, {
           timeoutMs: selfCheckTimeoutMs,
@@ -379,16 +388,19 @@ export function createAgentVersionService(options = {}) {
         const latestVersion = parseSelfUpdateOutput(text, currentVersion);
         if (!latestVersion) throw new Error('无法解析更新检查输出');
         const entry = { kind: 'self', package: null, latestVersion, checkedAt: clock() };
-        latestCache.set(key, entry);
-        lastCheckAt = entry.checkedAt;
-        return { cachedEntry: entry, error: null };
+        if (currentEpoch(updateEpochs, key) === epoch) {
+          latestCache.set(key, entry);
+          lastCheckAt = entry.checkedAt;
+          return { cachedEntry: entry, error: null };
+        }
+        return { cachedEntry: latestCache.get(key) || null, error: null };
       } catch (err) {
         const message = err?.name === 'AbortError' ? '检查超时' : String(err?.message || err || '检查失败');
         return { cachedEntry: latestCache.get(key) || null, error: message.slice(0, MAX_ERROR_LENGTH) };
       } finally {
-        inflight.delete(key);
+        if (inflight.get(key) === task) inflight.delete(key);
       }
-    })();
+    });
     inflight.set(key, task);
     return task;
   };
@@ -483,7 +495,19 @@ export function createAgentVersionService(options = {}) {
     getStatus,
     checkUpdates,
     invalidate(agentId) {
-      if (agentId) versionCache.delete(String(agentId));
+      const id = String(agentId || '').trim();
+      if (!id) return;
+      versionEpochs.set(id, currentEpoch(versionEpochs, id) + 1);
+      versionCache.delete(id);
+      const keys = [`self:${id}`];
+      const meta = updateMetaFor(runtime, id);
+      if (meta?.kind === 'npm' && meta.package) keys.push(`npm:${meta.package}`);
+      for (const key of keys) {
+        updateEpochs.set(key, currentEpoch(updateEpochs, key) + 1);
+        latestCache.delete(key);
+        inflight.delete(key);
+      }
+      saveCache();
     },
     /** Exposed for tests and diagnostics. */
     _cacheFile: cacheFile,

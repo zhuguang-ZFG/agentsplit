@@ -27,8 +27,11 @@ export function normalizeTemplateLayout(
   node,
   { allowedAdapters = null, allowedShellProfiles = null, maxPanes = MAX_TEMPLATE_PANES, depth = 0, state = { leaves: 0 } } = {},
 ) {
-  if (!node || typeof node !== 'object' || Array.isArray(node) || depth > MAX_TEMPLATE_DEPTH) {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) {
     throw httpError(400, '模板布局不合法', 'INVALID_TEMPLATE');
+  }
+  if (depth > MAX_TEMPLATE_DEPTH) {
+    throw httpError(400, `模板分屏层级过深（最多 ${MAX_TEMPLATE_DEPTH} 层），请合并部分分屏后再保存`, 'INVALID_TEMPLATE');
   }
   const paneLimit = Math.max(1, Math.min(32, Math.floor(Number(maxPanes) || MAX_TEMPLATE_PANES)));
   if (node.type === 'leaf') {

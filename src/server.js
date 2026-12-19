@@ -532,7 +532,15 @@ export async function startServer(options = {}) {
           }
           const body = await readJsonBody(req);
           const result = await agentManagement.runAgentAction({ agentId: body.agentId, action: body.action });
-          agentVersions.invalidate?.(body.agentId);
+          if (typeof agentVersions.invalidate === 'function') {
+            agentVersions.invalidate(body.agentId);
+          } else if (typeof agentVersions.getStatus === 'function') {
+            try {
+              await agentVersions.getStatus({ refresh: true });
+            } catch {
+              // Fallback cache refresh is best-effort; the action itself succeeded.
+            }
+          }
           sendJson(res, 200, {
             ...result,
             agents: agentManagement.listManagedAgents(),

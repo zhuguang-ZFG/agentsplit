@@ -9,6 +9,10 @@ import { refreshRuntimeAdapters, resolveConfigDir } from './config.js';
 const DEFAULT_ACTION_TIMEOUT_MS = 180000;
 const DEFAULT_RESOURCE_TIMEOUT_MS = 30000;
 const MAX_OUTPUT_CHARS = 4000;
+const STALE_SKILL_ARTIFACT_AGE_MS = 60 * 60 * 1000;
+const SKILL_ARTIFACT_RE = /^\.agentsplit-(old|tmp)-(.+)-([0-9a-f]{8})$/i;
+const SKILL_ARTIFACT_LOCK_RE = /^(\.agentsplit-(?:old|tmp)-.+-[0-9a-f]{8})\.lock$/i;
+const ACTIVE_SKILL_ARTIFACTS = new Set();
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MCP_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -507,6 +511,60 @@ function insideDir(parent, child) {
   return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
+function artifactLockIsLive(lockFile) {
+  let pid;
+  try {
+    pid = Number(fs.readFileSync(lockFile, 'utf8').trim());
+  } catch (err) {
+    return err?.code !== 'ENOENT';
+  }
+  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+/**
+ * Remove leftover hidden temp/backup directories from interrupted skill operations.
+ * Only artifacts older than an hour are touched; live operations in any process are protected.
+ */
+function cleanupStaleSkillArtifacts(dir, { name = '' } = {}) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  const now = Date.now();
+  let removed = 0;
+  for (const entry of entries) {
+    const artifact = SKILL_ARTIFACT_RE.exec(entry.name);
+    const lock = SKILL_ARTIFACT_LOCK_RE.exec(entry.name);
+    const artifactName = artifact?.[2] || (lock && SKILL_ARTIFACT_RE.exec(lock[1])?.[2]);
+    if ((!artifact && !lock) || (name && artifactName !== name)) continue;
+    const full = path.join(dir, artifact ? entry.name : lock[1]);
+    const lockFile = `${full}.lock`;
+    if (ACTIVE_SKILL_ARTIFACTS.has(path.resolve(full)) || artifactLockIsLive(lockFile)) continue;
+    try {
+      const stat = fs.lstatSync(path.join(dir, entry.name));
+      if (now - stat.mtimeMs < STALE_SKILL_ARTIFACT_AGE_MS) continue;
+      if (artifact) {
+        fs.rmSync(full, { recursive: true, force: true });
+        fs.rmSync(lockFile, { force: true });
+        removed += 1;
+      } else {
+        fs.rmSync(path.join(dir, entry.name), { force: true });
+      }
+    } catch {
+      // Best-effort cleanup; stale directories must never block skill operations.
+    }
+  }
+  return removed;
+}
+
 export function createAgentManagementService(options = {}) {
   const runtime = options.runtime;
   if (!runtime?.catalog?.byId) throw new Error('agentManagement requires runtime catalog');
@@ -810,6 +868,7 @@ export function createAgentManagementService(options = {}) {
   const listSkills = (agentId) => {
     const dir = skillsDirFor(agentId, env);
     if (!dir) return { supported: false, items: [], reason: '尚未适配该 Agent 的 Skills 管理' };
+    cleanupStaleSkillArtifacts(dir);
     const items = [];
     try {
       const entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -852,6 +911,14 @@ export function createAgentManagementService(options = {}) {
     let tempRoot = '';
     let sourceRoot = '';
     let sourceFile = '';
+    const activeArtifacts = [];
+    const protectArtifact = (file) => {
+      const key = path.resolve(file);
+      const lockFile = `${key}.lock`;
+      fs.writeFileSync(lockFile, `${process.pid}\n`, { encoding: 'utf8', flag: 'wx' });
+      ACTIVE_SKILL_ARTIFACTS.add(key);
+      activeArtifacts.push({ key, lockFile });
+    };
     try {
       if (isRemoteSkillSource(rawSource)) {
         const git = findExecutable(platform === 'win32' ? 'git.exe' : 'git', { env, platform }) || findExecutable('git', { env, platform });
@@ -898,16 +965,23 @@ export function createAgentManagementService(options = {}) {
         throw httpError(404, `Skill「${cleanName}」不存在`, 'RESOURCE_NOT_FOUND');
       }
       fs.mkdirSync(dir, { recursive: true });
+      cleanupStaleSkillArtifacts(dir, { name: cleanName });
       tempClone = path.join(dir, `.agentsplit-tmp-${cleanName}-${crypto.randomBytes(4).toString('hex')}`);
+      protectArtifact(tempClone);
       if (sourceFile) {
         fs.mkdirSync(tempClone, { recursive: true });
         fs.copyFileSync(sourceFile, path.join(tempClone, 'SKILL.md'));
       } else {
-        fs.cpSync(sourceRoot, tempClone, { recursive: true, dereference: false });
+        fs.cpSync(sourceRoot, tempClone, {
+          recursive: true,
+          dereference: false,
+          filter: (src) => path.basename(src) !== '.git',
+        });
       }
       let backup = '';
       if (update) {
         backup = path.join(dir, `.agentsplit-old-${cleanName}-${crypto.randomBytes(4).toString('hex')}`);
+        protectArtifact(backup);
         fs.renameSync(destination, backup);
       }
       try {
@@ -948,6 +1022,14 @@ export function createAgentManagementService(options = {}) {
           // ignore clone cleanup failures
         }
       }
+      for (const artifact of activeArtifacts) {
+        ACTIVE_SKILL_ARTIFACTS.delete(artifact.key);
+        try {
+          fs.rmSync(artifact.lockFile, { force: true });
+        } catch {
+          // Stale lock files are removed by the next cleanup pass.
+        }
+      }
     }
   };
 
@@ -958,6 +1040,17 @@ export function createAgentManagementService(options = {}) {
     const destination = path.join(dir, cleanName);
     if (!insideDir(dir, destination)) throw httpError(400, 'Skill 名称不合法', 'INVALID_NAME');
     if (!fs.existsSync(destination)) throw httpError(404, `Skill「${cleanName}」不存在`, 'RESOURCE_NOT_FOUND');
+    let realDir = '';
+    let realDestination = '';
+    try {
+      realDir = fs.realpathSync(dir);
+      realDestination = fs.realpathSync(destination);
+    } catch (err) {
+      throw httpError(400, `无法校验 Skill 路径：${err?.message || err}`, 'INVALID_PATH');
+    }
+    if (!insideDir(realDir, realDestination)) {
+      throw httpError(400, 'Skill 路径指向技能目录之外，已拒绝删除', 'INVALID_PATH');
+    }
     fs.rmSync(destination, { recursive: true, force: true });
     setSourceFor(agentId, 'skills', cleanName, '');
     return { name: cleanName };
