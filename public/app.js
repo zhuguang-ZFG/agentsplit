@@ -16454,7 +16454,14 @@ function openLaunchModal(preselectId, options = {}) {
               return;
             }
           }
-          const paneBody = { adapterId: selectedTool, cwd, projectPath: cwd };
+          // Keep the current workspace stable for subdirectories. A launch in
+          // another project should still switch context intentionally.
+          const currentProject = state.projectPath || '';
+          const sameWorkspace =
+            !currentProject || normalizeProjectKey(currentProject) === normalizeProjectKey(cwd) ||
+            isPathInsideProjectClient(cwd, currentProject, state.platform);
+          const launchProjectPath = sameWorkspace ? currentProject || cwd : cwd;
+          const paneBody = { adapterId: selectedTool, cwd, projectPath: launchProjectPath };
           if (selectedTool === 'shell') {
             const profileId = shellProfileSelect?.value || selectedShellProfileId || 'default';
             paneBody.shellProfileId = profileId;
@@ -16483,7 +16490,8 @@ function openLaunchModal(preselectId, options = {}) {
             else insertPane(pane, { targetId, dir: placement, focus: false });
             return;
           }
-          setProjectPath(pane.cwd || cwd);
+          if (!sameWorkspace) setProjectPath(pane.cwd || cwd);
+          else if (!state.projectPath) setProjectPath(pane.cwd || cwd);
           rememberRecentAgent(selectedTool);
           if (state.panes.has(pane.id)) {
             clearPendingSpawn(pendingSpawn);
