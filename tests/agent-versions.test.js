@@ -104,6 +104,7 @@ test('extractVersion, compareVersions and parseSelfUpdateOutput handle CLI forma
 test('detectInstallSource classifies npm, bun and vendor paths', () => {
   assert.equal(detectInstallSource('C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd'), 'npm');
   assert.equal(detectInstallSource('/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js'), 'npm');
+  assert.equal(detectInstallSource('/work/project/node_modules/@anthropic-ai/claude-code/cli.js'), 'path');
   assert.equal(detectInstallSource('C:\\Users\\me\\.bun\\bin\\omp.exe'), 'bun');
   assert.equal(detectInstallSource('C:\\Users\\me\\AppData\\Local\\cursor-agent\\cursor-agent.cmd'), 'vendor');
   assert.equal(detectInstallSource('/opt/tools/foo'), 'path');

@@ -96,7 +96,10 @@ export function detectInstallSource(executablePath) {
   if (matches(/(?:^|\/)\.yarn\//)) return 'yarn';
   if (
     matches(/(?:^|\/)appdata\/roaming\/npm\//) ||
-    matches(/(?:^|\/)node_modules\/(?:@[^/]+\/)?[^/]+\//) ||
+    // npm's global package root is conventionally <prefix>/lib/node_modules.
+    // A bare node_modules path may belong to the current project; classifying
+    // that as global would make lifecycle actions mutate a different install.
+    matches(/(?:^|\/)lib\/node_modules\//) ||
     matches(/\/(?:npm|pnpm|yarn)\/(?:bin|lib\/node_modules)\//)
   ) {
     return 'npm';
