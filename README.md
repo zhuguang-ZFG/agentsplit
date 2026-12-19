@@ -13,7 +13,7 @@
 
 - 桌面 App：`npm start` 或直接运行 `release/win-unpacked/AgentSplit.exe`（NSIS 安装包见 `release/`）。
 - 真实 PTY：完整 ANSI / 真彩色 / 备用屏幕 / 鼠标上报 / bracketed paste / IME，不是命令输出的假终端。
-- 终端体验：WebGL2 加速渲染（加载失败时回退默认渲染器；上下文丢失时立即回退 DOM 渲染器并在延迟后自动尝试重建 WebGL）、Unicode 11 宽度（CJK / emoji）、8000 行回滚搜索、可点击 `http(s)` 链接（桌面版由系统浏览器打开）；设置中心「终端」可调整字号、字体族 / 字体预览、行高（1.00–2.00）与 5 套配色主题（深色 / 午夜蓝 / Solarized Dark / 浅色 / 高对比度）以及自定义主题 JSON 导入 / 导出与恢复默认外观；浅色主题会同步调整窗格标题栏与搜索栏配色；可开启 xterm 无障碍屏幕阅读器模式。
+- 终端体验：WebGL2 加速渲染（加载失败时回退默认渲染器；上下文丢失时立即回退 DOM 渲染器并在延迟后自动尝试重建 WebGL）、Unicode 11 宽度（CJK / emoji）、8000 行回滚搜索、可点击 `http(s)` 链接（桌面版由系统浏览器打开）；设置中心「终端」可调整字号、字体族 / 字体预览、行高（1.00–2.00）与 5 套配色主题（深色 / 午夜蓝 / Solarized Dark / 浅色 / 高对比度）以及自定义主题 JSON 导入 / 导出与恢复默认外观，也可勾选「终端配色跟随界面外观」让终端随浅色 / 深色界面自动切换；浅色主题会同步调整窗格标题栏与搜索栏配色；可开启 xterm 无障碍屏幕阅读器模式。
 - 终端协议：支持 OSC 52 读写系统剪贴板（默认每次询问，可在帮助中改为始终允许/拒绝）与 Sixel / iTerm2 内联图像（`@xterm/addon-image`）；Kitty 图形协议常用静态图像子集（直接传输 PNG/RGB/RGBA、zlib 压缩、分块、存储/放置/查询）在服务端桥接为 IIP 渲染。支持 OSC 133 / 633 命令标记（Shell 集成发出 A/B/C/D 序列后）：窗格标题显示最近命令成功/失败与耗时，右侧概览标尺显示命令成功/失败/运行中标记，右键菜单 / 快捷键 / 命令面板可跳到上一条 / 下一条命令并打开命令记录弹窗查看状态、退出码与时间，点击定位命令行，支持复制命令、复制命令输出与重新执行命令；服务端在截断重连快照中附带命令摘要与起止行，避免命令历史丢失。应用启动时会把集成脚本与引导文件写到 `<AGENTSPLIT_HOME>/shell-integration/`，默认不修改用户 Shell profile；设置中心「终端」可开启自动加载，对新开的 PowerShell（`-NoExit -Command`）、Bash / Git Bash（临时 `--rcfile`）、Zsh（临时 `ZDOTDIR`）窗格生效，cmd/Clink 可使用生成目录中的 `agentsplit-clink.lua`。
 - **操作与非嵌入式终端一致**：不劫持 `Ctrl+C/D/Z/R/L`、`Tab`、方向键、`Shift+Enter` 等；复制粘贴、右键菜单、中文输入、滚轮回滚按原生终端习惯工作。设置中心「终端」可配置光标样式（竖线 / 方块 / 下划线）、光标闪烁、回滚行数（1000–50000）、终端响铃（BEL）窗格闪烁与窗口失焦通知、选中即复制与多行粘贴确认；粘贴多行（含末尾换行）内容前默认弹出预览确认，避免误执行多条命令；滚动回滚区时窗格右下角出现「↓ 滚动到底部」按钮，`Shift+PageUp/PageDown` 可按页滚动。
 - **Shell 类型与自动集成**：启动器选择 Shell 时可切换系统默认、PowerShell 7、Windows PowerShell、cmd、Git Bash、WSL（按本机可用性列出），选择会记住并在窗格持久化 / 布局模板中保存恢复；设置中心「终端」可开启「自动加载 Shell OSC 133 集成」，对之后新建的 PowerShell 窗格以 `-NoExit -Command` 加载脚本（缺少 PSReadLine 时回退 `PSConsoleHostReadLine`），对 Bash / Git Bash 使用临时 `--rcfile`、对 Zsh 使用临时 `ZDOTDIR`、对 Fish 使用 `--init-command` 加载脚本（均先加载用户原有 profile/配置再加载集成，不改写用户配置）；cmd 自动集成会把 `agentsplit-osc133.lua` 写入已有 Clink profile，Clink AutoRun 已启用时直接生效，否则通过 `%AGENTSPLIT_CLINK_LAUNCHER%` 安全执行 `clink.bat inject`。集成脚本同时在每个提示符通过 OSC 7 报告当前工作目录（PowerShell / Bash / Zsh / Fish / Clink；已启用其他工具自带的 OSC 7 也同样生效）：在窗格内 `cd` 后窗格 `cwd` 自动更新，用于相对文件链接解析、分屏新窗格目录与状态持久化，同时保持窗格所属工程不变。
@@ -30,7 +30,7 @@
 - **内置 Magpie 网关**：应用内嵌 [yetone/magpie](https://github.com/yetone/magpie) CLI（MIT，当前 v0.1.6649，随包提供 Windows / macOS / Linux 对应架构二进制），启动时自动运行 `magpie serve --web=127.0.0.1:0`：在 `127.0.0.1:3425` 提供 OpenAI / Anthropic / Gemini 兼容网关，并在本机随机端口提供 Magpie 管理界面；面板可启停/刷新网关、查看模型/路由组/供应商、配额窗口与 today/7d/30d/all 用量（60 秒自动刷新与更新时间）、查看脱敏日志、打开内嵌 Magpie 管理面板（Electron 子窗口）；托管进程异常退出会自动重启（指数退避，连续失败 3 次后停止），健康探测带短缓存；启动器可直接选择 Magpie 模型并调用 `magpie <agent> <model>` 切换；检测到本机已有 Magpie 网关时直接复用，不重复启动；启用 local-key 校验时支持读取 `local-key` 并提示鉴权状态；设置中的 Magpie 自动启动即时生效。
 - **Magpie 插件与管理**：内置 Magpie CLI 本身支持社区插件（`magpie plugin`）与 14 个内置插件；AgentSplit 的窗口与缩放面板新增可折叠「Magpie 插件」区域，可查看已安装社区插件（启用/停用状态、提供的 provider、安装时间）、插件供应商与内置插件状态，支持安装 / 卸载指定 spec、启停单个社区插件与一键 `plugin update`；Provider 管理支持单个测试、全部测试与结果摘要；Profile 支持保存、应用、绑定当前工程、重命名与删除；日志脱敏后持久化到配置目录 `magpie.log`（1 MB 轮转，重启后仍可查看/导出）。
 - **本机 Agent 版本与更新检查**：侧栏工具区、启动器、设置中心与「更多 → 本机 Agent → 版本与更新…」显示已安装 Agent 的当前版本、路径、安装来源（npm 全局 / Bun / 独立安装 / PATH）；本地 `--version` 探测带超时与缓存；npm 来源查询 npm registry 最新版本，Oh My Pi / Qoder CLI 调用工具自带只读检查命令（`update --check`），其它自管工具提示在工具内更新；结果缓存 12 小时于 `<AGENTSPLIT_HOME>/agent-updates.json`，只检查不自动安装。
-- **系统通知与设置中心**：等待输入/空闲切换时发送桌面通知（可仅窗口失焦时通知、可关闭系统提示音）；点击通知会显示窗口并聚焦对应窗格；顶栏「更多」菜单 → 设置集中管理通知与提示音、终端字号 / 字体 / 行高 / 配色主题、屏幕阅读器模式、Shell 自动集成、窗格异常自动重启（仅非零退出码，连续 3 次后停止）、Magpie 自动启动与后台守护进程状态；所有弹窗支持 `Esc` 关闭与 `Tab` 焦点循环（焦点限制在弹窗内）。
+- **系统通知与设置中心**：等待输入/空闲切换时发送桌面通知（可仅窗口失焦时通知、可关闭系统提示音）；点击通知会显示窗口并聚焦对应窗格；设置中心「外观」可切换界面浅色 / 深色 / 跟随系统（立即生效并持久化到 `settings.json`；桌面版同步 Electron 原生主题与窗口背景；命令面板也提供「界面外观」命令），「终端」可让终端配色跟随界面外观；「更多」菜单 → 设置集中管理通知与提示音、终端字号 / 字体 / 行高 / 配色主题、屏幕阅读器模式、Shell 自动集成、窗格异常自动重启（仅非零退出码，连续 3 次后停止）、Magpie 自动启动与后台守护进程状态；所有弹窗支持 `Esc` 关闭与 `Tab` 焦点循环（焦点限制在弹窗内）。
 - **Git 工作流**：GitHub 概览内支持工作区变更暂存/全部暂存/取消暂存/丢弃（两步确认；仅有已暂存变更时不再显示无效的丢弃按钮）、按 Hunk 暂存/取消暂存（`git apply --cached [--reverse]` 写入 stdin）、填写提交信息提交已暂存变更（Enter 提交）、Amend 上次提交（两步确认，可用新信息改写或并入已暂存改动）、Stash 全部变更并在列表查看 Diff/弹出/应用/删除、推送当前分支（无上游时自动 `git push -u origin <branch>`）、分支列表/新建/切换（带脏工作区保护）、当前分支创建 PR、PR 详情内嵌审查（正文、评论、审查结论、统一 Diff、评论与提交审查），提交历史（按分支 / 作者 / 日期筛选）与提交详情（文件统计与 unified Diff）。
 - **会话持久化守护**：服务端可作为后台守护运行（`bin/agentsplit-daemon.js`），关闭桌面窗口后窗格与 Magpie 继续存活，重新打开自动连接并回放会话；设置中心可停止守护。桌面版每 10 秒检查守护 `/healthz`，守护异常退出时自动重新拉起并重新加载窗口；窗格异常退出可按设置自动重启。
 - **系统托盘与快捷切换**：桌面版创建系统托盘图标，关闭主窗口时隐藏到托盘而不是退出（托盘菜单「退出 AgentSplit」才真正退出）；托盘菜单显示当前工程与窗格 / 工作 / 等待输入数量，支持显示主窗口、新建智能体 / 窗格、打开命令面板、选择工程、快速切换最近工程、设置、Magpie 管理与退出；托盘状态由渲染进程同步，托盘操作通过 IPC 触发主窗口对应动作。
@@ -484,7 +484,8 @@ flowchart LR
 | `AGENTSPLIT_PROCESS_INTERVAL_MS` | 进程采样间隔（默认 2500ms Windows / 1500ms POSIX） |
 | `AGENTSPLIT_IDLE_SETTLE_MS` | `working/blocked → idle` 稳定确认时间（默认 600ms） |
 | `AGENTSPLIT_OUTPUT_BATCH_MS` | WebSocket 终端输出合批间隔（毫秒，默认 16；`0` 关闭合批） |
-| 设置中心「终端」 | 字号、字体族、行高（1.00–2.00）、配色主题（5 套内置 + 自定义 JSON）、光标样式/闪烁、回滚行数（1000–50000）、选中即复制、多行粘贴确认；保存在 `<AGENTSPLIT_HOME>/settings.json` |
+| 设置中心「外观」 | 界面浅色 / 深色 / 跟随系统（立即生效并持久化；命令面板同步提供「界面外观」命令）；保存在 `<AGENTSPLIT_HOME>/settings.json` |
+| 设置中心「终端」 | 字号、字体族、行高（1.00–2.00）、配色主题（5 套内置 + 自定义 JSON）、终端配色跟随界面外观、光标样式/闪烁、回滚行数（1000–50000）、选中即复制、多行粘贴确认；保存在 `<AGENTSPLIT_HOME>/settings.json` |
 | `EMBIT_AGENT_CMD` | 覆盖 Embit 的 `embit-agent.cmd` 路径（默认依次检查 `~/embedded-agent/embit-agent.cmd` 和 PATH；`.cmd` shim 会解析到真实安装目录） |
 | `EMBIT_HOME` | Embit 状态目录（默认 `<embit 安装目录>\.embit`，自动 init、凭据与网关检查均遵循该变量） |
 | `OMP_PROFILE` | Oh My Pi 配置档名称：使用 `~/.omp/profiles/<name>/agent`，优先级高于 `PI_CODING_AGENT_DIR`（与 OMP 一致） |
@@ -499,6 +500,7 @@ flowchart LR
 ```bash
 npm test                  # 单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作/行内评论 + 工程文件树/搜索过滤/预览编辑 + 工程脚本/端口 + 快捷键 + 变更/Diff/Hunk/提交/推送/Amend/Stash/提交历史筛选/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
 npm run test:ui           # Electron/CDP 冒烟：启动、弹窗保护、Quick Open、客户端模块、工作区持久化、设置持久化、Magpie 日志、命令片段、跨工程窗格后台存活与布局恢复、文件编辑器放弃保护、多行粘贴确认、断线重连输入队列补发（CDP 离线/WebSocket 帧校验）
+npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-baselines/<平台>/）对比 + axe-core WCAG 2 A/AA 无障碍检查（严重/致命违规失败；加 -- --update 更新基线）
 ```
 
 - 清单引擎：23 份 herdr 清单全部编译（152 条规则），Claude/Codex/Gemini/OpenCode/Embit 状态 fixture，本地覆盖/非法覆盖回退，正则翻译。

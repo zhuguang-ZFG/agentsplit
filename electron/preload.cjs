@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('agentsplitDesktop', {
   writeClipboard: (text) => ipcRenderer.invoke('clipboard:write', text),
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   getInfo: () => ipcRenderer.invoke('app:info'),
+  setUiTheme: (payload) => ipcRenderer.invoke('app:setUiTheme', payload || {}),
   pickDirectory: (options) => ipcRenderer.invoke('dialog:pickDirectory', options || {}),
   saveTextFile: (options) => ipcRenderer.invoke('dialog:saveTextFile', options || {}),
   getPathForFile: (file) => {

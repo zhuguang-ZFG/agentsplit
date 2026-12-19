@@ -1,37 +1,69 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-ui-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="light dark" />
     <title>AgentSplit</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/vendor/xterm.css" />
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/theme-dark.css" />
   </head>
   <body>
     <div id="app" class="app">
-      <header class="topbar">
-        <div class="brand" title="AgentSplit">
-          <span class="brand-mark" aria-hidden="true">
+      <aside class="app-rail" aria-label="全局工具栏">
+        <div class="rail-brand" title="AgentSplit" aria-hidden="true">
+          <span class="rail-brand-mark">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="4" width="18" height="16" rx="3"></rect>
               <path d="M12 4v16M12 12h9"></path>
             </svg>
           </span>
-          <span class="brand-text">
-            <span class="brand-name">AgentSplit</span>
-            <span class="brand-sub">Agent 分屏终端</span>
-          </span>
         </div>
-
         <button id="sidebar-toggle" class="icon-btn" type="button" title="切换侧栏" aria-label="切换侧栏" aria-controls="sidebar" aria-expanded="true">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
             <path d="M9 4v16"></path>
           </svg>
         </button>
+        <div class="rail-nav" role="group" aria-label="侧栏分区导航">
+          <button class="icon-btn rail-nav-btn is-active" type="button" data-rail-section="sidebar-section-agents" title="当前工程 Agent" aria-label="跳转到当前工程 Agent" aria-current="location">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+              <path d="M8 9h8M8 13h5"></path>
+            </svg>
+          </button>
+          <button class="icon-btn rail-nav-btn" type="button" data-rail-section="sidebar-section-files" title="工程文件" aria-label="跳转到工程文件">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+            </svg>
+          </button>
+          <button class="icon-btn rail-nav-btn" type="button" data-rail-section="sidebar-section-tools" title="本机已安装工具" aria-label="跳转到本机已安装工具">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path>
+            </svg>
+          </button>
+        </div>
+        <div class="rail-spacer"></div>
+        <div class="rail-bottom">
+          <button id="help-btn" class="icon-btn" type="button" title="帮助与上手" aria-label="帮助与上手" aria-haspopup="dialog">?</button>
+          <button id="rail-settings-btn" class="icon-btn" type="button" title="设置" aria-label="打开设置" aria-haspopup="dialog">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.94a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01A1.7 1.7 0 0 0 10 3.02V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01A1.7 1.7 0 0 0 20.98 10H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+          <button id="app-menu-btn" class="icon-btn app-menu-btn" type="button" title="更多：项目 / GitHub / 窗口 / 设置" aria-label="更多功能" aria-haspopup="menu" aria-expanded="false" aria-controls="app-menu">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"></circle><circle cx="12" cy="12" r="1.8"></circle><circle cx="19" cy="12" r="1.8"></circle></svg>
+          </button>
+          <div id="collab-pill" class="conn-pill collab-pill" title="多客户端协作状态" aria-label="多客户端协作状态" role="status" aria-live="polite" aria-atomic="true" hidden><span class="conn-dot"></span><span id="collab-text"></span></div>
+          <div id="conn-pill" class="conn-pill" title="本地服务连接状态" aria-label="本地服务连接状态" role="status" aria-live="polite" aria-atomic="true"><span class="conn-dot"></span><span id="conn-text">连接中</span></div>
+        </div>
+      </aside>
 
+      <header class="topbar">
+        <h1 class="sr-only">AgentSplit 终端工作区</h1>
         <button id="project-chip" class="project-chip project-chip-primary" type="button" title="当前工程 · 点击切换工程或文件夹" aria-haspopup="dialog">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
@@ -47,13 +79,16 @@
           </svg>
         </button>
 
+        <button id="command-btn" class="icon-btn topbar-command" type="button" title="命令面板（Ctrl+Shift+P）" aria-label="搜索命令或操作… Ctrl ⇧ P" aria-haspopup="dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+          <span class="topbar-command-label">搜索命令或操作…</span>
+          <kbd class="topbar-command-key">Ctrl ⇧ P</kbd>
+        </button>
+
         <button id="new-pane-btn" class="btn btn-primary topbar-start-btn" type="button" title="启动智能体或新终端" aria-haspopup="dialog">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
           <span>启动 Agent</span>
         </button>
-
-        <div class="topbar-spacer"></div>
-        <div id="status-summary" class="status-summary" aria-label="智能体状态汇总"></div>
 
         <button id="pane-menu-btn" class="btn btn-ghost topbar-pane-btn" type="button" title="窗格管理：分屏、广播范围、布局模板" aria-haspopup="menu" aria-expanded="false" aria-controls="app-menu">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -65,21 +100,21 @@
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
         </button>
 
-        <button id="command-btn" class="icon-btn" type="button" title="命令面板（Ctrl+Shift+P）" aria-label="命令面板" aria-haspopup="dialog">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
-        </button>
-        <button id="help-btn" class="icon-btn" type="button" title="帮助与上手" aria-label="帮助与上手" aria-haspopup="dialog">?</button>
-        <button id="app-menu-btn" class="icon-btn app-menu-btn" type="button" title="更多：项目 / GitHub / 窗口 / 设置" aria-label="更多功能" aria-haspopup="menu" aria-expanded="false" aria-controls="app-menu">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"></circle><circle cx="12" cy="12" r="1.8"></circle><circle cx="19" cy="12" r="1.8"></circle></svg>
-        </button>
-        <div id="collab-pill" class="conn-pill collab-pill" title="多客户端协作状态" role="status" aria-live="polite" aria-atomic="true" hidden><span class="conn-dot"></span><span id="collab-text"></span></div>
-        <div id="conn-pill" class="conn-pill" title="本地服务连接状态" role="status" aria-live="polite" aria-atomic="true"><span class="conn-dot"></span><span id="conn-text">连接中</span></div>
       </header>
 
       <div class="app-main">
-        <aside class="sidebar" id="sidebar" aria-label="智能体侧栏">
+        <aside class="sidebar" id="sidebar" aria-label="智能体侧栏" tabindex="-1">
+          <div class="sidebar-brand">
+            <div class="brand" title="AgentSplit">
+              <span class="brand-text">
+                <span class="brand-name">AgentSplit</span>
+                <span class="brand-sub">Agent 分屏终端</span>
+              </span>
+            </div>
+          </div>
+          <div id="status-summary" class="status-summary" aria-label="智能体状态汇总"></div>
           <div class="sidebar-scroll">
-            <section class="side-section">
+            <section class="side-section" id="sidebar-section-agents">
               <div class="side-head">
                 <span>当前工程 Agent</span>
                 <span class="side-head-actions">
@@ -97,7 +132,7 @@
               </div>
               <div id="sidebar-panes" class="sidebar-list"></div>
             </section>
-            <section class="side-section side-files-section">
+            <section class="side-section side-files-section" id="sidebar-section-files">
               <div class="side-head">
                 <button class="side-collapse-btn" type="button" id="files-toggle" aria-expanded="false" title="展开 / 收起工程文件">
                   <span class="file-arrow" id="files-toggle-arrow">▸</span><span>工程文件</span>
@@ -123,7 +158,7 @@
                 <div id="project-tree" class="project-tree"><div class="project-empty">展开后读取工程文件…</div></div>
               </div>
             </section>
-            <section class="side-section">
+            <section class="side-section" id="sidebar-section-tools">
               <div class="side-head">
                 <span>本机已安装工具</span>
                 <span class="side-count" id="tool-count">0</span>
@@ -132,8 +167,8 @@
             </section>
           </div>
           <div class="sidebar-foot"><span class="auto-dot"></span><span>自动识别 · 进程树 + 屏幕规则</span></div>
+          <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧栏宽度" aria-controls="sidebar" aria-valuemin="220" aria-valuemax="480" aria-valuenow="252" aria-valuetext="252 像素" tabindex="0" title="拖动调整侧栏宽度（双击重置，方向键微调）"></div>
         </aside>
-        <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧栏宽度" aria-controls="sidebar" aria-valuemin="220" aria-valuemax="480" aria-valuenow="252" aria-valuetext="252 像素" tabindex="0" title="拖动调整侧栏宽度（双击重置，方向键微调）"></div>
 
         <div class="workspace-area">
           <div id="broadcast-banner" class="broadcast-banner" role="status" aria-live="polite" aria-atomic="true" hidden>

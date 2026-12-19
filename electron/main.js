@@ -34,6 +34,7 @@ const {
   Menu,
   dialog,
   nativeImage,
+  nativeTheme,
   screen,
   globalShortcut,
   Notification,
@@ -687,6 +688,14 @@ async function ensureDaemonServer() {
         if (!isProcessAlive(existing.pid) || attempt === 2) break;
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
+      if (isProcessAlive(existing.pid)) {
+        // Keep a live, matching-version daemon even when /healthz timed out.
+        // Under heavy multi-pane output the event loop can stall long enough
+        // to miss probes while PTYs are still healthy; killing the daemon here
+        // would terminate every active terminal.
+        console.warn('[agentsplit] daemon health probe timed out; keeping live daemon and panes');
+        return existing;
+      }
     }
     if (isProcessAlive(existing.pid)) {
       const stopped = await requestDaemonShutdown(existing);
@@ -766,13 +775,19 @@ function startDaemonWatchdog() {
     if (quitting || daemonRecoveryInFlight) return;
     const { infoFile } = daemonContext();
     const info = readDaemonInfo(infoFile);
-    if (info && (await checkDaemonHealth(info, { timeoutMs: 3000 }))) {
+    if (info && (await checkDaemonHealth(info, { timeoutMs: 4000 }))) {
       consecutiveHealthFailures = 0;
       return;
     }
     if (info && isProcessAlive(info.pid)) {
       consecutiveHealthFailures += 1;
-      if (consecutiveHealthFailures < 3) return;
+      // Never replace a live daemon solely because health probes timed out:
+      // a busy multi-pane daemon can miss /healthz while its PTYs keep
+      // running, and shutting it down would exit every terminal pane.
+      if (consecutiveHealthFailures === 3) {
+        console.warn('[agentsplit] daemon health probe timed out; keeping daemon and panes alive');
+      }
+      return;
     }
     consecutiveHealthFailures = 0;
     daemonRecoveryInFlight = true;
@@ -922,6 +937,30 @@ function registerIpc() {
     version: app.getVersion(),
     electron: process.versions.electron,
   }));
+  ipcMain.handle('app:setUiTheme', (_event, payload = {}) => {
+    const preference = ['light', 'dark', 'system'].includes(payload?.preference) ? payload.preference : 'system';
+    const resolved = payload?.resolved === 'dark' ? 'dark' : 'light';
+    try {
+      nativeTheme.themeSource = preference;
+    } catch {
+      // ignore nativeTheme failures on unsupported platforms
+    }
+    const backgroundColor = resolved === 'dark' ? '#0b0d12' : '#eef0f5';
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.setBackgroundColor(backgroundColor);
+      } catch {
+        // ignore
+      }
+    }
+    return {
+      ok: true,
+      preference,
+      resolved,
+      themeSource: nativeTheme.themeSource,
+      shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
+    };
+  });
   ipcMain.handle('dialog:pickDirectory', async (_event, options = {}) => {
     const owner = BrowserWindow.getFocusedWindow() || mainWindow;
     const result = await dialog.showOpenDialog(owner || undefined, {
@@ -1083,7 +1122,7 @@ function createWindow(url, origin) {
     minHeight: 640,
     show: false,
     alwaysOnTop: windowState.alwaysOnTop,
-    backgroundColor: '#0a0d12',
+    backgroundColor: '#eef0f5',
     title: 'AgentSplit',
     icon,
     autoHideMenuBar: true,

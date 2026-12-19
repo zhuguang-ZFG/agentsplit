@@ -34,11 +34,35 @@ import { PendingOutputStore } from '/src/pending-output.js';
 import {
   DEFAULT_SHORTCUTS,
   SHORTCUT_DEFS,
+  formatShortcutLabel,
   matchesShortcut,
   normalizeShortcut,
   normalizeShortcutMap,
 } from '/src/shortcuts.js';
+import {
+  esc,
+  formatBytesForTitle,
+  formatFileSize,
+  formatLocalTimestamp,
+  uniqueStrings,
+} from '/src/format-utils.js';
+import {
+  clampTerminalScrollback,
+  normalizeEmbitDefaultClient,
+  normalizeTerminalCursorStyle,
+} from '/src/settings-client.js';
 import { filterCommandPalette } from '/src/command-palette.js';
+import {
+  commandMarkCurrentDuration,
+  commandMarkEndLine,
+  commandMarkLine,
+  commandMarkStatusClass,
+  commandMarkStatusLabel,
+  commandMarkTooltip,
+  currentTerminalBufferLine,
+  formatCommandDuration,
+} from '/src/terminal-command-marks.js';
+import { fitLayoutToWorkspaceSize } from '/src/workspace-layout.js';
 import {
   createPaneSearchMatcher,
   findPaneSearchMatches,
@@ -49,9 +73,15 @@ import {
   formatReplayHtml,
   sanitizeExportFilename,
   validatePaneSearchQuery,
-  xtermPaletteColor,
 } from '/src/terminal-export.js';
 import { TextEditHistory, editInputGroup } from '/src/edit-history.js';
+import {
+  capturePaneFrame,
+  collectPaneBufferLines,
+  collectPaneStyledLines,
+  snapshotPaneText,
+  startPaneRecording,
+} from '/src/terminal-capture.js';
 import {
   collectPaneDescriptors,
   formatPaneResource,
@@ -60,14 +90,17 @@ import {
   normalizeProjectKeyClient,
 } from '/src/workspace-model.js';
 import {
-  CUSTOM_THEME_SEARCH_MAP,
   clampTerminalLineHeight,
-  isLightColor,
   normalizeCustomTerminalThemeClient,
   normalizeTerminalFontFamily,
   parseCustomThemeJson,
   themeConfigToJson,
 } from '/src/terminal-preferences.js';
+import {
+  TERMINAL_THEMES,
+  normalizeTerminalTheme,
+  resolveTerminalThemeConfig,
+} from '/src/terminal-themes.js';
 
 const LAYOUT_KEY = 'agentsplit.prefs.v2';
 const RECENT_KEY = 'agentsplit.recent.v1';
@@ -122,204 +155,6 @@ const RULE_HINTS = {
   braille_spinner_working: '生成中',
 };
 
-const TERMINAL_THEMES = {
-  dark: {
-    label: '深色（默认）',
-    background: '#0c0e13',
-    theme: {
-      background: '#0c0e13',
-      foreground: '#e6e8ee',
-      cursor: '#818cf8',
-      cursorAccent: '#0c0e13',
-      selectionBackground: 'rgba(110, 123, 242, 0.3)',
-      selectionInactiveBackground: 'rgba(255, 255, 255, 0.14)',
-      scrollbarSliderBackground: 'rgba(255, 255, 255, 0.14)',
-      scrollbarSliderHoverBackground: 'rgba(255, 255, 255, 0.26)',
-      scrollbarSliderActiveBackground: 'rgba(255, 255, 255, 0.38)',
-      black: '#464a56',
-      red: '#f87171',
-      green: '#4ade80',
-      yellow: '#fbbf24',
-      blue: '#7c93f5',
-      magenta: '#c084fc',
-      cyan: '#38bdf8',
-      white: '#c6cad6',
-      brightBlack: '#6b7080',
-      brightRed: '#fca5a5',
-      brightGreen: '#86efac',
-      brightYellow: '#fde047',
-      brightBlue: '#a5b4fc',
-      brightMagenta: '#d8b4fe',
-      brightCyan: '#7dd3fc',
-      brightWhite: '#f5f7fb',
-    },
-    search: {
-      matchBackground: '#2c3148',
-      matchBorder: '#5e6ad2',
-      matchOverviewRuler: '#5e6ad2',
-      activeMatchBackground: '#92400e',
-      activeMatchBorder: '#fbbf24',
-      activeMatchColorOverviewRuler: '#fbbf24',
-    },
-  },
-  midnight: {
-    label: '午夜蓝',
-    background: '#080b12',
-    theme: {
-      background: '#080b12',
-      foreground: '#dbe7f3',
-      cursor: '#7aa2f7',
-      cursorAccent: '#080b12',
-      selectionBackground: 'rgba(122, 162, 247, 0.3)',
-      selectionInactiveBackground: 'rgba(122, 162, 247, 0.16)',
-      scrollbarSliderBackground: 'rgba(122, 162, 247, 0.22)',
-      scrollbarSliderHoverBackground: 'rgba(122, 162, 247, 0.4)',
-      scrollbarSliderActiveBackground: 'rgba(122, 162, 247, 0.58)',
-      black: '#15161e',
-      red: '#f7768e',
-      green: '#9ece6a',
-      yellow: '#e0af68',
-      blue: '#7aa2f7',
-      magenta: '#bb9af7',
-      cyan: '#7dcfff',
-      white: '#a9b1d6',
-      brightBlack: '#414868',
-      brightRed: '#ff899d',
-      brightGreen: '#b4ec85',
-      brightYellow: '#f2c67f',
-      brightBlue: '#9ab8ff',
-      brightMagenta: '#d2b2ff',
-      brightCyan: '#a3e4ff',
-      brightWhite: '#e6edf3',
-    },
-    search: {
-      matchBackground: '#2a3550',
-      matchBorder: '#4c5f87',
-      matchOverviewRuler: '#4c5f87',
-      activeMatchBackground: '#8a5a00',
-      activeMatchBorder: '#ffcc66',
-      activeMatchColorOverviewRuler: '#ffcc66',
-    },
-  },
-  'solarized-dark': {
-    label: 'Solarized Dark',
-    background: '#002b36',
-    theme: {
-      background: '#002b36',
-      foreground: '#93a1a1',
-      cursor: '#b58900',
-      cursorAccent: '#002b36',
-      selectionBackground: 'rgba(147, 161, 161, 0.28)',
-      selectionInactiveBackground: 'rgba(147, 161, 161, 0.16)',
-      scrollbarSliderBackground: 'rgba(147, 161, 161, 0.24)',
-      scrollbarSliderHoverBackground: 'rgba(147, 161, 161, 0.42)',
-      scrollbarSliderActiveBackground: 'rgba(147, 161, 161, 0.6)',
-      black: '#073642',
-      red: '#dc322f',
-      green: '#859900',
-      yellow: '#b58900',
-      blue: '#268bd2',
-      magenta: '#d33682',
-      cyan: '#2aa198',
-      white: '#eee8d5',
-      brightBlack: '#586e75',
-      brightRed: '#ff6b68',
-      brightGreen: '#b5d54d',
-      brightYellow: '#f0c44a',
-      brightBlue: '#5bb1ee',
-      brightMagenta: '#f06fa8',
-      brightCyan: '#5bc9bf',
-      brightWhite: '#fdf6e3',
-    },
-    search: {
-      matchBackground: '#0a4a57',
-      matchBorder: '#3f8f99',
-      matchOverviewRuler: '#3f8f99',
-      activeMatchBackground: '#8f6a00',
-      activeMatchBorder: '#ffd75f',
-      activeMatchColorOverviewRuler: '#ffd75f',
-    },
-  },
-  light: {
-    label: '浅色',
-    background: '#fbfbf8',
-    theme: {
-      background: '#fbfbf8',
-      foreground: '#1f2933',
-      cursor: '#0969da',
-      cursorAccent: '#fbfbf8',
-      selectionBackground: 'rgba(9, 105, 218, 0.2)',
-      selectionInactiveBackground: 'rgba(9, 105, 218, 0.11)',
-      scrollbarSliderBackground: 'rgba(15, 23, 42, 0.2)',
-      scrollbarSliderHoverBackground: 'rgba(15, 23, 42, 0.34)',
-      scrollbarSliderActiveBackground: 'rgba(15, 23, 42, 0.48)',
-      black: '#24292f',
-      red: '#cf222e',
-      green: '#116329',
-      yellow: '#9a6700',
-      blue: '#0969da',
-      magenta: '#8250df',
-      cyan: '#1b7c83',
-      white: '#6e7781',
-      brightBlack: '#57606a',
-      brightRed: '#a40e26',
-      brightGreen: '#1a7f37',
-      brightYellow: '#7d4e00',
-      brightBlue: '#218bff',
-      brightMagenta: '#a475f9',
-      brightCyan: '#3192aa',
-      brightWhite: '#8c959f',
-    },
-    search: {
-      matchBackground: '#ffe58a',
-      matchBorder: '#c99a00',
-      matchOverviewRuler: '#c99a00',
-      activeMatchBackground: '#ffb347',
-      activeMatchBorder: '#b45309',
-      activeMatchColorOverviewRuler: '#b45309',
-    },
-  },
-  'high-contrast': {
-    label: '高对比度',
-    background: '#000000',
-    theme: {
-      background: '#000000',
-      foreground: '#ffffff',
-      cursor: '#ffd400',
-      cursorAccent: '#000000',
-      selectionBackground: 'rgba(0, 170, 255, 0.38)',
-      selectionInactiveBackground: 'rgba(0, 170, 255, 0.22)',
-      scrollbarSliderBackground: 'rgba(255, 255, 255, 0.28)',
-      scrollbarSliderHoverBackground: 'rgba(255, 255, 255, 0.48)',
-      scrollbarSliderActiveBackground: 'rgba(255, 255, 255, 0.68)',
-      black: '#000000',
-      red: '#ff5f5f',
-      green: '#00ff7f',
-      yellow: '#ffff00',
-      blue: '#4da6ff',
-      magenta: '#ff66ff',
-      cyan: '#00ffff',
-      white: '#ffffff',
-      brightBlack: '#8a8a8a',
-      brightRed: '#ff9a9a',
-      brightGreen: '#7dffb0',
-      brightYellow: '#ffff80',
-      brightBlue: '#8cc8ff',
-      brightMagenta: '#ffb3ff',
-      brightCyan: '#80ffff',
-      brightWhite: '#ffffff',
-    },
-    search: {
-      matchBackground: '#1e4e8c',
-      matchBorder: '#7cc4ff',
-      matchOverviewRuler: '#7cc4ff',
-      activeMatchBackground: '#8f6a00',
-      activeMatchBorder: '#ffff00',
-      activeMatchColorOverviewRuler: '#ffff00',
-    },
-  },
-};
-
 const FONT_FAMILY =
   "'CaskaydiaCove Nerd Font Mono', 'CaskaydiaCove NF Mono', 'JetBrainsMono Nerd Font', 'FiraCode Nerd Font', 'MesloLGS NF', 'Cascadia Mono', 'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Courier New', monospace";
 
@@ -327,8 +162,76 @@ const COMMAND_MARK_LIMIT = 100;
 const MAX_WRAPPED_LINK_ROWS = 200;
 const WEBGL_RECOVERY_DELAYS = [1200, 3000, 6000];
 const MAX_WEBGL_CONTEXTS = 4;
-function normalizeTerminalTheme(value) {
-  return value === 'custom' || Object.prototype.hasOwnProperty.call(TERMINAL_THEMES, value) ? value : 'dark';
+const UI_THEMES = new Set(['light', 'dark', 'system']);
+
+function normalizeUiTheme(value) {
+  return UI_THEMES.has(value) ? value : 'light';
+}
+
+function resolvedUiTheme() {
+  const pref = normalizeUiTheme(state.settings?.uiTheme);
+  if (pref !== 'system') return pref;
+  try {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+function effectiveTerminalThemeId() {
+  if (state.settings?.terminalThemeFollowUi === true) {
+    return resolvedUiTheme() === 'light' ? 'light' : 'dark';
+  }
+  return normalizeTerminalTheme(state.settings?.terminalTheme);
+}
+
+let appliedNativeUiTheme = '';
+
+function applyUiTheme() {
+  const resolved = resolvedUiTheme();
+  const preference = normalizeUiTheme(state.settings?.uiTheme);
+  const root = document.documentElement;
+  if (root.dataset.uiTheme !== resolved) root.dataset.uiTheme = resolved;
+  root.style.colorScheme = resolved;
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) meta.setAttribute('content', resolved === 'dark' ? 'dark' : 'light');
+  const nativeKey = `${preference}:${resolved}`;
+  if (nativeKey !== appliedNativeUiTheme) {
+    appliedNativeUiTheme = nativeKey;
+    try {
+      const desktop = window.agentsplitDesktop;
+      if (desktop?.setUiTheme) {
+        Promise.resolve(desktop.setUiTheme({ preference, resolved })).catch(() => {});
+      }
+    } catch {
+      // browser mode or older preload without native theme bridge
+    }
+  }
+  return resolved;
+}
+
+async function setUiThemePreference(value) {
+  const next = normalizeUiTheme(value);
+  const label = next === 'light' ? '浅色' : next === 'dark' ? '深色' : '跟随系统';
+  try {
+    await saveSettings({ uiTheme: next });
+    showToast({ tone: 'success', title: '界面外观已切换', text: label, timeout: 2000 });
+  } catch (err) {
+    showToast({ tone: 'error', title: '切换界面外观失败', text: err?.message || '未知错误' });
+  }
+}
+
+function updateShortcutHints() {
+  const shortcut = state.settings?.shortcuts?.commandPalette || DEFAULT_SHORTCUTS.commandPalette;
+  const platform = String(state.platform || (typeof navigator !== 'undefined' ? navigator.platform || '' : ''));
+  const label = formatShortcutLabel(shortcut, platform);
+  if (!label) return;
+  const keyEl = document.querySelector('.topbar-command-key');
+  if (keyEl) keyEl.textContent = label;
+  if (els.commandBtn) {
+    els.commandBtn.title = `命令面板（${label}）`;
+    els.commandBtn.setAttribute('aria-label', `搜索命令或操作… ${label}`);
+  }
 }
 
 function detectInstalledFontNames(names) {
@@ -354,36 +257,8 @@ function detectInstalledFontNames(names) {
   return found;
 }
 
-function terminalThemeConfig(themeId = state.settings?.terminalTheme) {
-  const id = normalizeTerminalTheme(themeId);
-  if (id === 'custom') {
-    const custom = normalizeCustomTerminalThemeClient(state.settings?.terminalCustomTheme);
-    if (custom) {
-      const colors = custom.colors;
-      const background = colors.background || TERMINAL_THEMES.dark.background;
-      const light = isLightColor(background);
-      const base = light ? TERMINAL_THEMES.light : TERMINAL_THEMES.dark;
-      const theme = { ...base.theme, ...colors };
-      for (const key of Object.keys(CUSTOM_THEME_SEARCH_MAP)) delete theme[key];
-      const search = { ...base.search };
-      for (const [customKey, searchKey] of Object.entries(CUSTOM_THEME_SEARCH_MAP)) {
-        if (colors[customKey]) search[searchKey] = colors[customKey];
-      }
-      return {
-        id: 'custom',
-        label: custom.label || '自定义',
-        background,
-        theme,
-        search,
-        isLight: light,
-      };
-    }
-    const fallback = TERMINAL_THEMES.dark;
-    return { ...fallback, id: 'dark', isLight: false };
-  }
-  const key = Object.prototype.hasOwnProperty.call(TERMINAL_THEMES, id) ? id : 'dark';
-  const config = TERMINAL_THEMES[key];
-  return { ...config, id: key, isLight: isLightColor(config.background) };
+function terminalThemeConfig(themeId = effectiveTerminalThemeId()) {
+  return resolveTerminalThemeConfig(themeId, state.settings?.terminalCustomTheme);
 }
 
 function terminalFontFamily() {
@@ -492,6 +367,7 @@ const state = {
     regex: false,
   },
   settings: {
+    uiTheme: 'light',
     notificationsEnabled: true,
     notifyOnlyWhenUnfocused: true,
     notificationSound: true,
@@ -499,6 +375,7 @@ const state = {
     terminalFontFamily: '',
     terminalLineHeight: 1.2,
     terminalTheme: 'dark',
+    terminalThemeFollowUi: false,
     terminalCustomTheme: null,
     terminalCursorStyle: 'bar',
     terminalCursorBlink: true,
@@ -592,34 +469,6 @@ let pendingInputNoticeAt = 0;
 const inputQueue = new TerminalInputQueue({ maxChunkChars: TERMINAL_INPUT_CHUNK_CHARS });
 
 // ------------------------------------------------------------------ helpers
-
-function esc(value) {
-  return String(value ?? '').replace(/[&<>"']/g, (ch) => {
-    switch (ch) {
-      case '&':
-        return '&amp;';
-      case '<':
-        return '&lt;';
-      case '>':
-        return '&gt;';
-      case '"':
-        return '&quot;';
-      default:
-        return '&#39;';
-    }
-  });
-}
-
-function uniqueStrings(list) {
-  const seen = new Set();
-  const out = [];
-  for (const item of list) {
-    if (!item || seen.has(item)) continue;
-    seen.add(item);
-    out.push(item);
-  }
-  return out;
-}
 
 function paneProjectTarget(meta) {
   return String(meta?.projectPath || meta?.cwd || '').trim();
@@ -1113,22 +962,13 @@ async function restoreProjectWorkspacePanes(workspace, targetPath) {
   return true;
 }
 
-function normalizeTerminalCursorStyle(value) {
-  return ['bar', 'block', 'underline'].includes(value) ? value : 'bar';
-}
-
-function clampTerminalScrollback(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.max(1000, Math.min(50000, Math.round(n))) : 8000;
-}
-
 function applyTerminalOptions({ themeChanged = false } = {}) {
   const cursorStyle = normalizeTerminalCursorStyle(state.settings?.terminalCursorStyle);
   const cursorBlink = state.settings?.terminalCursorBlink !== false && !prefersReducedMotion();
   const scrollback = clampTerminalScrollback(state.settings?.terminalScrollback);
   const fontFamily = terminalFontFamily();
   const lineHeight = clampTerminalLineHeight(state.settings?.terminalLineHeight);
-  const themeId = normalizeTerminalTheme(state.settings?.terminalTheme);
+  const themeId = effectiveTerminalThemeId();
   const themeConfig = terminalThemeConfig(themeId);
   for (const view of state.terminal.values()) {
     if (!view?.term) continue;
@@ -1166,32 +1006,16 @@ function applyTerminalOptions({ themeChanged = false } = {}) {
   setTimeout(() => fitAll(), 50);
 }
 
-function normalizeEmbitDefaultClient(raw) {
-  const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const rawModel = typeof input.model === 'string' ? input.model.trim() : '';
-  const model = /^[A-Za-z0-9_.@+:/[\]-]{1,200}$/.test(rawModel) ? rawModel : '';
-  let baseUrl = typeof input.baseUrl === 'string' ? input.baseUrl.trim() : '';
-  if (baseUrl) {
-    try {
-      const parsed = new URL(baseUrl);
-      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) baseUrl = '';
-    } catch {
-      baseUrl = '';
-    }
-  }
-  const providerType = ['openai', 'openai_responses', 'kimi', 'anthropic'].includes(input.providerType)
-    ? input.providerType
-    : 'openai';
-  const rawKeyEnv = typeof input.apiKeyEnv === 'string' ? input.apiKeyEnv.trim() : '';
-  const apiKeyEnv = /^[A-Z_][A-Z0-9_]{1,60}$/.test(rawKeyEnv) ? rawKeyEnv : 'EMBIT_API_KEY';
-  const sourceProject = typeof input.sourceProject === 'string' ? input.sourceProject.trim().slice(0, 1024) : '';
-  return { model, baseUrl, providerType, apiKeyEnv, sourceProject };
-}
-
 function applySettings(raw) {
   if (!raw || typeof raw !== 'object') return;
   const size = Number(raw.terminalFontSize);
+  const prevCustomSignatureBefore = JSON.stringify(normalizeCustomTerminalThemeClient(state.settings?.terminalCustomTheme));
+  const prevThemeBefore = state.settings?.terminalTheme;
+  const prevFollowUiBefore = state.settings?.terminalThemeFollowUi;
+  const prevFontSize = Number(state.fontSize);
+  const prevEffectiveTheme = effectiveTerminalThemeId();
   const next = {
+    uiTheme: normalizeUiTheme(raw.uiTheme),
     notificationsEnabled: raw.notificationsEnabled !== false,
     notifyOnlyWhenUnfocused: raw.notifyOnlyWhenUnfocused !== false,
     notificationSound: raw.notificationSound !== false,
@@ -1199,6 +1023,7 @@ function applySettings(raw) {
     terminalFontFamily: normalizeTerminalFontFamily(raw.terminalFontFamily),
     terminalLineHeight: clampTerminalLineHeight(raw.terminalLineHeight),
     terminalTheme: normalizeTerminalTheme(raw.terminalTheme),
+    terminalThemeFollowUi: raw.terminalThemeFollowUi === true,
     terminalCustomTheme: normalizeCustomTerminalThemeClient(raw.terminalCustomTheme),
     terminalCursorStyle: normalizeTerminalCursorStyle(raw.terminalCursorStyle),
     terminalCursorBlink: raw.terminalCursorBlink !== false,
@@ -1215,10 +1040,16 @@ function applySettings(raw) {
     embitDefault: normalizeEmbitDefaultClient(raw.embitDefault),
   };
   const prev = state.settings || {};
-  const prevCustomSignature = JSON.stringify(normalizeCustomTerminalThemeClient(prev.terminalCustomTheme));
+  const prevCustomSignature = prevCustomSignatureBefore;
   const nextCustomSignature = JSON.stringify(next.terminalCustomTheme);
+  state.settings = next;
+  state.fontSize = next.terminalFontSize;
+  applyUiTheme();
+  updateShortcutHints();
+  const nextEffectiveTheme = effectiveTerminalThemeId();
   const appearanceChanged =
-    Number(state.fontSize) !== next.terminalFontSize ||
+    prevFontSize !== next.terminalFontSize ||
+    prevEffectiveTheme !== nextEffectiveTheme ||
     normalizeTerminalFontFamily(prev.terminalFontFamily) !== next.terminalFontFamily ||
     clampTerminalLineHeight(prev.terminalLineHeight) !== next.terminalLineHeight ||
     normalizeTerminalTheme(prev.terminalTheme) !== next.terminalTheme ||
@@ -1228,11 +1059,11 @@ function applySettings(raw) {
     prev.terminalScreenReaderMode !== next.terminalScreenReaderMode ||
     prev.terminalScrollback !== next.terminalScrollback;
   const themeChanged =
-    prev.terminalTheme !== undefined &&
-    (normalizeTerminalTheme(prev.terminalTheme) !== next.terminalTheme ||
+    prevThemeBefore !== undefined &&
+    (prevEffectiveTheme !== nextEffectiveTheme ||
+      prevFollowUiBefore !== next.terminalThemeFollowUi ||
+      normalizeTerminalTheme(prevThemeBefore) !== next.terminalTheme ||
       prevCustomSignature !== nextCustomSignature);
-  state.settings = next;
-  state.fontSize = next.terminalFontSize;
   if (appearanceChanged) applyTerminalOptions({ themeChanged });
 }
 
@@ -1673,16 +1504,6 @@ function renderProjectSessions() {
       badge.hidden = true;
       badge.textContent = '';
     }
-  }
-}
-
-function formatLocalTimestamp(value) {
-  const ms = Number(value);
-  if (!Number.isFinite(ms) || ms <= 0) return '';
-  try {
-    return new Date(ms).toLocaleString('zh-CN', { hour12: false });
-  } catch {
-    return '';
   }
 }
 
@@ -2251,19 +2072,6 @@ function createPaneView(paneId) {
   return view;
 }
 
-function collectPaneBufferLines(view) {
-  const buffer = view?.term?.buffer?.active;
-  if (!buffer) return [];
-  const lines = [];
-  for (let i = 0; i < buffer.length; i++) {
-    const line = buffer.getLine(i);
-    if (!line) continue;
-    lines.push({ number: i + 1, text: line.translateToString(true) });
-  }
-  while (lines.length && !lines[lines.length - 1].text.trim()) lines.pop();
-  return lines;
-}
-
 async function saveTextFile({ title = '导出文本文件', defaultName = 'agentsplit-export.log', content = '' } = {}) {
   const desktop = window.agentsplitDesktop;
   if (desktop?.saveTextFile) {
@@ -2376,140 +2184,6 @@ async function exportPaneSearchResults(view) {
     showToast({ tone: 'error', title: '导出失败', text: err?.message || '未知错误' });
     return false;
   }
-}
-
-function snapshotPaneText(view) {
-  const buffer = view?.term?.buffer?.active;
-  if (!buffer) return '';
-  const lines = [];
-  for (let i = 0; i < buffer.length; i++) {
-    const line = buffer.getLine(i);
-    lines.push(line ? line.translateToString(true) : '');
-  }
-  while (lines.length && !lines[lines.length - 1]) lines.pop();
-  return lines.join('\n');
-}
-
-function snapshotVisiblePaneText(view) {
-  const term = view?.term;
-  const buffer = term?.buffer?.active;
-  if (!term || !buffer) return '';
-  const rows = Math.max(1, Number(term.rows) || 24);
-  const viewportY = Math.max(0, Number(buffer.viewportY) || 0);
-  const end = Math.min(viewportY + rows, buffer.length);
-  const lines = [];
-  for (let i = viewportY; i < end; i++) {
-    const line = buffer.getLine(i);
-    lines.push(line ? line.translateToString(true) : '');
-  }
-  while (lines.length && !lines[lines.length - 1]) lines.pop();
-  return lines.join('\n');
-}
-
-function capturePaneFrame(view) {
-  if (!view?.term || view.disposed || view.recordLimited) return false;
-  const text = snapshotVisiblePaneText(view);
-  if (!view.recordFrames.length) {
-    view.recordStart = Date.now();
-    view.recordFrames.push({ t: 0, text });
-    view.recordLastText = text;
-    view.recordChars = text.length;
-    view.recordDirty = false;
-    return true;
-  }
-  if (text === view.recordLastText) {
-    view.recordDirty = false;
-    return false;
-  }
-  if (view.recordFrames.length >= 300 || view.recordChars + text.length > 2 * 1024 * 1024) {
-    view.recordLimited = true;
-    view.recordDirty = false;
-    if (view.recordTimer) {
-      clearInterval(view.recordTimer);
-      view.recordTimer = null;
-    }
-    return false;
-  }
-  view.recordFrames.push({ t: Math.max(0, Date.now() - view.recordStart), text });
-  view.recordLastText = text;
-  view.recordChars += text.length;
-  view.recordDirty = false;
-  return true;
-}
-
-function startPaneRecording(view) {
-  if (!view || view.recordTimer) return;
-  view.recordStart = Date.now();
-  view.recordInitTimer = setTimeout(() => {
-    view.recordInitTimer = null;
-    if (!view.disposed && view.term) capturePaneFrame(view);
-  }, 250);
-  view.recordTimer = setInterval(() => {
-    if (document.hidden || view.disposed || !view.term || !view.recordDirty || view.recordLimited) return;
-    capturePaneFrame(view);
-  }, 1000);
-}
-
-function collectPaneStyledLines(view) {
-  const buffer = view?.term?.buffer?.active;
-  if (!buffer) return [];
-  const lines = [];
-  try {
-    for (let i = 0; i < buffer.length; i++) {
-      const line = buffer.getLine(i);
-      if (!line) continue;
-      const runs = [];
-      let current = null;
-      let currentKey = '';
-      for (let x = 0; x < line.length; x++) {
-        const cell = line.getCell(x);
-        if (!cell) break;
-        if (cell.getWidth() === 0) continue;
-        const fg = cell.isFgRGB()
-          ? `#${Number(cell.getFgColor()).toString(16).padStart(6, '0')}`
-          : cell.isFgPalette()
-            ? xtermPaletteColor(cell.getFgColor())
-            : null;
-        const bg = cell.isBgRGB()
-          ? `#${Number(cell.getBgColor()).toString(16).padStart(6, '0')}`
-          : cell.isBgPalette()
-            ? xtermPaletteColor(cell.getBgColor())
-            : null;
-        const style = {
-          fg,
-          bg,
-          bold: Boolean(cell.isBold()),
-          italic: Boolean(cell.isItalic()),
-          underline: Boolean(cell.isUnderline()),
-          dim: Boolean(cell.isDim()),
-          inverse: Boolean(cell.isInverse()),
-        };
-        const key = `${fg}|${bg}|${style.bold ? 1 : 0}${style.italic ? 1 : 0}${style.underline ? 1 : 0}${style.dim ? 1 : 0}${style.inverse ? 1 : 0}`;
-        const chars = cell.getChars() || ' ';
-        if (current && key === currentKey) {
-          current.text += chars;
-        } else {
-          current = { text: chars, ...style };
-          currentKey = key;
-          runs.push(current);
-        }
-      }
-      while (runs.length && !runs[runs.length - 1].bg && !runs[runs.length - 1].text.trim()) runs.pop();
-      if (runs.length && !runs[runs.length - 1].bg) {
-        runs[runs.length - 1].text = runs[runs.length - 1].text.replace(/\s+$/, '');
-      }
-      const text = runs.map((run) => run.text).join('');
-      lines.push({
-        number: i + 1,
-        text,
-        runs: runs.map(({ text: runText, ...style }) => ({ text: runText, ...style })),
-      });
-    }
-  } catch {
-    return collectPaneBufferLines(view);
-  }
-  while (lines.length && !lines[lines.length - 1].text.trim()) lines.pop();
-  return lines;
 }
 
 async function exportPaneScrollbackHtml(paneId) {
@@ -2753,16 +2427,6 @@ function loadWebglForView(view, { retryOnFailure = false } = {}) {
   }
 }
 
-function formatCommandDuration(ms) {
-  const value = Number(ms);
-  if (!Number.isFinite(value) || value < 0) return '—';
-  if (value < 1000) return `${Math.round(value)} ms`;
-  if (value < 60000) return `${(value / 1000).toFixed(value < 10000 ? 2 : 1)} s`;
-  const minutes = Math.floor(value / 60000);
-  const seconds = Math.round((value % 60000) / 1000);
-  return `${minutes}m ${seconds}s`;
-}
-
 function disposeCommandMarker(marker) {
   if (!marker) return;
   try {
@@ -2887,15 +2551,6 @@ function createCommandMarkEntry(view) {
   };
 }
 
-function currentTerminalBufferLine(view) {
-  try {
-    const buffer = view?.term?.buffer?.active;
-    return buffer ? buffer.baseY + buffer.cursorY : -1;
-  } catch {
-    return -1;
-  }
-}
-
 function registerCommandMarkMarker(view, entry, markerKey, fallbackKey, offset = 0) {
   if (entry[markerKey]) disposeCommandMarker(entry[markerKey]);
   entry[markerKey] = null;
@@ -2906,26 +2561,6 @@ function registerCommandMarkMarker(view, entry, markerKey, fallbackKey, offset =
   }
   const line = currentTerminalBufferLine(view);
   entry[fallbackKey] = line >= 0 ? line + offset : -1;
-}
-
-function markerLineFor(entry, markerKey, fallbackKey) {
-  const marker = entry?.[markerKey];
-  if (marker) {
-    const line = Number(marker.line);
-    return Number.isFinite(line) && line >= 0 ? line : -1;
-  }
-  const fallback = Number(entry?.[fallbackKey]);
-  return Number.isFinite(fallback) && fallback >= 0 ? fallback : -1;
-}
-
-function commandMarkLine(entry) {
-  const commandLine = markerLineFor(entry, 'commandMarker', 'commandFallbackLine');
-  if (commandLine >= 0) return commandLine;
-  return markerLineFor(entry, 'promptMarker', 'promptFallbackLine');
-}
-
-function commandMarkEndLine(entry) {
-  return markerLineFor(entry, 'endMarker', 'endFallbackLine');
 }
 
 function updateCommandMarkDecoration(view, entry) {
@@ -3120,33 +2755,6 @@ function registerCommandMarkHandlers(term, view) {
   }
 }
 
-function commandMarkStatusLabel(entry) {
-  if (!entry) return '';
-  if (entry.running) return '运行中';
-  if (entry.exitCode === 0) return '成功';
-  if (Number.isFinite(entry.exitCode)) return `失败 · 退出码 ${entry.exitCode}`;
-  return '已完成';
-}
-
-function commandMarkStatusClass(entry) {
-  if (entry?.running) return 'is-running';
-  if (entry?.exitCode === 0) return 'is-ok';
-  if (Number.isFinite(entry?.exitCode)) return 'is-fail';
-  return 'is-neutral';
-}
-
-function commandMarkTooltip(entry) {
-  if (!entry) return '';
-  return [
-    `最近命令：${commandMarkStatusLabel(entry)}`,
-    entry.durationMs != null ? `耗时：${formatCommandDuration(entry.durationMs)}` : '',
-    entry.command ? `命令：${entry.command}` : '',
-    '点击查看命令记录',
-  ]
-    .filter(Boolean)
-    .join('\n');
-}
-
 function scrollToCommandMark(view, entry) {
   if (!view?.term || !entry) return false;
   const line = commandMarkLine(entry);
@@ -3217,12 +2825,6 @@ function commandMarkEntryById(view, id) {
   return (
     [...(view?.commandMarks || []), view?.activeCommandMark].find((entry) => entry && entry.id === wanted) || null
   );
-}
-
-function commandMarkCurrentDuration(entry) {
-  if (!entry) return null;
-  if (entry.running && entry.startedAt > 0) return Math.max(0, Date.now() - entry.startedAt);
-  return entry.durationMs;
 }
 
 function openCommandMarksModal(paneId) {
@@ -3389,7 +2991,7 @@ function openCommandMarksModal(paneId) {
 
 function openTerminalForView(view) {
   if (view.term) return;
-  const themeId = normalizeTerminalTheme(state.settings?.terminalTheme);
+  const themeId = effectiveTerminalThemeId();
   const themeConfig = terminalThemeConfig(themeId);
   if (view.paneEl) {
     view.paneEl.style.setProperty('--terminal-bg', themeConfig.background);
@@ -4798,39 +4400,6 @@ function toggleMaximize(paneId) {
 
 // ------------------------------------------------------------------ workspace rendering / layout
 
-const MIN_SPLIT_PANE_WIDTH = 180;
-const MIN_SPLIT_PANE_HEIGHT = 110;
-const SPLIT_SASH_SIZE = 6;
-
-function transposeLayoutNode(node) {
-  if (!node || node.type === 'leaf') return node;
-  return {
-    ...node,
-    dir: node.dir === 'row' ? 'col' : 'row',
-    a: transposeLayoutNode(node.a),
-    b: transposeLayoutNode(node.b),
-  };
-}
-
-function layoutLeafMetrics(node, width, height, out = []) {
-  if (!node) return out;
-  if (node.type === 'leaf') {
-    out.push({ paneId: node.paneId, width, height });
-    return out;
-  }
-  const ratio = clampRatio(node.ratio);
-  if (node.dir === 'col') {
-    const usable = Math.max(0, height - SPLIT_SASH_SIZE);
-    layoutLeafMetrics(node.a, width, usable * ratio, out);
-    layoutLeafMetrics(node.b, width, usable * (1 - ratio), out);
-  } else {
-    const usable = Math.max(0, width - SPLIT_SASH_SIZE);
-    layoutLeafMetrics(node.a, usable * ratio, height, out);
-    layoutLeafMetrics(node.b, usable * (1 - ratio), height, out);
-  }
-  return out;
-}
-
 function workspaceLayoutSize() {
   const ws = els.workspace;
   if (!ws) return { width: 0, height: 0 };
@@ -4843,47 +4412,13 @@ function workspaceLayoutSize() {
   };
 }
 
-function layoutFitScore(node, width, height) {
-  if (!node || !(width > 0) || !(height > 0)) return 0;
-  let worst = Infinity;
-  for (const leaf of layoutLeafMetrics(node, width, height)) {
-    if (!(leaf.width > 0) || !(leaf.height > 0)) return 0;
-    worst = Math.min(worst, leaf.width / MIN_SPLIT_PANE_WIDTH, leaf.height / MIN_SPLIT_PANE_HEIGHT);
-  }
-  return Number.isFinite(worst) ? worst : 0;
-}
-
-/**
- * Nested same-direction splits shrink panes exponentially (50% -> 25% -> 12.5% ...).
- * If a layout would produce panes below a usable size, rebalance it into an equal-area
- * layout (or its transpose, whichever fits the current workspace aspect better).
- */
 function fitLayoutToWorkspace(node) {
   if (!node || node.type === 'leaf') return node;
   const ids = collectPaneIds(node);
   if (ids.length < 2) return node;
   const { width, height } = workspaceLayoutSize();
   if (!(width > 0) || !(height > 0)) return node;
-  const currentScore = layoutFitScore(node, width, height);
-  if (currentScore >= 1) return node;
-  const balanced = buildDefaultLayout(ids);
-  const transposed = transposeLayoutNode(balanced);
-  const preferred = width >= height ? balanced : transposed;
-  const fallback = width >= height ? transposed : balanced;
-  const preferredScore = layoutFitScore(preferred, width, height);
-  if (preferredScore >= 1) return preferred;
-  const fallbackScore = layoutFitScore(fallback, width, height);
-  if (fallbackScore >= 1) return fallback;
-  const candidates = [
-    { layout: node, score: currentScore },
-    { layout: preferred, score: preferredScore },
-    { layout: fallback, score: fallbackScore },
-  ];
-  let best = candidates[0];
-  for (const candidate of candidates.slice(1)) {
-    if (candidate.score > best.score + 1e-9) best = candidate;
-  }
-  return best.layout;
+  return fitLayoutToWorkspaceSize(node, width, height);
 }
 
 function disposeInactivePaneViews() {
@@ -5429,19 +4964,21 @@ function renderSidebar() {
         const sessionRef = meta.agentSession?.id || meta.agentSession?.path || '';
         const rowTitle = [meta.cwd, status.hint, sessionRef ? `会话：${sessionRef}` : '', '点击切换窗格'].filter(Boolean).join('\n');
         return `
-          <div class="agent-row ${meta.agent ? `st-${meta.status}` : ''} ${active ? 'is-active' : ''} ${isMax ? 'is-maximized' : ''}" role="button" tabindex="0" data-pane-id="${esc(meta.id)}"${active ? ' aria-current="true"' : ''} title="${esc(rowTitle)}">
-            <span class="row-glyph" style="--agent-color:${esc(visual.color)}">${esc(visual.glyph)}</span>
-            <span class="row-main">
-              <span class="row-top">
-                <span class="row-name">${esc(meta.agent ? meta.agent.name : 'Shell')}</span>
-                <span class="row-pane-title">${esc(meta.title)}</span>
+          <div class="agent-row ${meta.agent ? `st-${meta.status}` : ''} ${active ? 'is-active' : ''} ${isMax ? 'is-maximized' : ''}" data-pane-id="${esc(meta.id)}">
+            <button class="row-select" type="button" title="${esc(rowTitle)}"${active ? ' aria-current="true"' : ''}>
+              <span class="row-glyph" style="--agent-color:${esc(visual.color)}">${esc(visual.glyph)}</span>
+              <span class="row-main">
+                <span class="row-top">
+                  <span class="row-name">${esc(meta.agent ? meta.agent.name : 'Shell')}</span>
+                  <span class="row-pane-title">${esc(meta.title)}</span>
+                </span>
+                <span class="row-sub">
+                  <span class="row-state ${stateCls}">${esc(stateLabel)}</span>
+                  <span class="row-source">· ${esc(source)}</span>
+                </span>
               </span>
-              <span class="row-sub">
-                <span class="row-state ${stateCls}">${esc(stateLabel)}</span>
-                <span class="row-source">· ${esc(source)}</span>
-              </span>
-            </span>
-            <span class="row-dot"></span>
+              <span class="row-dot"></span>
+            </button>
             <button class="row-pane-max" type="button" data-pane-maximize="${esc(meta.id)}" title="${isMax ? '还原窗格' : '放大窗格'}" aria-label="${isMax ? '还原窗格' : '放大窗格'}">${isMax ? ICON.restore : ICON.maximize}</button>
           </div>`;
       })
@@ -5546,9 +5083,13 @@ function updateBroadcastUI() {
 }
 
 function updateConnPill() {
-  els.connPill.dataset.state = state.wsState;
-  els.connText.textContent =
+  const label =
     state.wsState === 'open' ? '已连接' : state.wsState === 'connecting' ? '连接中' : state.wsState === 'closed' ? '已断开' : '连接中';
+  els.connPill.dataset.state = state.wsState;
+  els.connText.textContent = label;
+  const accessible = `本地服务：${label}`;
+  els.connPill.setAttribute('aria-label', accessible);
+  els.connPill.title = accessible;
 }
 
 function updatePresenceUI() {
@@ -5562,6 +5103,10 @@ function updatePresenceUI() {
         count > 1
           ? `当前有 ${count} 个客户端同时连接；多个客户端对同一窗格输入会相互影响`
           : '多客户端协作状态';
+      els.collabPill.setAttribute(
+        'aria-label',
+        count > 1 ? `多客户端协作：${count} 个客户端已连接` : '多客户端协作状态',
+      );
     }
   }
   updateAllPaneStatusIndicators();
@@ -5600,13 +5145,6 @@ function updatePaneStatusIndicators(paneId = null) {
 
 function updateAllPaneStatusIndicators() {
   updatePaneStatusIndicators(null);
-}
-
-function formatBytesForTitle(bytes) {
-  const value = Number(bytes) || 0;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 async function refreshPaneResources() {
@@ -5824,9 +5362,136 @@ function applySidebarA11y() {
 
 let narrowSidebarAutoHidden = false;
 let narrowSidebarRestore = false;
+let sidebarDrawerOpen = false;
+let sidebarDrawerReturnFocus = null;
 
 function isNarrowSidebarViewport() {
   return window.matchMedia('(max-width: 860px)').matches;
+}
+
+function sidebarFocusableElements() {
+  if (!els.sidebar) return [];
+  return getModalFocusableElements(els.sidebar).filter((element) => element.getClientRects().length > 0);
+}
+
+function setDrawerBackgroundInert(inert) {
+  for (const selector of ['.topbar', '.workspace-area']) {
+    const el = document.querySelector(selector);
+    if (!el) continue;
+    if (inert) el.setAttribute('inert', '');
+    else el.removeAttribute('inert');
+  }
+}
+
+function syncSidebarDrawer({ focusSidebar = false, restoreFocus = false } = {}) {
+  const open = isNarrowSidebarViewport() && Boolean(state.sidebarOpen);
+  setDrawerBackgroundInert(open);
+  if (els.sidebar) {
+    if (open) {
+      els.sidebar.setAttribute('role', 'dialog');
+      els.sidebar.setAttribute('aria-modal', 'true');
+    } else {
+      els.sidebar.removeAttribute('role');
+      els.sidebar.removeAttribute('aria-modal');
+    }
+  }
+  if (open && !sidebarDrawerOpen) {
+    sidebarDrawerReturnFocus =
+      document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+        ? document.activeElement
+        : null;
+    if (focusSidebar) {
+      const focusWhenVisible = (attempt = 0) => {
+        if (!sidebarDrawerOpen) return;
+        if (els.sidebar?.contains(document.activeElement)) return;
+        const focusables = sidebarFocusableElements();
+        (focusables[0] || els.sidebar)?.focus?.({ preventScroll: true });
+        if (!els.sidebar?.contains(document.activeElement) && attempt < 8) {
+          setTimeout(() => focusWhenVisible(attempt + 1), 40);
+        }
+      };
+      requestAnimationFrame(() => focusWhenVisible());
+    }
+  } else if (!open && sidebarDrawerOpen) {
+    if (restoreFocus) {
+      const target =
+        sidebarDrawerReturnFocus && document.contains(sidebarDrawerReturnFocus)
+          ? sidebarDrawerReturnFocus
+          : els.sidebarToggle;
+      target?.focus?.({ preventScroll: true });
+    }
+    sidebarDrawerReturnFocus = null;
+  }
+  sidebarDrawerOpen = open;
+}
+
+function closeNarrowSidebarDrawer({ restoreFocus = true } = {}) {
+  if (!isNarrowSidebarViewport() || !state.sidebarOpen) return false;
+  state.sidebarOpen = false;
+  narrowSidebarRestore = false;
+  els.app?.classList.add('sidebar-hidden');
+  applySidebarA11y();
+  syncSidebarDrawer({ restoreFocus });
+  scheduleFitAll();
+  setTimeout(() => fitAll(), 200);
+  savePrefsDebounced();
+  return true;
+}
+
+const RAIL_SECTIONS = [
+  { id: 'sidebar-section-agents' },
+  { id: 'sidebar-section-files', opensFiles: true },
+  { id: 'sidebar-section-tools' },
+];
+let railScrollLockUntil = 0;
+
+function setActiveRailSection(sectionId) {
+  const valid = RAIL_SECTIONS.some((item) => item.id === sectionId) ? sectionId : RAIL_SECTIONS[0].id;
+  for (const btn of document.querySelectorAll('[data-rail-section]')) {
+    const active = btn.dataset.railSection === valid;
+    btn.classList.toggle('is-active', active);
+    if (active) btn.setAttribute('aria-current', 'location');
+    else btn.removeAttribute('aria-current');
+  }
+  return valid;
+}
+
+function jumpToRailSection(sectionId) {
+  const meta = RAIL_SECTIONS.find((item) => item.id === sectionId);
+  if (!meta) return;
+  if (meta.opensFiles) setProjectFilesOpen(true);
+  if (!state.sidebarOpen) {
+    state.sidebarOpen = true;
+    if (narrowSidebarAutoHidden) narrowSidebarRestore = true;
+    els.app?.classList.remove('sidebar-hidden');
+    applySidebarA11y();
+    syncSidebarDrawer({ focusSidebar: isNarrowSidebarViewport() });
+    savePrefsDebounced();
+    scheduleFitAll();
+    setTimeout(() => fitAll(), 200);
+  }
+  railScrollLockUntil = performance.now() + 650;
+  setActiveRailSection(sectionId);
+  const target = document.getElementById(sectionId);
+  if (target) {
+    target.scrollIntoView({ block: 'start', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+  }
+}
+
+function syncRailSectionFromScroll() {
+  if (performance.now() < railScrollLockUntil) return;
+  const scroller = document.querySelector('.sidebar-scroll');
+  if (!scroller) return;
+  const scrollerTop = scroller.getBoundingClientRect().top;
+  const scrollTop = scroller.scrollTop;
+  let active = RAIL_SECTIONS[0].id;
+  for (const section of RAIL_SECTIONS) {
+    const el = document.getElementById(section.id);
+    if (!el) continue;
+    const top = el.getBoundingClientRect().top - scrollerTop + scrollTop;
+    if (top <= scrollTop + 24) active = section.id;
+  }
+  setActiveRailSection(active);
 }
 
 function syncResponsiveSidebar() {
@@ -5851,6 +5516,7 @@ function syncResponsiveSidebar() {
   }
   els.app?.classList.toggle('sidebar-hidden', !state.sidebarOpen);
   applySidebarA11y();
+  syncSidebarDrawer();
   if (changed && state.ready) {
     scheduleFitAll();
     setTimeout(() => fitAll(), 200);
@@ -5863,6 +5529,7 @@ function toggleSidebar() {
   if (narrowSidebarAutoHidden) narrowSidebarRestore = state.sidebarOpen;
   els.app.classList.toggle('sidebar-hidden', !state.sidebarOpen);
   applySidebarA11y();
+  syncSidebarDrawer({ focusSidebar: state.sidebarOpen && isNarrowSidebarViewport() });
   savePrefsDebounced();
   scheduleFitAll();
   setTimeout(() => fitAll(), 200);
@@ -5977,13 +5644,6 @@ function projectAbsolutePath(relPath) {
     .split('/')
     .join(sep);
   return base ? `${base}${sep}${rel}` : rel;
-}
-
-function formatFileSize(value) {
-  const bytes = Math.max(0, Number(value) || 0);
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function openFilePreviewModal(relPath, line = 1) {
@@ -9170,6 +8830,27 @@ function buildPaletteCommands() {
       hint: '快速上手、快捷键、拖放、终端协议与已知限制',
       keywords: 'help docs shortcuts 帮助 说明',
       run: () => openHelpModal(),
+    },
+    {
+      id: 'ui-theme-light',
+      title: '界面外观：浅色',
+      hint: normalizeUiTheme(state.settings?.uiTheme) === 'light' ? '当前使用浅色界面' : '切换到浅色界面',
+      keywords: 'appearance theme light ui 外观 主题 浅色 明亮 界面',
+      run: () => setUiThemePreference('light'),
+    },
+    {
+      id: 'ui-theme-dark',
+      title: '界面外观：深色',
+      hint: normalizeUiTheme(state.settings?.uiTheme) === 'dark' ? '当前使用深色界面' : '切换到深色界面',
+      keywords: 'appearance theme dark ui 外观 主题 深色 暗色 界面',
+      run: () => setUiThemePreference('dark'),
+    },
+    {
+      id: 'ui-theme-system',
+      title: '界面外观：跟随系统',
+      hint: normalizeUiTheme(state.settings?.uiTheme) === 'system' ? '当前跟随系统外观' : '随系统浅色 / 深色偏好自动切换',
+      keywords: 'appearance theme system auto ui 外观 主题 系统 跟随 自动 界面',
+      run: () => setUiThemePreference('system'),
     },
     {
       id: 'toggle-sidebar',
@@ -12454,6 +12135,7 @@ function openSettingsModal(options = {}) {
   const html = `
     ${modalHeader('设置', '系统通知、自动更新、快捷键、终端字号、Magpie / Embit、CCS 迁移与后台守护')}
     <nav class="settings-nav" aria-label="设置分区">
+      <button class="settings-nav-btn" type="button" data-settings-target="settings-section-appearance">外观</button>
       <button class="settings-nav-btn" type="button" data-settings-target="settings-section-notify">通知</button>
       <button class="settings-nav-btn" type="button" data-settings-target="settings-section-update">更新</button>
       <button class="settings-nav-btn" type="button" data-settings-target="settings-section-agents">Agent 版本</button>
@@ -12464,6 +12146,20 @@ function openSettingsModal(options = {}) {
       <button class="settings-nav-btn" type="button" data-settings-target="settings-section-daemon">守护</button>
     </nav>
     <div class="modal-body">
+      <section class="settings-section" id="settings-section-appearance">
+        <h3 class="settings-title">外观</h3>
+        <div class="settings-grid">
+          <div>
+            <label class="form-label" for="settings-ui-theme"><span>界面外观</span><span class="hint">浅色 / 深色 / 跟随系统</span></label>
+            <select class="text-input" id="settings-ui-theme">
+              <option value="light" ${normalizeUiTheme(state.settings.uiTheme) === 'light' ? 'selected' : ''}>浅色</option>
+              <option value="dark" ${normalizeUiTheme(state.settings.uiTheme) === 'dark' ? 'selected' : ''}>深色</option>
+              <option value="system" ${normalizeUiTheme(state.settings.uiTheme) === 'system' ? 'selected' : ''}>跟随系统</option>
+            </select>
+          </div>
+        </div>
+        <div class="window-hint">界面外观立即生效并保存；终端配色保持独立，可在「终端」分区启用跟随界面。</div>
+      </section>
       <section class="settings-section" id="settings-section-notify">
         <h3 class="settings-title">系统通知</h3>
         <label class="settings-check"><input type="checkbox" id="settings-notifications" ${state.settings.notificationsEnabled ? 'checked' : ''} /><span>启用系统通知（等待输入 / 任务完成）</span></label>
@@ -12550,6 +12246,7 @@ function openSettingsModal(options = {}) {
                 .join('')}
               <option value="custom" ${normalizeTerminalTheme(state.settings.terminalTheme) === 'custom' ? 'selected' : ''}>自定义主题…</option>
             </select>
+            <label class="settings-check" for="settings-terminal-follow-ui"><input type="checkbox" id="settings-terminal-follow-ui" ${state.settings.terminalThemeFollowUi === true ? 'checked' : ''} /><span>终端配色跟随界面外观（浅色界面用浅色终端，深色界面用深色终端）</span></label>
           </div>
           <div>
             <label class="form-label" for="settings-cursor-style"><span>光标样式</span></label>
@@ -12674,6 +12371,8 @@ function openSettingsModal(options = {}) {
       const notifySoundEl = modal.querySelector('#settings-notification-sound');
       const notifyHint = modal.querySelector('#settings-notify-hint');
       const testNotifyBtn = modal.querySelector('#settings-test-notify');
+      const uiThemeEl = modal.querySelector('#settings-ui-theme');
+      const terminalFollowUiEl = modal.querySelector('#settings-terminal-follow-ui');
       const fontSizeEl = modal.querySelector('#settings-font-size');
       const fontFamilyEl = modal.querySelector('#settings-font-family');
       const fontPreviewEl = modal.querySelector('#settings-font-preview');
@@ -12721,6 +12420,20 @@ function openSettingsModal(options = {}) {
         if (!fontPreviewEl) return;
         fontPreviewEl.style.fontFamily = normalizeTerminalFontFamily(fontFamilyEl.value) || FONT_FAMILY;
       };
+      const syncTerminalThemeControl = () => {
+        if (themeEl && terminalFollowUiEl) themeEl.disabled = Boolean(terminalFollowUiEl.checked);
+      };
+      uiThemeEl?.addEventListener('change', () =>
+        persist({ uiTheme: normalizeUiTheme(uiThemeEl.value) }, '界面外观已更新'),
+      );
+      terminalFollowUiEl?.addEventListener('change', () => {
+        syncTerminalThemeControl();
+        persist(
+          { terminalThemeFollowUi: Boolean(terminalFollowUiEl.checked) },
+          terminalFollowUiEl.checked ? '终端配色将跟随界面外观' : '终端配色已恢复独立设置',
+        );
+      });
+      syncTerminalThemeControl();
       if (fontPresetsEl) {
         const candidates = [
           'JetBrains Mono',
@@ -12853,6 +12566,7 @@ function openSettingsModal(options = {}) {
             terminalLineHeight: 1.2,
             terminalCursorStyle: 'bar',
             terminalTheme: 'dark',
+            terminalThemeFollowUi: false,
             terminalCustomTheme: null,
           },
           '已恢复默认终端外观',
@@ -12863,6 +12577,8 @@ function openSettingsModal(options = {}) {
         lineHeightEl.value = '1.2';
         cursorStyleEl.value = 'bar';
         themeEl.value = 'dark';
+        if (terminalFollowUiEl) terminalFollowUiEl.checked = false;
+        syncTerminalThemeControl();
         if (themeJsonEl) themeJsonEl.value = themeConfigToJson(terminalThemeConfig('dark'));
         if (themeHintEl) themeHintEl.textContent = '';
         syncFontPreview();
@@ -12899,6 +12615,7 @@ function openSettingsModal(options = {}) {
             const value = state.settings.shortcuts?.[input.dataset.shortcut];
             if (value) input.value = value;
           }
+          updateShortcutHints();
           shortcutHintEl.textContent = message;
         } catch (err) {
           shortcutHintEl.textContent = err?.message || '保存快捷键失败';
@@ -16948,6 +16665,8 @@ function applyInitialState(data) {
   }
   els.app.classList.toggle('sidebar-hidden', !state.sidebarOpen);
   applySidebarA11y();
+  applyUiTheme();
+  updateShortcutHints();
   applySnapshot(data.panes || [], { initial: true });
 }
 
@@ -16989,10 +16708,38 @@ async function connectAndStart() {
 
 function bindGlobalListeners() {
   els.sidebarToggle.addEventListener('click', toggleSidebar);
+  els.railSettingsBtn?.addEventListener('click', () => openSettingsModal({}));
+  for (const btn of document.querySelectorAll('[data-rail-section]')) {
+    btn.addEventListener('click', () => jumpToRailSection(btn.dataset.railSection));
+  }
+  const sidebarScroll = document.querySelector('.sidebar-scroll');
+  let railScrollFrame = 0;
+  sidebarScroll?.addEventListener(
+    'scroll',
+    () => {
+      if (railScrollFrame) return;
+      railScrollFrame = requestAnimationFrame(() => {
+        railScrollFrame = 0;
+        syncRailSectionFromScroll();
+      });
+    },
+    { passive: true },
+  );
   const sidebarMedia = window.matchMedia('(max-width: 860px)');
   const onSidebarMediaChange = () => syncResponsiveSidebar();
   if (typeof sidebarMedia.addEventListener === 'function') sidebarMedia.addEventListener('change', onSidebarMediaChange);
   else sidebarMedia.addListener?.(onSidebarMediaChange);
+  const darkSchemeMedia = window.matchMedia('(prefers-color-scheme: dark)');
+  const onDarkSchemeChange = () => {
+    if (normalizeUiTheme(state.settings?.uiTheme) !== 'system') return;
+    const prevEffective = effectiveTerminalThemeId();
+    applyUiTheme();
+    if (state.settings?.terminalThemeFollowUi && prevEffective !== effectiveTerminalThemeId()) {
+      applyTerminalOptions({ themeChanged: true });
+    }
+  };
+  if (typeof darkSchemeMedia.addEventListener === 'function') darkSchemeMedia.addEventListener('change', onDarkSchemeChange);
+  else darkSchemeMedia.addListener?.(onDarkSchemeChange);
   const resizer = els.sidebarResizer || document.getElementById('sidebar-resizer');
   if (resizer) {
     resizer.addEventListener('pointerdown', (event) => {
@@ -17315,13 +17062,7 @@ function bindGlobalListeners() {
         !event.target.closest('#sidebar-resizer') &&
         !event.target.closest('.modal-backdrop')
       ) {
-        state.sidebarOpen = false;
-        narrowSidebarRestore = false;
-        els.app?.classList.add('sidebar-hidden');
-        applySidebarA11y();
-        scheduleFitAll();
-        setTimeout(() => fitAll(), 200);
-        savePrefsDebounced();
+        closeNarrowSidebarDrawer({ restoreFocus: false });
       }
     },
     true,
@@ -17361,6 +17102,28 @@ function bindGlobalListeners() {
         return;
       }
     }
+    if (event.key === 'Tab' && !modalState?.modal && sidebarDrawerOpen) {
+      const focusables = [els.sidebarToggle, ...sidebarFocusableElements()].filter(Boolean);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (!focusables.includes(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+        return;
+      }
+      if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
+    }
     if (handleAppShortcut(event)) return;
     if (event.key === 'Escape') {
       if (els.appMenu && !els.appMenu.hidden) {
@@ -17372,6 +17135,9 @@ function bindGlobalListeners() {
       } else if (modalState) {
         event.preventDefault();
         closeModal();
+      } else if (sidebarDrawerOpen) {
+        event.preventDefault();
+        closeNarrowSidebarDrawer({ restoreFocus: true });
       }
     }
   });
@@ -17468,6 +17234,7 @@ function cacheElements() {
     'pane-counter',
     'new-pane-btn',
     'help-btn',
+    'rail-settings-btn',
     'command-btn',
     'pane-menu-btn',
     'app-menu-btn',
@@ -17517,6 +17284,8 @@ function init() {
   cacheElements();
   initToken();
   loadPrefs();
+  applyUiTheme();
+  updateShortcutHints();
   updateConnPill();
   connectAndStart();
 }

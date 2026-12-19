@@ -115,6 +115,7 @@ export function normalizeEmbitDefault(raw) {
 
 const TERMINAL_CURSOR_STYLES = new Set(['bar', 'block', 'underline']);
 const TERMINAL_THEMES = new Set(['dark', 'midnight', 'solarized-dark', 'light', 'high-contrast', 'custom']);
+const UI_THEMES = new Set(['light', 'dark', 'system']);
 const CUSTOM_THEME_COLOR_KEYS = [
   'background',
   'foreground',
@@ -180,6 +181,7 @@ function normalizeTerminalLineHeight(value) {
 }
 
 export const DEFAULT_SETTINGS = Object.freeze({
+  uiTheme: 'light',
   notificationsEnabled: true,
   notifyOnlyWhenUnfocused: true,
   notificationSound: true,
@@ -187,6 +189,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   terminalFontFamily: '',
   terminalLineHeight: 1.2,
   terminalTheme: 'dark',
+  terminalThemeFollowUi: false,
   terminalCustomTheme: null,
   terminalCursorStyle: 'bar',
   terminalCursorBlink: true,
@@ -211,6 +214,7 @@ export function normalizeSettings(raw) {
   const themeInput = TERMINAL_THEMES.has(input.terminalTheme) ? input.terminalTheme : DEFAULT_SETTINGS.terminalTheme;
   const terminalTheme = themeInput === 'custom' && !customTheme ? DEFAULT_SETTINGS.terminalTheme : themeInput;
   return {
+    uiTheme: UI_THEMES.has(input.uiTheme) ? input.uiTheme : DEFAULT_SETTINGS.uiTheme,
     notificationsEnabled:
       input.notificationsEnabled === undefined ? DEFAULT_SETTINGS.notificationsEnabled : Boolean(input.notificationsEnabled),
     notifyOnlyWhenUnfocused:
@@ -227,6 +231,10 @@ export function normalizeSettings(raw) {
     terminalFontFamily: normalizeTerminalFontFamily(input.terminalFontFamily),
     terminalLineHeight: normalizeTerminalLineHeight(input.terminalLineHeight),
     terminalTheme,
+    terminalThemeFollowUi:
+      input.terminalThemeFollowUi === undefined
+        ? DEFAULT_SETTINGS.terminalThemeFollowUi
+        : Boolean(input.terminalThemeFollowUi),
     terminalCustomTheme: customTheme,
     terminalCursorStyle: TERMINAL_CURSOR_STYLES.has(input.terminalCursorStyle)
       ? input.terminalCursorStyle

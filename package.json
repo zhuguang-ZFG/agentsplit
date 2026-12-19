@@ -30,6 +30,7 @@
     "pack:mac": "electron-builder --mac --dir --publish never",
     "pack:linux": "electron-builder --linux --dir --publish never",
     "test:ui": "node scripts/ui-smoke.mjs",
+    "test:a11y": "node scripts/ui-a11y.mjs",
     "dist": "electron-builder --win nsis --publish never",
     "dist:mac": "electron-builder --mac dmg zip --publish never",
     "dist:linux": "electron-builder --linux AppImage deb --publish never"
@@ -52,6 +53,7 @@
     "ws": "^8.23.3"
   },
   "devDependencies": {
+    "axe-core": "^4.14.1",
     "electron": "^45.8.0",
     "electron-builder": "^26.18.0"
   },

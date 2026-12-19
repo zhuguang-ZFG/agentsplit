@@ -2291,7 +2291,12 @@ export async function startServer(options = {}) {
         sendFile(res, VENDOR_FILES[pathname], method, 'public, max-age=3600');
         return;
       }
-      if (pathname === '/app.js' || pathname === '/styles.css' || pathname === '/favicon.svg') {
+      if (
+        pathname === '/app.js' ||
+        pathname === '/styles.css' ||
+        pathname === '/theme-dark.css' ||
+        pathname === '/favicon.svg'
+      ) {
         sendFile(res, path.join(PUBLIC_DIR, pathname.slice(1)), method);
         return;
       }

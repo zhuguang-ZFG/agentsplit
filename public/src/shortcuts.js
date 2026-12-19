@@ -112,6 +112,18 @@ export function eventToShortcut(event) {
   return [...modifiers, normalizedKey].join('+');
 }
 
+export function formatShortcutLabel(shortcut, platform = '') {
+  const parts = String(shortcut || '')
+    .split('+')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (!parts.length) return '';
+  if (!/darwin|mac/i.test(String(platform || ''))) return parts.join('+');
+  const key = parts.pop();
+  const symbols = { Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Meta: '⌘' };
+  return [...parts.map((part) => symbols[part] || part), key].join('');
+}
+
 export function matchesShortcut(event, shortcut) {
   const spec = normalizeShortcut(shortcut);
   if (!spec) return false;
