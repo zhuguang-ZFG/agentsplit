@@ -16344,13 +16344,15 @@ function openLaunchModal(preselectId, options = {}) {
           cwdHintEl.textContent = '将使用当前工程目录';
           return;
         }
-        if (!state.projectPath || isSameWorkspacePath(cwd)) {
-          cwdHintEl.textContent = `当前工程：${projectNameOf(state.projectPath || cwd)}`;
+        if (!state.projectPath) {
+          cwdHintEl.textContent = `新工程：${projectNameOf(cwd)}（启动后设为当前工程）`;
           return;
         }
-        cwdHintEl.textContent = activePanes().length
-          ? `另一工程：${projectNameOf(cwd)}（后台启动，不切换当前终端）`
-          : `新工程：${projectNameOf(cwd)}（启动后切换）`;
+        if (isSameWorkspacePath(cwd)) {
+          cwdHintEl.textContent = `当前工程：${projectNameOf(state.projectPath)}`;
+          return;
+        }
+        cwdHintEl.textContent = `其他目录：${projectNameOf(cwd)}（仍在当前工作区分屏启动，不切换工程）`;
       };
       const renderShellProfileBox = () => {
         if (!shellProfileBox || !shellProfileSelect) return;
@@ -16562,23 +16564,6 @@ function openLaunchModal(preselectId, options = {}) {
       });
 
       let submitting = false;
-      const showBackgroundLaunchToast = (pane, tool, targetPath) => {
-        const projectLabel = projectNameOf(targetPath || pane.projectPath || pane.cwd || '');
-        showToast({
-          tone: 'success',
-          title: `已在后台工程启动 ${tool.name}`,
-          text: `工程「${projectLabel}」中已创建窗格「${pane.title || tool.name}」，当前终端保持不变。`,
-          actionLabel: '切换到该工程',
-          timeout: 10000,
-          onAction: () => {
-            const target = pane.projectPath || pane.cwd || targetPath;
-            if (target) setProjectPath(target);
-            if (!state.panes.has(pane.id)) upsertPane(pane);
-            focusPaneById(pane.id, { focusTerminal: true });
-            scheduleFitAll();
-          },
-        });
-      };
       form.addEventListener('submit', async (event) => {
         event.preventDefault();
         if (submitting) return;
@@ -16619,14 +16604,11 @@ function openLaunchModal(preselectId, options = {}) {
               return;
             }
           }
-          // Keep the current workspace stable for subdirectories. Launching
-          // into another project with a live workspace uses tmux-style
-          // detached creation so the current terminal is not replaced.
+          // A launcher opened inside a workspace splits into that workspace
+          // even when the selected working directory is outside the project;
+          // tmux-style panes keep their own cwd without switching sessions.
           const currentProject = state.projectPath || '';
-          const sameWorkspace = isSameWorkspacePath(cwd);
-          const shouldSwitchProject = !currentProject || !sameWorkspace;
-          const backgroundLaunch = shouldSwitchProject && Boolean(currentProject) && activePanes().length > 0;
-          const launchProjectPath = sameWorkspace ? currentProject || cwd : cwd;
+          const launchProjectPath = currentProject || cwd;
           const paneBody = { adapterId: selectedTool, cwd, projectPath: launchProjectPath };
           if (selectedTool === 'shell') {
             const profileId = shellProfileSelect?.value || selectedShellProfileId || 'default';
@@ -16648,24 +16630,18 @@ function openLaunchModal(preselectId, options = {}) {
           });
           clearPendingSpawn(pendingSpawn);
           rememberRecentAgent(selectedTool);
-          if (shouldSwitchProject && !backgroundLaunch) setProjectPath(pane.cwd || cwd);
+          if (!state.projectPath) setProjectPath(pane.cwd || cwd);
           if (state.panes.has(pane.id)) upsertPane(pane);
           else insertPane(pane, { targetId, dir: placement, focus: false });
           if (!modal.isConnected) {
             // The launcher was dismissed while the request was in flight:
             // keep the pane without switching focus or closing whichever
             // modal the user opened meanwhile.
-            if (backgroundLaunch) showBackgroundLaunchToast(pane, tool, pane.projectPath || cwd);
             return;
           }
           close({ restoreFocus: false });
-          if (backgroundLaunch) {
-            if (state.focusedPaneId) focusTerminal(state.focusedPaneId);
-            showBackgroundLaunchToast(pane, tool, pane.projectPath || cwd);
-          } else {
-            focusPaneById(pane.id, { focusTerminal: true });
-            scheduleFitAll();
-          }
+          focusPaneById(pane.id, { focusTerminal: true });
+          scheduleFitAll();
         } catch (err) {
           if (pendingSpawn) clearPendingSpawn(pendingSpawn);
           submitting = false;
