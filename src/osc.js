@@ -1,3 +1,5 @@
+import { parseProgramStatus } from './program-status.js';
+
 /**
  * Streaming parser for the handful of OSC sequences AgentSplit needs:
  *   0/1/2  window title
@@ -6,6 +8,7 @@
  *   10/11  foreground/background colour queries (must be answered by the
  *          terminal emulator; xterm.js does not reply, so we do it server-side)
  *   52     clipboard write (base64 payload) and read query (?)
+ *   7501   program status report / feature-detection query
  * Sequences may be split across arbitrary PTY chunks.
  */
 const MAX_PENDING = 160 * 1024;
@@ -18,6 +21,8 @@ const EMPTY_EVENTS = Object.freeze({
   colorQueries: EMPTY_LIST,
   clipboardWrites: EMPTY_LIST,
   clipboardReads: EMPTY_LIST,
+  programStatuses: EMPTY_LIST,
+  programStatusQueries: 0,
 });
 
 /**
@@ -88,6 +93,8 @@ export class OscScanner {
       colorQueries: [],
       clipboardWrites: [],
       clipboardReads: [],
+      programStatuses: [],
+      programStatusQueries: 0,
     };
     let buf = this.pending + incoming;
     this.pending = '';
@@ -169,6 +176,15 @@ export class OscScanner {
       const parsed = this._parseClipboard(rest);
       if (parsed?.kind === 'write') result.clipboardWrites.push({ selection: 'c', text: parsed.text });
       else if (parsed?.kind === 'read') result.clipboardReads.push({ selection: 'c' });
+      return;
+    }
+    if (command === '7501') {
+      if (rest.trim() === '?') {
+        result.programStatusQueries += 1;
+        return;
+      }
+      const report = parseProgramStatus(rest);
+      if (report) result.programStatuses.push(report);
     }
   }
 

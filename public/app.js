@@ -140,6 +140,7 @@ const SOURCE_TEXT = {
   title: '窗口标题',
   screen: '屏幕输出',
   extension: '扩展上报',
+  'program-status': '程序上报',
   manual: '手动指定',
   none: '自动',
 };
@@ -556,6 +557,10 @@ function statusInfo(meta) {
     hint = meta.agent.hasManifest ? '已识别该 agent，当前截图未能判定状态' : '已识别该 agent，但没有状态规则，不猜测状态';
   } else if (meta.statusSource === 'extension') {
     hint = `${STATUS_TEXT[status]} · 扩展上报${meta.statusMessage ? `：${meta.statusMessage}` : ''}`;
+  } else if (meta.statusSource === 'program-status') {
+    const raw = meta.programStatus?.state;
+    const rawLabel = raw === 'done' ? '已完成' : raw === 'error' ? '失败' : STATUS_TEXT[status];
+    hint = `${rawLabel} · 程序上报 (OSC 7501)${meta.statusMessage ? `：${meta.statusMessage}` : ''}`;
   } else if (meta.statusRule) {
     const ruleHint = RULE_HINTS[meta.statusRule];
     hint += ruleHint ? ` · ${ruleHint}` : ` · 规则 ${meta.statusRule}`;
@@ -6498,7 +6503,20 @@ function notifyTransition(prev, meta) {
     );
   }
   if (meta.agent && meta.status === 'idle' && (prev.status === 'working' || prev.status === 'blocked')) {
-    notifySystem(`${meta.agent.name} 已空闲`, `${meta.title} 已完成本轮任务`, { paneId: meta.id });
+    const raw = meta.statusSource === 'program-status' ? meta.programStatus?.state : '';
+    if (raw === 'error') {
+      notifySystem(
+        `${meta.agent.name} 执行失败`,
+        `${meta.title}${meta.statusMessage ? `：${meta.statusMessage}` : ' 已停止'}`,
+        { paneId: meta.id },
+      );
+    } else {
+      notifySystem(
+        `${meta.agent.name} 已空闲`,
+        `${meta.title} 已完成本轮任务${meta.statusMessage ? `：${meta.statusMessage}` : ''}`,
+        { paneId: meta.id },
+      );
+    }
   }
 }
 

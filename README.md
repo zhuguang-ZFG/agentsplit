@@ -46,6 +46,7 @@
 - **Embit 深度适配**：兼容 Embit 0.7/0.8 的 `runtime/embit` 与新式 `embit-agent.cmd` 路径 shim（自动解析到真实安装目录，版本/引擎/状态目录/自动初始化保持一致）；读写真实工程状态 `config.toml`、`mcp.json` 与 `gateway-client.json`；支持 Windows DPAPI 与本地明文两种 `credentials.json` 格式（读取/保存/复制/清除均保持原格式，不破坏加密凭据），设置中心可一键把明文凭据迁移为 DPAPI 并执行只读 `/models` 模型连通性测试与本地诊断（运行时、模型、ESP-IDF 工具链、esptool/OpenOCD/GDB、串口枚举与修复建议，不连接设备）；跟踪项目 `session_index.jsonl` 记录最近 Embit 会话，重启窗格或重新启动应用时通过 `embit-agent chat --session <id>` 自动恢复；模型配置始终写入 Embit 规范的 `embit-default` 模型块并保留已有自定义模型块；启动器与设置中心显示 ESP-IDF/CMake 工程名与目标芯片、运行时、模型就绪/可启动状态、MCP 桥、网关与凭据来源；启动器选择 Magpie 模型时同步改写项目 `.embit/config.toml` 的默认模型与 `embit` provider 指向本地 Magpie 网关，并在启动 Embit 时自动注入 `EMBIT_BASE_URL` / `EMBIT_MODEL` / `EMBIT_API_KEY`。
 - **打开工程自动发现 Agent**：选定工程后，侧栏「当前工程 Agent」自动列出该工程里正在运行的 agent——本应用窗格显示「窗格 pN」（点击聚焦），Windows Terminal / VS Code 等外部终端里的同工程会话显示「外部 · PID」并附带终端类型、工作目录与命令行。标题旁 ↻ 可立即刷新；「诊断」打开分析定位诊断，显示进程扫描健康度、快照耗时 / 进程数、缺 cwd 候选、近期排除 PID 与会话列表；外部会话详情支持复制 PID / 诊断信息。仅展示位置，不嵌入、不接管外部进程。
 - 自动识别：进程树（穿透 `node/npx/bun/python/sh -c` 等包装器）→ OSC 窗口标题 → 屏幕输出；带 [herdr](https://github.com/herdrdev/herdr) 的 23 份状态检测清单（152 条规则，含 Embit 适配）。
+- **OSC 7501 程序状态协议**：支持程序在 PTY 内直接上报状态（`working / blocked / idle / done / error / clear`，含 `app / kind / progress / msg / title`），并回复 feature-detection 查询；`app` 映射到已识别 agent 后优先于屏幕清单与扩展状态，状态消息展示在窗格提示/通知中，`done / error` 记录在 Shell 提示符后保留直到替换或 `clear`（当前与 herdr 一样仅处理 root record，忽略带非空 `id` 的子记录）。
 - **Pi / Oh My Pi 深度适配**：内置 herdr 兼容扩展状态通道，并把 AgentSplit 自带状态扩展安装到已有 Pi/OMP 全局扩展目录（含 `OMP_PROFILE` 配置档目录；Shell 中手动运行、启动器启动都生效；已装 herdr 扩展走桥接模式补全权限/UI 阻塞，未安装走完整模式直接上报状态，嵌套 OMP 会话不覆盖根窗格状态）；支持 OMP 配置档（`OMP_PROFILE` / `--profile`，优先级高于 `PI_CODING_AGENT_DIR`）与工程级 `.omp/config.yml` 叠加；启动器解析 `modelRoles`（默认模型/角色数）、默认思考等级、主题、Provider/扩展/禁用扩展、用户与工程 MCP（区分启用/禁用）、LSP、技能、Agents 与 hooks 数量并显示状态通道模式；应用重启自动恢复窗格列表与 Pi/OMP 会话（Pi `--session` / OMP `--resume`）；OMP 在主目录自动追加 `--allow-home`；修正 `π >`（OMP）与 `π -` / `pi`（Pi）标题识别。
 - 零侵入：不修改任何现有 agent 配置或设置；仅在已存在的 Pi / OMP 扩展目录放置一个可删除的 `agentsplit-state-extension.ts`（`AGENTSPLIT_INSTALL_EXTENSIONS=0` 可关闭）。
 - 刷新 / 重连不丢会话：PTY 运行在本地服务端，输出按序号回放，不会重复写入；实时输出按约 16ms 合批发送（`AGENTSPLIT_OUTPUT_BATCH_MS` 可调，0 关闭），服务端 headless 终端镜像按约 12ms 合并写入并在解析完成后再执行状态检测（`AGENTSPLIT_HEADLESS_FLUSH_MS` 可调）；高吞吐输出积压超过 2MB 时自动暂停 PTY 读取施加背压（`AGENTSPLIT_HEADLESS_MAX_PENDING_CHARS` 可调），回放环同时按 256KB 字符数与 2048 分块数双重限额（`AGENTSPLIT_REPLAY_CHUNK_LIMIT` 可调），并跳过不含转义序列的 OSC / Kitty / 命令标记扫描以降低 CPU 开销；客户端终端写入队列上限 1.5MB，超限时丢弃积压并等待当前解析完成后请求服务端回放重置，避免浏览器渲染队列无限增长；客户端落后超过回放缓冲时改用服务端终端屏幕的 ANSI 快照重置恢复（`snapshot: true`）。
@@ -206,7 +207,8 @@ npm run release -- --build --publish # 一步构建、校验并发布
 - `working / blocked → idle` 必须连续稳定 600ms（`AGENTSPLIT_IDLE_SETTLE_MS` 可调）才提交，避免 TUI 重绘造成闪烁。
 - `skip_state_update` 规则（如 transcript viewer）保持上一状态。
 - **不猜测**：没有清单的 agent 显示「已识别」；清单无规则命中时显示「空闲（兜底）」，不误报等待输入。
-- 服务端还会代答 OSC 10/11 前景色/背景色查询（xterm.js 不应答），帮助 TUI 正确选择深色主题。
+ - 服务端还会代答 OSC 10/11 前景色/背景色查询（xterm.js 不应答），帮助 TUI 正确选择深色主题。
+- **OSC 7501 自报状态**：程序输出 `ESC ] 7501;state=...` 报告自身状态，`app` 命中内置 agent id/命令/别名时直接确定身份与状态（`done` 映射为空闲并在提示中标注「已完成」、`error` 标注「失败」）；收到 `ESC ] 7501;?` 时回复支持的状态/阻塞类型列表；新 Shell 提示符（OSC 133 A）清除瞬态 `working / blocked / idle`，`done / error` 保留到被新报告替换或 `clear`，进程退出时清除。
 
 ### 扩展状态通道（Pi / Oh My Pi）
 
@@ -510,7 +512,8 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 - Pi / Oh My Pi：本地 herdr 兼容状态通道收发 `pane.report_agent` / `pane.report_agent_session`；PaneManager 应用扩展上报的工作/等待/空闲、阻塞原因、会话路径，忽略过期 seq 与未知 pane；`describeOmp` / `describePi` 检查版本、默认模型、OMP Profile 与工程配置叠加、模型角色/思考等级/主题/Provider、扩展与禁用扩展、MCP（含禁用）、LSP、技能、Agents、hooks、Herdr/AgentSplit 扩展与凭据（不泄露密钥）；OMP 嵌套会话忽略规则与配置档内 herdr 检测；OMP `π >` 与 Pi `π -` / `pi` 标题消歧；`/api/omp/status`、`/api/pi/status` 鉴权与状态测试。
 - 内置状态扩展：完整模式覆盖 session/agent start/end、UI prompt、工具审批、ask、permissions:ui_prompt/decision、可重试错误与会话路径/ID；桥接模式转发 `herdr:blocked`；启动命令注入/全局安装两种路径，验证 Pi `--session` / `--session-id` 与 OMP `--resume` / `--session-id` 恢复参数。
 - 应用重启恢复：`panes.json` 写入与读取、窗格 ID/标题/目录/会话引用恢复、服务重启后自动重建 Shell 窗格（集成测试）；全局扩展仅写入已存在的 Pi/OMP 扩展目录、不修改配置，禁用开关生效。
-- OscScanner：OSC 52 写入/读取的 BEL/ST 终止、分块拼接、base64/Unicode、超过 8 KiB 的大负载，以及其他 selection、空/非法/超限负载忽略；WebSocket `clipboard-read` 广播与 `clipboard-reply` 写回协议集成测试。
+ - OscScanner：OSC 52 写入/读取的 BEL/ST 终止、分块拼接、base64/Unicode、超过 8 KiB 的大负载，以及其他 selection、空/非法/超限负载忽略；WebSocket `clipboard-read` 广播与 `clipboard-reply` 写回协议集成测试。
+- OSC 7501 程序状态：root report 解析（state/app/kind/progress/base64 title+msg）、clear、feature-detection 回复、非法/超限/非 root id 丢弃、bidi 控制符清理、跨 chunk 扫描，以及 PaneManager 状态覆盖/通知消息/Shell 提示符与 clear 清理。
 - Kitty 图形桥接：直接 PNG/RGB/RGBA、zlib 压缩、分块与跨 chunk 的 ESC/ST、存储/放置/查询/删除、错误与静默模式、非 Kitty APC 透传，以及 `PaneManager` 输出管线将 APC 转换为 IIP 并写入回放缓冲。
 - 终端插件资源：`xterm.js` 与 6 个 `@xterm/addon-*` 脚本（fit/webgl/search/web-links/unicode11/image）均通过 `/vendor/` 正确提供。
 - 布局：1–6 窗格默认布局、分屏/删除折叠、损坏 prefs 恢复、比例钳制。
@@ -559,7 +562,8 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 - 外部会话发现依赖进程工作目录：以其他用户 / 管理员身份运行、无法读取 PEB 或 `/proc` 的进程会被跳过（不猜测归属）；Windows 上已区分原生 x64 与 WOW64 / 32 位目标（PEB64 / PEB32 偏移），但未来系统结构变化仍可能影响读取（失败时仅退化为 `cwd` 为空，可在「诊断」中查看缺 cwd 候选数量）。
 - 内置状态扩展默认安装到已存在的 Pi/OMP 全局扩展目录，手动在 Shell 中运行也会生效；若设置 `AGENTSPLIT_INSTALL_EXTENSIONS=0`、启动时对应 agent 配置目录尚不存在，或用户以 `--no-extensions` 启动 agent，则回退到已有 herdr 扩展/屏幕规则（Oh My Pi 无内置屏幕清单时仅识别身份）。真实 Pi TUI 的 UI 提示阻塞态已用临时提示扩展验证（无需付费模型）；权限系统/工具审批链路由本地 socket 事件模拟与桥接单测覆盖，未使用付费模型触发完整模型工具调用。
 - 外部会话仅做发现与位置展示，不接管或镜像已有 PTY，也不嵌入外部进程；终端类型（Windows Terminal、VS Code 等）由父进程链推断，未知时显示「外部终端」，Windows Terminal 内部的具体 pane 编号无法获取。
-- 回放缓冲溢出后的屏幕快照取自服务端 `@xterm/headless` 镜像（保留 1000 行回滚 + 当前屏幕，快照最多输出 1000 行），因此客户端更早的完整回滚历史（默认 8000 行）在该场景下无法完全恢复；快照恢复后继续接收实时输出。
+ - 回放缓冲溢出后的屏幕快照取自服务端 `@xterm/headless` 镜像（保留 1000 行回滚 + 当前屏幕，快照最多输出 1000 行），因此客户端更早的完整回滚历史（默认 8000 行）在该场景下无法完全恢复；快照恢复后继续接收实时输出。
+- OSC 7501 当前仅建模 root record（无 `id` 或空 `id`）；带子记录 `id` 的上报会被忽略，`done / error` 映射为空闲并在提示/通知中保留原始状态文字，不新增独立状态筛选。Windows ConPTY 若过滤 OSC 7501 序列，则程序无法通过该协议上报，仍回退到进程/标题/屏幕/扩展识别。
 - 不做 SSH / 远程主机、git worktree 隔离、agent 间编排。
 - OSC 52 读写默认每次询问，可在帮助中设为始终允许/拒绝，单次数据上限 96 KiB base64（约 72 KiB 文本）。Kitty 图形协议仅支持常用静态图像子集：直接传输 `t=d`、PNG/RGB/RGBA、`o=z`、分块 `m=1/0`、动作 `a=t/T/p/d/q`、`c/r` 单元尺寸与 `C=1` 光标保持；不支持文件/共享内存传输、动画、源裁剪/偏移、placement id、z-index 与 Unicode 占位符，删除或覆盖操作不会擦除已渲染像素。图像由 `@xterm/addon-image` 渲染（Sixel 为 beta、iTerm2 IIP 为 alpha），限制单图 4M 像素、每窗格图像存储 24 MB、单序列 8 MB。Windows ConPTY 实测会过滤 DCS（Sixel）、APC（Kitty）与 OSC 52 查询序列，因此这些协议在 Windows 上能否到达应用取决于 ConPTY（OSC 52 写入与 iTerm2 IIP 可正常穿过）；WebGL 渲染在驱动/GPU 不可用或 WebGL 上下文丢失时会回退到 xterm 默认渲染器（性能较低但功能不受影响）。
 - 极窄窗格中若用户 PowerShell 开启了 PSReadLine 预测式 IntelliSense，PowerShell 会打印窗口过小的提示（原生终端在同样尺寸下行为一致）。

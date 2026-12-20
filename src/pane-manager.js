@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { OscScanner, TERMINAL_COLOR_REPLIES } from './osc.js';
+import { PROGRAM_STATUS_QUERY_REPLY } from './program-status.js';
+import { executableKey } from './catalog.js';
 import { detectState } from './manifest.js';
 import { selectForegroundAgent, detectAgentFromSignals, identifyProcess } from './identity.js';
 import { resolveShell, buildSpawnSpec, resolveWorkingDirectory } from './shell.js';
@@ -768,6 +770,7 @@ export class PaneManager extends EventEmitter {
       osc: new OscScanner(),
       kitty: new KittyGraphicsBridge(),
       agentReport: null,
+      programStatus: null,
       agentSession: null,
       resumeSession: resumeSession || null,
       envOverrides,
@@ -1236,6 +1239,18 @@ export class PaneManager extends EventEmitter {
     for (const read of oscEvents.clipboardReads || []) {
       this.emit('clipboard-read', { paneId: pane.id, selection: read.selection });
     }
+    if (oscEvents.programStatusQueries && pane.proc) {
+      for (let i = 0; i < oscEvents.programStatusQueries; i += 1) {
+        try {
+          pane.proc.write(PROGRAM_STATUS_QUERY_REPLY);
+        } catch {
+          // PTY may have exited.
+        }
+      }
+    }
+    for (const report of oscEvents.programStatuses || EMPTY_LIST) {
+      this._applyProgramStatusReport(pane, report);
+    }
 
     // Translate Kitty graphics APC sequences into iTerm2 inline images so the
     // renderer can display them; reply to Kitty queries over PTY input.
@@ -1500,6 +1515,7 @@ export class PaneManager extends EventEmitter {
     pane.progress = '';
     pane.processInfo = null;
     pane.agentReport = null;
+    pane.programStatus = null;
     pane.agentSession = null;
     pane.resumeSession = resumeSession;
     // Keep spawn-time environment overrides across restarts: Embit panes
@@ -1724,6 +1740,7 @@ export class PaneManager extends EventEmitter {
     const now = Date.now();
     try {
       if (type === 'A') {
+        this._clearTransientProgramStatus(pane);
         if (pane.pendingCommandMark && !pane.pendingCommandMark.running) {
           this._disposeCommandMarkEntry(pane.pendingCommandMark);
         }
@@ -2042,6 +2059,51 @@ export class PaneManager extends EventEmitter {
     if (pane.agentReport || pane.identity.agentId) this._emitPane(pane);
   }
 
+  _programStatusAgentId(app) {
+    if (!app) return null;
+    const catalog = this.runtime?.catalog;
+    if (!catalog) return null;
+    const direct = String(app).toLowerCase();
+    if (catalog.byId?.has(direct)) return direct;
+    const key = executableKey(direct);
+    const mapped = key ? catalog.index?.byExecutable?.get(key) : null;
+    return mapped && catalog.byId?.has(mapped) ? mapped : null;
+  }
+
+  _applyProgramStatusReport(pane, report) {
+    if (!pane || pane.deleted || !report || typeof report !== 'object') return;
+    if (report.type === 'clear') {
+      if (pane.programStatus) {
+        pane.programStatus = null;
+        this._scheduleEval(pane, 0);
+      }
+      return;
+    }
+    const rawState = report.state;
+    if (!['idle', 'working', 'done', 'blocked', 'error'].includes(rawState)) return;
+    const app = typeof report.app === 'string' && report.app ? report.app.slice(0, 32) : null;
+    pane.programStatus = {
+      rawState,
+      state: rawState === 'working' ? 'working' : rawState === 'blocked' ? 'blocked' : 'idle',
+      app,
+      agentId: this._programStatusAgentId(app),
+      kind: report.kind || null,
+      progress: Number.isInteger(report.progress) ? report.progress : null,
+      title: report.title || null,
+      message: report.message || null,
+      receivedAt: Date.now(),
+    };
+    this._scheduleEval(pane, 0);
+  }
+
+  _clearTransientProgramStatus(pane) {
+    if (!pane?.programStatus) return;
+    const rawState = pane.programStatus.rawState;
+    if (rawState === 'done' || rawState === 'error') return;
+    pane.programStatus = null;
+    this._scheduleEval(pane, 0);
+  }
+
   _applyHerdrSessionRef(pane, params) {
     const sessionPath =
       typeof params.agent_session_path === 'string' && params.agent_session_path
@@ -2086,6 +2148,14 @@ export class PaneManager extends EventEmitter {
   _resolveIdentity(pane) {
     if (pane.agentOverride) {
       return { agentId: pane.agentOverride, source: 'manual', via: 'manual', process: null };
+    }
+    if (pane.programStatus?.agentId && this.runtime.catalog.byId.has(pane.programStatus.agentId)) {
+      return {
+        agentId: pane.programStatus.agentId,
+        source: 'program-status',
+        via: 'osc7501',
+        process: null,
+      };
     }
     if (pane.processInfo) {
       const p = pane.processInfo;
@@ -2182,19 +2252,37 @@ export class PaneManager extends EventEmitter {
 
     if (pane.running) {
       const adapter = pane.identity.agentId ? this.runtime.catalog.byId.get(pane.identity.agentId) : null;
-      if (adapter?.manifestDef) pane.screen = this._readScreen(pane);
-      this._applyStatus(pane, { force: identityChanged || Boolean(opts.force) });
-      if (pane.agentReport && pane.identity.agentId === pane.agentReport.agent) {
+      const programActive = Boolean(
+        pane.programStatus &&
+          pane.identity.agentId &&
+          (!pane.programStatus.agentId || pane.programStatus.agentId === pane.identity.agentId),
+      );
+      if (adapter?.manifestDef && !programActive) pane.screen = this._readScreen(pane);
+      if (programActive) {
         this._clearPendingIdle(pane);
-        const report = pane.agentReport;
+        const ps = pane.programStatus;
         this._setStatus(
           pane,
-          report.state,
-          'extension',
-          report.source || 'herdr',
-          report.state === 'blocked' || report.state === 'working',
-          report.message || null,
+          ps.state,
+          'program-status',
+          null,
+          ps.state === 'blocked' || ps.state === 'working',
+          ps.message || ps.title || null,
         );
+      } else {
+        this._applyStatus(pane, { force: identityChanged || Boolean(opts.force) });
+        if (pane.agentReport && pane.identity.agentId === pane.agentReport.agent) {
+          this._clearPendingIdle(pane);
+          const report = pane.agentReport;
+          this._setStatus(
+            pane,
+            report.state,
+            'extension',
+            report.source || 'herdr',
+            report.state === 'blocked' || report.state === 'working',
+            report.message || null,
+          );
+        }
       }
       this._maybeTrackEmbitSession(pane);
     } else {
@@ -2271,6 +2359,7 @@ export class PaneManager extends EventEmitter {
     const uptimeMs = pane.startedAt ? Math.max(0, pane.exitedAt - pane.startedAt) : 0;
     pane.processInfo = null;
     pane.agentReport = null;
+    pane.programStatus = null;
     pane.agentSession = null;
     pane.resumeSession = null;
     pane.reportProcessSeen = false;
@@ -2348,6 +2437,16 @@ export class PaneManager extends EventEmitter {
       statusRule: pane.statusRule,
       statusVisible: pane.statusVisible,
       statusMessage: pane.statusMessage || null,
+      programStatus: pane.programStatus
+        ? {
+            state: pane.programStatus.rawState,
+            app: pane.programStatus.app || null,
+            kind: pane.programStatus.kind || null,
+            progress: pane.programStatus.progress,
+            title: pane.programStatus.title || null,
+            message: pane.programStatus.message || null,
+          }
+        : null,
       agentSession: pane.agentSession
         ? {
             agent: pane.agentSession.agent || null,
