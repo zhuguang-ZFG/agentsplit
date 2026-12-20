@@ -197,19 +197,31 @@ function sendFile(res, filePath, method, cacheControl = 'no-store') {
 function readJsonBody(req, limit = 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let settled = false;
     const chunks = [];
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      chunks.length = 0;
+      reject(err);
+    };
     req.on('data', (chunk) => {
+      if (settled) return;
       size += chunk.length;
       if (size > limit) {
+        // Reject without destroying the socket so the handler can send a real
+        // 413 response; remaining body chunks are drained and discarded.
         const err = new Error('请求体过大');
         err.status = 413;
-        reject(err);
-        req.destroy();
+        err.code = 'BODY_TOO_LARGE';
+        fail(err);
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
       if (!chunks.length) {
         resolve({});
         return;
@@ -229,7 +241,13 @@ function readJsonBody(req, limit = 1024 * 1024) {
         reject(err);
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => fail(err));
+    req.on('aborted', () => {
+      const err = new Error('请求已中止');
+      err.status = 400;
+      err.code = 'REQUEST_ABORTED';
+      fail(err);
+    });
   });
 }
 

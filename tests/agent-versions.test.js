@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   compareVersions,
   createAgentVersionService,
+  defaultRunCommand,
   detectInstallSource,
   extractVersion,
   parseSelfUpdateOutput,
@@ -108,6 +109,58 @@ test('detectInstallSource classifies npm, bun and vendor paths', () => {
   assert.equal(detectInstallSource('C:\\Users\\me\\.bun\\bin\\omp.exe'), 'bun');
   assert.equal(detectInstallSource('C:\\Users\\me\\AppData\\Local\\cursor-agent\\cursor-agent.cmd'), 'vendor');
   assert.equal(detectInstallSource('/opt/tools/foo'), 'path');
+});
+
+test('defaultRunCommand kills timed-out commands and reports ETIMEDOUT', { timeout: 10000 }, async () => {
+  const started = Date.now();
+  await assert.rejects(
+    defaultRunCommand(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { timeoutMs: 300 }),
+    (err) => err.code === 'ETIMEDOUT' && err.killed === true && /命令超时/.test(err.message),
+  );
+  assert.ok(Date.now() - started < 5000, 'timeout must settle promptly');
+});
+
+test('defaultRunCommand timeout terminates Windows cmd shim descendants', { timeout: 15000 }, async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip('Windows cmd shim behavior');
+    return;
+  }
+  const dir = makeTempDir();
+  const marker = path.join(dir, 'child.pid');
+  const script = path.join(dir, 'slow.cmd');
+  try {
+    fs.writeFileSync(
+      script,
+      `@echo off\r\n"${process.execPath}" -e "require('fs').writeFileSync(process.env.MARKER_FILE, String(process.pid)); setTimeout(() => {}, 30000)"\r\n`,
+    );
+    await assert.rejects(
+      defaultRunCommand(script, ['--version'], {
+        timeoutMs: 1200,
+        env: { ...process.env, MARKER_FILE: marker },
+      }),
+      (err) => err.code === 'ETIMEDOUT' && err.killed === true,
+    );
+    if (fs.existsSync(marker)) {
+      const pid = Number(fs.readFileSync(marker, 'utf8'));
+      assert.ok(Number.isInteger(pid) && pid > 0);
+      let alive = true;
+      try {
+        process.kill(pid, 0);
+      } catch {
+        alive = false;
+      }
+      if (alive) {
+        try {
+          process.kill(pid);
+        } catch {
+          // ignore cleanup
+        }
+      }
+      assert.equal(alive, false, 'wrapped cmd descendant must be terminated on timeout');
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('catalog exposes verified update metadata for built-in agents', () => {

@@ -91,6 +91,7 @@ test('openFileLocation launches a detected editor with --goto file:line:col', as
     assert.equal(calls[0].command, exe);
     assert.deepEqual(calls[0].args, ['--goto', `${file}:12:4`]);
     assert.equal(calls[0].options.detached, true);
+    assert.equal(calls[0].options.env.LOCALAPPDATA, localAppData);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -95,6 +95,13 @@ test('snippet, project workspace and resource endpoints work over HTTP', { timeo
     assert.equal(settings.status, 200);
     assert.equal(settings.data.settings.autoRestartPanes, true);
     assert.equal(handle.manager.autoRestartPanes, true);
+    const oversized = await fetch(`${handle.baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pad: 'x'.repeat(1024 * 1024 + 1) }),
+    });
+    assert.equal(oversized.status, 413);
+    assert.deepEqual(await oversized.json(), { error: '请求体过大', code: 'BODY_TOO_LARGE' });
   } finally {
     await handle?.close();
     fs.rmSync(root, { recursive: true, force: true });

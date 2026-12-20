@@ -112,7 +112,7 @@ export async function openFileLocation(
         detached: true,
         stdio: 'ignore',
         windowsHide: false,
-        ...(extraEnv ? { env: childEnv } : {}),
+        env: childEnv,
         ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
       child?.on?.('error', () => {});

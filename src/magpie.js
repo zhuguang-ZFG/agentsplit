@@ -1265,10 +1265,19 @@ export function createMagpieManager({
     };
   }
 
+  const throwIfCancelled = () => {
+    if (disposed) {
+      throw httpError(503, 'AgentSplit 正在关闭，已取消 Magpie 启动', 'MAGPIE_DISPOSED');
+    }
+    if (stopping) throw httpError(503, 'Magpie 启动已取消', 'MAGPIE_STOPPED');
+  };
+
   async function doStart(waitMs) {
     if (disposed) throw httpError(503, 'AgentSplit 正在关闭，无法启动 Magpie', 'MAGPIE_DISPOSED');
+    if (stopping) throw httpError(503, 'Magpie 启动已取消', 'MAGPIE_STOPPED');
     lastError = null;
     const initial = await probeFresh();
+    throwIfCancelled();
     if (initial.reachable) {
       if (!child) managedHealthy = false;
       return status();
@@ -1278,7 +1287,7 @@ export function createMagpieManager({
         '检测到 Magpie 网关但访问被拒绝（401/403）：请设置 AGENTSPLIT_MAGPIE_KEY 或 MAGPIE_API_KEY，或关闭 Magpie 的「Require a key on this computer」';
       throw httpError(403, lastError, 'MAGPIE_AUTH_REQUIRED');
     }
-    if (disposed) throw httpError(503, 'AgentSplit 正在关闭，无法启动 Magpie', 'MAGPIE_DISPOSED');
+    throwIfCancelled();
     const executable = resolveExecutable();
     if (!executable) {
       lastError = '未找到内置 Magpie：当前平台未捆绑二进制，可设置 AGENTSPLIT_MAGPIE 指向 magpie 可执行文件';
@@ -1291,10 +1300,15 @@ export function createMagpieManager({
     if (child) {
       const deadline = Date.now() + Math.max(1000, waitMs);
       while (Date.now() < deadline) {
-        if ((await probe(1000, { cache: false })).reachable) return status();
+        throwIfCancelled();
+        if ((await probe(1000, { cache: false })).reachable) {
+          throwIfCancelled();
+          return status();
+        }
         if (!child) break;
         await delay(200);
       }
+      throwIfCancelled();
     } else {
       const args = ['serve'];
       if (String(env.AGENTSPLIT_MAGPIE_WEB ?? '1') !== '0') {
@@ -1357,12 +1371,18 @@ export function createMagpieManager({
 
     const deadline = Date.now() + Math.max(1000, waitMs);
     while (Date.now() < deadline) {
+      throwIfCancelled();
       const current = await probe(1000, { cache: false });
+      throwIfCancelled();
       if (current.reachable) {
         if (child && String(env.AGENTSPLIT_MAGPIE_WEB ?? '1') !== '0' && !webUrl) {
           const webDeadline = Date.now() + 800;
-          while (Date.now() < webDeadline && !webUrl && child) await delay(50);
+          while (Date.now() < webDeadline && !webUrl && child) {
+            throwIfCancelled();
+            await delay(50);
+          }
         }
+        throwIfCancelled();
         if (child) {
           managedHealthy = true;
           startedAt = Date.now();
@@ -1372,6 +1392,7 @@ export function createMagpieManager({
       if (!child) break;
       await delay(200);
     }
+    throwIfCancelled();
     if (child) {
       try {
         child.kill();
@@ -1380,7 +1401,6 @@ export function createMagpieManager({
       }
       child = null;
     }
-    if (disposed) throw httpError(503, 'AgentSplit 正在关闭，已取消 Magpie 启动', 'MAGPIE_DISPOSED');
     lastError =
       lastError ||
       (exitCode !== null
@@ -1449,6 +1469,16 @@ export function createMagpieManager({
   async function stop() {
     clearRestartTimer();
     stopping = true;
+    // A start may still be probing or waiting for readiness; let it observe
+    // the stop flag before deciding which managed child (if any) to kill.
+    const pendingStart = startingPromise;
+    if (pendingStart) {
+      try {
+        await pendingStart;
+      } catch {
+        // Cancellation errors are expected when stopping an in-flight start.
+      }
+    }
     if (!child) {
       const snapshot = await status();
       stopping = false;
@@ -1496,6 +1526,7 @@ export function createMagpieManager({
     try {
       return await start({ waitMs: timeoutMs });
     } catch (err) {
+      if (err?.code === 'MAGPIE_STOPPED') return status();
       lastError = err?.message || String(err);
       logger?.warn?.(`[agentsplit] Magpie 网关未启动：${lastError}`);
       return status();

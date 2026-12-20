@@ -328,6 +328,102 @@ test('manager reuses an external gateway without spawning and refuses to stop it
   }
 });
 
+test('manager stop cancels an in-flight start before spawning', async () => {
+  const root = makeTempDir();
+  try {
+    const exe = path.join(root, 'magpie.exe');
+    fs.writeFileSync(exe, '');
+    let release = null;
+    let fetchCalls = 0;
+    const fetchImpl = () => {
+      fetchCalls += 1;
+      if (fetchCalls === 1) {
+        return new Promise((resolve, reject) => {
+          release = reject;
+        });
+      }
+      return Promise.reject(new Error('connect ECONNREFUSED'));
+    };
+    let spawns = 0;
+    const manager = createMagpieManager({
+      env: { AGENTSPLIT_MAGPIE: exe },
+      platform: 'win32',
+      arch: 'x64',
+      repoRoot: path.join(root, 'empty'),
+      resourcesPath: path.join(root, 'empty-resources'),
+      fetchImpl,
+      spawn: () => {
+        spawns += 1;
+        return makeFakeChild();
+      },
+      timeoutMs: 1000,
+    });
+    const startOutcome = manager.start({ waitMs: 5000 }).then(
+      () => null,
+      (err) => err,
+    );
+    const deadline = Date.now() + 2000;
+    while (!release && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(typeof release, 'function');
+    const stopPromise = manager.stop();
+    release(new Error('probe interrupted'));
+    const err = await startOutcome;
+    assert.equal(err?.code, 'MAGPIE_STOPPED');
+    const stopped = await stopPromise;
+    assert.equal(stopped.running, false);
+    assert.equal(stopped.starting, false);
+    assert.equal(spawns, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('manager stop cancels an in-flight start and kills its spawned child', async () => {
+  const root = makeTempDir();
+  try {
+    const exe = path.join(root, 'magpie.exe');
+    fs.writeFileSync(exe, '');
+    const gateway = makeGateway();
+    const children = [];
+    const spawn = () => {
+      const child = makeFakeChild(7100 + children.length);
+      children.push(child);
+      const originalKill = child.kill;
+      child.kill = (signal) => {
+        gateway.state.reachable = false;
+        return originalKill(signal);
+      };
+      return child;
+    };
+    const manager = createMagpieManager({
+      env: { AGENTSPLIT_MAGPIE: exe },
+      platform: 'win32',
+      arch: 'x64',
+      repoRoot: path.join(root, 'empty'),
+      resourcesPath: path.join(root, 'empty-resources'),
+      fetchImpl: gateway.fetchImpl,
+      spawn,
+      timeoutMs: 1000,
+    });
+    const startOutcome = manager.start({ waitMs: 5000 }).then(
+      () => null,
+      (err) => err,
+    );
+    const deadline = Date.now() + 2000;
+    while (!children.length && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(children.length, 1);
+    const stopPromise = manager.stop();
+    const err = await startOutcome;
+    assert.equal(err?.code, 'MAGPIE_STOPPED');
+    const stopped = await stopPromise;
+    assert.equal(stopped.running, false);
+    assert.equal(stopped.managed, false);
+    assert.equal(children[0].killed, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('manager does not send the local Magpie key to a remote gateway URL', async () => {
   const root = makeTempDir();
   try {
