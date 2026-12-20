@@ -85,6 +85,7 @@ async function resolveProjectTarget(projectPath, relativeDir = '') {
   }
   if (!rootStat.isDirectory()) throw httpError(400, `不是目录：${root}`, 'INVALID_DIR');
   const rawClean = String(relativeDir || '').trim();
+  if (rawClean.includes('\u0000')) throw httpError(400, '目录参数必须为工程内相对路径', 'INVALID_PATH');
   const clean =
     process.platform === 'win32' || hasLiteralBackslashPath(root, rawClean)
       ? rawClean
