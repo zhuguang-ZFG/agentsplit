@@ -16204,6 +16204,8 @@ function openLaunchModal(preselectId, options = {}) {
   const tools = [shellTool, ...installedAdapters, ...missingAdapters];
   let selectedTool = preselectId || 'shell';
   const preferred = tools.find((t) => t.id === selectedTool);
+  const unavailablePreset =
+    preselectId && preselectId !== 'shell' && (!preferred || !preferred.installed) ? preselectId : '';
   if (!preferred || !preferred.installed) selectedTool = 'shell';
   const focused = state.panes.get(state.focusedPaneId) || null;
   const cwdDefault = options.cwd || state.projectPath || focused?.cwd || state.defaultCwd || '';
@@ -16342,6 +16344,13 @@ function openLaunchModal(preselectId, options = {}) {
       const magpieHint = modal.querySelector('#launch-magpie-hint');
       let launchMagpieInfo = null;
       let launchMagpieSeq = 0;
+      if (unavailablePreset) {
+        const preferredName = preferred?.name || unavailablePreset;
+        errorEl.textContent = preferred
+          ? `${preferredName} 当前未安装，已切换为 Shell；请先在 Agent 管理安装或检查 PATH。`
+          : `智能体「${preferredName}」当前不可用，已切换为 Shell。`;
+        errorEl.hidden = false;
+      }
       const isSameWorkspacePath = (target) => {
         const currentProject = state.projectPath || '';
         const value = String(target || '').trim();
@@ -16636,7 +16645,9 @@ function openLaunchModal(preselectId, options = {}) {
             targetId,
             dir: placement,
             adapterId: selectedTool,
-            projectPath: cwd,
+            // Match the server pane's project ownership even when cwd points
+            // outside the current workspace (cross-directory launch).
+            projectPath: launchProjectPath,
             focus: false,
           });
           const { pane } = await apiFetch('/api/panes', {

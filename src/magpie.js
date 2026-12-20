@@ -23,6 +23,7 @@ export function redactMagpieLogLine(value) {
   text = text.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1<redacted>');
   text = text.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '<redacted>');
   text = text.replace(/\bembit_[A-Za-z0-9_-]{8,}\b/g, '<redacted>');
+  text = text.replace(/\bAIza[0-9A-Za-z_-]{16,}\b/g, '<redacted>');
   text = text.replace(
     /((?:api[_-]?key|access[_-]?token|secret|password)\s*[:=]\s*["']?)[^\s"',;]+/gi,
     '$1<redacted>',
@@ -549,6 +550,11 @@ function readMagpieProvidersFile(env, home) {
   }
 }
 
+function requireReadableProviders(data) {
+  if (data.error) throw httpError(500, data.error, 'MAGPIE_PROVIDERS_UNREADABLE');
+  return data;
+}
+
 function cleanProviderName(value) {
   const name = String(value ?? '').trim();
   if (!name || name.length > 80 || /[\r\n]/.test(name)) {
@@ -706,7 +712,7 @@ export async function addMagpieProvider({
   const cleanUrl = cleanProviderUrl(baseUrl);
   const cleanKey = cleanProviderApiKey(apiKey, { required: true });
   const cleanModels = cleanProviderModels(models);
-  const data = readMagpieProvidersFile(env, home);
+  const data = requireReadableProviders(readMagpieProvidersFile(env, home));
   const id = makeUiProviderId(cleanName, new Set(data.records.map((item) => String(item.id || ''))));
   const args = ['provider', 'add', id, `id=${id}`, `name=${cleanName}`, `${providerEndpointField(cleanProtocol)}=${cleanUrl}`];
   if (cleanModels.length) args.push(`models=${cleanModels.join(',')}`);
@@ -763,7 +769,7 @@ export async function updateMagpieProvider({
   const exe = resolveCliExecutable(env, null);
   if (!exe) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
   const cleanId = validateProviderId(id);
-  const data = readMagpieProvidersFile(env, home);
+  const data = requireReadableProviders(readMagpieProvidersFile(env, home));
   const record = data.records.find((item) => String(item.id) === cleanId);
   if (!record) throw httpError(404, 'Provider 不存在', 'PROVIDER_NOT_FOUND');
   const protocol = providerRecordProtocol(record) || 'chat';
@@ -772,9 +778,11 @@ export async function updateMagpieProvider({
   const cleanUrl = baseUrl === undefined || baseUrl === '' ? String(existingUrl || '') : cleanProviderUrl(baseUrl);
   if (!cleanUrl) throw httpError(400, '请填写 Base URL', 'INVALID_BASE_URL');
   const args = ['provider', 'set', cleanId, `name=${cleanName}`, `${providerEndpointField(protocol)}=${cleanUrl}`];
-  if (models !== undefined && models !== null && !(typeof models === 'string' && !models.trim())) {
+  if (models !== undefined && models !== null) {
     const cleanModels = cleanProviderModels(models);
-    if (cleanModels.length) args.push(`models=${cleanModels.join(',')}`);
+    // An explicit empty list/string clears the provider's model list instead
+    // of silently leaving stale models selectable.
+    args.push(`models=${cleanModels.join(',')}`);
   }
   const opts = { env: { ...env, NO_COLOR: '1' }, timeout: timeoutMs };
   try {
@@ -810,7 +818,7 @@ export async function deleteMagpieProvider({
   const exe = resolveCliExecutable(env, null);
   if (!exe) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
   const cleanId = validateProviderId(id);
-  const data = readMagpieProvidersFile(env, home);
+  const data = requireReadableProviders(readMagpieProvidersFile(env, home));
   if (!data.records.some((item) => String(item.id) === cleanId)) {
     throw httpError(404, 'Provider 不存在', 'PROVIDER_NOT_FOUND');
   }
@@ -855,7 +863,11 @@ export async function testAllMagpieProviders({
   if (!exe) {
     return { ok: false, passed: 0, failed: 0, total: 0, results: [], error: '未找到内置 Magpie 可执行文件' };
   }
-  const { providers } = listMagpieProviders({ env, home });
+  const providerList = listMagpieProviders({ env, home });
+  if (providerList.error) {
+    return { ok: false, passed: 0, failed: 0, total: 0, results: [], error: providerList.error };
+  }
+  const { providers } = providerList;
   const results = new Array(providers.length);
   let cursor = 0;
   const workerCount = Math.max(1, Math.min(Number(concurrency) || 2, providers.length || 1));

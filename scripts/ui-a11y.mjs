@@ -345,7 +345,8 @@ async function openOverlay(cdp, kind) {
 }
 
 async function stabilizeSettingsModal(cdp) {
-  // Mask volatile text (last update-check timestamp) so visual baselines stay stable.
+  // Mask volatile text (last update-check timestamp and available update count)
+  // so visual baselines stay stable across hosts.
   await evaluate(
     cdp,
     `(() => {
@@ -355,11 +356,18 @@ async function stabilizeSettingsModal(cdp) {
       let changed = false;
       while (walker.nextNode()) {
         const node = walker.currentNode;
-        if (!node.nodeValue || !node.nodeValue.includes('上次检查')) continue;
-        const next = node.nodeValue.replace(
-          /上次检查 \\d{4}\\/\\d{1,2}\\/\\d{1,2} \\d{1,2}:\\d{2}:\\d{2}/,
-          '上次检查 2026/01/01 00:00:00',
-        );
+        if (
+          !node.nodeValue ||
+          (!node.nodeValue.includes('上次检查') && !node.nodeValue.includes('个已安装'))
+        ) {
+          continue;
+        }
+        const next = node.nodeValue
+          .replace(
+            /上次检查 \\d{4}\\/\\d{1,2}\\/\\d{1,2} \\d{1,2}:\\d{2}:\\d{2}/,
+            '上次检查 2026/01/01 00:00:00',
+          )
+          .replace(/(\\d+ 个已安装)(?: · \\d+ 个可更新)?/, '$1 · 3 个可更新');
         if (next !== node.nodeValue) {
           node.nodeValue = next;
           changed = true;

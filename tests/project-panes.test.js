@@ -6,10 +6,26 @@ import path from 'node:path';
 import { loadRuntime } from '../src/config.js';
 import { PaneManager } from '../src/pane-manager.js';
 
-function stubManager() {
-  const runtime = loadRuntime({ env: process.env });
+function stubManager(configDir) {
+  // Tests must not inherit the host AgentSplit daemon's environment: a pane
+  // cap such as AGENTSPLIT_MAX_PANES=12 would change the limits under test,
+  // and AGENTSPLIT_HOME would pull in the developer's real agent config.
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    const upper = key.toUpperCase();
+    if (
+      upper === 'AGENTSPLIT' ||
+      upper.startsWith('AGENTSPLIT_') ||
+      upper === 'ELECTRON_RUN_AS_NODE' ||
+      upper === 'OMPCODE'
+    ) {
+      delete env[key];
+    }
+  }
+  const runtime = loadRuntime({ env, configDir });
   const manager = new PaneManager({
     runtime,
+    env,
     processScan: false,
     herdrBridge: false,
     logger: { warn() {} },
@@ -26,7 +42,7 @@ function stubManager() {
 
 test('paneManager enforces maxPanes per project while allowing background projects', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-project-panes-'));
-  const manager = stubManager();
+  const manager = stubManager(path.join(root, 'config'));
   try {
     const projectA = path.join(root, 'project-a');
     const projectB = path.join(root, 'project-b');
@@ -61,7 +77,7 @@ test('paneManager enforces maxPanes per project while allowing background projec
 
 test('paneManager keeps legacy no-project limit and global hard cap', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-project-legacy-'));
-  const manager = stubManager();
+  const manager = stubManager(path.join(root, 'config'));
   try {
     for (let i = 0; i < 6; i++) {
       manager.spawn({ adapterId: 'shell', cwd: root });

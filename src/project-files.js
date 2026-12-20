@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { findExecutable } from './catalog.js';
 import { renameWithRetry, serializeFileMutation } from './file-store.js';
+import { hasLiteralBackslashPath } from './workspace.js';
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'release', 'dist', '.next', '.cache', '__pycache__']);
 const MAX_ENTRIES = 200;
@@ -29,23 +30,30 @@ function looksBinary(buffer) {
 }
 
 function toPosix(value) {
-  return String(value || '').replace(/\\/g, '/');
+  const text = String(value || '');
+  // Git paths always use forward slashes, but on POSIX a backslash can be a
+  // literal filename character and must survive a list -> open round trip.
+  return process.platform === 'win32' ? text.replace(/\\/g, '/') : text;
 }
 
 function normalizeProjectFile(root, file) {
   const raw = String(file ?? '').trim();
   if (!raw || raw.includes('\u0000')) throw httpError(400, '文件路径不合法', 'INVALID_FILE');
-  if (path.isAbsolute(raw) || /^(?:[A-Za-z]:)?[\\/]/.test(raw)) {
+  const driveRelative = process.platform === 'win32' && /^[A-Za-z]:/.test(raw);
+  if (path.isAbsolute(raw) || driveRelative || /^(?:[A-Za-z]:[\\/]|[\\/])/.test(raw)) {
     throw httpError(400, '只接受工程内相对路径', 'INVALID_FILE');
   }
-  const rel = toPosix(raw).replace(/^\.\/+/, '');
+  const rel = (hasLiteralBackslashPath(root, raw) ? raw : raw.replace(/\\/g, '/')).replace(
+    /^\.\/+/,
+    '',
+  );
   const segments = rel.split('/');
   if (!segments.length || segments.some((seg) => !seg || seg === '..')) {
     throw httpError(400, '文件路径不合法', 'INVALID_FILE');
   }
   const abs = path.resolve(root, ...segments);
   const rootAbs = path.resolve(root);
-  if (!abs.startsWith(rootAbs + path.sep)) {
+  if (!isRealPathInside(rootAbs, abs)) {
     throw httpError(400, '文件路径超出工程范围', 'INVALID_FILE');
   }
   return { rel: segments.join('/'), abs };
@@ -76,8 +84,14 @@ async function resolveProjectTarget(projectPath, relativeDir = '') {
     throw httpError(400, `目录不存在：${root}`, 'INVALID_DIR');
   }
   if (!rootStat.isDirectory()) throw httpError(400, `不是目录：${root}`, 'INVALID_DIR');
-  const clean = String(relativeDir || '').trim();
-  if (path.isAbsolute(clean)) throw httpError(400, '目录参数必须为工程内相对路径', 'INVALID_PATH');
+  const rawClean = String(relativeDir || '').trim();
+  const clean =
+    process.platform === 'win32' || hasLiteralBackslashPath(root, rawClean)
+      ? rawClean
+      : rawClean.replace(/\\/g, '/');
+  if (path.isAbsolute(clean) || (process.platform === 'win32' && /^[A-Za-z]:/.test(clean))) {
+    throw httpError(400, '目录参数必须为工程内相对路径', 'INVALID_PATH');
+  }
   const resolved = path.resolve(root, clean);
   const relative = path.relative(root, resolved);
   if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
@@ -620,6 +634,7 @@ export async function searchProjectFiles(
     ];
     const contentArgs = [
       '--line-number',
+      '--null',
       '--no-heading',
       '--color',
       'never',
@@ -681,14 +696,32 @@ export async function searchProjectFiles(
         truncated = true;
         break;
       }
-      const match = /^(.+?):(\d+):(.*)$/.exec(rawLine);
-      if (!match) continue;
-      const filePath = toPosix(match[1]).replace(/^\.\//, '');
+      // `rg --null` separates the path from line:content with NUL, so colons
+      // in a valid POSIX filename cannot be mistaken for the line delimiter.
+      let filePath = '';
+      let lineNumber = 1;
+      let text = '';
+      const nul = rawLine.indexOf('\0');
+      if (nul >= 0) {
+        filePath = rawLine.slice(0, nul);
+        const match = /^(\d+):(.*)$/.exec(rawLine.slice(nul + 1));
+        if (!match) continue;
+        lineNumber = Number(match[1]) || 1;
+        text = match[2];
+      } else {
+        // Compatibility fallback for older rg builds without NUL output.
+        const match = /^(.+?):(\d+):(.*)$/.exec(rawLine);
+        if (!match) continue;
+        filePath = match[1];
+        lineNumber = Number(match[2]) || 1;
+        text = match[3];
+      }
+      filePath = toPosix(filePath).replace(/^\.\//, '');
       if (!matcher(filePath)) continue;
       results.push({
         path: filePath,
-        line: Number(match[2]) || 1,
-        text: match[3].trim().slice(0, 240),
+        line: lineNumber,
+        text: text.trim().slice(0, 240),
         kind: 'content',
       });
     }

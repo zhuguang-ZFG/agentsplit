@@ -505,13 +505,32 @@ function insideDir(parent, child) {
 }
 
 function artifactLockIsLive(lockFile) {
-  let pid;
+  let raw;
+  let lockedAt = 0;
   try {
-    pid = Number(fs.readFileSync(lockFile, 'utf8').trim());
+    raw = fs.readFileSync(lockFile, 'utf8').trim();
+    lockedAt = fs.statSync(lockFile).mtimeMs || 0;
   } catch (err) {
     return err?.code !== 'ENOENT';
   }
-  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
+  let pid = Number(raw);
+  if (raw.startsWith('{')) {
+    try {
+      const lock = JSON.parse(raw);
+      pid = Number(lock?.pid);
+      const createdAt = Number(lock?.createdAt);
+      if (Number.isFinite(createdAt) && createdAt > 0) lockedAt = Math.max(lockedAt, createdAt);
+    } catch {
+      pid = 0;
+    }
+  }
+  // Locks are only held during a bounded copy/rename. A lock this old whose
+  // PID happens to be alive is almost certainly PID reuse after a crash.
+  // Treat an unreadable/corrupt lock the same way once it is old instead of
+  // blocking cleanup forever.
+  const stale = lockedAt > 0 && Date.now() - lockedAt > STALE_SKILL_ARTIFACT_AGE_MS;
+  if (!Number.isSafeInteger(pid) || pid <= 0) return !stale;
+  if (stale) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -929,7 +948,10 @@ export function createAgentManagementService(options = {}) {
     const protectArtifact = (file) => {
       const key = path.resolve(file);
       const lockFile = `${key}.lock`;
-      fs.writeFileSync(lockFile, `${process.pid}\n`, { encoding: 'utf8', flag: 'wx' });
+      fs.writeFileSync(lockFile, `${JSON.stringify({ pid: process.pid, createdAt: Date.now() })}\n`, {
+        encoding: 'utf8',
+        flag: 'wx',
+      });
       ACTIVE_SKILL_ARTIFACTS.add(key);
       activeArtifacts.push({ key, lockFile });
     };

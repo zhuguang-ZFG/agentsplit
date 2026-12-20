@@ -276,22 +276,39 @@ export function normalizeSettings(raw) {
   };
 }
 
-export async function readSettings(filePath) {
+function defaultSettings() {
+  return {
+    ...DEFAULT_SETTINGS,
+    shortcuts: { ...DEFAULT_SHORTCUTS },
+    embitDefault: { ...DEFAULT_EMBIT_DEFAULT },
+  };
+}
+
+async function loadSettings(filePath, { tolerateReadErrors = true } = {}) {
+  let text;
   try {
-    const parsed = JSON.parse(await fsp.readFile(filePath, 'utf8'));
-    return normalizeSettings(parsed);
-  } catch {
-    return {
-      ...DEFAULT_SETTINGS,
-      shortcuts: { ...DEFAULT_SHORTCUTS },
-      embitDefault: { ...DEFAULT_EMBIT_DEFAULT },
-    };
+    text = await fsp.readFile(filePath, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT' || tolerateReadErrors) return defaultSettings();
+    throw err;
   }
+  try {
+    return normalizeSettings(JSON.parse(text));
+  } catch {
+    // Corrupt JSON falls back to defaults; a later write repairs the file.
+    return defaultSettings();
+  }
+}
+
+export async function readSettings(filePath) {
+  return loadSettings(filePath, { tolerateReadErrors: true });
 }
 
 export function writeSettings(filePath, patch = {}) {
   return serializeFileMutation(filePath, async () => {
-    const current = await readSettings(filePath);
+    // A transient read failure must not turn a patch into defaults + patch
+    // and clobber the existing settings file. Only ENOENT means "start fresh".
+    const current = await loadSettings(filePath, { tolerateReadErrors: false });
     const cleanPatch = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
     const mergedShortcuts =
       cleanPatch.shortcuts && typeof cleanPatch.shortcuts === 'object' && !Array.isArray(cleanPatch.shortcuts)

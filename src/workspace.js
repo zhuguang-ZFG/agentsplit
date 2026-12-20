@@ -228,6 +228,23 @@ export async function discoverProjects(options = {}) {
   };
 }
 
+/**
+ * On POSIX a backslash is a legal filename character, not a separator. Keep
+ * it literal only when that exact path exists; otherwise the API accepts
+ * Windows-style separators for compatibility (and the current tests).
+ */
+export function hasLiteralBackslashPath(root, relativePath) {
+  if (process.platform === 'win32') return false;
+  const raw = String(relativePath || '');
+  if (!raw.includes('\\')) return false;
+  try {
+    fs.lstatSync(path.resolve(root, raw));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function findGitRootUp(startDir) {
   let current = path.resolve(startDir || '.');
   for (let i = 0; i < 16; i++) {

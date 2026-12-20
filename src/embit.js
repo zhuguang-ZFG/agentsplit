@@ -296,14 +296,19 @@ export function readEmbitSessions(agentExecutable, cwd, env = process.env, { lim
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 4 * 1024 * 1024) return [];
   const maxRead = 512 * 1024;
   let text = '';
+  let partialFirstLine = false;
   try {
     if (stat.size <= maxRead) {
       text = fs.readFileSync(file, 'utf8');
     } else {
+      const start = stat.size - maxRead;
       const fd = fs.openSync(file, 'r');
       try {
+        const previous = Buffer.alloc(1);
+        fs.readSync(fd, previous, 0, 1, start - 1);
+        partialFirstLine = previous[0] !== 0x0a;
         const buffer = Buffer.alloc(maxRead);
-        const bytes = fs.readSync(fd, buffer, 0, maxRead, stat.size - maxRead);
+        const bytes = fs.readSync(fd, buffer, 0, maxRead, start);
         text = buffer.subarray(0, bytes).toString('utf8');
       } finally {
         fs.closeSync(fd);
@@ -313,7 +318,9 @@ export function readEmbitSessions(agentExecutable, cwd, env = process.env, { lim
     return [];
   }
   const lines = text.split(/\r?\n/);
-  if (stat.size > maxRead) lines.shift();
+  // Only drop the first line when the tail window cut through it; if the
+  // window happens to start right after a newline it is a complete entry.
+  if (partialFirstLine) lines.shift();
   const projectKey = comparablePathKey(projectPath);
   const seen = new Set();
   const sessions = [];

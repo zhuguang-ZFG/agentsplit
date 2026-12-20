@@ -944,23 +944,37 @@ function startDaemonWatchdog() {
 }
 
 async function stopDaemonProcess() {
-  const { infoFile } = daemonContext();
+  const { configDir, infoFile } = daemonContext();
   const info = readDaemonInfo(infoFile);
   if (!info) return { ok: false, error: '未检测到后台守护进程' };
   quitting = true;
   clearInterval(daemonWatchdogTimer);
   daemonWatchdogTimer = null;
   const stopped = await requestDaemonShutdown(info, { clearPanes: true });
-  if (!stopped && isProcessAlive(info.pid)) {
-    try {
-      process.kill(info.pid, 'SIGTERM');
-    } catch {
-      // ignore
+  if (!stopped) {
+    if (isProcessAlive(info.pid)) {
+      try {
+        process.kill(info.pid, 'SIGTERM');
+      } catch {
+        // ignore
+      }
+      // Wait for the daemon process itself to exit: a graceful SIGTERM handler
+      // saves pane state during close, and unlinking before it finishes would
+      // let the just-stopped daemon recreate panes.json.
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline && isProcessAlive(info.pid)) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
     }
-    const deadline = Date.now() + 2000;
-    while (Date.now() < deadline) {
-      if (!(await checkDaemonHealth(info, { timeoutMs: 400 }))) break;
-      await new Promise((resolve) => setTimeout(resolve, 150));
+    // The HTTP shutdown path handles clearPanes itself; when that failed,
+    // clear the persisted pane state here so the next launch does not
+    // resurrect terminals from an explicit full exit.
+    for (const name of ['panes.json', 'panes.json.bak']) {
+      try {
+        fs.rmSync(path.join(configDir, name), { force: true });
+      } catch {
+        // best-effort cleanup during full exit
+      }
     }
   }
   clearDaemonInfo(infoFile, info.pid);

@@ -505,10 +505,22 @@ export class PaneManager extends EventEmitter {
     if (this.panes.size >= this.maxTotalPanes) {
       throw httpError(409, `全局最多只能同时打开 ${this.maxTotalPanes} 个窗格，请先关闭一个窗格`, 'MAX_PANES');
     }
-    const cwd = resolveWorkingDirectory(input.cwd, this.defaultCwd);
+    let cwd;
+    try {
+      cwd = resolveWorkingDirectory(typeof input.cwd === 'string' ? input.cwd : '', this.defaultCwd);
+    } catch (err) {
+      throw httpError(400, err?.message || '工作目录不存在', 'INVALID_DIR');
+    }
     const requested = input.adapterId == null || input.adapterId === '' ? 'shell' : String(input.adapterId);
     const adapter = requested === 'shell' ? null : this.runtime.catalog.byId.get(requested);
     if (requested !== 'shell' && !adapter) throw httpError(400, `未知的智能体：${requested}`);
+    if (adapter && !adapter.executablePath) {
+      throw httpError(
+        400,
+        `未检测到 ${adapter.name || adapter.id} 可执行文件，请先安装或检查 PATH`,
+        'AGENT_NOT_INSTALLED',
+      );
+    }
     const cols = clampInt(input.cols, MIN_COLS, MAX_COLS, DEFAULT_COLS);
     const rows = clampInt(input.rows, MIN_ROWS, MAX_ROWS, DEFAULT_ROWS);
     let id;
@@ -835,7 +847,12 @@ export class PaneManager extends EventEmitter {
   _quoteArg(value) {
     const text = String(value || '');
     if (!text) return '';
-    if (this.shell.kind === 'powershell' || this.shell.kind === 'cmd') {
+    if (this.shell.kind === 'powershell') {
+      // PowerShell expands $ and backticks inside double quotes; single
+      // quotes keep session paths/IDs with those characters literal.
+      return `'${text.replace(/'/g, "''")}'`;
+    }
+    if (this.shell.kind === 'cmd') {
       return `"${text.replace(/"/g, '""')}"`;
     }
     return `'${text.replace(/'/g, `'\\''`)}'`;
@@ -844,12 +861,14 @@ export class PaneManager extends EventEmitter {
   _quoteExecutable(value) {
     const exe = String(value || '');
     if (!exe) return '';
-    const needsQuote = /[\s"'&()]/.test(exe);
     if (this.shell.kind === 'powershell') {
-      return needsQuote ? `& "${exe.replace(/"/g, '`"')}"` : exe;
+      // Always use the call operator with a single-quoted path so spaces,
+      // dollar signs, apostrophes and other PowerShell metacharacters work.
+      return `& '${exe.replace(/'/g, "''")}'`;
     }
     if (this.shell.kind === 'cmd') {
-      return needsQuote ? `"${exe}"` : exe;
+      // Quoting is always safe in cmd and protects spaces and metacharacters.
+      return `"${exe}"`;
     }
     return `'${exe.replace(/'/g, `'\\''`)}'`;
   }
@@ -860,8 +879,13 @@ export class PaneManager extends EventEmitter {
     if (executable && adapter.launchTemplate) {
       return adapter.launchTemplate.replaceAll('{executable}', this._quoteExecutable(executable));
     }
-    const base = adapter.launch || adapter.command || '';
-    return base || null;
+    const command = String(adapter.command || '').trim();
+    const base = String(adapter.launch || command || '').trim();
+    if (!base) return null;
+    // When the launcher was not given extra arguments, execute the resolved
+    // path with proper quoting instead of the raw (possibly spaced) command.
+    if (executable && command && base === command) return this._quoteExecutable(executable);
+    return base;
   }
 
   _launchCommandFor(adapter, cwd = this.defaultCwd, pane = null) {
@@ -1042,6 +1066,18 @@ export class PaneManager extends EventEmitter {
           // keep launching even if config could not be read
         }
       }
+      // Re-apply after every overlay: envOverrides/spec.env are allowed for
+      // agent credentials, but must not reintroduce daemon-host internals.
+      for (const key of [
+        'ELECTRON_RUN_AS_NODE',
+        'AGENTSPLIT_DAEMON_CHILD',
+        'AGENTSPLIT_DAEMON_CWD',
+        'AGENTSPLIT_DAEMON_PORT',
+        'AGENTSPLIT_MAX_PANES',
+        'AGENTSPLIT_MAX_TOTAL_PANES',
+      ]) {
+        delete childEnv[key];
+      }
       if (this.herdrBridge) {
         childEnv.HERDR_ENV = '1';
         childEnv.HERDR_SOCKET_PATH = this.herdrBridge.envSocketValue;
@@ -1051,10 +1087,23 @@ export class PaneManager extends EventEmitter {
         delete childEnv.HERDR_SOCKET_PATH;
         delete childEnv.HERDR_PANE_ID;
       }
+      const effectiveShell = adapter ? this.shell : pane.shellProfile || this.shell;
+      // node-pty escapes quotes in argv with backslashes, which cmd.exe does
+      // not understand. Pass cmd launch commands as one raw command line and
+      // wrap it in /S quotes so cmd strips only the outer pair and keeps all
+      // inner quoted paths/arguments intact.
+      const spawnArgs =
+        process.platform === 'win32' &&
+        effectiveShell.kind === 'cmd' &&
+        Array.isArray(spec.args) &&
+        spec.args.length === 2 &&
+        spec.args[0] === '/K'
+          ? `/s /K "${spec.args[1]}"`
+          : spec.args;
       const ptyBackoffsMs = [35, 90];
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
-          proc = nodePty().spawn(spec.file, spec.args, {
+          proc = nodePty().spawn(spec.file, spawnArgs, {
             name: 'xterm-256color',
             cols: pane.cols,
             rows: pane.rows,

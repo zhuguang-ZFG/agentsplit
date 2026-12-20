@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { resolveCommandInvocation, runCommandCapture, terminateProcessTree } from './command-launch.js';
-import { findGitRootUp } from './workspace.js';
+import { findGitRootUp, hasLiteralBackslashPath } from './workspace.js';
 
 const MAX_CHANGES = 500;
 const MAX_DIFF_BYTES = 512 * 1024;
@@ -117,6 +117,49 @@ function commandFailure(err) {
 
 function nonInteractiveEnv(env) {
   return { ...(env || process.env), GIT_TERMINAL_PROMPT: '0' };
+}
+
+function literalPathspecEnv(env) {
+  return { ...(env || process.env), GIT_LITERAL_PATHSPECS: '1' };
+}
+
+function isPathInsideRoot(root, target) {
+  const rel = path.relative(path.resolve(root), path.resolve(target));
+  return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
+}
+
+async function resolveRealPathIfExists(target) {
+  try {
+    return await fsp.realpath(target);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+    throw httpError(400, '无法验证文件路径', 'INVALID_FILE');
+  }
+}
+
+async function assertRepoPathContained(gitRoot, abs, { followFinal = false } = {}) {
+  const rootReal = (await resolveRealPathIfExists(gitRoot)) || path.resolve(gitRoot);
+  // Walk up to the nearest existing ancestor so deleted tracked files still
+  // work, while any symlink/junction component that leaves the repository is
+  // rejected before git can follow it.
+  let ancestor = path.dirname(abs);
+  let parentReal = null;
+  for (;;) {
+    parentReal = await resolveRealPathIfExists(ancestor);
+    if (parentReal) break;
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) break;
+    ancestor = parent;
+  }
+  if (!parentReal || !isPathInsideRoot(rootReal, parentReal)) {
+    throw httpError(400, '文件路径超出仓库范围', 'INVALID_FILE');
+  }
+  if (followFinal) {
+    const targetReal = await resolveRealPathIfExists(abs);
+    if (targetReal && !isPathInsideRoot(rootReal, targetReal)) {
+      throw httpError(400, '文件路径超出仓库范围', 'INVALID_FILE');
+    }
+  }
 }
 
 async function requireDirectory(rawPath) {
@@ -244,21 +287,50 @@ export async function listProjectChanges(rawPath, { env = process.env, run = def
   };
 }
 
-function normalizeRelativeFile(gitRoot, file) {
+async function normalizeRelativeFile(gitRoot, file, { followFinal = false } = {}) {
   const raw = String(file ?? '').trim();
   if (!raw || raw.includes('\u0000')) throw httpError(400, '文件路径不合法', 'INVALID_FILE');
-  if (/^(?:[A-Za-z]:)?[\\/]/.test(raw)) throw httpError(400, '只接受仓库内的相对路径', 'INVALID_FILE');
-  const rel = raw.replace(/\\/g, '/').replace(/^\.\/+/, '');
+  const driveRelative = process.platform === 'win32' && /^[A-Za-z]:/.test(raw);
+  if (driveRelative || /^(?:[A-Za-z]:[\\/]|[\\/])/.test(raw)) {
+    throw httpError(400, '只接受仓库内的相对路径', 'INVALID_FILE');
+  }
+  // POSIX filenames may legally contain backslashes. When that literal path
+  // exists, keep it; otherwise continue accepting Windows-style separators.
+  const rel = (hasLiteralBackslashPath(gitRoot, raw) ? raw : raw.replace(/\\/g, '/')).replace(
+    /^\.\/+/,
+    '',
+  );
   const segments = rel.split('/');
   if (!segments.length || segments.some((seg) => !seg || seg === '..')) {
     throw httpError(400, '文件路径不合法', 'INVALID_FILE');
   }
   const abs = path.resolve(gitRoot, ...segments);
   const rootAbs = path.resolve(gitRoot);
-  if (!abs.startsWith(rootAbs + path.sep)) {
+  if (abs === rootAbs || !isPathInsideRoot(rootAbs, abs)) {
     throw httpError(400, '文件路径超出仓库范围', 'INVALID_FILE');
   }
+  await assertRepoPathContained(gitRoot, abs, { followFinal });
   return { rel: segments.join('/'), abs };
+}
+
+async function isTrackedInIndex(gitRoot, rel, env, run) {
+  try {
+    const res = await run(gitCommand(env), ['ls-files', '--error-unmatch', '--', rel], {
+      env: literalPathspecEnv(env),
+      cwd: gitRoot,
+      timeout: 10000,
+    });
+    // Real git prints the matched path and exits 0 for tracked entries. Treat
+    // an empty successful output as untracked so simple test doubles keep
+    // exercising the synthesized-diff path.
+    return Boolean(String(res?.stdout || '').trim());
+  } catch (err) {
+    // --error-unmatch exits 1 when the path is not in the index. Any other
+    // failure (missing git, timeout, corrupt index) must not turn a tracked
+    // file into a bogus synthesized "new file" diff.
+    if (Number(err?.code) === 1) return false;
+    throw httpError(502, `检查文件跟踪状态失败：${commandFailure(err)}`, 'DIFF_FAILED');
+  }
 }
 
 async function readFilePrefix(abs, maxBytes) {
@@ -313,7 +385,7 @@ export async function getProjectFileDiff(
   const projectPath = await requireDirectory(rawPath);
   const gitRoot = findGitRootUp(projectPath);
   if (!gitRoot) throw httpError(400, '当前工程不是 Git 仓库', 'NOT_GIT');
-  const { rel, abs } = normalizeRelativeFile(gitRoot, file);
+  const { rel, abs } = await normalizeRelativeFile(gitRoot, file);
   const wantStaged = staged === true || staged === 1 || staged === '1' || staged === 'true';
 
   const args = ['diff', '--no-color', '--no-ext-diff', '--no-textconv'];
@@ -322,7 +394,7 @@ export async function getProjectFileDiff(
 
   let diff = '';
   try {
-    const res = await run(gitCommand(env), args, { env, cwd: gitRoot, timeout: 20000 });
+    const res = await run(gitCommand(env), args, { env: literalPathspecEnv(env), cwd: gitRoot, timeout: 20000 });
     diff = res.stdout || '';
   } catch (err) {
     throw httpError(502, `读取 Diff 失败：${commandFailure(err)}`, 'DIFF_FAILED');
@@ -339,45 +411,48 @@ export async function getProjectFileDiff(
     } catch {
       stat = null;
     }
-    if (stat && stat.isSymbolicLink()) {
-      let target = '';
-      try {
-        target = fs.readlinkSync(abs);
-      } catch {
-        target = '';
+    // An empty unstaged diff is expected for staged-only changes and other
+    // tracked files whose worktree matches the index. Only synthesize a new
+    // file diff when git confirms the path is not tracked at all.
+    if (stat && !(await isTrackedInIndex(gitRoot, rel, env, run))) {
+      if (stat.isSymbolicLink()) {
+        let target = '';
+        try {
+          target = fs.readlinkSync(abs);
+        } catch {
+          target = '';
+        }
+        return {
+          gitRoot,
+          file: rel,
+          staged: false,
+          diff: `Symbolic link ${rel}${target ? ` -> ${target}` : ''}`,
+          binary: true,
+          truncated: false,
+          untracked: true,
+        };
       }
-      return {
-        gitRoot,
-        file: rel,
-        staged: false,
-        diff: `Symbolic link ${rel}${target ? ` -> ${target}` : ''}`,
-        binary: true,
-        truncated: false,
-        untracked: true,
-      };
-    }
-    if (stat && stat.isFile()) {
-      // lstat only checks the final component; reject paths that reach outside
-      // the repository through a symlinked/junction parent directory.
-      const rootReal = await fsp.realpath(gitRoot).catch(() => path.resolve(gitRoot));
-      const fileReal = await fsp.realpath(abs).catch(() => path.resolve(abs));
-      const comparableRoot = process.platform === 'win32' ? rootReal.toLowerCase() : rootReal;
-      const comparableFile = process.platform === 'win32' ? fileReal.toLowerCase() : fileReal;
-      if (comparableFile !== comparableRoot && !comparableFile.startsWith(comparableRoot + path.sep)) {
-        throw httpError(400, '文件路径超出仓库范围', 'INVALID_FILE');
+      if (stat.isFile()) {
+        // lstat only checks the final component; reject paths that reach outside
+        // the repository through a symlinked/junction parent directory.
+        const rootReal = await fsp.realpath(gitRoot).catch(() => path.resolve(gitRoot));
+        const fileReal = await fsp.realpath(abs).catch(() => path.resolve(abs));
+        if (!isPathInsideRoot(rootReal, fileReal)) {
+          throw httpError(400, '文件路径超出仓库范围', 'INVALID_FILE');
+        }
+        untracked = true;
+        const { buffer, totalSize } = await readFilePrefix(abs, Math.max(1, synthMaxBytes));
+        const syn = synthesizeUntrackedDiff(rel, buffer, totalSize);
+        return {
+          gitRoot,
+          file: rel,
+          staged: false,
+          diff: syn.diff,
+          binary: syn.binary,
+          truncated: syn.truncated,
+          untracked: true,
+        };
       }
-      untracked = true;
-      const { buffer, totalSize } = await readFilePrefix(abs, Math.max(1, synthMaxBytes));
-      const syn = synthesizeUntrackedDiff(rel, buffer, totalSize);
-      return {
-        gitRoot,
-        file: rel,
-        staged: false,
-        diff: syn.diff,
-        binary: syn.binary,
-        truncated: syn.truncated,
-        untracked: true,
-      };
     }
   }
 
@@ -525,9 +600,9 @@ export async function switchBranch(rawPath, name, { env = process.env, run = def
 
 export async function stageFile(rawPath, file, { env = process.env, run = defaultRun } = {}) {
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
-  const { rel } = normalizeRelativeFile(gitRoot, file);
+  const { rel } = await normalizeRelativeFile(gitRoot, file, { followFinal: true });
   try {
-    await run(gitCommand(env), ['add', '--', rel], { env, cwd: gitRoot, timeout: 15000 });
+    await run(gitCommand(env), ['add', '--', rel], { env: literalPathspecEnv(env), cwd: gitRoot, timeout: 15000 });
   } catch (err) {
     throw httpError(502, `暂存失败：${commandFailure(err)}`, 'GIT_FAILED');
   }
@@ -536,9 +611,13 @@ export async function stageFile(rawPath, file, { env = process.env, run = defaul
 
 export async function unstageFile(rawPath, file, { env = process.env, run = defaultRun } = {}) {
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
-  const { rel } = normalizeRelativeFile(gitRoot, file);
+  const { rel } = await normalizeRelativeFile(gitRoot, file);
   try {
-    await run(gitCommand(env), ['restore', '--staged', '--', rel], { env, cwd: gitRoot, timeout: 15000 });
+    await run(gitCommand(env), ['restore', '--staged', '--', rel], {
+      env: literalPathspecEnv(env),
+      cwd: gitRoot,
+      timeout: 15000,
+    });
   } catch (err) {
     throw httpError(502, `取消暂存失败：${commandFailure(err)}`, 'GIT_FAILED');
   }
@@ -548,7 +627,11 @@ export async function unstageFile(rawPath, file, { env = process.env, run = defa
 export async function stageAllFiles(rawPath, { env = process.env, run = defaultRun } = {}) {
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
   try {
-    await run(gitCommand(env), ['add', '-A', '--', '.'], { env, cwd: gitRoot, timeout: 15000 });
+    await run(gitCommand(env), ['add', '-A', '--', '.'], {
+      env: literalPathspecEnv(env),
+      cwd: gitRoot,
+      timeout: 15000,
+    });
   } catch (err) {
     throw httpError(502, `暂存全部变更失败：${commandFailure(err)}`, 'GIT_FAILED');
   }
@@ -708,7 +791,7 @@ export async function listCommits(
   if (!gitRoot) {
     return { projectPath, gitRoot: null, isGit: false, file: null, commits: [], filters: null };
   }
-  const rel = String(file || '').trim() ? normalizeRelativeFile(gitRoot, file).rel : null;
+  const rel = String(file || '').trim() ? (await normalizeRelativeFile(gitRoot, file)).rel : null;
   const args = ['log', '-n', String(max), '--format=%H%x00%h%x00%an%x00%aI%x00%D%x00%s%x1e'];
   if (cleanAuthor) args.push(`--author=${cleanAuthor}`);
   if (cleanSince) args.push(`--since=${cleanSince}`);
@@ -717,7 +800,11 @@ export async function listCommits(
   if (rel) args.push('--', rel);
   let stdout;
   try {
-    const res = await run(gitCommand(env), args, { env, cwd: gitRoot, timeout: 15000 });
+    const res = await run(gitCommand(env), args, {
+      env: rel ? literalPathspecEnv(env) : env,
+      cwd: gitRoot,
+      timeout: 15000,
+    });
     stdout = res.stdout || '';
   } catch (err) {
     const detail = commandFailure(err);
@@ -994,7 +1081,7 @@ export async function applyFileHunk(
   { reverse = false, env = process.env, run = defaultRun } = {},
 ) {
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
-  const { rel } = normalizeRelativeFile(gitRoot, file);
+  const { rel } = await normalizeRelativeFile(gitRoot, file, { followFinal: true });
   const index = Number(hunkIndex);
   if (!Number.isInteger(index) || index < 0) {
     throw httpError(400, 'Hunk 索引不合法', 'INVALID_HUNK');
@@ -1004,7 +1091,11 @@ export async function applyFileHunk(
   diffArgs.push('--', rel);
   let diffStdout = '';
   try {
-    const res = await run(gitCommand(env), diffArgs, { env, cwd: gitRoot, timeout: 20000 });
+    const res = await run(gitCommand(env), diffArgs, {
+      env: literalPathspecEnv(env),
+      cwd: gitRoot,
+      timeout: 20000,
+    });
     diffStdout = res.stdout || '';
   } catch (err) {
     throw httpError(502, `读取 Diff 失败：${commandFailure(err)}`, 'DIFF_FAILED');
@@ -1054,8 +1145,9 @@ export async function pushChanges(rawPath, { env = process.env, run = defaultRun
       if (!branch) {
         throw httpError(400, '当前处于游离 HEAD，无法自动设置上游分支', 'DETACHED_HEAD');
       }
+      const remote = await resolvePushRemote(gitRoot, branch, env, run);
       try {
-        const res = await run(gitCommand(env), ['push', '-u', 'origin', branch], {
+        const res = await run(gitCommand(env), ['push', '-u', remote, branch], {
           env: gitEnv,
           cwd: gitRoot,
           timeout: 60000,
@@ -1067,16 +1159,64 @@ export async function pushChanges(rawPath, { env = process.env, run = defaultRun
           output: `${res.stdout || ''}${res.stderr || ''}`.trim().slice(0, 2000),
         };
       } catch (retryErr) {
-        throw httpError(502, `推送失败（自动设置上游 ${branch}）：${commandFailure(retryErr)}`, 'GIT_PUSH_FAILED');
+        throw httpError(
+          502,
+          `推送失败（自动设置上游 ${branch} → ${remote}）：${commandFailure(retryErr)}`,
+          'GIT_PUSH_FAILED',
+        );
       }
     }
     throw httpError(502, `推送失败：${detail}`, 'GIT_PUSH_FAILED');
   }
 }
 
+async function resolvePushRemote(gitRoot, branch, env, run) {
+  const readConfig = async (key) => {
+    try {
+      const res = await run(gitCommand(env), ['config', '--get', key], {
+        env: nonInteractiveEnv(env),
+        cwd: gitRoot,
+        timeout: 10000,
+      });
+      return String(res?.stdout || '').trim();
+    } catch {
+      return '';
+    }
+  };
+  const configured =
+    (await readConfig(`branch.${branch}.pushRemote`)) ||
+    (await readConfig('remote.pushDefault')) ||
+    (await readConfig(`branch.${branch}.remote`));
+  if (configured) return configured;
+  try {
+    const res = await run(gitCommand(env), ['remote'], {
+      env: nonInteractiveEnv(env),
+      cwd: gitRoot,
+      timeout: 10000,
+    });
+    const remotes = String(res?.stdout || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (remotes.includes('origin')) return 'origin';
+    if (remotes.length === 1) return remotes[0];
+    if (remotes.length > 1) {
+      throw httpError(
+        409,
+        `当前分支未配置上游，且仓库存在多个远程（${remotes.join('、')}）；请先设置上游或 pushRemote`,
+        'AMBIGUOUS_PUSH_REMOTE',
+      );
+    }
+  } catch (err) {
+    if (err?.status === 409) throw err;
+    // Diagnostics are best-effort; keep the historical origin fallback.
+  }
+  return 'origin';
+}
+
 export async function discardFile(rawPath, file, { env = process.env, run = defaultRun } = {}) {
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
-  const { rel, abs } = normalizeRelativeFile(gitRoot, file);
+  const { rel, abs } = await normalizeRelativeFile(gitRoot, file);
   const before = await listProjectChanges(projectPath, { env, run });
   const entry = before.changes.find((change) => change.path === rel);
   if (entry && !entry.untracked && !entry.unstaged) {
@@ -1120,11 +1260,12 @@ export async function discardFile(rawPath, file, { env = process.env, run = defa
     }
     await fsp.rm(safeAbs, { force: true });
   } else {
+    await assertRepoPathContained(gitRoot, abs, { followFinal: true });
     const args = entry?.status === 'added' && entry?.staged
       ? ['restore', '--staged', '--worktree', '--', rel]
       : ['restore', '--worktree', '--', rel];
     try {
-      await run(gitCommand(env), args, { env, cwd: gitRoot, timeout: 15000 });
+      await run(gitCommand(env), args, { env: literalPathspecEnv(env), cwd: gitRoot, timeout: 15000 });
     } catch (err) {
       throw httpError(502, `丢弃变更失败：${commandFailure(err)}`, 'GIT_FAILED');
     }

@@ -848,7 +848,11 @@ export class ProcessSampler {
         needed = false;
       }
       if (!needed) continue;
-      const key = `${proc.pid}:${proc.createdAt || 0}`;
+      // StartTime can be unreadable (createdAt=0); include identity fields so
+      // a reused PID cannot inherit the previous process's cached cwd.
+      const key = proc.createdAt
+        ? `${proc.pid}:${proc.createdAt}`
+        : `${proc.pid}:0:${proc.name || ''}:${proc.commandLine || ''}`;
       const cached = this.cwdCache.get(key);
       if (cached && Date.now() - cached.at < this.cwdCacheTtlMs) {
         proc.cwd = cached.cwd || '';

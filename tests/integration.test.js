@@ -65,6 +65,19 @@ function spawnCli(options = {}) {
     FAKE_CLAUDE_WORK_MS: '3000',
     ...extraEnv,
   };
+  // The test may run inside an AgentSplit pane. Do not inherit the host
+  // daemon's desktop-only pane caps or Electron runtime markers.
+  for (const key of [
+    'ELECTRON_RUN_AS_NODE',
+    'AGENTSPLIT_DAEMON_CHILD',
+    'AGENTSPLIT_DAEMON_CWD',
+    'AGENTSPLIT_DAEMON_PORT',
+    'AGENTSPLIT_MAX_PANES',
+    'AGENTSPLIT_MAX_TOTAL_PANES',
+  ]) {
+    delete env[key];
+  }
+  env.AGENTSPLIT_HOME = home;
   if (process.platform === 'win32') env.AGENTSPLIT_SHELL_NO_PROFILE = '1';
   const child = spawn(
     process.execPath,
