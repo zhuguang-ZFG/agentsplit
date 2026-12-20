@@ -1,12 +1,10 @@
 import electron from 'electron';
-import updaterPkg from 'electron-updater';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startServer } from '../src/server.js';
 import { installGlobalStateExtensions } from '../src/omp-pi.js';
 import {
   checkDaemonHealth,
@@ -43,12 +41,14 @@ const {
   Notification,
   Tray,
 } = electron;
-const { autoUpdater } = updaterPkg;
-
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const ICON_PATH = path.join(ROOT, 'assets', 'icon.png');
-const APP_BUILD_ID = computeAppBuildId(ROOT);
+let cachedAppBuildId = '';
+function appBuildId() {
+  if (!cachedAppBuildId) cachedAppBuildId = computeAppBuildId(ROOT);
+  return cachedAppBuildId;
+}
 const STARTUP_SPLASH_URL = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -99,7 +99,9 @@ let updateState = {
   error: null,
   checkedAt: null,
 };
-let updateInitialized = false;
+let autoUpdater = null;
+let updaterLoadPromise = null;
+let updaterInitPromise = null;
 let updateCheckInFlight = false;
 let updateCheckTimer = null;
 let lastUpdateNotifiedVersion = null;
@@ -399,13 +401,43 @@ function setUpdateState(patch) {
   return updateSnapshot();
 }
 
+function loadAutoUpdater() {
+  if (autoUpdater) return Promise.resolve(autoUpdater);
+  if (!updaterLoadPromise) {
+    updaterLoadPromise = import('electron-updater')
+      .then((mod) => {
+        autoUpdater = mod?.autoUpdater || mod?.default?.autoUpdater || mod?.default || mod;
+        return autoUpdater;
+      })
+      .catch((err) => {
+        updaterLoadPromise = null;
+        throw err;
+      });
+  }
+  return updaterLoadPromise;
+}
+
 function initializeAutoUpdater() {
-  if (updateInitialized) return;
-  updateInitialized = true;
+  if (!updaterInitPromise) updaterInitPromise = initAutoUpdater();
+  return updaterInitPromise;
+}
+
+async function initAutoUpdater() {
   updateState.currentVersion = app.getVersion();
   if (!app.isPackaged) {
     setUpdateState({ status: 'disabled', message: '开发模式不执行自动更新（请使用安装包版本）' });
-    return;
+    return null;
+  }
+  try {
+    autoUpdater = await loadAutoUpdater();
+  } catch (err) {
+    setUpdateState({
+      status: 'error',
+      message: '自动更新初始化失败',
+      error: String(err?.message || err || '未知错误').slice(0, 400),
+      checkedAt: Date.now(),
+    });
+    return null;
   }
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
@@ -513,13 +545,15 @@ function initializeAutoUpdater() {
       checkedAt: Date.now(),
     });
   });
+  return autoUpdater;
 }
 
 async function checkForUpdates({ manual = false } = {}) {
   if (!updateSupported()) {
     return setUpdateState({ status: 'disabled', message: '当前版本不支持自动更新（请使用安装包版本）', error: null });
   }
-  initializeAutoUpdater();
+  await initializeAutoUpdater();
+  if (!autoUpdater) return updateSnapshot();
   if (updateCheckInFlight) return updateSnapshot();
   updateCheckInFlight = true;
   setUpdateState({ status: 'checking', message: '正在检查更新…', error: null, percent: null });
@@ -547,7 +581,8 @@ async function downloadUpdate() {
   if (!updateSupported()) {
     return setUpdateState({ status: 'disabled', message: '当前版本不支持自动更新', error: null });
   }
-  initializeAutoUpdater();
+  await initializeAutoUpdater();
+  if (!autoUpdater) return updateSnapshot();
   if (updateState.status !== 'available' && updateState.status !== 'downloading') {
     return setUpdateState({ error: updateState.error || '当前没有可下载的更新', message: '请先检查更新' });
   }
@@ -618,9 +653,17 @@ async function installUpdate() {
       error: String(err?.message || err || '\u5173\u95ed\u540e\u53f0\u670d\u52a1\u5931\u8d25').slice(0, 400),
     });
   }
+  const updater = autoUpdater || (await loadAutoUpdater().catch(() => null));
+  if (!updater) {
+    return setUpdateState({
+      status: 'error',
+      message: '启动更新安装失败',
+      error: '更新组件未初始化',
+    });
+  }
   setTimeout(() => {
     try {
-      autoUpdater.quitAndInstall(false, true);
+      updater.quitAndInstall(false, true);
     } catch (err) {
       setUpdateState({
         status: 'error',
@@ -755,8 +798,12 @@ async function requestDaemonShutdown(info) {
 async function ensureDaemonServer() {
   if (process.env.AGENTSPLIT_NO_DAEMON === '1') return null;
   const { configDir, infoFile, logFile } = daemonContext();
-  const expectedApp = { version: app.getVersion(), appPath: ROOT, buildId: APP_BUILD_ID };
   const existing = readDaemonInfo(infoFile);
+  const baseApp = { version: app.getVersion(), appPath: ROOT };
+  const expectedApp = {
+    ...baseApp,
+    buildId: existing && daemonMatchesApp(existing, baseApp) ? appBuildId() : '',
+  };
   if (existing) {
     if (daemonMatchesApp(existing, expectedApp)) {
       // A live daemon can briefly miss a health probe while under heavy
@@ -1411,6 +1458,7 @@ if (gotLock) {
         openAppWindow(daemon.url, daemon.baseUrl);
         startDaemonWatchdog();
       } else {
+        const { startServer } = await import('../src/server.js');
         serverHandle = await startServer({
           host: '127.0.0.1',
           port: 0,
@@ -1424,7 +1472,7 @@ if (gotLock) {
         openAppWindow(serverHandle.url, serverHandle.baseUrl);
       }
       createTray();
-      initializeAutoUpdater();
+      initializeAutoUpdater().catch(() => {});
       if (app.isPackaged && process.env.AGENTSPLIT_DISABLE_UPDATE_CHECK !== '1') {
         updateCheckTimer = setTimeout(() => {
           checkForUpdates({ manual: false }).catch(() => {});

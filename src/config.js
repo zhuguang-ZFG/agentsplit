@@ -92,11 +92,15 @@ function resolveAdapterExecutable(adapter, env, lookupCache = null) {
   return null;
 }
 
-function applyAdapterInstallState(catalog, env = process.env) {
+function applyAdapterInstallState(catalog, env = process.env, lookupCache = null) {
   const installed = new Map();
   // Share directory indexes across adapters; resolving ~30 CLIs otherwise
   // performs thousands of synchronous PATH stat calls at startup.
-  const lookupCache = { results: new Map(), indexes: new Map() };
+  if (!lookupCache || typeof lookupCache !== 'object') {
+    lookupCache = { results: new Map(), indexes: new Map() };
+  }
+  if (!lookupCache.results) lookupCache.results = new Map();
+  if (!lookupCache.indexes) lookupCache.indexes = new Map();
   for (const adapter of catalog.adapters) {
     const resolved = resolveAdapterExecutable(adapter, env, lookupCache);
     const template =
@@ -113,7 +117,6 @@ function applyAdapterInstallState(catalog, env = process.env) {
   }
   return installed;
 }
-
 /**
  * Re-resolve adapter executables after installing or removing an agent CLI,
  * mutating runtime.catalog and runtime.publicAdapters in place so existing
@@ -121,7 +124,11 @@ function applyAdapterInstallState(catalog, env = process.env) {
  */
 export function refreshRuntimeAdapters(runtime, env = runtime?.env || process.env) {
   if (!runtime?.catalog?.adapters) return runtime;
-  const installed = applyAdapterInstallState(runtime.catalog, env);
+  // Installation state changed: scan PATH afresh instead of reusing cached
+  // negative results or directory listings from startup.
+  const lookupCache = { results: new Map(), indexes: new Map() };
+  const installed = applyAdapterInstallState(runtime.catalog, env, lookupCache);
+  runtime.pathLookupCache = lookupCache;
   const publicAdapters = Array.isArray(runtime.publicAdapters) ? runtime.publicAdapters : (runtime.publicAdapters = []);
   for (const adapter of runtime.catalog.adapters) {
     const info = installed.get(adapter.id) || { installed: false, path: null };
@@ -156,7 +163,8 @@ export function loadRuntime(options = {}) {
     logger,
   });
   const errors = [...loaded.errors, ...catalog.errors, ...manifestStore.errors];
-  const installed = applyAdapterInstallState(catalog, env);
+  const pathLookupCache = { results: new Map(), indexes: new Map() };
+  const installed = applyAdapterInstallState(catalog, env, pathLookupCache);
   const publicAdapters = catalog.adapters.map((adapter) =>
     publicAdapter(adapter, {
       installed: installed.get(adapter.id).installed,
@@ -172,6 +180,7 @@ export function loadRuntime(options = {}) {
     manifestStore,
     adapters: catalog.adapters,
     publicAdapters,
+    pathLookupCache,
     shellAdapter: publicAdapter(SHELL_ADAPTER, { installed: true, path: null }),
     errors,
     isInstalled(id) {

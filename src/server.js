@@ -1,4 +1,5 @@
 import http from 'node:http';
+import dns from 'node:dns';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -439,6 +440,13 @@ function wsProtocolToken(req) {
 export async function startServer(options = {}) {
   const env = options.env || process.env;
   const logger = options.logger || console;
+  // First listen with an explicit host pays a one-off resolution/setup cost.
+  // Start it now so it overlaps module-independent synchronous setup.
+  try {
+    dns.lookup(options.host || env.AGENTSPLIT_HOST || '127.0.0.1', () => {});
+  } catch {
+    // Actual listen reports invalid hosts.
+  }
   const runtime =
     options.runtime ||
     loadRuntime({
@@ -447,9 +455,10 @@ export async function startServer(options = {}) {
       configDir: options.configDir,
       customAgents: options.customAgents,
     });
+  let shellIntegrationInfo = null;
   if (!options.paneManager) {
     try {
-      ensureShellIntegrationScripts(runtime.configDir);
+      shellIntegrationInfo = ensureShellIntegrationScripts(runtime.configDir);
     } catch (err) {
       logger.warn?.(`[agentsplit] could not write shell integration scripts: ${err?.message || err}`);
     }
@@ -487,6 +496,8 @@ export async function startServer(options = {}) {
       shellAutoIntegration: initialSettings.shellAutoIntegration === true,
       autoRestartPanes: initialSettings.autoRestartPanes === true,
       paneStateFile,
+      executableCache: runtime.pathLookupCache,
+      shellIntegrationInfo,
     });
 
   if (options.restorePanes) {
@@ -496,11 +507,25 @@ export async function startServer(options = {}) {
       logger.warn?.(`[agentsplit] could not restore panes: ${err.message}`);
     }
   }
-  if (options.initialPane !== false && manager.count() === 0) {
+  let deferredPaneTimer = null;
+  const spawnInitialPane = () => {
+    if (manager.closed || manager.count() !== 0) return;
     try {
       manager.spawn({ adapterId: 'shell', cwd: manager.defaultCwd, cols: options.cols, rows: options.rows });
     } catch (err) {
       logger.warn?.(`[agentsplit] could not open initial shell: ${err.message}`);
+    }
+  };
+  const deferPaneMs = Number(options.deferInitialPaneMs);
+  if (options.initialPane !== false && manager.count() === 0) {
+    if (Number.isFinite(deferPaneMs) && deferPaneMs >= 0) {
+      deferredPaneTimer = setTimeout(() => {
+        deferredPaneTimer = null;
+        spawnInitialPane();
+      }, deferPaneMs);
+      deferredPaneTimer.unref?.();
+    } else {
+      spawnInitialPane();
     }
   }
   manager.setClientPresence?.(false);
@@ -2585,6 +2610,8 @@ export async function startServer(options = {}) {
     // background services; release them so a failed bind (EADDRINUSE) exits
     // cleanly instead of hanging the CLI with orphan panes.
     clearInterval(heartbeat);
+    clearTimeout(deferredPaneTimer);
+    deferredPaneTimer = null;
     for (const ws of clients) {
       try {
         ws.terminate();
@@ -2633,6 +2660,8 @@ export async function startServer(options = {}) {
     if (closing) return closing;
     closing = new Promise((resolve) => {
       clearInterval(heartbeat);
+      clearTimeout(deferredPaneTimer);
+      deferredPaneTimer = null;
       clearPendingOutput();
       for (const ws of clients) {
         try {

@@ -51,6 +51,7 @@ try {
     cwd,
     initialPane: true,
     restorePanes: true,
+    deferInitialPaneMs: 100,
     magpieAutoStart: true,
     env: process.env,
     logger: console,

@@ -2,8 +2,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import pty from 'node-pty';
-import headless from '@xterm/headless';
+import { createRequire } from 'node:module';
 import { OscScanner, TERMINAL_COLOR_REPLIES } from './osc.js';
 import { detectState } from './manifest.js';
 import { selectForegroundAgent, detectAgentFromSignals, identifyProcess } from './identity.js';
@@ -37,7 +36,26 @@ import {
   REPLAY_CHAR_LIMIT,
 } from './constants.js';
 
-const { Terminal: HeadlessTerminal } = headless;
+const require = createRequire(import.meta.url);
+let ptyModule = null;
+let HeadlessTerminal = null;
+
+function nodePty() {
+  if (!ptyModule) {
+    const loaded = require('node-pty');
+    ptyModule = loaded?.spawn ? loaded : loaded?.default || loaded;
+  }
+  return ptyModule;
+}
+
+function headlessTerminalClass() {
+  if (!HeadlessTerminal) {
+    const loaded = require('@xterm/headless');
+    HeadlessTerminal = loaded?.Terminal || loaded?.default?.Terminal || loaded?.default;
+  }
+  return HeadlessTerminal;
+}
+
 const EMPTY_LIST = Object.freeze([]);
 const EMPTY_OSC_EVENTS = Object.freeze({
   title: null,
@@ -94,7 +112,12 @@ export class PaneManager extends EventEmitter {
     this.platform = options.platform || process.platform;
     this.logger = options.logger || console;
     this.defaultCwd = path.resolve(options.cwd || this.env.AGENTSPLIT_CWD || process.cwd());
-    const executableCache = { results: new Map(), indexes: new Map() };
+    const executableCache =
+      options.executableCache && typeof options.executableCache === 'object'
+        ? options.executableCache
+        : { results: new Map(), indexes: new Map() };
+    if (!executableCache.results) executableCache.results = new Map();
+    if (!executableCache.indexes) executableCache.indexes = new Map();
     this.shell =
       options.shell || resolveShell({ env: this.env, platform: this.platform, cache: executableCache });
     this.shellProfiles =
@@ -108,7 +131,10 @@ export class PaneManager extends EventEmitter {
           });
     this.shellAutoIntegration = options.shellAutoIntegration === true;
     this.autoRestartPanes = options.autoRestartPanes === true;
-    this.shellIntegrationFiles = null;
+    this.shellIntegrationInfo = options.shellIntegrationInfo || null;
+    this.shellIntegrationFiles = Array.isArray(this.shellIntegrationInfo?.files)
+      ? this.shellIntegrationInfo.files
+      : null;
     const rawMaxPanes = Number(options.maxPanes ?? this.env.AGENTSPLIT_MAX_PANES ?? MAX_PANES);
     this.maxPanes = Math.min(
       MAX_PANES_LIMIT,
@@ -1007,7 +1033,7 @@ export class PaneManager extends EventEmitter {
       const ptyBackoffsMs = [35, 90];
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
-          proc = pty.spawn(spec.file, spec.args, {
+          proc = nodePty().spawn(spec.file, spec.args, {
             name: 'xterm-256color',
             cols: pane.cols,
             rows: pane.rows,
@@ -1073,7 +1099,7 @@ export class PaneManager extends EventEmitter {
   }
 
   _createHeadlessTerminal(cols, rows) {
-    return new HeadlessTerminal({
+    return new (headlessTerminalClass())({
       cols,
       rows,
       // Match the renderer so replay snapshots retain the configured history.
@@ -1096,11 +1122,11 @@ export class PaneManager extends EventEmitter {
   _shellIntegrationInfo() {
     if (!this.shellIntegrationInfo) {
       this.shellIntegrationInfo = ensureShellIntegrationScripts(this.runtime?.configDir || this.env.AGENTSPLIT_HOME);
-      if (!Array.isArray(this.shellIntegrationFiles)) {
-        this.shellIntegrationFiles = Array.isArray(this.shellIntegrationInfo?.files)
-          ? this.shellIntegrationInfo.files
-          : [];
-      }
+    }
+    if (!Array.isArray(this.shellIntegrationFiles)) {
+      this.shellIntegrationFiles = Array.isArray(this.shellIntegrationInfo?.files)
+        ? this.shellIntegrationInfo.files
+        : [];
     }
     return this.shellIntegrationInfo;
   }

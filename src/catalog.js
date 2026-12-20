@@ -639,10 +639,11 @@ export function findExecutable(command, options = {}) {
     let names = null;
     try {
       names = new Set();
-      for (const entry of fsImpl.readdirSync(dir, { withFileTypes: true })) {
+      // Plain names are enough: candidates are still verified with isFile/
+      // access below, and skipping Dirent objects saves Windows readdir time.
+      for (const entry of fsImpl.readdirSync(dir)) {
         const name = typeof entry === 'string' ? entry : entry?.name;
         if (typeof name !== 'string') continue;
-        if (typeof entry === 'object' && entry !== null && entry.isDirectory?.()) continue;
         names.add(name.toLowerCase());
       }
     } catch (err) {
