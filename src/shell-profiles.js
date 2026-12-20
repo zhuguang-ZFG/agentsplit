@@ -16,11 +16,11 @@ function basenameOf(executable) {
   return parts[parts.length - 1] || String(executable || '');
 }
 
-function gitBashCandidates(env, platform, pathApi, find, exists) {
+function gitBashCandidates(env, platform, pathApi, find, exists, cache) {
   const candidates = [];
   const override = String(env.AGENTSPLIT_GIT_BASH || '').trim();
   if (override) {
-    const found = find(override, { env, platform }) || (exists(override) ? override : '');
+    const found = find(override, { env, platform, cache }) || (exists(override) ? override : '');
     if (found) candidates.push(found);
   }
   const roots = [
@@ -32,7 +32,7 @@ function gitBashCandidates(env, platform, pathApi, find, exists) {
     candidates.push(pathApi.join(root, 'Git', 'bin', 'bash.exe'));
     candidates.push(pathApi.join(root, 'Git', 'usr', 'bin', 'bash.exe'));
   }
-  const git = find('git.exe', { env, platform }) || find('git', { env, platform });
+  const git = find('git.exe', { env, platform, cache }) || find('git', { env, platform, cache });
   if (git) {
     const root = pathApi.dirname(pathApi.dirname(git));
     candidates.push(pathApi.join(root, 'bin', 'bash.exe'));
@@ -52,6 +52,7 @@ export function discoverShellProfiles({
   platform = process.platform,
   find = findExecutable,
   exists = fs.existsSync,
+  cache = null,
 } = {}) {
   const pathApi = platform === 'win32' ? path.win32 : path.posix;
   const profiles = [];
@@ -76,19 +77,20 @@ export function discoverShellProfiles({
   add('default', shell?.label || 'Shell', shell?.executable || '', shell?.kind || 'posix', { isDefault: true });
 
   if (platform === 'win32') {
-    const pwsh = find('pwsh.exe', { env, platform }) || find('pwsh', { env, platform });
+    const pwsh = find('pwsh.exe', { env, platform, cache }) || find('pwsh', { env, platform, cache });
     add('pwsh', 'PowerShell 7', pwsh, 'powershell');
-    const powershell = find('powershell.exe', { env, platform }) || find('powershell', { env, platform });
+    const powershell = find('powershell.exe', { env, platform, cache }) || find('powershell', { env, platform, cache });
     add('windows-powershell', 'Windows PowerShell', powershell, 'powershell');
     const cmd =
-      find(env.ComSpec || 'cmd.exe', { env, platform }) ||
+      find(env.ComSpec || 'cmd.exe', { env, platform, cache }) ||
       (env.ComSpec && exists(env.ComSpec) ? env.ComSpec : '') ||
-      find('cmd.exe', { env, platform });
+      find('cmd.exe', { env, platform, cache });
     add('cmd', '命令提示符 (cmd)', cmd, 'cmd');
-    const gitBash = gitBashCandidates(env, platform, pathApi, find, exists).find((candidate) => candidate && exists(candidate)) || '';
+    const gitBash =
+      gitBashCandidates(env, platform, pathApi, find, exists, cache).find((candidate) => candidate && exists(candidate)) || '';
     add('git-bash', 'Git Bash', gitBash, 'posix');
     const wslCandidate = pathApi.join(env.SystemRoot || 'C:\\Windows', 'System32', 'wsl.exe');
-    const wsl = find('wsl.exe', { env, platform }) || (exists(wslCandidate) ? wslCandidate : '');
+    const wsl = find('wsl.exe', { env, platform, cache }) || (exists(wslCandidate) ? wslCandidate : '');
     add('wsl', 'WSL', wsl, 'wsl');
   } else {
     for (const [id, label, name, fallbacks] of [
@@ -96,7 +98,7 @@ export function discoverShellProfiles({
       ['zsh', 'Zsh', 'zsh', ['/bin/zsh', '/usr/bin/zsh', '/usr/local/bin/zsh']],
       ['fish', 'Fish', 'fish', ['/usr/bin/fish', '/usr/local/bin/fish']],
     ]) {
-      const found = find(name, { env, platform }) || fallbacks.find((candidate) => exists(candidate)) || '';
+      const found = find(name, { env, platform, cache }) || fallbacks.find((candidate) => exists(candidate)) || '';
       add(id, label, found, 'posix');
     }
   }

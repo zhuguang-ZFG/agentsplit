@@ -94,11 +94,18 @@ export class PaneManager extends EventEmitter {
     this.platform = options.platform || process.platform;
     this.logger = options.logger || console;
     this.defaultCwd = path.resolve(options.cwd || this.env.AGENTSPLIT_CWD || process.cwd());
-    this.shell = options.shell || resolveShell({ env: this.env, platform: this.platform });
+    const executableCache = { results: new Map(), indexes: new Map() };
+    this.shell =
+      options.shell || resolveShell({ env: this.env, platform: this.platform, cache: executableCache });
     this.shellProfiles =
       Array.isArray(options.shellProfiles) && options.shellProfiles.length
         ? options.shellProfiles
-        : discoverShellProfiles({ shell: this.shell, env: this.env, platform: this.platform });
+        : discoverShellProfiles({
+            shell: this.shell,
+            env: this.env,
+            platform: this.platform,
+            cache: executableCache,
+          });
     this.shellAutoIntegration = options.shellAutoIntegration === true;
     this.autoRestartPanes = options.autoRestartPanes === true;
     this.shellIntegrationFiles = null;

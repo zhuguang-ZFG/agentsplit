@@ -851,10 +851,11 @@ export class ProcessSampler {
         const key = cacheKeys.get(proc.pid);
         if (!key) continue;
         this.cwdCache.set(key, { cwd, at: Date.now() });
-        if (this.cwdCache.size > this.maxCwdCache) {
-          const oldest = this.cwdCache.keys().next().value;
-          if (oldest !== undefined) this.cwdCache.delete(oldest);
-        }
+      }
+      while (this.cwdCache.size > this.maxCwdCache) {
+        const oldest = this.cwdCache.keys().next().value;
+        if (oldest === undefined) break;
+        this.cwdCache.delete(oldest);
       }
     }
     return map;

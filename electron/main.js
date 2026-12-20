@@ -49,6 +49,25 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const ICON_PATH = path.join(ROOT, 'assets', 'icon.png');
 const APP_BUILD_ID = computeAppBuildId(ROOT);
+const STARTUP_SPLASH_URL = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgentSplit</title>
+<style>
+html,body{margin:0;height:100%;}
+body{display:flex;align-items:center;justify-content:center;background:#eef0f5;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+.card{display:flex;flex-direction:column;align-items:center;gap:10px;padding:28px 30px;border-radius:16px;background:#fff;border:1px solid #d9e0ec;box-shadow:0 24px 80px -30px rgba(16,24,40,.35);}
+.spinner{width:28px;height:28px;border-radius:50%;border:2.5px solid rgba(56,189,248,.18);border-top-color:#0284c7;animation:spin .8s linear infinite;}
+.title{font-size:15px;font-weight:650;}
+.message{font-size:12px;color:#64748b;}
+@keyframes spin{to{transform:rotate(360deg);}}
+@media (prefers-reduced-motion:reduce){.spinner{animation:none;}}
+</style>
+</head>
+<body><div class="card" role="status" aria-live="polite"><div class="spinner" aria-hidden="true"></div><div class="title">正在启动 AgentSplit</div><div class="message">准备本地终端服务…</div></div></body>
+</html>`)}`;
 
 if (!process.env.AGENTSPLIT_MAX_PANES) {
   process.env.AGENTSPLIT_MAX_PANES = '12';
@@ -808,8 +827,10 @@ async function ensureDaemonServer() {
     }
   }
   const deadline = Date.now() + 12000;
+  const spawnedAt = Date.now();
   while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    const elapsed = Date.now() - spawnedAt;
+    await new Promise((resolve) => setTimeout(resolve, elapsed < 2000 ? 35 : 150));
     const info = readDaemonInfo(infoFile);
     if (info && daemonMatchesApp(info, expectedApp) && (await checkDaemonHealth(info, { timeoutMs: 800 }))) {
       return info;
@@ -1235,7 +1256,8 @@ function createWindow(url, origin) {
 
   mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
     // -3 is ERR_ABORTED (normal for rapid navigation/reloads).
-    if (!isMainFrame || errorCode === -3 || quitting) return;
+    const retryUrl = appUrl || url;
+    if (!isMainFrame || errorCode === -3 || quitting || !/^https?:\/\//i.test(String(retryUrl || ''))) return;
     if (loadFailures >= 3) {
       console.warn(`[agentsplit] window load failed (${errorCode} ${errorDescription || ''}); giving up after retries`);
       return;
@@ -1245,7 +1267,7 @@ function createWindow(url, origin) {
     loadRetryTimer = setTimeout(() => {
       loadRetryTimer = null;
       if (quitting || !mainWindow || mainWindow.isDestroyed()) return;
-      Promise.resolve(mainWindow.loadURL(url)).catch(() => {});
+      Promise.resolve(mainWindow.loadURL(retryUrl)).catch(() => {});
     }, 800 * loadFailures);
     loadRetryTimer.unref?.();
   });
@@ -1290,14 +1312,14 @@ function createWindow(url, origin) {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
-    if (/^https?:\/\//i.test(target) && !isSameOrigin(target, origin)) {
+    if (/^https?:\/\//i.test(target) && !isSameOrigin(target, appBaseUrl || origin)) {
       shell.openExternal(target).catch(() => {});
     }
     return { action: 'deny' };
   });
 
   mainWindow.webContents.on('will-navigate', (event, target) => {
-    if (!isSameOrigin(target, origin)) {
+    if (!isSameOrigin(target, appBaseUrl || origin)) {
       event.preventDefault();
       if (/^https?:\/\//i.test(target)) shell.openExternal(target).catch(() => {});
     }
@@ -1347,7 +1369,17 @@ function createWindow(url, origin) {
     mainWindow = null;
   });
 
-  mainWindow.loadURL(url);
+  if (url) Promise.resolve(mainWindow.loadURL(url)).catch(() => {});
+}
+
+function openAppWindow(url, origin) {
+  appUrl = url;
+  appBaseUrl = origin;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow(url, origin);
+    return;
+  }
+  Promise.resolve(mainWindow.loadURL(url)).catch(() => {});
 }
 
 async function shutdownServer() {
@@ -1372,12 +1404,11 @@ if (gotLock) {
       } catch {
         // Extension installation is best-effort.
       }
+      createWindow(STARTUP_SPLASH_URL, '');
       const daemon = await ensureDaemonServer();
       if (daemon) {
         usedDaemon = true;
-        appUrl = daemon.url;
-        appBaseUrl = daemon.baseUrl;
-        createWindow(daemon.url, daemon.baseUrl);
+        openAppWindow(daemon.url, daemon.baseUrl);
         startDaemonWatchdog();
       } else {
         serverHandle = await startServer({
@@ -1390,9 +1421,7 @@ if (gotLock) {
           magpieAutoStart: true,
           env: process.env,
         });
-        appUrl = serverHandle.url;
-        appBaseUrl = serverHandle.baseUrl;
-        createWindow(serverHandle.url, serverHandle.baseUrl);
+        openAppWindow(serverHandle.url, serverHandle.baseUrl);
       }
       createTray();
       initializeAutoUpdater();

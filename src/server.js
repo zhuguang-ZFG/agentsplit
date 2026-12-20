@@ -1,8 +1,11 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { loadRuntime } from './config.js';
@@ -152,36 +155,151 @@ function sendText(res, status, text, contentType = 'text/plain; charset=utf-8') 
   res.end(text);
 }
 
-function sendFile(res, filePath, method, cacheControl = 'no-store') {
-  let stat;
+const COMPRESSIBLE_MIME = /^(?:text\/|application\/(?:json|javascript)|image\/svg\+xml)/;
+const STATIC_CACHE_LIMIT = 64;
+const staticEncodingCache = new Map();
+const staticEncodingInflight = new Map();
+const gzipAsync = promisify(zlib.gzip);
+const brotliCompressAsync = promisify(zlib.brotliCompress);
+
+function acceptedStaticEncoding(req) {
+  const address = String(req.socket?.remoteAddress || '').toLowerCase();
+  // Loopback transfers are effectively free; compressing them would add
+  // first-load CPU latency on every startup. Compress only remote clients.
+  if (address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1') return '';
+  const header = String(req.headers['accept-encoding'] || '').toLowerCase();
+  if (!header) return '';
+  if (/\bbr\b/.test(header)) return 'br';
+  if (/\bgzip\b/.test(header)) return 'gzip';
+  return '';
+}
+
+async function compressedStatic(filePath, stat, encoding) {
+  const key = `${filePath}|${stat.size}|${stat.mtimeMs}|${encoding}`;
+  const cached = staticEncodingCache.get(key);
+  if (cached) return cached;
+  const pending = staticEncodingInflight.get(key);
+  if (pending) return pending;
+  const task = (async () => {
+    let raw;
+    try {
+      raw = await fsp.readFile(filePath);
+    } catch {
+      return null;
+    }
+    let out;
+    try {
+      out =
+        encoding === 'br'
+          ? await brotliCompressAsync(raw, {
+              params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+            })
+          : await gzipAsync(raw, { level: 6 });
+    } catch {
+      return null;
+    }
+    if (staticEncodingCache.size >= STATIC_CACHE_LIMIT) staticEncodingCache.clear();
+    staticEncodingCache.set(key, out);
+    return out;
+  })();
+  staticEncodingInflight.set(key, task);
   try {
-    stat = fs.statSync(filePath);
-    if (!stat.isFile()) throw new Error('not a file');
+    return await task;
+  } finally {
+    if (staticEncodingInflight.get(key) === task) staticEncodingInflight.delete(key);
+  }
+}
+
+async function sendFile(req, res, filePath, method, cacheControl = 'no-cache') {
+  let handle = null;
+  try {
+    handle = await fsp.open(filePath, 'r');
   } catch {
     sendText(res, 404, 'Not found');
     return;
   }
+  const release = async () => {
+    if (!handle) return;
+    const current = handle;
+    handle = null;
+    await current.close().catch(() => {});
+  };
+  let stat;
+  try {
+    stat = await handle.stat();
+    if (!stat.isFile()) throw new Error('not a file');
+  } catch {
+    await release();
+    sendText(res, 404, 'Not found');
+    return;
+  }
+  if (res.destroyed || res.writableEnded) {
+    await release();
+    return;
+  }
   const ext = path.extname(filePath).toLowerCase();
+  const contentType = MIME[ext] || 'application/octet-stream';
+  const compressible = stat.size >= 1024 && COMPRESSIBLE_MIME.test(contentType);
+  const encoding = compressible ? acceptedStaticEncoding(req) : '';
+  const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}${encoding ? `-${encoding}` : ''}"`;
+  securityHeaders(res);
+  const ifNoneMatch = req.headers['if-none-match'];
+  if (
+    ifNoneMatch &&
+    String(ifNoneMatch)
+      .split(',')
+      .some((token) => token.trim() === etag || token.trim() === '*')
+  ) {
+    await release();
+    res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl, ...(compressible ? { Vary: 'Accept-Encoding' } : {}) });
+    res.end();
+    return;
+  }
   const headers = {
-    'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Content-Type': contentType,
     'Content-Length': stat.size,
     'Cache-Control': cacheControl,
+    ETag: etag,
   };
+  if (compressible) headers.Vary = 'Accept-Encoding';
   if (method === 'HEAD') {
-    securityHeaders(res);
+    await release();
+    if (encoding) {
+      const body = await compressedStatic(filePath, stat, encoding);
+      if (!body) {
+        sendText(res, 404, 'Not found');
+        return;
+      }
+      if (res.destroyed || res.writableEnded) return;
+      headers['Content-Length'] = body.length;
+      headers['Content-Encoding'] = encoding;
+    }
     res.writeHead(200, headers);
     res.end();
     return;
   }
-  let stream;
-  try {
-    stream = fs.createReadStream(filePath);
-  } catch {
-    sendText(res, 404, 'Not found');
+  if (encoding) {
+    await release();
+    const body = await compressedStatic(filePath, stat, encoding);
+    if (!body) {
+      sendText(res, 404, 'Not found');
+      return;
+    }
+    if (res.destroyed || res.writableEnded) return;
+    headers['Content-Length'] = body.length;
+    headers['Content-Encoding'] = encoding;
+    res.writeHead(200, headers);
+    res.end(body);
     return;
   }
-  // The file can disappear or become unreadable between statSync and open.
+  if (res.destroyed || res.writableEnded) {
+    await release();
+    return;
+  }
+  // The file can disappear or become unreadable between open and read.
   // Never let the stream emit an unhandled error and crash the server.
+  const stream = handle.createReadStream({ autoClose: true });
+  handle = null;
   stream.on('error', () => {
     if (!res.headersSent) sendText(res, 404, 'Not found');
     else res.destroy();
@@ -189,7 +307,6 @@ function sendFile(res, filePath, method, cacheControl = 'no-store') {
   res.on('close', () => {
     if (!stream.destroyed) stream.destroy();
   });
-  securityHeaders(res);
   res.writeHead(200, headers);
   stream.pipe(res);
 }
@@ -2086,11 +2203,11 @@ export async function startServer(options = {}) {
       }
 
       if (pathname === '/' || pathname === '/index.html') {
-        sendFile(res, path.join(PUBLIC_DIR, 'index.html'), method);
+        await sendFile(req, res, path.join(PUBLIC_DIR, 'index.html'), method);
         return;
       }
       if (VENDOR_FILES[pathname]) {
-        sendFile(res, VENDOR_FILES[pathname], method, 'public, max-age=3600');
+        await sendFile(req, res, VENDOR_FILES[pathname], method, 'public, max-age=3600');
         return;
       }
       if (
@@ -2099,7 +2216,7 @@ export async function startServer(options = {}) {
         pathname === '/theme-dark.css' ||
         pathname === '/favicon.svg'
       ) {
-        sendFile(res, path.join(PUBLIC_DIR, pathname.slice(1)), method);
+        await sendFile(req, res, path.join(PUBLIC_DIR, pathname.slice(1)), method);
         return;
       }
       if (pathname.startsWith('/src/')) {
@@ -2113,7 +2230,7 @@ export async function startServer(options = {}) {
           sendText(res, 404, 'Not found');
           return;
         }
-        sendFile(res, filePath, method);
+        await sendFile(req, res, filePath, method);
         return;
       }
       sendText(res, 404, 'Not found');

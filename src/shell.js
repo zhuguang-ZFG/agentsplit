@@ -27,20 +27,20 @@ export function shellLabelFor(executable, kind) {
  * Pick the user's shell. Honours AGENTSPLIT_SHELL, otherwise prefers pwsh on
  * Windows and $SHELL / bash on POSIX.
  */
-export function resolveShell({ env = process.env, platform = process.platform } = {}) {
+export function resolveShell({ env = process.env, platform = process.platform, cache = null } = {}) {
   const isWin = platform === 'win32';
   let executable = '';
   let kind = isWin ? 'powershell' : 'posix';
 
   if (env.AGENTSPLIT_SHELL) {
     const override = env.AGENTSPLIT_SHELL;
-    executable = findExecutable(override, { env, platform }) || override;
+    executable = findExecutable(override, { env, platform, cache }) || override;
   } else if (isWin) {
     executable =
-      findExecutable('pwsh.exe', { env, platform }) ||
-      findExecutable('pwsh', { env, platform }) ||
-      findExecutable('powershell.exe', { env, platform }) ||
-      findExecutable('powershell', { env, platform }) ||
+      findExecutable('pwsh.exe', { env, platform, cache }) ||
+      findExecutable('pwsh', { env, platform, cache }) ||
+      findExecutable('powershell.exe', { env, platform, cache }) ||
+      findExecutable('powershell', { env, platform, cache }) ||
       env.ComSpec ||
       'cmd.exe';
   } else {

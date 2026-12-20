@@ -279,7 +279,7 @@ function buildRgGlobs({ include = [], exclude = [], types = [] }) {
   return args;
 }
 
-function execRg(rgPath, args, { cwd, env, timeout = 15000 } = {}) {
+function execRg(rgPath, args, { cwd, env, timeout = 15000, signal } = {}) {
   return new Promise((resolve, reject) => {
     execFile(
       rgPath,
@@ -288,6 +288,7 @@ function execRg(rgPath, args, { cwd, env, timeout = 15000 } = {}) {
         cwd,
         env: env || process.env,
         timeout,
+        signal,
         windowsHide: true,
         maxBuffer: 4 * 1024 * 1024,
         encoding: 'utf8',
@@ -635,10 +636,22 @@ export async function searchProjectFiles(
       cleanQuery,
       '.',
     ];
-    const [nameRes, contentRes] = await Promise.all([
-      execRg(rg, nameArgs, { cwd: root, env }),
-      execRg(rg, contentArgs, { cwd: root, env }),
-    ]);
+    const controller = new AbortController();
+    const rgTimeout =
+      Number(searchTimeoutMs) > 0 ? Math.max(50, Math.min(30000, Number(searchTimeoutMs))) : 15000;
+    let nameRes;
+    let contentRes;
+    try {
+      [nameRes, contentRes] = await Promise.all([
+        execRg(rg, nameArgs, { cwd: root, env, timeout: rgTimeout, signal: controller.signal }),
+        execRg(rg, contentArgs, { cwd: root, env, timeout: rgTimeout, signal: controller.signal }),
+      ]);
+    } catch (err) {
+      // If either rg process fails or times out, stop its sibling before
+      // falling back to the bounded Node search.
+      controller.abort();
+      throw err;
+    }
     const results = [];
     let truncated = false;
     const namePattern = regex ? new RegExp(cleanQuery, caseSensitive ? '' : 'i') : null;

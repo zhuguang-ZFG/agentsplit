@@ -612,8 +612,60 @@ export function findExecutable(command, options = {}) {
   }
 
   const dirs = pathValue.split(platform === 'win32' ? ';' : ':').filter(Boolean);
-  if (platform === 'win32') {
-    const pathext = (env.PATHEXT || '.COM;.EXE;.BAT;.CMD')
+  const isWin = platform === 'win32';
+  const pathextText = isWin ? env.PATHEXT || '.COM;.EXE;.BAT;.CMD' : '';
+  const cache =
+    options.cache && typeof options.cache === 'object' && typeof fsImpl.readdirSync === 'function'
+      ? options.cache
+      : null;
+  let cacheKey = '';
+  if (cache) {
+    if (!cache.results) cache.results = new Map();
+    if (!cache.indexes) cache.indexes = new Map();
+    cacheKey = JSON.stringify([platform, raw, pathValue, pathextText]);
+    if (cache.results.has(cacheKey)) return cache.results.get(cacheKey);
+  }
+  const finish = (found) => {
+    if (cache) cache.results.set(cacheKey, found);
+    return found;
+  };
+  // Readdir avoids stat-ing every PATH candidate at startup. Matching is
+  // case-folded only as a prefilter; the candidate is always verified with
+  // stat/access so case-sensitive POSIX filesystems keep exact semantics.
+  const namesInDir = (dir) => {
+    if (!cache) return null;
+    const key = platform + '|' + dir;
+    if (cache.indexes.has(key)) return cache.indexes.get(key);
+    let names = null;
+    try {
+      names = new Set();
+      for (const entry of fsImpl.readdirSync(dir, { withFileTypes: true })) {
+        const name = typeof entry === 'string' ? entry : entry?.name;
+        if (typeof name !== 'string') continue;
+        if (typeof entry === 'object' && entry !== null && entry.isDirectory?.()) continue;
+        names.add(name.toLowerCase());
+      }
+    } catch (err) {
+      // A missing PATH entry cannot contain a candidate; confirm with stat so
+      // unusual filesystem shims still get the regular candidate scan.
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+        let dirExists = true;
+        try {
+          fsImpl.statSync(dir);
+        } catch {
+          dirExists = false;
+        }
+        names = dirExists ? null : new Set();
+      } else {
+        names = null;
+      }
+    }
+    cache.indexes.set(key, names);
+    return names;
+  };
+
+  if (isWin) {
+    const pathext = pathextText
       .split(';')
       .map((e) => e.trim().toLowerCase())
       .filter(Boolean);
@@ -623,23 +675,29 @@ export function findExecutable(command, options = {}) {
     for (const dir of dirs) {
       const cleanDir = dir.trim().replace(/^"|"$/g, '');
       if (!cleanDir) continue;
-      if (hasExt && isFile(fsImpl, pathImpl.join(cleanDir, raw))) return pathImpl.join(cleanDir, raw);
-      for (const ext of exts) {
-        const candidate = pathImpl.join(cleanDir, raw + ext);
-        if (isFile(fsImpl, candidate)) return candidate;
+      const names = namesInDir(cleanDir);
+      const possible = (name) => !names || names.has(name.toLowerCase());
+      if (hasExt && possible(raw)) {
+        const direct = pathImpl.join(cleanDir, raw);
+        if (isFile(fsImpl, direct)) return finish(direct);
       }
-      if (!hasExt) {
+      for (const ext of exts) {
+        const name = raw + ext;
+        if (!possible(name)) continue;
+        const candidate = pathImpl.join(cleanDir, name);
+        if (isFile(fsImpl, candidate)) return finish(candidate);
+      }
+      if (!hasExt && possible(raw)) {
         const bare = pathImpl.join(cleanDir, raw);
-        if (isFile(fsImpl, bare)) return bare;
+        if (isFile(fsImpl, bare)) return finish(bare);
       }
     }
-    return null;
+    return finish(null);
   }
 
   const canExecute = (p) => {
     try {
       if (!fsImpl.statSync(p).isFile()) return false;
-      if (options.platform === 'win32') return true;
       fsImpl.accessSync(p, fs.constants.X_OK);
       return true;
     } catch {
@@ -649,10 +707,12 @@ export function findExecutable(command, options = {}) {
   for (const dir of dirs) {
     const cleanDir = dir.replace(/^"|"$/g, '');
     if (!cleanDir) continue;
+    const names = namesInDir(cleanDir);
+    if (names && !names.has(raw.toLowerCase())) continue;
     const candidate = pathImpl.join(cleanDir, raw);
-    if (canExecute(candidate)) return candidate;
+    if (canExecute(candidate)) return finish(candidate);
   }
-  return null;
+  return finish(null);
 }
 
 function isFile(fsImpl, filePath) {

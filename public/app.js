@@ -898,6 +898,7 @@ function rememberServerWorkspace(workspace) {
 async function hydrateProjectWorkspace(target) {
   if (!state.ready || !target) return null;
   const wantedKey = normalizeProjectKey(target);
+  const hadLocalLayout = Boolean(state.workspaceLayouts[wantedKey]?.layout);
   let workspace = null;
   try {
     const data = await apiFetch(`/api/project/workspace?path=${encodeURIComponent(target)}`);
@@ -909,7 +910,8 @@ async function hydrateProjectWorkspace(target) {
   rememberServerWorkspace(workspace);
   if (normalizeProjectKey(state.projectPath) !== wantedKey) return workspace;
   const savedPanes = Array.isArray(workspace.panes) ? workspace.panes : [];
-  if (savedPanes.length && activePanes().length === 0) {
+  const livePanes = activePanes();
+  if (savedPanes.length && livePanes.length === 0) {
     showToast({
       tone: 'info',
       title: '发现已保存的工程窗格',
@@ -918,6 +920,25 @@ async function hydrateProjectWorkspace(target) {
       onAction: () => restoreProjectWorkspacePanes(workspace, target),
       timeout: 9000,
     });
+  } else if (!hadLocalLayout && livePanes.length && workspace.layout) {
+    // A fresh browser/localStorage has no saved layout; adopt the server's
+    // layout snapshot instead of leaving panes in the default equal grid and
+    // then overwriting the server snapshot on the next debounced sync.
+    const liveIdMap = new Map(livePanes.map((pane) => [pane.id, pane.id]));
+    const mapped = mapLayoutPaneIds(workspace.layout, liveIdMap);
+    const reconciled = mapped ? reconcileLayout(mapped, livePanes.map((pane) => pane.id)) : null;
+    if (reconciled) {
+      state.layout = reconciled;
+      const layoutIds = new Set(collectPaneIds(state.layout));
+      const savedFocus =
+        workspace.focusedPaneId && layoutIds.has(workspace.focusedPaneId) ? workspace.focusedPaneId : null;
+      if (savedFocus) state.focusedPaneId = savedFocus;
+      else if (!state.focusedPaneId || !layoutIds.has(state.focusedPaneId)) {
+        state.focusedPaneId = firstLeaf(state.layout)?.paneId || livePanes[0]?.id || null;
+      }
+      if (state.maximizedPaneId && !layoutIds.has(state.maximizedPaneId)) state.maximizedPaneId = null;
+      renderWorkspace();
+    }
   }
   return workspace;
 }
@@ -1839,6 +1860,8 @@ function createPaneView(paneId) {
     paneId,
     paneEl,
     headerEl,
+    resourceEl: null,
+    conflictEl: null,
     host,
     exitEl,
     searchEl,
@@ -4776,6 +4799,8 @@ function updatePaneUI(paneId) {
         <button class="pane-btn ${isMax ? 'is-active' : ''}" type="button" data-pane-action="maximize" title="${isMax ? '还原窗格' : '最大化窗格'}" aria-label="${isMax ? '还原窗格' : '最大化窗格'}" aria-pressed="${isMax ? 'true' : 'false'}">${isMax ? ICON.restore : ICON.maximize}</button>
         <button class="pane-btn pane-close" type="button" data-pane-action="close" title="关闭窗格" aria-label="关闭窗格">${ICON.close}</button>
       </div>`;
+    view.resourceEl = view.headerEl.querySelector('[data-role="resource"]');
+    view.conflictEl = view.headerEl.querySelector('[data-role="conflict"]');
   }
 
   const cls = view.paneEl.classList;
@@ -5150,7 +5175,7 @@ function updatePaneStatusIndicators(paneId = null) {
   for (const id of ids) {
     const view = state.terminal.get(id);
     if (!view?.headerEl) continue;
-    const resourceEl = view.headerEl.querySelector('[data-role="resource"]');
+    const resourceEl = view.resourceEl;
     if (resourceEl) {
       const resource = state.paneResources.get(id);
       const text = formatPaneResource(resource);
@@ -5160,7 +5185,7 @@ function updatePaneStatusIndicators(paneId = null) {
         ? `窗格进程树约 ${resource.processCount} 个进程 · CPU ${Number(resource.cpuPercent || 0).toFixed(1)}% · 内存 ${formatBytesForTitle(resource.memoryBytes)}（单核百分比）`
         : '';
     }
-    const conflictEl = view.headerEl.querySelector('[data-role="conflict"]');
+    const conflictEl = view.conflictEl;
     if (conflictEl) {
       const other = inputs.find(
         (entry) =>
@@ -6266,27 +6291,32 @@ function renderProjectFiles() {
   const treeEl = els.projectTree;
   if (!treeEl) return;
   const pf = state.projectFiles;
+  const render = (html) => {
+    if (treeEl.__agentsplitHtml === html) return;
+    treeEl.__agentsplitHtml = html;
+    treeEl.innerHTML = html;
+  };
   if (!state.projectPath) {
-    treeEl.innerHTML = '<div class="project-empty">未选择工程</div>';
+    render('<div class="project-empty">未选择工程</div>');
     return;
   }
   if (pf.searchQuery) {
     if (pf.searchLoading) {
-      treeEl.innerHTML = '<div class="project-empty">正在搜索…</div>';
+      render('<div class="project-empty">正在搜索…</div>');
       return;
     }
     if (pf.searchError) {
-      treeEl.innerHTML = `<div class="gh-notice is-error">${esc(pf.searchError)}</div>`;
+      render(`<div class="gh-notice is-error">${esc(pf.searchError)}</div>`);
       return;
     }
     if (!pf.searchResults.length) {
-      treeEl.innerHTML = '<div class="project-empty">没有匹配结果</div>';
+      render('<div class="project-empty">没有匹配结果</div>');
       return;
     }
     const metaParts = [`${pf.searchResults.length} 条结果`];
     if (pf.searchEngine) metaParts.push(pf.searchEngine === 'rg' ? 'ripgrep' : 'Node');
     if (pf.searchRegex) metaParts.push('正则 · 仅内容');
-    treeEl.innerHTML =
+    render(
       `<div class="project-search-meta">${esc(metaParts.join(' · '))}</div>` +
       pf.searchResults
         .map(
@@ -6300,22 +6330,25 @@ function renderProjectFiles() {
         </div>`,
         )
         .join('') +
-      (pf.searchTruncated ? '<div class="window-hint">结果过多，已截断显示。</div>' : '');
+      (pf.searchTruncated ? '<div class="window-hint">结果过多，已截断显示。</div>' : ''),
+    );
     return;
   }
   if (pf.error) {
-    treeEl.innerHTML = `<div class="gh-notice is-error">${esc(pf.error)}</div>`;
+    render(`<div class="gh-notice is-error">${esc(pf.error)}</div>`);
     return;
   }
   if (!pf.children.has('')) {
-    treeEl.innerHTML = '<div class="project-empty">正在读取工程文件…</div>';
+    render('<div class="project-empty">正在读取工程文件…</div>');
     return;
   }
   const entries = pf.children.get('') || [];
-  treeEl.innerHTML = entries.length
-    ? renderTreeEntries(entries, 0, pf) +
-      (pf.truncated.get('') ? '<div class="window-hint">目录条目过多，已截断显示</div>' : '')
-    : '<div class="project-empty">工程目录为空</div>';
+  render(
+    entries.length
+      ? renderTreeEntries(entries, 0, pf) +
+        (pf.truncated.get('') ? '<div class="window-hint">目录条目过多，已截断显示</div>' : '')
+      : '<div class="project-empty">工程目录为空</div>',
+  );
 }
 
 async function fetchProjectTreeDir(dir = '', { force = false } = {}) {
@@ -16780,11 +16813,12 @@ function applyInitialState(data) {
 async function connectAndStart() {
   setBootLoading();
   try {
+    const settingsReady = loadSettings();
+    const snippetsReady = loadSnippets();
     const data = await apiFetch('/api/state');
     applyInitialState(data);
     syncResponsiveSidebar();
-    await loadSettings();
-    await loadSnippets();
+    await Promise.all([settingsReady, snippetsReady]);
     refreshUpdateStatus();
     if (!listenersBound) {
       bindGlobalListeners();
@@ -16793,6 +16827,7 @@ async function connectAndStart() {
     hideBootOverlay();
     state.ready = true;
     applyProjectFilesOpen();
+    await hydrateProjectWorkspace(state.projectPath);
     savePrefsNow();
     syncTrayState();
     resetProjectFiles();

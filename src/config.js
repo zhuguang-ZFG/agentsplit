@@ -66,23 +66,23 @@ function isFilePath(file) {
   }
 }
 
-function resolveAdapterExecutable(adapter, env) {
+function resolveAdapterExecutable(adapter, env, lookupCache = null) {
   if (adapter.commandEnv) {
     const override = envLookup(env, adapter.commandEnv);
     if (override) {
       const raw = String(override).trim().replace(/^["']|["']$/g, '');
       if (raw && !/[\\/]/.test(raw) && !raw.startsWith('~') && !/%[^%]+%/.test(raw)) {
-        const found = findExecutable(raw, { env });
+        const found = findExecutable(raw, { env, cache: lookupCache });
         if (found) return found;
       }
       const expanded = expandCandidatePath(raw, env);
-      const found = expanded ? findExecutable(expanded, { env }) : null;
+      const found = expanded ? findExecutable(expanded, { env, cache: lookupCache }) : null;
       if (found) return found;
     }
   }
   const executable = executableOfAdapter(adapter);
   if (executable) {
-    const found = findExecutable(executable, { env });
+    const found = findExecutable(executable, { env, cache: lookupCache });
     if (found) return found;
   }
   for (const candidate of adapter.searchPaths || []) {
@@ -94,8 +94,11 @@ function resolveAdapterExecutable(adapter, env) {
 
 function applyAdapterInstallState(catalog, env = process.env) {
   const installed = new Map();
+  // Share directory indexes across adapters; resolving ~30 CLIs otherwise
+  // performs thousands of synchronous PATH stat calls at startup.
+  const lookupCache = { results: new Map(), indexes: new Map() };
   for (const adapter of catalog.adapters) {
-    const resolved = resolveAdapterExecutable(adapter, env);
+    const resolved = resolveAdapterExecutable(adapter, env, lookupCache);
     const template =
       adapter.launchTemplate || (String(adapter.launch || '').includes('{executable}') ? String(adapter.launch).trim() : null);
     adapter.executablePath = resolved || null;
