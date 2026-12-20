@@ -2449,19 +2449,50 @@ export async function startServer(options = {}) {
   }, 30000);
   heartbeat.unref?.();
 
-  await new Promise((resolve, reject) => {
-    const onError = (err) => {
-      httpServer.removeListener('listening', onListening);
-      reject(err);
-    };
-    const onListening = () => {
-      httpServer.removeListener('error', onError);
-      resolve();
-    };
-    httpServer.once('error', onError);
-    httpServer.once('listening', onListening);
-    httpServer.listen(port, host);
-  });
+  try {
+    await new Promise((resolve, reject) => {
+      const onError = (err) => {
+        httpServer.removeListener('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        httpServer.removeListener('error', onError);
+        resolve();
+      };
+      httpServer.once('error', onError);
+      httpServer.once('listening', onListening);
+      httpServer.listen(port, host);
+    });
+  } catch (err) {
+    // manager.start()/restore already created PTYs, a sampler worker and
+    // background services; release them so a failed bind (EADDRINUSE) exits
+    // cleanly instead of hanging the CLI with orphan panes.
+    clearInterval(heartbeat);
+    for (const ws of clients) {
+      try {
+        ws.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    clients.clear();
+    try {
+      wss.close();
+    } catch {
+      // ignore
+    }
+    try {
+      manager.close();
+    } catch (closeErr) {
+      logger.warn?.(`[agentsplit] cleanup after failed listen: ${closeErr?.message || closeErr}`);
+    }
+    try {
+      magpie.dispose();
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
   httpServer.on('error', (err) => {
     logger.warn?.(`[agentsplit] http server error: ${err?.message || err}`);
   });

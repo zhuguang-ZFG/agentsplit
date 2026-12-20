@@ -2127,6 +2127,15 @@ export class PaneManager extends EventEmitter {
     }
     if (identityChanged) {
       this._clearPendingIdle(pane);
+      if (prevAgentId && nextIdentity.agentId !== prevAgentId) {
+        const sessionAgent = pane.agentSession?.agent || null;
+        if (!nextIdentity.agentId || !sessionAgent || sessionAgent === prevAgentId) {
+          // A stopped or replaced agent must not leave a session reference that
+          // would later promote a plain shell pane back into the old agent.
+          pane.agentSession = null;
+          pane.resumeSession = null;
+        }
+      }
       pane.identity = nextIdentity;
       pane.agentChangedAt = Date.now();
       pane.status = nextIdentity.agentId ? 'unknown' : 'idle';

@@ -1,7 +1,6 @@
-import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveCommandInvocation } from './command-launch.js';
+import { resolveCommandInvocation, runCommandCapture } from './command-launch.js';
 import { writeFileAtomicSync } from './file-store.js';
 
 export const DEFAULT_VERSION_TIMEOUT_MS = 4000;
@@ -130,92 +129,21 @@ export function parseSelfUpdateOutput(text, currentVersion = null) {
   return null;
 }
 
-/** Terminate a command and its descendants on timeout. */
-function killCommandTree(child, { platform, env }) {
-  if (!child) return;
-  const pid = Number(child.pid || 0);
-  if (platform === 'win32' && Number.isInteger(pid) && pid > 0) {
-    // Killing only cmd.exe on timeout leaves the wrapped CLI node process alive
-    // with inherited stdio; terminate the full tree before the parent exits.
-    const systemRoot = env?.SystemRoot || env?.windir || process.env.SystemRoot || process.env.windir || 'C:\\Windows';
-    const taskkill = path.join(systemRoot, 'System32', 'taskkill.exe');
-    try {
-      spawnSync(fs.existsSync(taskkill) ? taskkill : 'taskkill', ['/PID', String(pid), '/T', '/F'], {
-        env,
-        windowsHide: true,
-        timeout: 3000,
-        stdio: 'ignore',
-      });
-    } catch {
-      // fall back to child.kill below
-    }
-  } else if (Number.isInteger(pid) && pid > 0) {
-    try {
-      process.kill(-pid, 'SIGKILL');
-    } catch {
-      // process group may be unavailable; direct kill below still applies
-    }
-  }
-  try {
-    child.kill(platform === 'win32' ? undefined : 'SIGKILL');
-  } catch {
-    // ignore
-  }
-}
-
 /**
  * Run a short read-only command (version / update check).
  * Windows .cmd/.bat shims are invoked through cmd.exe with verbatim arguments
  * so paths containing spaces and quoted flags work without shell interpolation.
  */
 export function defaultRunCommand(command, args, { timeoutMs = DEFAULT_VERSION_TIMEOUT_MS, env = process.env, platform = process.platform } = {}) {
-  return new Promise((resolve, reject) => {
-    const normalizedArgs = (Array.isArray(args) ? args : []).map(String);
-    const childEnv = env || process.env;
-    const invocation = resolveCommandInvocation(command, normalizedArgs, { platform, env: childEnv });
-    const options = {
-      env: childEnv,
-      windowsHide: true,
-      detached: platform !== 'win32',
-      maxBuffer: 512 * 1024,
-      encoding: 'utf8',
-      ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-    };
-    let settled = false;
-    let timer = null;
-    const finish = (err, stdout, stderr) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (err) {
-        err.stdout = String(stdout || '');
-        err.stderr = String(stderr || '');
-        reject(err);
-        return;
-      }
-      resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
-    };
-    let child;
-    try {
-      child = execFile(invocation.command, invocation.args, options, (err, stdout, stderr) => {
-        finish(err, stdout, stderr);
-      });
-    } catch (err) {
-      finish(err, '', '');
-      return;
-    }
-    const limit = Number(timeoutMs);
-    if (Number.isFinite(limit) && limit > 0) {
-      timer = setTimeout(() => {
-        if (settled) return;
-        killCommandTree(child, { platform, env: childEnv });
-        const err = new Error(`命令超时（${limit}ms）`);
-        err.killed = true;
-        err.code = 'ETIMEDOUT';
-        err.timedOut = true;
-        finish(err, '', '');
-      }, limit);
-    }
+  const normalizedArgs = (Array.isArray(args) ? args : []).map(String);
+  const childEnv = env || process.env;
+  const invocation = resolveCommandInvocation(command, normalizedArgs, { platform, env: childEnv });
+  return runCommandCapture(invocation.command, invocation.args, {
+    env: childEnv,
+    platform,
+    timeoutMs,
+    maxBuffer: 512 * 1024,
+    windowsVerbatimArguments: Boolean(invocation.windowsVerbatimArguments),
   });
 }
 

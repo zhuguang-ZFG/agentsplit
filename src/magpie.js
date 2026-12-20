@@ -1,11 +1,11 @@
-import { execFile, spawn as nodeSpawn } from 'node:child_process';
+import { spawn as nodeSpawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findExecutable } from './catalog.js';
-import { resolveCommandInvocation } from './command-launch.js';
+import { resolveCommandInvocation, runCommandCapture, terminateProcessTree } from './command-launch.js';
 import { writeFileAtomicSync } from './file-store.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -169,35 +169,21 @@ function cliRun(command, args, { env, cwd, timeout = 25000, input } = {}) {
   const effectiveEnv = env || process.env;
   const invocation = resolveCommandInvocation(command, args, { env: effectiveEnv });
   if (input === undefined) {
-    return new Promise((resolve, reject) => {
-      execFile(
-        invocation.command,
-        invocation.args,
-        {
-          env: effectiveEnv,
-          cwd,
-          timeout,
-          windowsHide: true,
-          maxBuffer: 4 * 1024 * 1024,
-          encoding: 'utf8',
-          ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-        },
-        (err, stdout, stderr) => {
-          if (err) {
-            err.stdout = String(stdout || '');
-            err.stderr = String(stderr || '');
-            reject(err);
-            return;
-          }
-          resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
-        },
-      );
+    return runCommandCapture(invocation.command, invocation.args, {
+      env: effectiveEnv,
+      cwd,
+      timeoutMs: timeout,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsVerbatimArguments: Boolean(invocation.windowsVerbatimArguments),
     });
   }
+  const detached = process.platform !== 'win32';
   return new Promise((resolve, reject) => {
     const child = nodeSpawn(invocation.command, invocation.args, {
       env: effectiveEnv,
       cwd,
+      // Run POSIX shims in their own group so timeout cleanup also catches grandchildren.
+      detached,
       windowsHide: true,
       ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
@@ -218,12 +204,12 @@ function cliRun(command, args, { env, cwd, timeout = 25000, input } = {}) {
       resolve({ stdout, stderr });
     };
     const timer = setTimeout(() => {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        // ignore
-      }
+      terminateProcessTree(child, {
+        env: effectiveEnv,
+        processGroup: detached,
+      });
       const err = new Error('CLI timeout');
+      err.killed = true;
       err.code = 'ETIMEDOUT';
       finish(err);
     }, Math.max(100, timeout));

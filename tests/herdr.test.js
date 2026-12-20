@@ -187,6 +187,75 @@ test('PaneManager applies extension reports, messages, session refs and ignores 
   manager.close();
 });
 
+test('PaneManager clears a stopped agent session so shell panes stay shells after restore', () => {
+  const runtime = loadRuntime({ env: process.env });
+  const manager = new PaneManager({
+    runtime,
+    processScan: true,
+    herdrBridge: false,
+    logger: { warn() {} },
+  });
+  try {
+    const cwd = process.cwd();
+    const pane = manager._newPaneRecord({
+      id: 'p-shell',
+      title: 'Shell',
+      cwd,
+      cols: 80,
+      rows: 24,
+      requestedAdapterId: 'shell',
+    });
+    pane.running = true;
+    pane.rootPid = 100;
+    pane.proc = { write() {}, kill() {} };
+    manager.panes.set(pane.id, pane);
+    const shellProc = { pid: 100, ppid: 1, name: 'cmd.exe', commandLine: 'cmd.exe', cwd };
+    manager.sampler.enabled = true;
+    manager.sampler.updatedAt = Date.now();
+    manager.sampler.snapshot = new Map([[100, shellProc]]);
+
+    manager._onHerdrAgentSession({
+      pane_id: 'p-shell',
+      agent: 'pi',
+      source: 'agentsplit:pi',
+      agent_session_path: 'C:/sessions/shell-pane.jsonl',
+      agent_session_id: 'sess-shell',
+    });
+    manager._onHerdrAgentReport({
+      pane_id: 'p-shell',
+      agent: 'pi',
+      source: 'agentsplit:pi',
+      state: 'working',
+      seq: 1,
+    });
+    pane.processInfo = {
+      agentId: 'pi',
+      pid: 101,
+      ppid: 100,
+      name: 'node.exe',
+      commandLine: 'pi',
+      via: 'process',
+      matched: 'pi-core',
+    };
+    manager._evaluatePane(pane, { force: true });
+    assert.equal(pane.reportProcessSeen, true);
+    assert.equal(manager.getMeta('p-shell').agent.id, 'pi');
+
+    // The process scan now sees only the shell: the agent has exited.
+    pane.processInfo = null;
+    manager.sampler.snapshot = new Map([[100, shellProc]]);
+    manager._evaluatePane(pane, { force: true });
+
+    assert.equal(pane.identity.agentId, null);
+    assert.equal(pane.agentSession, null);
+    const persisted = manager._persistedPaneEntries();
+    assert.equal(persisted[0].requestedAdapterId, 'shell');
+    assert.equal(persisted[0].resumeSession, null);
+  } finally {
+    manager.close();
+  }
+});
+
 test('AgentSplit state extension reports working/blocked/idle, prompts, retries and sessions', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-ext-full-'));
   const saved = snapshotEnv();

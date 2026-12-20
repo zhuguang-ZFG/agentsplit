@@ -1,7 +1,8 @@
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { resolveCommandInvocation, runCommandCapture, terminateProcessTree } from './command-launch.js';
 import { findGitRootUp } from './workspace.js';
 
 const MAX_CHANGES = 500;
@@ -22,10 +23,15 @@ function gitCommand(env) {
 
 export function runWithInput(command, args, { env, cwd, timeout = 15000, input = '' } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      env: env || process.env,
+    const childEnv = env || process.env;
+    const invocation = resolveCommandInvocation(command, args, { env: childEnv });
+    const detached = process.platform !== 'win32';
+    const child = spawn(invocation.command, invocation.args, {
+      env: childEnv,
       cwd,
+      detached,
       windowsHide: true,
+      ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     let stdout = '';
     let stderr = '';
@@ -43,23 +49,20 @@ export function runWithInput(command, args, { env, cwd, timeout = 15000, input =
       }
       resolve({ stdout, stderr });
     };
+    const killTree = () =>
+      terminateProcessTree(child, {
+        env: childEnv,
+        processGroup: detached,
+      });
     timer = setTimeout(() => {
-      try {
-        child.kill();
-      } catch {
-        // ignore
-      }
+      killTree();
       const err = new Error(`命令超时（${timeout}ms）`);
       err.killed = true;
       finish(err);
     }, timeout);
     const failOutputLimit = () => {
       if (settled) return;
-      try {
-        child.kill();
-      } catch {
-        // ignore
-      }
+      killTree();
       const err = new Error(`命令输出超过 ${MAX_RUN_OUTPUT_CHARS / (1024 * 1024)} MB 上限`);
       err.code = 'OUTPUT_LIMIT';
       finish(err);
@@ -95,28 +98,11 @@ function defaultRun(command, args, { env, cwd, timeout = 15000, input = null } =
   if (input !== null && input !== undefined) {
     return runWithInput(command, args, { env, cwd, timeout, input });
   }
-  return new Promise((resolve, reject) => {
-    execFile(
-      command,
-      args,
-      {
-        env: env || process.env,
-        cwd,
-        timeout,
-        windowsHide: true,
-        maxBuffer: 16 * 1024 * 1024,
-        encoding: 'utf8',
-      },
-      (err, stdout, stderr) => {
-        if (err) {
-          err.stdout = String(stdout || '');
-          err.stderr = String(stderr || '');
-          reject(err);
-          return;
-        }
-        resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
-      },
-    );
+  return runCommandCapture(command, args, {
+    env: env || process.env,
+    cwd,
+    timeoutMs: timeout,
+    maxBuffer: 16 * 1024 * 1024,
   });
 }
 

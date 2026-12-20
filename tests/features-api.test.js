@@ -140,6 +140,69 @@ test('malformed Host headers return 400 without stopping the server', { timeout:
   }
 });
 
+test('startServer releases panes and Magpie when the port is already in use', { timeout: 10000 }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-bind-fail-'));
+  const blocker = net.createServer();
+  await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+  const port = blocker.address().port;
+  let started = 0;
+  let closed = 0;
+  let disposed = 0;
+  const manager = {
+    defaultCwd: root,
+    maxPanes: 6,
+    idleSettleMs: 0,
+    sampler: { enabled: false },
+    shell: { label: 'Shell', kind: 'posix', basename: 'sh' },
+    count: () => 1,
+    on: () => {},
+    start: () => {
+      started += 1;
+    },
+    setClientPresence: () => {},
+    close: () => {
+      closed += 1;
+    },
+    listPanes: () => [],
+    listShellProfiles: () => [],
+  };
+  const magpie = {
+    dispose: () => {
+      disposed += 1;
+    },
+  };
+  const runtime = {
+    configDir: path.join(root, 'config'),
+    catalog: { byId: new Map(), adapters: [] },
+    publicAdapters: [],
+    errors: [],
+    shellAdapter: {},
+  };
+  try {
+    await assert.rejects(
+      startServer({
+        host: '127.0.0.1',
+        port,
+        token: '',
+        initialPane: false,
+        processScan: false,
+        runtime,
+        paneManager: manager,
+        magpieManager: magpie,
+        env: { ...process.env, AGENTSPLIT_MAGPIE_AUTOSTART: '0' },
+        logger: { warn() {}, error() {} },
+      }),
+      (err) => err?.code === 'EADDRINUSE',
+    );
+    assert.equal(started, 1);
+    assert.equal(closed, 1, 'manager must be closed when listen fails');
+    assert.equal(disposed, 1, 'Magpie must be disposed when listen fails');
+  } finally {
+    await new Promise((resolve) => blocker.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('websocket presence broadcasts connected clients and recent pane input to peers', { timeout: 20000 }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-presence-api-'));
   let handle = null;

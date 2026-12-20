@@ -1,8 +1,8 @@
-import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { runCommandCapture } from './command-launch.js';
 import { findGitRootUp } from './workspace.js';
 
 const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
@@ -91,28 +91,11 @@ function expandHome(raw, home) {
 }
 
 function defaultRun(command, args, { env, cwd, timeout = 30000 } = {}) {
-  return new Promise((resolve, reject) => {
-    execFile(
-      command,
-      args,
-      {
-        env: env || process.env,
-        cwd,
-        timeout,
-        windowsHide: true,
-        maxBuffer: 4 * 1024 * 1024,
-        encoding: 'utf8',
-      },
-      (err, stdout, stderr) => {
-        if (err) {
-          err.stdout = String(stdout || '');
-          err.stderr = String(stderr || '');
-          reject(err);
-          return;
-        }
-        resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
-      },
-    );
+  return runCommandCapture(command, args, {
+    env: env || process.env,
+    cwd,
+    timeoutMs: timeout,
+    maxBuffer: 4 * 1024 * 1024,
   });
 }
 

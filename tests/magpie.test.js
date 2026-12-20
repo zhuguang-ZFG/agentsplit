@@ -34,6 +34,7 @@ import {
   resolveMagpieApiKey,
   resolveMagpieExecutable,
   resolveMagpieUrl,
+  runMagpieCli,
   selectMagpieModel,
 } from '../src/magpie.js';
 
@@ -422,6 +423,18 @@ test('manager stop cancels an in-flight start and kills its spawned child', asyn
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('runMagpieCli timeout terminates an interactive CLI process', { timeout: 10000 }, async () => {
+  const started = Date.now();
+  await assert.rejects(
+    runMagpieCli(process.execPath, ['-e', 'process.stdin.resume(); setTimeout(() => {}, 30000)'], {
+      timeout: 300,
+      input: 'secret\n',
+    }),
+    (err) => err.code === 'ETIMEDOUT' && err.killed === true && /CLI timeout/.test(err.message),
+  );
+  assert.ok(Date.now() - started < 5000, 'timeout must settle promptly');
 });
 
 test('manager does not send the local Magpie key to a remote gateway URL', async () => {

@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
-import { execFile, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { resolveCommandInvocation } from './command-launch.js';
+import { resolveCommandInvocation, runCommandCapture } from './command-launch.js';
 import { renameSyncWithRetry } from './file-store.js';
 import { resolveMagpieApiKey, resolveMagpieUrl } from './magpie.js';
 
@@ -1584,29 +1584,12 @@ function commandFailure(err) {
 }
 
 function defaultEmbitRun(command, args, { env = process.env, cwd, timeout = 30000, windowsVerbatimArguments = false } = {}) {
-  return new Promise((resolve, reject) => {
-    execFile(
-      command,
-      args,
-      {
-        env,
-        cwd,
-        timeout,
-        windowsHide: true,
-        maxBuffer: 4 * 1024 * 1024,
-        encoding: 'utf8',
-        ...(windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-      },
-      (err, stdout, stderr) => {
-        if (err) {
-          err.stdout = String(stdout || '');
-          err.stderr = String(stderr || '');
-          reject(err);
-          return;
-        }
-        resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
-      },
-    );
+  return runCommandCapture(command, args, {
+    env,
+    cwd,
+    timeoutMs: timeout,
+    maxBuffer: 4 * 1024 * 1024,
+    windowsVerbatimArguments: Boolean(windowsVerbatimArguments),
   });
 }
 
