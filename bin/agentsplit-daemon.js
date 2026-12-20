@@ -23,15 +23,31 @@ const cwd = process.env.AGENTSPLIT_DAEMON_CWD ? process.env.AGENTSPLIT_DAEMON_CW
 let handle = null;
 let stopping = false;
 
-async function shutdown() {
+async function shutdown(options = {}) {
   if (stopping) return;
   stopping = true;
+  let forceTimer = null;
   try {
-    await handle?.close();
+    const closeTask = Promise.resolve(handle?.close(options)).catch(() => {});
+    const forceExit = new Promise((resolve) => {
+      forceTimer = setTimeout(resolve, 3000);
+      forceTimer.unref?.();
+    });
+    await Promise.race([closeTask, forceExit]);
   } catch {
     // ignore
   } finally {
+    clearTimeout(forceTimer);
     clearDaemonInfo(infoFile, process.pid);
+    if (process.platform === 'win32') {
+      // process.exit() can deadlock during node-pty/ConPTY worker teardown;
+      // terminating through the OS guarantees the daemon stops promptly.
+      try {
+        process.kill(process.pid, 'SIGTERM');
+      } catch {
+        // fall through
+      }
+    }
     process.exit(0);
   }
 }
@@ -49,13 +65,12 @@ try {
     port: Number(process.env.AGENTSPLIT_DAEMON_PORT || 0),
     token,
     cwd,
-    initialPane: true,
+    initialPane: false,
     restorePanes: true,
-    deferInitialPaneMs: 100,
     magpieAutoStart: true,
     env: process.env,
     logger: console,
-    onDaemonShutdown: () => shutdown(),
+    onDaemonShutdown: (options) => shutdown(options),
   });
   writeDaemonInfo(infoFile, {
     pid: process.pid,

@@ -238,9 +238,24 @@ export class PaneManager extends EventEmitter {
     if (this.ownsSampler) this.sampler.setSuspended?.(!active);
   }
 
-  close() {
+  _clearPersistedPanes() {
+    clearTimeout(this.persistTimer);
+    this.persistTimer = null;
+    if (!this.paneStateFile) return;
+    for (const file of [this.paneStateFile, `${this.paneStateFile}.bak`]) {
+      try {
+        fs.rmSync(file, { force: true });
+      } catch {
+        // ignore cleanup errors; shutdown still terminates panes
+      }
+    }
+    this.lastPersistedJson = null;
+  }
+
+  close({ clearPanes = false } = {}) {
     if (this.closed) return;
-    this._savePersistedPanes();
+    if (clearPanes) this._clearPersistedPanes();
+    else this._savePersistedPanes();
     this.closed = true;
     clearTimeout(this.persistTimer);
     this.persistTimer = null;
@@ -593,7 +608,10 @@ export class PaneManager extends EventEmitter {
         const stat = fs.statSync(file);
         if (!stat.isFile() || stat.size > 2 * 1024 * 1024) continue;
         const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-        if (!data || typeof data !== 'object' || !Array.isArray(data.panes)) continue;
+        // Version 2 is written only by builds that also support explicit
+        // full-exit clearing. Legacy v1 state came from builds that restored
+        // panes unexpectedly after a full exit, so ignore it on upgrade.
+        if (!data || typeof data !== 'object' || data.version !== 2 || !Array.isArray(data.panes)) continue;
         if (file !== this.paneStateFile) this.logger?.warn?.('[agentsplit] recovered pane state from backup');
         return data;
       } catch {
@@ -705,7 +723,7 @@ export class PaneManager extends EventEmitter {
     if (!this.paneStateFile) return;
     clearTimeout(this.persistTimer);
     this.persistTimer = null;
-    const payload = JSON.stringify({ version: 1, panes: this._persistedPaneEntries() }, null, 2);
+    const payload = JSON.stringify({ version: 2, panes: this._persistedPaneEntries() }, null, 2);
     if (payload === this.lastPersistedJson) return;
     const temp = `${this.paneStateFile}.${process.pid}.tmp`;
     try {

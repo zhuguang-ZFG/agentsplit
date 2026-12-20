@@ -752,9 +752,11 @@ export async function startServer(options = {}) {
             sendJson(res, 404, { error: '后台守护未启用' });
             return;
           }
-          sendJson(res, 200, { ok: true });
+          const clearPanes =
+            url.searchParams.get('clearPanes') === '1' || url.searchParams.get('clearPanes') === 'true';
+          sendJson(res, 200, { ok: true, clearPanes });
           setTimeout(() => {
-            Promise.resolve(options.onDaemonShutdown()).catch(() => {});
+            Promise.resolve(options.onDaemonShutdown({ clearPanes })).catch(() => {});
           }, 80);
           return;
         }
@@ -2656,7 +2658,7 @@ export async function startServer(options = {}) {
   const url = token ? `${baseUrl}/#token=${encodeURIComponent(token)}` : `${baseUrl}/`;
 
   let closing = null;
-  const close = () => {
+  const close = (closeOptions = {}) => {
     if (closing) return closing;
     closing = new Promise((resolve) => {
       clearInterval(heartbeat);
@@ -2676,7 +2678,7 @@ export async function startServer(options = {}) {
       } catch {
         // ignore
       }
-      manager.close();
+      manager.close(closeOptions);
       try {
         magpie.dispose();
       } catch {

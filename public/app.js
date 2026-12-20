@@ -15630,20 +15630,34 @@ function openProjectPickerFromTopbar() {
   openProjectPicker({
     initialPath: state.projectPath || state.defaultCwd || state.home,
     selectLabel: '使用此目录并继续',
+    subtitle:
+      '选择本机工程文件夹，或从 GitHub 克隆仓库；确认后设为当前工程：已有运行中的窗格会直接显示，空工程则打开启动器。',
     onSelect: (selected) => {
       setProjectPath(selected);
+      const panes = activePanes();
+      if (panes.length > 0) {
+        showToast({
+          tone: 'success',
+          title: `已切换到工程「${projectNameOf(selected)}」`,
+          text: `已显示该工程保存的 ${panes.length} 个窗格；需要新增窗格时点击顶栏「启动 Agent」。`,
+          timeout: 3200,
+        });
+        return;
+      }
       openLaunchModal(null, { cwd: selected });
     },
   });
 }
 
-function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使用此目录' } = {}) {
+function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使用此目录', subtitle = '' } = {}) {
   const startPath = String(initialPath || state.projectPath || state.defaultCwd || state.home || '').trim();
   const sep = state.platform === 'win32' ? '\\' : '/';
   const homeBase = String(state.home || state.defaultCwd || '').replace(/[\\/]+$/, '');
   const defaultCloneDir = homeBase ? `${homeBase}${sep}projects` : 'projects';
+  const description =
+    subtitle || '选择本机工程文件夹，或从 GitHub 克隆仓库；确认后会设为当前工程，并在该目录中启动智能体或终端。';
   const html = `
-    ${modalHeader('选择工程', '选择本机工程文件夹，或从 GitHub 克隆仓库；确认后会设为当前工程，并在该目录中启动智能体或终端。')}
+    ${modalHeader('选择工程', description)}
     <div class="modal-body">
       <div class="picker-tabs" role="tablist" aria-label="工程来源">
         <button class="picker-tab is-active" type="button" role="tab" aria-selected="true" data-picker-tab="local">本机目录</button>
@@ -16493,6 +16507,7 @@ function openLaunchModal(preselectId, options = {}) {
       modal.querySelector('#launch-pick-project').addEventListener('click', () => {
         openProjectPicker({
           initialPath: cwdInput.value.trim() || state.projectPath || state.defaultCwd,
+          subtitle: '选择启动器的工作目录；只更新工程目录输入框，不会切换当前工程或隐藏已有终端。',
           onSelect: (selected) => {
             // Only update the launcher target. Switching the workspace here
             // would hide the current terminal before the user clicks Start.

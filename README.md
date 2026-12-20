@@ -83,7 +83,7 @@ npm run web -- --port 4310 --cwd D:/projects/my-app
 npm run check
 ```
 
-首次启动会自动显示三步新手引导；默认工作目录打开一个 Shell 窗格。点击顶栏工程名或「启动 Agent」即可选择工程并启动 agent。
+首次启动会自动显示三步新手引导；空白会话不会自动创建终端，点击顶栏「启动 Agent」或空状态中的启动按钮再选择工具与工作目录。桌面守护仅在守护重启 / 自动更新时恢复上次保存的窗格；显式「彻底退出（关闭所有终端与守护）」会清空恢复状态，下次启动保持空白直到手动启动。
 
 ### 安装包
 
@@ -115,7 +115,7 @@ npm run release -- --build --publish # 一步构建、校验并发布
   - **最近工程**：每次选择或成功启动后自动记忆（最多 8 个）。
   - **发现的 Git 工程**：自动扫描主目录（深度 1–2）及 `AGENTSPLIT_PROJECT_ROOTS` 指定的目录；跳过隐藏目录、`node_modules`、`AppData`、`Library` 等。
   - **GitHub 仓库**：切换到「GitHub 仓库」页签，输入 `https://github.com/owner/repo`、`git@github.com:owner/repo.git` 或 `owner/repo`，填写克隆父目录（默认 `~/projects`），点击「克隆并打开」。已登录 GitHub CLI（`gh auth login`）时优先使用 `gh repo clone`（支持私有仓库），并在「我的 GitHub 仓库」中列出账号下仓库；未安装或未登录 `gh` 时回退 `git clone` 克隆公开仓库。克隆先写入隐藏暂存目录，成功后再移动到 `<父目录>/<仓库名>`；失败自动清理，目标目录已存在返回 `409 TARGET_EXISTS`。输入框旁「在 GitHub 打开」用系统浏览器打开仓库页。
-- 确认后该目录成为**当前工程**：顶栏立即更新，并打开启动器，工程目录自动填入。取消启动器也不影响当前工程。
+- 确认后该目录成为**当前工程**：顶栏立即更新；若该工程已有运行中的窗格则直接显示这些窗格，空工程则打开启动器并自动填入工程目录。取消启动器也不影响当前工程。
 - 启动器内也有「选择工程…」按钮；从启动器进入选择器再取消会恢复原来的启动器状态（工具、分屏方向不变）；选择目录阶段不会提前切换当前工程。
 - 启动器是显式操作：只有点击「启动」按钮才会创建窗格，在目录输入框按 Enter 不会误触发启动。
 - 在启动器中选择当前工程之外的目录时，新窗格仍以该目录为工作目录在当前工作区分屏启动，不切换工程，也不会替换已有终端。
@@ -221,7 +221,7 @@ npm run release -- --build --publish # 一步构建、校验并发布
   - 否则运行在 **完整模式**：直接通过 `pane.report_agent` / `pane.report_agent_session` 上报 `working / blocked / idle`、阻塞原因（UI/权限提示、工具审批、ask 提问、可重试错误）与会话路径/ID，不再回退为仅识别身份。
 - 由于全局扩展会被 Pi / OMP 自动发现，**在 Shell 窗格中手动输入 `pi` / `omp` 也会加载并上报状态与会话引用**（AgentSplit 为所有窗格注入 `HERDR_*` 环境变量）。
 - 扩展上报优先于屏幕清单规则；即使进程树尚未刷新，也可用扩展上报的 agent 身份立即识别；进程树确认退出后清除过期上报。
-- **窗格与会话自动恢复**：应用退出时把窗格列表保存到 `<AGENTSPLIT_HOME>/panes.json`（id、标题、工程目录、启动类型、Pi/OMP 会话路径/ID），下次启动自动重建窗格并对齐客户端布局；手动重启窗格或应用重启后 Pi/OMP 会话自动恢复：Pi 使用 `--session <path>`（路径不存在时 `--session-id <id>`），OMP 使用 `--resume=<path>`（路径不存在时 `--session-id=<id>`）。其他 agent 以新会话重启；外部终端会话仍不嵌入。
+- **窗格与会话自动恢复**：服务重启 / 自动更新替换守护时把窗格列表保存到 `<AGENTSPLIT_HOME>/panes.json`（id、标题、工程目录、启动类型、Pi/OMP 会话路径/ID），下次启动自动重建窗格并对齐客户端布局；手动重启窗格或应用重启后 Pi/OMP 会话自动恢复：Pi 使用 `--session <path>`（路径不存在时 `--session-id <id>`），OMP 使用 `--resume=<path>`（路径不存在时 `--session-id=<id>`）。其他 agent 以新会话重启；外部终端会话仍不嵌入。通过托盘「彻底退出（关闭所有终端与守护）」或设置中心「停止后台守护并退出应用」属于显式完全结束：会删除 `panes.json` 与 `.bak` 并丢弃自动恢复状态，下次启动不会重建此前窗格。窗格状态采用 v2 格式；旧版 v1 状态（此前会在彻底退出后仍恢复窗格）升级后会被忽略，不再自动重建。
 - 可通过 `AGENTSPLIT_HERDR_BRIDGE=0` 禁用状态通道与扩展注入，`AGENTSPLIT_INSTALL_EXTENSIONS=0` 仅禁用全局扩展文件安装。
 
 ### 已覆盖工具（29 个 + Shell）
@@ -431,7 +431,7 @@ flowchart LR
 | `GET` | `/api/git/stash/diff?path=&index=` | 查看指定 Stash 的 unified Diff（优先 `--include-untracked`，过长截断） |
 | `POST` | `/api/git/hunk` | `{ path, file, hunkIndex, reverse? }`：仅暂存/取消暂存一个 Change Hunk（`git apply --cached [--reverse]` 经 stdin） |
 | `POST` | `/api/git/stash` | `{ path, action: "push"|"pop"|"apply"|"drop", message?, includeUntracked?, keepIndex?, index? }`：创建或操作 Stash（无变更 `409 NOTHING_TO_STASH`、冲突 `409 STASH_CONFLICT`） |
-| `POST` | `/api/daemon/shutdown` | 停止后台守护（仅供守护自身进程处理；Electron 通过 IPC 查询状态/启动/停止） |
+| `POST` | `/api/daemon/shutdown[?clearPanes=1]` | 停止后台守护（仅供守护自身进程处理；`clearPanes=1` 时同步删除 `panes.json`/`.bak` 不再自动恢复，Electron 彻底退出时使用；更新/重启替换默认保留） |
 | `POST` | `/api/embit/configure` | `{ path, model, baseUrl?, providerType?, apiKeyEnv?, credentialStore? }`：改写 Embit 项目 `.embit/config.toml` 的默认模型与 provider |
 | `POST` | `/api/embit/credential` | `{ path, action: "save"|"clear"|"secure", apiKeyEnv?, apiKey? }`：保存/清除本地凭据或把明文凭据迁移为 Windows DPAPI（不返回 Key） |
 | `POST` | `/api/embit/doctor` | `{ path }`：本地只读诊断：运行时/配置/MCP/网关检查、模型与凭据状态、ESP-IDF 工具链与 esptool/OpenOCD/GDB/串口摘要及修复建议（不访问 VPS、不打开串口设备） |
@@ -556,7 +556,7 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 
 - 识别依赖进程快照 + 屏幕规则：同一窗格同时运行多个 agent，或通过 VM / 容器完全隐藏子进程时，按「最浅层 + 最新创建」近似；Windows 上最多有约 2.5 秒识别延迟（可通过 `AGENTSPLIT_PROCESS_INTERVAL_MS` 调整）。
 - 状态规则随 agent 版本演进；若屏幕改版导致规则未命中，会显示「空闲（兜底）」而不是乱猜；可更新 `~/.agentsplit/manifests/` 下的清单。
-- 应用退出会结束由应用直接启动的窗格进程；桌面版关闭主窗口默认隐藏到系统托盘，需从托盘菜单「退出 AgentSplit」或设置中心的「停止后台守护并退出应用」真正退出；启用后台守护进程后，守护与其窗格在窗口关闭后继续运行，重新打开应用会自动连接；守护状态保存在 `<AGENTSPLIT_HOME>/daemon.json`。
+- 应用退出会结束由应用直接启动的窗格进程；桌面版关闭主窗口默认隐藏到系统托盘，需从托盘菜单或设置中心的「停止后台守护并退出应用」真正退出；启用后台守护进程后，守护与其窗格在窗口关闭后继续运行，重新打开应用会自动连接；显式「彻底退出（关闭所有终端与守护）」会清空 `panes.json`/`.bak`，下次启动不再重建旧窗格；守护状态保存在 `<AGENTSPLIT_HOME>/daemon.json`。
 - 自动更新依赖 GitHub Release 中的 `latest.yml` / `latest-mac.yml` / `latest-linux.yml`、安装包与 `.blockmap` 资产；Windows NSIS 安装包默认未签名（配置 `CSC_LINK` / `CSC_KEY_PASSWORD` 可启用签名），macOS 公证/签名与 Linux 签名需另行配置证书；未签名时更新安装可能出现系统未知发布者/安全提示。Windows 自动更新已验证，macOS/Linux 更新链路随跨平台构建产物发布但尚未在真实已安装的 macOS/Linux 桌面上完成升级验证。
 - 跨平台 CI 在 Ubuntu 24.04 / macOS 上运行完整 `npm test`、Electron UI smoke（Linux 使用 xvfb）并构建 AppImage / deb / dmg / zip；Windows 专属行为（ConPTY、PEB、Clink AutoRun、Win 安装包静默安装等）仍主要在 Windows 上验证，zsh/fish 运行时脚本测试在缺少对应可执行文件时跳过。
 - 跨平台安装包通过 `npm run fetch:magpie` 下载并校验对应平台的 Magpie CLI（win32/darwin/linux 的 x64 与 arm64）；离线环境或下载失败时仍可设置 `AGENTSPLIT_MAGPIE` 指向外部可执行文件。Magpie 自动重启仅在托管进程曾经健康启动后触发，外部已有网关仍只复用、不接管停止。

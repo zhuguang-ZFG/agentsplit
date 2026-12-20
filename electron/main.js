@@ -770,13 +770,13 @@ function daemonContext() {
   return { configDir, ...daemonPaths(configDir) };
 }
 
-async function requestDaemonShutdown(info) {
+async function requestDaemonShutdown(info, { clearPanes = false } = {}) {
   if (!info?.baseUrl || !info?.token) return false;
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1500);
     try {
-      await fetch(`${info.baseUrl}/api/daemon/shutdown`, {
+      await fetch(`${info.baseUrl}/api/daemon/shutdown${clearPanes ? '?clearPanes=1' : ''}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${info.token}` },
         signal: controller.signal,
@@ -950,7 +950,7 @@ async function stopDaemonProcess() {
   quitting = true;
   clearInterval(daemonWatchdogTimer);
   daemonWatchdogTimer = null;
-  const stopped = await requestDaemonShutdown(info);
+  const stopped = await requestDaemonShutdown(info, { clearPanes: true });
   if (!stopped && isProcessAlive(info.pid)) {
     try {
       process.kill(info.pid, 'SIGTERM');
