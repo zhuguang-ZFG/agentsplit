@@ -503,8 +503,8 @@ export async function startServer(options = {}) {
       logger.warn?.(`[agentsplit] could not open initial shell: ${err.message}`);
     }
   }
-  manager.start();
   manager.setClientPresence?.(false);
+  manager.start();
 
   const serverId = crypto.randomUUID();
   const clients = new Set();

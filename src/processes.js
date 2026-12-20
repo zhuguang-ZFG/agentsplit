@@ -400,6 +400,8 @@ export class ProcessSampler {
     this.workerGeneration = 0;
     this.lastErrorLogAt = 0;
     this.workerBlockedUntil = 0;
+    this.workerIdleTimer = null;
+    this.workerIdleMs = Math.max(1000, Number(options.workerIdleMs || 20000));
     this.lastSuccessAt = 0;
     this.lastError = null;
     this.lastErrorAt = 0;
@@ -428,8 +430,11 @@ export class ProcessSampler {
     if (this.suspended) {
       clearInterval(this.timer);
       this.timer = null;
+      this._scheduleWorkerIdleKill();
       return;
     }
+    clearTimeout(this.workerIdleTimer);
+    this.workerIdleTimer = null;
     if (!this.stopped && this.enabled) {
       clearInterval(this.timer);
       this._runTick();
@@ -443,6 +448,8 @@ export class ProcessSampler {
     this.workerGeneration += 1;
     clearInterval(this.timer);
     this.timer = null;
+    clearTimeout(this.workerIdleTimer);
+    this.workerIdleTimer = null;
     this.cwdCache.clear();
     // Settle any in-flight worker request so awaiting callers never hang on shutdown.
     this._rejectPending(new Error('Process sampler stopped'));
@@ -663,6 +670,22 @@ export class ProcessSampler {
     });
   }
 
+  _scheduleWorkerIdleKill() {
+    clearTimeout(this.workerIdleTimer);
+    this.workerIdleTimer = null;
+    if (!this.suspended || !this.worker) return;
+    this.workerIdleTimer = setTimeout(() => {
+      this.workerIdleTimer = null;
+      if (!this.suspended || !this.worker) return;
+      if (this.pendingRequest) {
+        this._scheduleWorkerIdleKill();
+        return;
+      }
+      this._killWorker();
+    }, this.workerIdleMs);
+    this.workerIdleTimer.unref?.();
+  }
+
   _killWorker() {
     const worker = this.worker;
     this.worker = null;
@@ -779,7 +802,7 @@ export class ProcessSampler {
       });
     const next = this.workerQueue.then(run, run);
     this.workerQueue = next.catch(() => {});
-    return next;
+    return next.finally(() => this._scheduleWorkerIdleKill());
   }
 
   /**

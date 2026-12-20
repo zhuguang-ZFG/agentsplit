@@ -547,7 +547,7 @@ export class PaneManager extends EventEmitter {
     // Nudge the process sampler so the first detection does not wait a whole
     // poll interval on Windows.
     setTimeout(() => {
-      if (!this.closed && !pane.deleted && pane.running) {
+      if (!this.closed && !pane.deleted && pane.running && !this.sampler.suspended) {
         this.sampler.refreshNow?.().catch(() => {});
       }
     }, 180).unref?.();
@@ -1505,7 +1505,7 @@ export class PaneManager extends EventEmitter {
     this._evaluatePane(pane, { force: true });
     this._scheduleEval(pane, 80);
     setTimeout(() => {
-      if (!this.closed && !pane.deleted && pane.running) {
+      if (!this.closed && !pane.deleted && pane.running && !this.sampler.suspended) {
         this.sampler.refreshNow?.().catch(() => {});
       }
     }, 180).unref?.();
@@ -2115,7 +2115,7 @@ export class PaneManager extends EventEmitter {
   _maybeFastRefresh() {
     const now = Date.now();
     if (now - this.lastFastRefreshAt < 1200) return;
-    if (!this.sampler?.enabled) return;
+    if (!this.sampler?.enabled || this.sampler.suspended) return;
     this.lastFastRefreshAt = now;
     this.sampler.refreshNow?.().catch(() => {});
   }
