@@ -7,6 +7,7 @@ import { findGitRootUp } from './workspace.js';
 const MAX_CHANGES = 500;
 const MAX_DIFF_BYTES = 512 * 1024;
 const DEFAULT_SYNTH_BYTES = 256 * 1024;
+const MAX_RUN_OUTPUT_CHARS = 16 * 1024 * 1024;
 
 function httpError(status, message, code) {
   const err = new Error(message);
@@ -19,7 +20,7 @@ function gitCommand(env) {
   return String(env?.AGENTSPLIT_GIT || 'git');
 }
 
-function runWithInput(command, args, { env, cwd, timeout = 15000, input = '' } = {}) {
+export function runWithInput(command, args, { env, cwd, timeout = 15000, input = '' } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       env: env || process.env,
@@ -52,19 +53,29 @@ function runWithInput(command, args, { env, cwd, timeout = 15000, input = '' } =
       err.killed = true;
       finish(err);
     }, timeout);
-    child.stdout?.on('data', (chunk) => {
-      stdout += chunk.toString('utf8');
-      if (stdout.length + stderr.length > 16 * 1024 * 1024) {
-        try {
-          child.kill();
-        } catch {
-          // ignore
-        }
+    const failOutputLimit = () => {
+      if (settled) return;
+      try {
+        child.kill();
+      } catch {
+        // ignore
       }
-    });
-    child.stderr?.on('data', (chunk) => {
-      stderr += chunk.toString('utf8');
-    });
+      const err = new Error(`命令输出超过 ${MAX_RUN_OUTPUT_CHARS / (1024 * 1024)} MB 上限`);
+      err.code = 'OUTPUT_LIMIT';
+      finish(err);
+    };
+    const appendOutput = (stream, chunk) => {
+      if (settled) return;
+      const text = chunk.toString('utf8');
+      if (stdout.length + stderr.length + text.length > MAX_RUN_OUTPUT_CHARS) {
+        failOutputLimit();
+        return;
+      }
+      if (stream === 'stdout') stdout += text;
+      else stderr += text;
+    };
+    child.stdout?.on('data', (chunk) => appendOutput('stdout', chunk));
+    child.stderr?.on('data', (chunk) => appendOutput('stderr', chunk));
     child.on('error', finish);
     child.on('close', (code) => {
       if (code === 0) {

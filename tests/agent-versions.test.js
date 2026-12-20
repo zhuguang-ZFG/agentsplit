@@ -262,6 +262,147 @@ test('agent version service probes versions, checks npm/self updates, caches and
   }
 });
 
+test('forced update checks supersede stale in-flight npm requests', { timeout: 5000 }, async () => {
+  const runtime = makeMockRuntime([makeMockAdapters()[0]]);
+  const pending = [];
+  const service = createAgentVersionService({
+    runtime,
+    cacheFile: null,
+    env: { ...process.env },
+    run: async () => ({ stdout: '2.1.351', stderr: '' }),
+    fetchImpl: () => new Promise((resolve) => pending.push(resolve)),
+  });
+  const waitForCalls = async (count) => {
+    while (pending.length < count) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const respond = (resolve, version) => resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({ version }),
+  });
+
+  const initialCheck = service.checkUpdates();
+  await waitForCalls(1);
+  const forcedCheck = service.checkUpdates({ refresh: true });
+  await waitForCalls(2);
+
+  respond(pending[1], '2.1.353');
+  const forcedResult = await forcedCheck;
+  respond(pending[0], '2.1.352');
+  await initialCheck;
+
+  assert.equal(forcedResult.agents[0].update.latestVersion, '2.1.353');
+  const cachedResult = await service.checkUpdates();
+  assert.equal(cachedResult.agents[0].update.latestVersion, '2.1.353');
+  assert.equal(pending.length, 2, 'the stale response must not replace the forced result');
+});
+
+test('failed forced update check keeps an in-flight npm result', { timeout: 5000 }, async () => {
+  const runtime = makeMockRuntime([makeMockAdapters()[0]]);
+  const pending = [];
+  const service = createAgentVersionService({
+    runtime,
+    cacheFile: null,
+    env: { ...process.env },
+    run: async () => ({ stdout: '2.1.351', stderr: '' }),
+    fetchImpl: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+  });
+  const waitForCalls = async (count) => {
+    while (pending.length < count) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const respond = (entry, version) => entry.resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({ version }),
+  });
+
+  const initialCheck = service.checkUpdates();
+  await waitForCalls(1);
+  const forcedCheck = service.checkUpdates({ refresh: true });
+  await waitForCalls(2);
+
+  pending[1].reject(new Error('network down'));
+  const forcedResult = await forcedCheck;
+  respond(pending[0], '2.1.352');
+  const initialResult = await initialCheck;
+
+  assert.equal(forcedResult.agents[0].update.error, 'network down');
+  assert.equal(initialResult.agents[0].update.latestVersion, '2.1.352');
+  assert.equal(initialResult.agents[0].update.error, null);
+  const cachedResult = await service.checkUpdates();
+  assert.equal(cachedResult.agents[0].update.latestVersion, '2.1.352');
+  assert.equal(pending.length, 2);
+});
+
+test('forced update checks supersede stale in-flight self checks', { timeout: 5000 }, async () => {
+  const runtime = makeMockRuntime([makeMockAdapters()[1]]);
+  const pending = [];
+  const service = createAgentVersionService({
+    runtime,
+    cacheFile: null,
+    env: { ...process.env },
+    run: async (command, args) => {
+      if (args[0] === '--version') return { stdout: 'omp/19.8.0\n', stderr: '' };
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    },
+  });
+  const waitForCalls = async (count) => {
+    while (pending.length < count) await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  const initialCheck = service.checkUpdates();
+  await waitForCalls(1);
+  const forcedCheck = service.checkUpdates({ refresh: true });
+  await waitForCalls(2);
+
+  pending[1].resolve({ stdout: 'New version available: 19.8.2\n', stderr: '' });
+  const forcedResult = await forcedCheck;
+  pending[0].resolve({ stdout: 'New version available: 19.8.1\n', stderr: '' });
+  const initialResult = await initialCheck;
+
+  assert.equal(forcedResult.agents[0].update.latestVersion, '19.8.2');
+  assert.equal(initialResult.agents[0].update.latestVersion, '19.8.2');
+  const cachedResult = await service.checkUpdates();
+  assert.equal(cachedResult.agents[0].update.latestVersion, '19.8.2');
+  assert.equal(pending.length, 2);
+});
+
+test('version probes coalesce and stale probes cannot overwrite newer results', { timeout: 5000 }, async () => {
+  const runtime = makeMockRuntime([makeMockAdapters()[0]]);
+  const pending = [];
+  const service = createAgentVersionService({
+    runtime,
+    cacheFile: null,
+    env: { ...process.env },
+    run: async (command, args) => {
+      if (args[0] === '--version') return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+      throw new Error('unexpected command');
+    },
+  });
+  const waitForCalls = async (count) => {
+    while (pending.length < count) await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  const first = service.getStatus();
+  await waitForCalls(1);
+  const joined = service.getStatus();
+  const forced = service.getStatus({ refresh: true });
+  await waitForCalls(2);
+  assert.equal(pending.length, 2, 'normal calls coalesce while refresh starts a new probe');
+
+  pending[1].resolve({ stdout: '2.0.0 (Claude Code)\n', stderr: '' });
+  const forcedStatus = await forced;
+  pending[0].resolve({ stdout: '1.0.0 (Claude Code)\n', stderr: '' });
+  const [firstStatus, joinedStatus] = await Promise.all([first, joined]);
+
+  assert.equal(forcedStatus.agents[0].version, '2.0.0');
+  assert.equal(firstStatus.agents[0].version, '2.0.0');
+  assert.equal(joinedStatus.agents[0].version, '2.0.0');
+  const cachedResult = await service.getStatus();
+  assert.equal(cachedResult.agents[0].version, '2.0.0');
+  assert.equal(pending.length, 2);
+});
+
 test('server exposes agent version and update-check endpoints', async () => {
   const tempDir = makeTempDir();
   let handle = null;

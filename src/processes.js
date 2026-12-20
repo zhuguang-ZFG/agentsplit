@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import { findExecutable } from './catalog.js';
 import { normalizeUsageMap, parsePosixUsage } from './pane-resources.js';
 
+const MAX_WORKER_STDOUT_CHARS = 32 * 1024 * 1024;
+
 const POWERSHELL_SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
@@ -388,12 +390,14 @@ export class ProcessSampler {
     this.inFlight = false;
     this.inFlightPromise = null;
     this.stopped = true;
+    this.hasStarted = false;
     this.worker = null;
     this.workerReady = false;
     this.workerWarmedUp = false;
     this.stdoutBuffer = '';
     this.pendingRequest = null;
     this.workerQueue = Promise.resolve();
+    this.workerGeneration = 0;
     this.lastErrorLogAt = 0;
     this.workerBlockedUntil = 0;
     this.lastSuccessAt = 0;
@@ -406,6 +410,7 @@ export class ProcessSampler {
   start() {
     if (this.stopped) {
       this.stopped = false;
+      this.hasStarted = true;
       if (this.enabled && !this.suspended) {
         this._runTick();
         this.timer = setInterval(() => this._runTick(), this.intervalMs);
@@ -435,16 +440,17 @@ export class ProcessSampler {
 
   stop() {
     this.stopped = true;
+    this.workerGeneration += 1;
     clearInterval(this.timer);
     this.timer = null;
     this.cwdCache.clear();
+    // Settle any in-flight worker request so awaiting callers never hang on shutdown.
+    this._rejectPending(new Error('Process sampler stopped'));
     this._killWorker();
-    if (this.pendingRequest) {
-      clearTimeout(this.pendingRequest.timer);
-      this.pendingRequest = null;
-    }
+    this.stdoutBuffer = '';
     this.workerQueue = Promise.resolve();
     this.inFlight = false;
+    this.inFlightPromise = null;
   }
 
   getSnapshot() {
@@ -545,9 +551,12 @@ export class ProcessSampler {
     }
     const startedAt = Date.now();
     this.inFlight = true;
-    this.inFlightPromise = (async () => {
+    let task;
+    task = (async () => {
       const map = this.platform === 'win32' ? await this._windowsSnapshot() : await this._posixSnapshot();
-      if (map) {
+      // A stop/restart can happen while the worker request is in flight; never
+      // let an older run overwrite the snapshot or clear a newer run's state.
+      if (map && !this.stopped && this.inFlightPromise === task) {
         this.snapshot = map;
         this.updatedAt = Date.now();
         this.lastSuccessAt = this.updatedAt;
@@ -561,13 +570,16 @@ export class ProcessSampler {
         }
       }
     })();
+    this.inFlightPromise = task;
     try {
-      await this.inFlightPromise;
+      await task;
     } catch (err) {
-      this._recordError(err);
+      if (!this.stopped && this.inFlightPromise === task) this._recordError(err);
     } finally {
-      this.inFlight = false;
-      this.inFlightPromise = null;
+      if (this.inFlightPromise === task) {
+        this.inFlight = false;
+        this.inFlightPromise = null;
+      }
     }
     return this.snapshot;
   }
@@ -605,6 +617,7 @@ export class ProcessSampler {
   }
 
   _ensureWorker() {
+    if (this.stopped && this.hasStarted) throw new Error('Process sampler stopped');
     if (this.worker && !this.worker.killed && this.workerReady) return;
     if (Date.now() < this.workerBlockedUntil) throw new Error('PowerShell worker restart backoff');
     this._killWorker();
@@ -631,6 +644,7 @@ export class ProcessSampler {
       stderrTail = (stderrTail + chunk).slice(-500);
     });
     child.on('error', (err) => {
+      if (this.worker !== child) return;
       this.workerReady = false;
       this.workerWarmedUp = false;
       this.worker = null;
@@ -654,6 +668,9 @@ export class ProcessSampler {
     this.worker = null;
     this.workerReady = false;
     this.workerWarmedUp = false;
+    // A killed worker will not answer its pending request; reject it now
+    // instead of waiting for a timeout or an exit event that may be ignored.
+    this._rejectPending(new Error('PowerShell worker stopped'));
     if (!worker) return;
     try {
       worker.stdin?.write('quit\n');
@@ -676,6 +693,14 @@ export class ProcessSampler {
   }
 
   _onWorkerStdout(chunk) {
+    if (this.stopped && this.hasStarted) return;
+    if (this.stdoutBuffer.length + chunk.length > MAX_WORKER_STDOUT_CHARS) {
+      // Never let a line without a newline grow the buffer without bound.
+      this.stdoutBuffer = '';
+      this._rejectPending(new Error('PowerShell worker output exceeded limit'));
+      this._killWorker();
+      return;
+    }
     this.stdoutBuffer += chunk;
     let newline;
     while ((newline = this.stdoutBuffer.indexOf('\n')) !== -1) {
@@ -708,8 +733,17 @@ export class ProcessSampler {
   }
 
   _workerRequest(command, prefix, timeoutMs = 5000) {
+    const generation = this.workerGeneration;
     const run = () =>
       new Promise((resolve, reject) => {
+        if (generation !== this.workerGeneration) {
+          reject(new Error('Process sampler stopped'));
+          return;
+        }
+        if (this.stopped && this.hasStarted) {
+          reject(new Error('Process sampler stopped'));
+          return;
+        }
         try {
           this._ensureWorker();
         } catch (err) {
@@ -801,7 +835,8 @@ export class ProcessSampler {
         cacheKeys.set(proc.pid, key);
       }
     }
-    for (let offset = 0; offset < missing.length; offset += 200) {
+    const postStop = () => this.stopped && this.hasStarted;
+    for (let offset = 0; offset < missing.length && !postStop(); offset += 200) {
       const batch = missing.slice(offset, offset + 200);
       let result = null;
       try {
@@ -809,6 +844,7 @@ export class ProcessSampler {
       } catch {
         result = null;
       }
+      if (postStop()) break;
       for (const proc of batch) {
         const cwd = result && typeof result[String(proc.pid)] === 'string' ? result[String(proc.pid)] : '';
         proc.cwd = cwd;

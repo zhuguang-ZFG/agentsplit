@@ -229,9 +229,14 @@ export function createAgentVersionService(options = {}) {
   const versionCache = new Map();
   const latestCache = new Map();
   const inflight = new Map();
+  const versionInflight = new Map();
   const versionEpochs = new Map();
   const updateEpochs = new Map();
+  const committedVersionSeq = new Map();
+  const committedUpdateSeq = new Map();
   const currentEpoch = (epochs, key) => epochs.get(key) || 0;
+  let versionRequestSeq = 0;
+  let updateRequestSeq = 0;
   let lastCheckAt = null;
 
   const loadCache = () => {
@@ -269,6 +274,29 @@ export function createAgentVersionService(options = {}) {
 
   loadCache();
 
+  const commitVersionEntry = (adapterId, entry, { epoch, requestSeq }) => {
+    if (currentEpoch(versionEpochs, adapterId) !== epoch) return entry;
+    if (requestSeq < (committedVersionSeq.get(adapterId) || 0)) {
+      return versionCache.get(adapterId) || entry;
+    }
+    versionCache.set(adapterId, entry);
+    committedVersionSeq.set(adapterId, requestSeq);
+    return entry;
+  };
+
+  const commitLatestEntry = (key, entry, { epoch, requestSeq }) => {
+    if (currentEpoch(updateEpochs, key) !== epoch) {
+      return { cachedEntry: latestCache.get(key) || null, error: null };
+    }
+    if (requestSeq < (committedUpdateSeq.get(key) || 0)) {
+      return { cachedEntry: latestCache.get(key) || entry, error: null };
+    }
+    latestCache.set(key, entry);
+    committedUpdateSeq.set(key, requestSeq);
+    lastCheckAt = entry.checkedAt;
+    return { cachedEntry: entry, error: null };
+  };
+
   const installedAdapters = () => {
     const adapters = Array.isArray(runtime?.publicAdapters) ? runtime.publicAdapters : [];
     return adapters
@@ -289,45 +317,56 @@ export function createAgentVersionService(options = {}) {
     if (!refresh && cached && cached.path === executable && cached.statKey === statKey && clock() - cached.checkedAt < versionTtlMs) {
       return cached;
     }
+    const active = versionInflight.get(adapter.id);
+    if (active && (!refresh || active.refresh)) return active.task;
     const epoch = currentEpoch(versionEpochs, adapter.id);
-    try {
-      const result = await run(executable, ['--version'], { timeoutMs: versionTimeoutMs, env, platform });
-      const text = `${result?.stdout || ''}\n${result?.stderr || ''}`.trim();
-      const version = extractVersion(text);
-      const raw = text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || '';
-      const entry = {
-        path: executable,
-        statKey,
-        version,
-        raw: raw.slice(0, MAX_VERSION_LENGTH * 2),
-        error: version ? null : '无法从 --version 输出解析版本',
-        checkedAt: clock(),
-      };
-      if (currentEpoch(versionEpochs, adapter.id) === epoch) versionCache.set(adapter.id, entry);
-      return entry;
-    } catch (err) {
-      const output = `${err?.stdout || ''}\n${err?.stderr || ''}`.trim();
-      const line = output.split(/\r?\n/).map((item) => item.trim()).find(Boolean);
-      const message = line || String(err?.message || err || '版本探测失败');
-      const entry = {
-        path: executable,
-        statKey,
-        version: null,
-        raw: '',
-        error: message.slice(0, MAX_ERROR_LENGTH),
-        checkedAt: clock(),
-      };
-      if (currentEpoch(versionEpochs, adapter.id) === epoch) versionCache.set(adapter.id, entry);
-      return entry;
-    }
+    const requestSeq = ++versionRequestSeq;
+    const task = Promise.resolve().then(async () => {
+      try {
+        const result = await run(executable, ['--version'], { timeoutMs: versionTimeoutMs, env, platform });
+        const text = `${result?.stdout || ''}\n${result?.stderr || ''}`.trim();
+        const version = extractVersion(text);
+        const raw = text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || '';
+        const entry = {
+          path: executable,
+          statKey,
+          version,
+          raw: raw.slice(0, MAX_VERSION_LENGTH * 2),
+          error: version ? null : '无法从 --version 输出解析版本',
+          checkedAt: clock(),
+        };
+        return commitVersionEntry(adapter.id, entry, { epoch, requestSeq });
+      } catch (err) {
+        const output = `${err?.stdout || ''}\n${err?.stderr || ''}`.trim();
+        const line = output.split(/\r?\n/).map((item) => item.trim()).find(Boolean);
+        const message = line || String(err?.message || err || '版本探测失败');
+        const entry = {
+          path: executable,
+          statKey,
+          version: null,
+          raw: '',
+          error: message.slice(0, MAX_ERROR_LENGTH),
+          checkedAt: clock(),
+        };
+        return commitVersionEntry(adapter.id, entry, { epoch, requestSeq });
+      } finally {
+        if (versionInflight.get(adapter.id)?.task === task) versionInflight.delete(adapter.id);
+      }
+    });
+    versionInflight.set(adapter.id, { task, refresh });
+    return task;
   };
 
   const checkNpm = async (meta, { refresh = false } = {}) => {
     const key = `npm:${meta.package}`;
     const cached = latestCache.get(key) || null;
     if (!refresh && cached && clock() - cached.checkedAt < updateTtlMs) return { cachedEntry: cached, error: null };
-    if (inflight.has(key)) return inflight.get(key);
+    const active = inflight.get(key);
+    if (active && (!refresh || active.refresh)) return active.task;
+    // A forced refresh starts a newer request. Ordering is decided when it
+    // commits, so a failed refresh cannot discard an older successful result.
     const epoch = currentEpoch(updateEpochs, key);
+    const requestSeq = ++updateRequestSeq;
     const task = Promise.resolve().then(async () => {
       try {
         if (typeof fetchImpl !== 'function') throw new Error('当前环境不支持网络请求');
@@ -349,20 +388,15 @@ export function createAgentVersionService(options = {}) {
           typeof data?.version === 'string' ? extractVersion(data.version) || data.version.trim().slice(0, MAX_VERSION_LENGTH) : '';
         if (!latestVersion) throw new Error('registry 响应缺少版本号');
         const entry = { kind: 'npm', package: meta.package, latestVersion, checkedAt: clock() };
-        if (currentEpoch(updateEpochs, key) === epoch) {
-          latestCache.set(key, entry);
-          lastCheckAt = entry.checkedAt;
-          return { cachedEntry: entry, error: null };
-        }
-        return { cachedEntry: latestCache.get(key) || null, error: null };
+        return commitLatestEntry(key, entry, { epoch, requestSeq });
       } catch (err) {
         const message = err?.name === 'AbortError' ? '检查超时' : String(err?.message || err || '检查失败');
         return { cachedEntry: latestCache.get(key) || null, error: message.slice(0, MAX_ERROR_LENGTH) };
       } finally {
-        if (inflight.get(key) === task) inflight.delete(key);
+        if (inflight.get(key)?.task === task) inflight.delete(key);
       }
     });
-    inflight.set(key, task);
+    inflight.set(key, { task, refresh });
     return task;
   };
 
@@ -370,8 +404,12 @@ export function createAgentVersionService(options = {}) {
     const key = `self:${adapter.id}`;
     const cached = latestCache.get(key) || null;
     if (!refresh && cached && clock() - cached.checkedAt < updateTtlMs) return { cachedEntry: cached, error: null };
-    if (inflight.has(key)) return inflight.get(key);
+    const active = inflight.get(key);
+    if (active && (!refresh || active.refresh)) return active.task;
+    // A forced refresh starts a newer request. Ordering is decided when it
+    // commits, so a failed refresh cannot discard an older successful result.
     const epoch = currentEpoch(updateEpochs, key);
+    const requestSeq = ++updateRequestSeq;
     const task = Promise.resolve().then(async () => {
       try {
         const result = await run(adapter.path, meta.checkArgs, {
@@ -383,32 +421,22 @@ export function createAgentVersionService(options = {}) {
         const latestVersion = parseSelfUpdateOutput(text, currentVersion);
         if (!latestVersion) throw new Error('无法解析更新检查输出');
         const entry = { kind: 'self', package: null, latestVersion, checkedAt: clock() };
-        if (currentEpoch(updateEpochs, key) === epoch) {
-          latestCache.set(key, entry);
-          lastCheckAt = entry.checkedAt;
-          return { cachedEntry: entry, error: null };
-        }
-        return { cachedEntry: latestCache.get(key) || null, error: null };
+        return commitLatestEntry(key, entry, { epoch, requestSeq });
       } catch (err) {
         // Parse output even when a CLI uses a non-zero exit code for updates.
         const output = `${err?.stdout || ''}\n${err?.stderr || ''}`.trim();
         const latestVersion = parseSelfUpdateOutput(output, currentVersion);
         if (latestVersion) {
           const entry = { kind: 'self', package: null, latestVersion, checkedAt: clock() };
-          if (currentEpoch(updateEpochs, key) === epoch) {
-            latestCache.set(key, entry);
-            lastCheckAt = entry.checkedAt;
-            return { cachedEntry: entry, error: null };
-          }
-          return { cachedEntry: latestCache.get(key) || null, error: null };
+          return commitLatestEntry(key, entry, { epoch, requestSeq });
         }
         const message = err?.name === 'AbortError' ? '检查超时' : String(err?.message || err || '检查失败');
         return { cachedEntry: latestCache.get(key) || null, error: message.slice(0, MAX_ERROR_LENGTH) };
       } finally {
-        if (inflight.get(key) === task) inflight.delete(key);
+        if (inflight.get(key)?.task === task) inflight.delete(key);
       }
     });
-    inflight.set(key, task);
+    inflight.set(key, { task, refresh });
     return task;
   };
 
@@ -505,12 +533,15 @@ export function createAgentVersionService(options = {}) {
       const id = String(agentId || '').trim();
       if (!id) return;
       versionEpochs.set(id, currentEpoch(versionEpochs, id) + 1);
+      committedVersionSeq.delete(id);
       versionCache.delete(id);
+      versionInflight.delete(id);
       const keys = [`self:${id}`];
       const meta = updateMetaFor(runtime, id);
       if (meta?.kind === 'npm' && meta.package) keys.push(`npm:${meta.package}`);
       for (const key of keys) {
         updateEpochs.set(key, currentEpoch(updateEpochs, key) + 1);
+        committedUpdateSeq.delete(key);
         latestCache.delete(key);
         inflight.delete(key);
       }

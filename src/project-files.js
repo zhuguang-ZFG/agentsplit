@@ -582,14 +582,16 @@ export async function searchProjectFiles(
   const matcher = createFilterMatcher({ include: includeList, exclude: excludeList, types: typeList });
   const maxResults = Math.max(1, Math.min(200, Number(limit) || 100));
   const runNodeFallback = () => {
-    if (filters.regex && Number(searchTimeoutMs) > 0) {
+    // Keep every Node-side search off the main event loop and enforce the
+    // timeout; only the in-worker call (searchTimeoutMs=0) runs in-process.
+    if (Number(searchTimeoutMs) > 0) {
       return runNodeSearchWorker(
         root,
         cleanQuery,
         maxResults,
         {
           caseSensitive: filters.caseSensitive,
-          regex: true,
+          regex: filters.regex,
           include: includeList.join('\n'),
           exclude: excludeList.join('\n'),
           type: typeList.join('\n'),

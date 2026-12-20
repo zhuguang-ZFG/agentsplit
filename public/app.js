@@ -481,7 +481,7 @@ let updateStatusSync = null;
 let updateNotifiedVersion = null;
 let projectSearchTimer = null;
 let workspaceSyncTimer = null;
-let workspaceSyncSeq = 0;
+let workspaceSyncQueue = Promise.resolve();
 let resourcePollTimer = null;
 let resourcePolling = false;
 let windowFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
@@ -851,14 +851,18 @@ function projectWorkspacePayload(projectPath) {
   };
 }
 
-function persistProjectWorkspaceNow(projectPath = state.projectPath) {
+function persistProjectWorkspaceNow(projectPath = state.projectPath, { allowEmpty = false } = {}) {
   if (!state.ready || !projectPath) return Promise.resolve(null);
   const payload = projectWorkspacePayload(projectPath);
   // Switching to a project whose panes are not running must not overwrite a
   // saved snapshot with an empty layout before the user can restore it.
-  if (!payload.panes.length) return Promise.resolve(null);
-  workspaceSyncSeq++;
-  return apiFetch('/api/project/workspace', { method: 'PUT', body: payload }).catch(() => null);
+  // Explicitly closing the last pane does clear the snapshot (allowEmpty).
+  if (!payload.panes.length && !allowEmpty) return Promise.resolve(null);
+  const request = () => apiFetch('/api/project/workspace', { method: 'PUT', body: payload }).catch(() => null);
+  // Keep PUTs in call order so an earlier snapshot cannot land after a newer one.
+  const result = workspaceSyncQueue.then(request, request);
+  workspaceSyncQueue = result.then(() => undefined, () => undefined);
+  return result;
 }
 
 function scheduleWorkspaceSync() {
@@ -6735,15 +6739,34 @@ function requestClosePane(paneId) {
 }
 
 async function closePaneNow(paneId) {
+  const projectPath = state.projectPath;
+  let removed = false;
   try {
     await apiFetch(`/api/panes/${encodeURIComponent(paneId)}`, { method: 'DELETE' });
     // The WS event usually removes it first; keep local state consistent if not.
     if (state.panes.has(paneId)) removePaneLocally(paneId);
+    removed = true;
   } catch (err) {
     if (err.status === 404 && state.panes.has(paneId)) {
       removePaneLocally(paneId);
+      removed = true;
+    } else if (err.status === 404) {
+      removed = true;
     } else {
       showToast({ tone: 'error', title: '关闭窗格失败', text: err.message });
+    }
+  }
+  if (removed && state.ready && projectPath) {
+    const projectStillHasPanes = Array.from(state.panes.values()).some((meta) =>
+      paneBelongsToProject(meta, projectPath),
+    );
+    if (!projectStillHasPanes) {
+      // The debounced sync timer belongs to the currently viewed project only.
+      if (normalizeProjectKey(state.projectPath) === normalizeProjectKey(projectPath)) {
+        clearTimeout(workspaceSyncTimer);
+        workspaceSyncTimer = null;
+      }
+      await persistProjectWorkspaceNow(projectPath, { allowEmpty: true });
     }
   }
 }

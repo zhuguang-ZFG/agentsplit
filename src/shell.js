@@ -82,14 +82,57 @@ function quotePosix(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
+function scanShellTail(command) {
+  let quote = '';
+  let escaped = false;
+  let comment = false;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (ch === '\n') {
+      comment = false;
+      escaped = false;
+      continue;
+    }
+    if (comment) continue;
+    if (quote === "'") {
+      if (ch === "'") quote = '';
+      continue;
+    }
+    if (quote === '"') {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') quote = '';
+      continue;
+    }
+    if (escaped) {
+      escaped = false;
+    } else if (ch === '\\') {
+      escaped = true;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === '#' && (i === 0 || /[\s;&|(]/.test(command[i - 1]))) {
+      comment = true;
+    }
+  }
+  return { comment, lineContinuation: escaped && quote !== "'" };
+}
+
 function withExec(command, execLine) {
-  const trimmed = String(command || '').trimEnd();
-  if (/[;&\\]$/.test(trimmed) || /(?:^|\s)#[^'"\n]*$/.test(trimmed)) {
-    // A trailing command separator or comment would turn `; exec` into a
-    // syntax error or comment out the fallback shell; use a newline boundary.
+  const raw = String(command || '');
+  const trimmed = raw.trimEnd();
+  if (!trimmed) return raw;
+  const { comment, lineContinuation } = scanShellTail(trimmed);
+  if (lineContinuation) {
+    // A trailing backslash joins the next physical line; leave a blank line so
+    // the fallback shell still starts as a separate command.
+    return `${trimmed}\n\n${execLine}`;
+  }
+  if (comment || /[;&|]$/.test(trimmed)) {
+    // A trailing separator or comment would turn `; exec` into a syntax error
+    // or comment out the fallback shell; use a newline boundary instead.
     return `${trimmed}\n${execLine}`;
   }
-  return `${command}; ${execLine}`;
+  return `${trimmed}; ${execLine}`;
 }
 
 /**

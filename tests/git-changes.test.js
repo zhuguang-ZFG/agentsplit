@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  runWithInput,
   listProjectChanges,
   getProjectFileDiff,
   listBranches,
@@ -24,6 +25,19 @@ import {
   getStashDiff,
   applyFileHunk,
 } from '../src/git-changes.js';
+
+test('runWithInput rejects oversized output promptly instead of waiting for exit', async () => {
+  const started = Date.now();
+  await assert.rejects(
+    runWithInput(
+      process.execPath,
+      ['-e', 'process.stdout.write("x".repeat(17 * 1024 * 1024))'],
+      { timeout: 10000, input: '' },
+    ),
+    (err) => err.code === 'OUTPUT_LIMIT' && /16 MB/.test(err.message),
+  );
+  assert.ok(Date.now() - started < 5000, 'overflow must settle without waiting for the timeout');
+});
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-gitchanges-'));

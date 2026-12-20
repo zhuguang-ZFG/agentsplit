@@ -12,6 +12,21 @@ import {
 } from '../src/shell-integration.js';
 import { buildSpawnSpec } from '../src/shell.js';
 
+test('buildSpawnSpec keeps a fallback shell after comments, pipes and continuations', () => {
+  const bash = { kind: 'posix', basename: 'bash', executable: '/bin/bash' };
+  const commandLine = (launch) => buildSpawnSpec(bash, launch, { env: {} }).args[2];
+  assert.equal(commandLine('npm test'), "npm test; exec '/bin/bash' -l");
+  assert.equal(
+    commandLine('echo hi # comment with "quotes"'),
+    'echo hi # comment with "quotes"\nexec \'/bin/bash\' -l',
+  );
+  assert.equal(commandLine("echo hi # don't"), "echo hi # don't\nexec '/bin/bash' -l");
+  assert.equal(commandLine('echo hi |'), "echo hi |\nexec '/bin/bash' -l");
+  assert.equal(commandLine('echo hi \\'), "echo hi \\\n\nexec '/bin/bash' -l");
+  assert.equal(commandLine('echo "# not a comment"'), 'echo "# not a comment"; exec \'/bin/bash\' -l');
+  assert.equal(commandLine('npm test\n'), "npm test; exec '/bin/bash' -l");
+});
+
 test('ensureShellIntegrationScripts writes PowerShell and POSIX OSC 133 snippets', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-shell-integration-'));
   try {

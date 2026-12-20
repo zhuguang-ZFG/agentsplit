@@ -1,5 +1,4 @@
 import { EventEmitter } from 'node:events';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -328,37 +327,30 @@ export class PaneManager extends EventEmitter {
       }
       return;
     }
-    if (process.platform === 'win32') {
-      const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
-      const taskkill = path.join(systemRoot, 'System32', 'taskkill.exe');
-      try {
-        spawnSync(fs.existsSync(taskkill) ? taskkill : 'taskkill', ['/PID', String(pid), '/T', '/F'], {
-          windowsHide: true,
-          timeout: 3000,
-          stdio: 'ignore',
-        });
-      } catch {
-        // fall back to node-pty's own kill below
-      }
-    } else {
-      const descendants = this._collectPaneProcessTreePids(pid);
+    // node-pty must perform its own ConPTY teardown here. Killing the shell
+    // process first (for example with taskkill /T) removes node-pty's native
+    // handle before ClosePseudoConsole runs, leaving conhost.exe and its pipes
+    // alive and preventing the app/test process from exiting.
+    const descendants = this._collectPaneProcessTreePids(pid);
+    if (process.platform !== 'win32') {
       try {
         process.kill(-pid, 'SIGHUP');
       } catch {
         // Process may not be a group leader; fall back below.
-      }
-      for (const childPid of descendants) {
-        try {
-          process.kill(childPid, 'SIGHUP');
-        } catch {
-          // child may already have exited
-        }
       }
     }
     try {
       proc.kill?.();
     } catch {
       // ignore
+    }
+    // Kill any detached descendants tracked by the process sampler as well.
+    for (const childPid of descendants) {
+      try {
+        process.kill(childPid);
+      } catch {
+        // child may already have exited
+      }
     }
   }
 
@@ -1041,6 +1033,12 @@ export class PaneManager extends EventEmitter {
     pane.startedAt = Date.now();
     pane.processInfo = null;
 
+    // node-pty rethrows socket errors unless another listener is attached;
+    // teardown can legitimately emit EPIPE/EOF on Windows.
+    proc.on('error', (err) => {
+      if (pane.deleted || pane.proc !== proc) return;
+      this.logger?.warn?.(`[agentsplit] pane PTY error (${pane.id}): ${err?.message || err}`);
+    });
     proc.onData((data) => {
       if (pane.deleted || pane.proc !== proc) return;
       try {

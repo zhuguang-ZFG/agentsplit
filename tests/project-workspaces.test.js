@@ -75,6 +75,78 @@ test('invalid workspace payloads are rejected and corrupt files recover empty', 
   }
 });
 
+test('saveProjectWorkspace preserves vertical layouts and the full pane limit', async () => {
+  const { dir, file } = tempFile();
+  try {
+    const panes = Array.from({ length: 16 }, (_, index) => ({
+      id: `p${index + 1}`,
+      cwd: 'D:/Work/Vertical',
+      adapterId: 'shell',
+    }));
+    const layout = {
+      type: 'split',
+      dir: 'row',
+      ratio: 0.5,
+      a: { type: 'leaf', paneId: 'p1' },
+      b: {
+        type: 'split',
+        dir: 'col',
+        ratio: 0.4,
+        a: { type: 'leaf', paneId: 'p2' },
+        b: { type: 'leaf', paneId: 'p3' },
+      },
+    };
+    const saved = await saveProjectWorkspace(
+      file,
+      'D:/Work/Vertical',
+      { panes, layout },
+      { platform: 'win32' },
+    );
+    assert.equal(saved.panes.length, 16);
+    assert.deepEqual(saved.layout, layout);
+    const loaded = await getProjectWorkspace(file, 'd:\\work\\vertical', { platform: 'win32' });
+    assert.equal(loaded.panes.length, 16);
+    assert.deepEqual(loaded.layout, layout);
+
+    let deepLayout = { type: 'leaf', paneId: 'p1' };
+    for (let index = 2; index <= 16; index += 1) {
+      deepLayout = {
+        type: 'split',
+        dir: index % 2 === 0 ? 'col' : 'row',
+        ratio: 0.5,
+        a: deepLayout,
+        b: { type: 'leaf', paneId: `p${index}` },
+      };
+    }
+    const deep = await saveProjectWorkspace(
+      file,
+      'D:/Work/Deep',
+      { panes, layout: deepLayout },
+      { platform: 'win32' },
+    );
+    assert.deepEqual(deep.layout, deepLayout);
+
+    const legacy = await saveProjectWorkspace(
+      file,
+      'D:/Work/Legacy',
+      {
+        panes: panes.slice(0, 2),
+        layout: {
+          type: 'split',
+          dir: 'column',
+          ratio: 0.5,
+          a: { type: 'leaf', paneId: 'p1' },
+          b: { type: 'leaf', paneId: 'p2' },
+        },
+      },
+      { platform: 'win32' },
+    );
+    assert.equal(legacy.layout.dir, 'col');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('concurrent saveProjectWorkspace calls serialize writes without losing updates or leaving temp files', async () => {
   const { dir, file } = tempFile();
   try {

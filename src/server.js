@@ -162,17 +162,36 @@ function sendFile(res, filePath, method, cacheControl = 'no-store') {
     return;
   }
   const ext = path.extname(filePath).toLowerCase();
-  securityHeaders(res);
-  res.writeHead(200, {
+  const headers = {
     'Content-Type': MIME[ext] || 'application/octet-stream',
     'Content-Length': stat.size,
     'Cache-Control': cacheControl,
-  });
+  };
   if (method === 'HEAD') {
+    securityHeaders(res);
+    res.writeHead(200, headers);
     res.end();
     return;
   }
-  fs.createReadStream(filePath).pipe(res);
+  let stream;
+  try {
+    stream = fs.createReadStream(filePath);
+  } catch {
+    sendText(res, 404, 'Not found');
+    return;
+  }
+  // The file can disappear or become unreadable between statSync and open.
+  // Never let the stream emit an unhandled error and crash the server.
+  stream.on('error', () => {
+    if (!res.headersSent) sendText(res, 404, 'Not found');
+    else res.destroy();
+  });
+  res.on('close', () => {
+    if (!stream.destroyed) stream.destroy();
+  });
+  securityHeaders(res);
+  res.writeHead(200, headers);
+  stream.pipe(res);
 }
 
 function readJsonBody(req, limit = 1024 * 1024) {

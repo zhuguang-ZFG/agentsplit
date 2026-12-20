@@ -82,6 +82,14 @@ test('normalizeTemplateLayout validates nodes, clamps ratios and enforces pane a
     () => normalizeTemplateLayout(seven),
     (err) => err.status === 400 && /最多包含 6 个窗格/.test(err.message),
   );
+
+  let deep = { type: 'leaf', adapterId: 'shell' };
+  for (let i = 0; i < 15; i++) {
+    deep = { type: 'split', dir: 'row', ratio: 0.5, a: deep, b: { type: 'leaf', adapterId: 'shell' } };
+  }
+  const normalizedDeep = normalizeTemplateLayout(deep, { maxPanes: 16 });
+  const countLeaves = (node) => (node.type === 'leaf' ? 1 : countLeaves(node.a) + countLeaves(node.b));
+  assert.equal(countLeaves(normalizedDeep), 16);
 });
 
 test('saveTemplate, listTemplates, update by name and deleteTemplate persist to disk', async () => {

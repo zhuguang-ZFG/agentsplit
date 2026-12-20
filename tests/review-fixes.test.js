@@ -193,3 +193,39 @@ test('ProcessSampler marks worker warmed up on response and handles Windows C# s
     }
   }
 });
+
+test('ProcessSampler stop rejects an in-flight worker request instead of leaving it pending', () => {
+  const sampler = new ProcessSampler({ platform: 'win32', enabled: true, intervalMs: 60000 });
+  let rejected = null;
+  sampler.pendingRequest = {
+    prefix: '@@SNAP@@',
+    timer: setTimeout(() => {}, 10000),
+    resolve: () => {},
+    reject: (err) => {
+      rejected = err;
+    },
+  };
+  sampler.stop();
+  assert.equal(sampler.pendingRequest, null);
+  assert.ok(rejected, 'pending request must be rejected on stop');
+  assert.match(rejected.message, /stopped/);
+});
+
+test('ProcessSampler stop prevents queued worker requests from respawning', async () => {
+  const sampler = new ProcessSampler({
+    platform: 'win32',
+    enabled: true,
+    intervalMs: 60000,
+    logger: { warn() {} },
+  });
+  let ensured = 0;
+  sampler._ensureWorker = () => {
+    ensured += 1;
+    throw new Error('spawn attempted after stop');
+  };
+  sampler.start();
+  sampler.stop();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ensured, 0, 'stopped sampler must not start a worker from its queued initial tick');
+  assert.equal(sampler.worker, null);
+});

@@ -1,9 +1,10 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { serializeFileMutation, writeFileAtomic } from './file-store.js';
+import { MAX_PANES_LIMIT } from './constants.js';
 
 export const MAX_WORKSPACES = 40;
-export const MAX_WORKSPACE_PANES = 12;
+export const MAX_WORKSPACE_PANES = MAX_PANES_LIMIT;
 const PANE_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 function httpError(status, message, code) {
@@ -26,18 +27,18 @@ function cleanString(value, max) {
 }
 
 function sanitizeLayoutNode(node, depth = 0) {
-  if (!node || typeof node !== 'object' || Array.isArray(node) || depth > 12) return null;
+  if (!node || typeof node !== 'object' || Array.isArray(node) || depth > MAX_WORKSPACE_PANES) return null;
   if (node.type === 'leaf' && typeof node.paneId === 'string' && PANE_ID_RE.test(node.paneId)) {
     return { type: 'leaf', paneId: node.paneId };
   }
-  if (node.type === 'split' && (node.dir === 'row' || node.dir === 'column')) {
+  if (node.type === 'split' && (node.dir === 'row' || node.dir === 'col' || node.dir === 'column')) {
     const a = sanitizeLayoutNode(node.a, depth + 1);
     const b = sanitizeLayoutNode(node.b, depth + 1);
     if (!a || !b) return null;
     const ratio = Number(node.ratio);
     return {
       type: 'split',
-      dir: node.dir,
+      dir: node.dir === 'row' ? 'row' : 'col',
       ratio: Number.isFinite(ratio) ? Math.max(0.12, Math.min(0.88, Math.round(ratio * 1000) / 1000)) : 0.5,
       a,
       b,
