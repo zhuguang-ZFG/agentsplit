@@ -361,6 +361,7 @@ const state = {
   panes: new Map(),
   layout: null,
   focusedPaneId: null,
+  lastFocusedPaneId: null,
   maximizedPaneId: null,
   sidebarOpen: true,
   sidebarWidth: 252,
@@ -4387,6 +4388,13 @@ function focusTerminal(paneId) {
   });
 }
 
+function rememberPreviousFocus(nextPaneId) {
+  const previous = state.focusedPaneId;
+  if (previous && previous !== nextPaneId && state.panes.has(previous)) {
+    state.lastFocusedPaneId = previous;
+  }
+}
+
 function updateFocusClasses() {
   const blinkEnabled = state.settings?.terminalCursorBlink !== false && !prefersReducedMotion();
   for (const [paneId, view] of state.terminal) {
@@ -4413,6 +4421,7 @@ function setFocus(paneId, { focusTerminal: shouldFocus = true } = {}) {
   }
   let changed = false;
   if (state.focusedPaneId !== paneId) {
+    rememberPreviousFocus(paneId);
     state.focusedPaneId = paneId;
     changed = true;
   }
@@ -4446,6 +4455,7 @@ function applyMaximizedClasses() {
 function toggleMaximize(paneId) {
   if (!state.panes.has(paneId)) return;
   state.maximizedPaneId = state.maximizedPaneId === paneId ? null : paneId;
+  if (state.focusedPaneId !== paneId) rememberPreviousFocus(paneId);
   state.focusedPaneId = paneId;
   applyMaximizedClasses();
   updateFocusClasses();
@@ -6608,7 +6618,10 @@ function insertPane(meta, { targetId = null, dir = 'row', focus = true } = {}) {
     : leaf(meta.id);
   state.layout = expectedLayout;
   const shouldFocus = focus || !state.focusedPaneId || !state.panes.has(state.focusedPaneId);
-  if (shouldFocus) state.focusedPaneId = meta.id;
+  if (shouldFocus) {
+    if (state.focusedPaneId !== meta.id) rememberPreviousFocus(meta.id);
+    state.focusedPaneId = meta.id;
+  }
   state.maximizedPaneId = null;
   renderWorkspace();
   if (shouldFocus && state.layout !== expectedLayout) {
@@ -6689,6 +6702,7 @@ function resetForNewServer() {
   inputQueue.clear();
   state.prevStatus.clear();
   state.focusedPaneId = null;
+  state.lastFocusedPaneId = null;
   state.maximizedPaneId = null;
   clearPendingSpawn();
   state.presence = { clients: [], activeInputs: [] };
@@ -6825,6 +6839,7 @@ async function closePaneNow(paneId) {
 function removePaneLocally(paneId) {
   if (!state.panes.has(paneId)) return;
   const wasFocused = state.focusedPaneId === paneId;
+  if (state.lastFocusedPaneId === paneId) state.lastFocusedPaneId = null;
   disposeView(paneId);
   state.panes.delete(paneId);
   state.lastSeq.delete(paneId);
@@ -6834,7 +6849,12 @@ function removePaneLocally(paneId) {
   state.layout = removePane(state.layout, paneId);
   if (state.maximizedPaneId === paneId) state.maximizedPaneId = null;
   if (wasFocused || !state.focusedPaneId || !state.panes.has(state.focusedPaneId)) {
-    state.focusedPaneId = firstLeaf(state.layout)?.paneId || null;
+    const remaining = new Set(collectPaneIds(state.layout));
+    const previous = state.lastFocusedPaneId;
+    state.focusedPaneId =
+      previous && previous !== paneId && remaining.has(previous) && state.panes.has(previous)
+        ? previous
+        : firstLeaf(state.layout)?.paneId || null;
   }
   renderWorkspace();
   if (state.focusedPaneId) focusTerminal(state.focusedPaneId);
@@ -8844,6 +8864,21 @@ function buildPaletteCommands() {
       hint: '在分屏窗格之间反向循环切换',
       keywords: 'prev previous pane focus cycle 上一个 窗格 切换',
       run: () => cyclePaneFocus(-1),
+    },
+    {
+      id: 'last-pane',
+      title: '切换到上次聚焦的窗格',
+      hint: '在最近两个聚焦窗格之间切换（类似 tmux last-pane）',
+      keywords: 'last pane toggle previous focus 上次 上一个 窗格 切换 tmux',
+      run: () => {
+        const target = state.lastFocusedPaneId;
+        const meta = target ? state.panes.get(target) : null;
+        if (!target || !meta || !paneBelongsToProject(meta) || !findLeaf(state.layout, target)) {
+          showToast({ tone: 'info', title: '没有可切换的上次窗格', text: '先聚焦另一个窗格再试。', timeout: 2200 });
+          return;
+        }
+        focusPaneById(target, { focusTerminal: true });
+      },
     },
     {
       id: 'equalize-layout',
@@ -16233,7 +16268,7 @@ function openLaunchModal(preselectId, options = {}) {
            </select>
          </div>
 
-         <label class="form-label" for="launch-cwd"><span>工程目录</span><span class="hint">当前工程：${esc(projectNameOf(cwdDefault))}</span></label>
+         <label class="form-label" for="launch-cwd"><span>工程目录</span><span class="hint" id="launch-cwd-hint">当前工程：${esc(projectNameOf(cwdDefault))}</span></label>
         <div class="cwd-row">
           <input class="text-input" id="launch-cwd" type="text" value="${esc(cwdDefault)}" spellcheck="false" autocomplete="off" placeholder="例如 D:\\projects\\app" />
           <button class="btn" type="button" id="launch-pick-project" title="选择本机工程文件夹">选择工程…</button>
@@ -16280,6 +16315,7 @@ function openLaunchModal(preselectId, options = {}) {
       const moreSummaryEl = modal.querySelector('#launch-more-summary');
       const toolsMoreEl = modal.querySelector('#launch-tools-more');
       const cwdInput = modal.querySelector('#launch-cwd');
+      const cwdHintEl = modal.querySelector('#launch-cwd-hint');
       const errorEl = modal.querySelector('#launch-error');
       const submitBtn = modal.querySelector('#launch-submit');
       const suggestionsEl = modal.querySelector('#launch-cwd-suggestions');
@@ -16292,6 +16328,30 @@ function openLaunchModal(preselectId, options = {}) {
       const magpieHint = modal.querySelector('#launch-magpie-hint');
       let launchMagpieInfo = null;
       let launchMagpieSeq = 0;
+      const isSameWorkspacePath = (target) => {
+        const currentProject = state.projectPath || '';
+        const value = String(target || '').trim();
+        if (!currentProject || !value) return true;
+        return (
+          normalizeProjectKey(currentProject) === normalizeProjectKey(value) ||
+          isPathInsideProjectClient(value, currentProject, state.platform)
+        );
+      };
+      const updateLaunchCwdHint = () => {
+        if (!cwdHintEl) return;
+        const cwd = cwdInput.value.trim();
+        if (!cwd) {
+          cwdHintEl.textContent = '将使用当前工程目录';
+          return;
+        }
+        if (!state.projectPath || isSameWorkspacePath(cwd)) {
+          cwdHintEl.textContent = `当前工程：${projectNameOf(state.projectPath || cwd)}`;
+          return;
+        }
+        cwdHintEl.textContent = activePanes().length
+          ? `另一工程：${projectNameOf(cwd)}（后台启动，不切换当前终端）`
+          : `新工程：${projectNameOf(cwd)}（启动后切换）`;
+      };
       const renderShellProfileBox = () => {
         if (!shellProfileBox || !shellProfileSelect) return;
         const isShell = selectedTool === 'shell';
@@ -16432,7 +16492,8 @@ function openLaunchModal(preselectId, options = {}) {
         openProjectPicker({
           initialPath: cwdInput.value.trim() || state.projectPath || state.defaultCwd,
           onSelect: (selected) => {
-            setProjectPath(selected);
+            // Only update the launcher target. Switching the workspace here
+            // would hide the current terminal before the user clicks Start.
             openLaunchModal(selectedTool, { cwd: selected, placement });
           },
           onCancel: () => {
@@ -16470,15 +16531,25 @@ function openLaunchModal(preselectId, options = {}) {
         if (firstCard) firstCard.click();
       });
       cwdInput.addEventListener('input', () => {
+        updateLaunchCwdHint();
         if (AGENT_INSIGHT_ENDPOINTS[selectedTool]) scheduleAgentInsight();
       });
       suggestionsEl?.addEventListener('click', (event) => {
         const chip = event.target.closest('[data-cwd]');
         if (!chip) return;
         cwdInput.value = chip.dataset.cwd;
+        updateLaunchCwdHint();
         cwdInput.focus();
         if (AGENT_INSIGHT_ENDPOINTS[selectedTool]) scheduleAgentInsight();
       });
+      // Enter in a text field must not implicitly submit the launcher. Only
+      // the explicit start button (or keyboard activation on it) may spawn.
+      form.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' || event.isComposing || event.defaultPrevented) return;
+        const target = event.target;
+        if (target instanceof HTMLInputElement) event.preventDefault();
+      });
+      updateLaunchCwdHint();
       renderToolCards();
       renderShellProfileBox();
       refreshAgentInsight();
@@ -16490,8 +16561,27 @@ function openLaunchModal(preselectId, options = {}) {
         placementEl.querySelectorAll('button').forEach((el) => el.classList.toggle('is-active', el === btn));
       });
 
+      let submitting = false;
+      const showBackgroundLaunchToast = (pane, tool, targetPath) => {
+        const projectLabel = projectNameOf(targetPath || pane.projectPath || pane.cwd || '');
+        showToast({
+          tone: 'success',
+          title: `已在后台工程启动 ${tool.name}`,
+          text: `工程「${projectLabel}」中已创建窗格「${pane.title || tool.name}」，当前终端保持不变。`,
+          actionLabel: '切换到该工程',
+          timeout: 10000,
+          onAction: () => {
+            const target = pane.projectPath || pane.cwd || targetPath;
+            if (target) setProjectPath(target);
+            if (!state.panes.has(pane.id)) upsertPane(pane);
+            focusPaneById(pane.id, { focusTerminal: true });
+            scheduleFitAll();
+          },
+        });
+      };
       form.addEventListener('submit', async (event) => {
         event.preventDefault();
+        if (submitting) return;
         if (atPaneLimit()) {
           errorEl.textContent = `已达 ${state.maxPanes} 个窗格上限，请先关闭一个窗格。`;
           errorEl.hidden = false;
@@ -16511,6 +16601,7 @@ function openLaunchModal(preselectId, options = {}) {
           return;
         }
         errorEl.hidden = true;
+        submitting = true;
         submitBtn.disabled = true;
         submitBtn.textContent = '启动中…';
         const targetId = focused?.id && findLeaf(state.layout, focused.id) ? focused.id : rightmostLeaf(state.layout)?.paneId || null;
@@ -16528,12 +16619,13 @@ function openLaunchModal(preselectId, options = {}) {
               return;
             }
           }
-          // Keep the current workspace stable for subdirectories. A launch in
-          // another project should still switch context intentionally.
+          // Keep the current workspace stable for subdirectories. Launching
+          // into another project with a live workspace uses tmux-style
+          // detached creation so the current terminal is not replaced.
           const currentProject = state.projectPath || '';
-          const sameWorkspace =
-            !currentProject || normalizeProjectKey(currentProject) === normalizeProjectKey(cwd) ||
-            isPathInsideProjectClient(cwd, currentProject, state.platform);
+          const sameWorkspace = isSameWorkspacePath(cwd);
+          const shouldSwitchProject = !currentProject || !sameWorkspace;
+          const backgroundLaunch = shouldSwitchProject && Boolean(currentProject) && activePanes().length > 0;
           const launchProjectPath = sameWorkspace ? currentProject || cwd : cwd;
           const paneBody = { adapterId: selectedTool, cwd, projectPath: launchProjectPath };
           if (selectedTool === 'shell') {
@@ -16554,33 +16646,34 @@ function openLaunchModal(preselectId, options = {}) {
             method: 'POST',
             body: paneBody,
           });
+          clearPendingSpawn(pendingSpawn);
+          rememberRecentAgent(selectedTool);
+          if (shouldSwitchProject && !backgroundLaunch) setProjectPath(pane.cwd || cwd);
+          if (state.panes.has(pane.id)) upsertPane(pane);
+          else insertPane(pane, { targetId, dir: placement, focus: false });
           if (!modal.isConnected) {
             // The launcher was dismissed while the request was in flight:
-            // add the pane quietly without switching project/focus or closing
-            // whichever modal the user opened meanwhile.
-            clearPendingSpawn(pendingSpawn);
-            rememberRecentAgent(selectedTool);
-            if (state.panes.has(pane.id)) upsertPane(pane);
-            else insertPane(pane, { targetId, dir: placement, focus: false });
+            // keep the pane without switching focus or closing whichever
+            // modal the user opened meanwhile.
+            if (backgroundLaunch) showBackgroundLaunchToast(pane, tool, pane.projectPath || cwd);
             return;
           }
-          if (!sameWorkspace) setProjectPath(pane.cwd || cwd);
-          else if (!state.projectPath) setProjectPath(pane.cwd || cwd);
-          rememberRecentAgent(selectedTool);
-          if (state.panes.has(pane.id)) {
-            clearPendingSpawn(pendingSpawn);
-            upsertPane(pane);
-          } else {
-            clearPendingSpawn(pendingSpawn);
-            insertPane(pane, { targetId, dir: placement, focus: false });
-          }
           close({ restoreFocus: false });
-          focusTerminal(pane.id);
+          if (backgroundLaunch) {
+            if (state.focusedPaneId) focusTerminal(state.focusedPaneId);
+            showBackgroundLaunchToast(pane, tool, pane.projectPath || cwd);
+          } else {
+            focusPaneById(pane.id, { focusTerminal: true });
+            scheduleFitAll();
+          }
         } catch (err) {
           if (pendingSpawn) clearPendingSpawn(pendingSpawn);
+          submitting = false;
+          if (submitBtn.isConnected) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = '启动';
+          }
           if (!modal.isConnected) return;
-          submitBtn.disabled = false;
-          submitBtn.textContent = '启动';
           errorEl.textContent = err.message;
           errorEl.hidden = false;
         }
