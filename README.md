@@ -19,7 +19,7 @@
 - **Shell 类型与自动集成**：启动器选择 Shell 时可切换系统默认、PowerShell 7、Windows PowerShell、cmd、Git Bash、WSL（按本机可用性列出），选择会记住并在窗格持久化 / 布局模板中保存恢复；设置中心「终端」可开启「自动加载 Shell OSC 133 集成」，对之后新建的 PowerShell 窗格以 `-NoExit -Command` 加载脚本（缺少 PSReadLine 时回退 `PSConsoleHostReadLine`），对 Bash / Git Bash 使用临时 `--rcfile`、对 Zsh 使用临时 `ZDOTDIR`、对 Fish 使用 `--init-command` 加载脚本（均先加载用户原有 profile/配置再加载集成，不改写用户配置）；cmd 自动集成会把 `agentsplit-osc133.lua` 写入已有 Clink profile，Clink AutoRun 已启用时直接生效，否则通过 `%AGENTSPLIT_CLINK_LAUNCHER%` 安全执行 `clink.bat inject`。集成脚本同时在每个提示符通过 OSC 7 报告当前工作目录（PowerShell / Bash / Zsh / Fish / Clink；已启用其他工具自带的 OSC 7 也同样生效）：在窗格内 `cd` 后窗格 `cwd` 自动更新，用于相对文件链接解析、分屏新窗格目录与状态持久化，同时保持窗格所属工程不变。
 - **命令片段库**：命令面板「命令片段库…」可保存、编辑、删除常用命令片段，并一键插入或执行到当前聚焦窗格；片段保存在 `<AGENTSPLIT_HOME>/snippets.json`，命令面板可直接搜索片段标题/命令并插入。
 - **窗格资源观测与多客户端协作**：每 2.8 秒采样窗格进程树 CPU（单核归一百分比）与内存并在窗格标题栏显示；WebSocket `presence` 广播已连接客户端与 6 秒内输入活跃窗格，多客户端显示顶栏「协作 N」、窗格「协作中」标记与提示。
-- 自由分屏（每个工程最多 6 个窗格）：横/竖分屏、拖拽分隔条、拖拽窗格把手到另一窗格边缘重排或拖到中央交换位置、最大化、等分布局（新增窗格时会按叶数扩展路径上的分割比例，避免 50/25/25 这类失衡；已手动调好的比例在空间足够时保留）、重命名、重启、关闭、可限定接收窗格的广播输入。每个工程的窗格独立归属并保持在后台运行（应用全局最多 24 个窗格）；切换工程只切换当前显示的工作区与布局，后台工程的 PTY 进程与客户端终端缓冲继续存活，切回时直接恢复原窗格，不重建进程。
+- 自由分屏（每个工程最多 6 个窗格）：横/竖分屏、拖拽分隔条、拖拽窗格把手到另一窗格边缘重排（与新增分屏一样按叶数扩展路径上的分割比例，避免 50/25/25 这类失衡；已手动调好的比例在空间足够时保留）或拖到中央交换位置、最大化、等分布局、重命名、重启、关闭、可限定接收窗格的广播输入。每个工程的窗格独立归属并保持在后台运行（应用全局最多 24 个窗格）；切换工程只切换当前显示的工作区与布局，后台工程的 PTY 进程与客户端终端缓冲继续存活，切回时直接恢复原窗格，不重建进程。
 - 工程选择：顶栏工程切换器支持输入路径、目录浏览、最近工程、自动扫描 Git 工程，并可直接打开 GitHub 仓库（输入 `owner/repo` / HTTPS / SSH 地址克隆到本机并切换为当前工程；已登录 `gh` 可列出并克隆私有仓库，否则走 `git clone` 克隆公开仓库）；桌面版提供系统文件夹选择器。
 - **GitHub 工程概览与写操作**：在顶栏「更多」菜单 → GitHub → 工程信息查看当前工程：仓库信息与可见性、当前分支与领先/落后、未提交变更、最近提交（点击查看提交详情与 Diff，「全部历史」查看工程/文件级提交历史并按分支/作者/日期筛选）、打开的 Pull Request、打开的 Issue 与最近 Actions 运行记录；点击 PR / Issue / Actions 行在应用内查看详情（Issue 正文与评论；Actions 运行 Job / 步骤列表与失败步骤日志，支持重新运行全部或失败任务）。支持应用内新建 Issue（标题 / 正文）、发表评论、关闭 / 重新打开 Issue；PR 详情支持选择 Merge / Squash / Rebase 合并（可选删除分支，两步确认）、Checkout PR 分支到本地、草稿切换、标签（仓库标签自动补全）与审查人管理、按文件过滤 Diff、点击 Diff 行发表行内评论（`gh api` review comments）。
 - **GitHub 通知**：顶栏「更多」菜单中的 GitHub 通知显示未读数（并在「更多」按钮上显示红点）（每 90 秒及窗口回到前台时刷新，30 秒缓存可手动刷新），弹窗列出最近未读通知（仓库、类型、原因中文标签、相对时间），支持单条「标为已读」、「全部标为已读」、按标题/仓库/类型/原因过滤，以及本地静音规则（仓库 / 类型 / 原因，持久化到本地偏好并从徽标未读数扣除）；点击通知用系统浏览器打开对应 PR / Issue / Commit 页面，并可直达 GitHub 通知页；通过 `gh api notifications` 读取，未登录时给出提示。
@@ -510,7 +510,7 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 ```
 
 - 清单引擎：23 份 herdr 清单全部编译（152 条规则），Claude/Codex/Gemini/OpenCode/Embit 状态 fixture，本地覆盖/非法覆盖回退，正则翻译。
-- 识别：包装器穿透、包路径边界、进程树深度/新旧选择、根 Shell 不误判、标题/屏幕回退；Embit 通过 `embit-agent`、`agents/embedded.md`、`runtime/embit` 与旧 `embedded-agent/runtime/kimi-code` 路径优先识别，不误判为 Kimi Code。
+- 识别：包装器穿透、包路径边界、进程树深度/新旧选择、根 Shell 不误判、标题/屏幕回退；Embit 通过 `embit-agent`、`agents/embedded.md`、`runtime/embit` 与旧 `embedded-agent/runtime/kimi-code` 路径优先识别，不误判为 Kimi Code；POSIX 进程快照仅对候选进程读取 `/proc/<pid>/cwd`，避免每轮轮询对系统全部进程执行同步 readlink。
 - Embit 状态：Kimi TUI 规则 + 项目信任提示 `project_trust_prompt` + 模型未配置引导 `model_login_required`（`/login` 或 `/provider`）；状态提示映射为中文说明。
 - Embit 配置与自动初始化：`EMBIT_AGENT_CMD` 路径覆盖与 `.cmd` shim 解析、`runtime/embit` 新布局与 `runtime/kimi-code` 兼容、`embitNeedsInit` 与 Embit 项目配置哈希一致；未初始化的工程首次启动时自动经真实安装根执行 `init --project .` 再启动 `chat`，初始化失败时不启动 `chat` 并展示 Embit 的真实错误；模型配置规范化为 `embit-default` 并保留自定义模型块；DPAPI/明文本地凭据的读取、保存、复制、清除、DPAPI 迁移与格式保持、拒绝不安全凭据文件；`testEmbitModel` 覆盖环境/local 凭据、只读 `/models`、Anthropic 鉴权路径、重定向禁止、响应大小上限与 Key 脱敏；`inspectEmbitDoctor` 覆盖运行时/配置/MCP/网关/模型检查、ESP-IDF 工具链与 esptool/OpenOCD/GDB/串口及修复建议且不泄露密钥；`readEmbitSessions` 与 PaneManager 跟踪 `session_index.jsonl` 新会话、处理多窗格歧义并通过 `--session` 恢复；`describeEmbit` 与 `/api/embit/status` 检查版本、引擎、工程初始化、模型完整性、凭据来源、工程 profile/目标芯片、MCP 桥、网关摘要与 `launchReady`；启动器显示 Embit 专项状态面板。
 - Pi / Oh My Pi：本地 herdr 兼容状态通道收发 `pane.report_agent` / `pane.report_agent_session`；PaneManager 应用扩展上报的工作/等待/空闲、阻塞原因、会话路径，忽略过期 seq 与未知 pane；`describeOmp` / `describePi` 检查版本、默认模型、OMP Profile 与工程配置叠加、模型角色/思考等级/主题/Provider、扩展与禁用扩展、MCP（含禁用）、LSP、技能、Agents、hooks、Herdr/AgentSplit 扩展与凭据（不泄露密钥）；OMP 嵌套会话忽略规则与配置档内 herdr 检测；OMP `π >` 与 Pi `π -` / `pi` 标题消歧；`/api/omp/status`、`/api/pi/status` 鉴权与状态测试。
@@ -520,7 +520,7 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 - OSC 7501 程序状态：root report 解析（state/app/kind/progress/base64 title+msg）、clear、feature-detection 回复、非法/超限/非 root id 丢弃、bidi 控制符清理、跨 chunk 扫描，以及 PaneManager 状态覆盖/通知消息/Shell 提示符与 clear 清理。
 - Kitty 图形桥接：直接 PNG/RGB/RGBA、zlib 压缩、分块与跨 chunk 的 ESC/ST、存储/放置/查询/删除、错误与静默模式、非 Kitty APC 透传，以及 `PaneManager` 输出管线将 APC 转换为 IIP 并写入回放缓冲。
 - 终端插件资源：`xterm.js` 与 6 个 `@xterm/addon-*` 脚本（fit/webgl/search/web-links/unicode11/image）均通过 `/vendor/` 正确提供。
-- 布局：1–6 窗格默认布局、分屏/删除折叠、损坏 prefs 恢复、比例钳制。
+- 布局：1–6 窗格默认布局、分屏/删除折叠、新增窗格与拖动重排时的路径比例均衡、损坏 prefs 恢复、比例钳制。
 - 工程：目录浏览、Git 标记、深度 2 发现、忽略目录、`~` 展开、自定义扫描根。
 - GitHub 仓库：地址解析（HTTPS / SSH / `owner/repo`、拒绝非 GitHub 与子路径）、`gh repo list` 映射与未登录/缺少 `gh` 提示、已登录优先 `gh repo clone`、否则回退 `git clone`、暂存目录与失败清理、目标已存在 409、命令缺失/超时错误、API 鉴权与端到端克隆。
 - GitHub 工程概览：非 Git 工程与缺失路径、Git 状态/领先落后/脏文件解析、最近提交、`gh repo view`/`pr list`/`issue list`/`run list` 归一化（含 Issue 标签）、非 GitHub origin 不调用 `gh`、无 origin/游离 HEAD、未登录 `gh` 保留本地信息并剥离 remote 凭据、`gh` 部分失败保留本地信息、API 鉴权/405/端到端读取。

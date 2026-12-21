@@ -65,18 +65,26 @@ export function swapPaneIds(root, firstId, secondId) {
   return visit(root);
 }
 
-function replaceLeaf(root, targetId, replacement) {
+/**
+ * Replace a target leaf and widen the ancestor path as needed so the target's
+ * subtree keeps at least its fair share by leaf count.
+ */
+function replaceLeafRebalanced(root, targetId, replacement) {
   if (!root) return root;
   if (root.type === 'leaf') return root.paneId === targetId ? replacement : root;
-  const a = replaceLeaf(root.a, targetId, replacement);
-  const b = replaceLeaf(root.b, targetId, replacement);
-  return a === root.a && b === root.b ? root : { ...root, a, b };
+  if (findLeaf(root.a, targetId)) {
+    const a = replaceLeafRebalanced(root.a, targetId, replacement);
+    return rebalanceInsertedSplit(root, a, root.b, true);
+  }
+  const b = replaceLeafRebalanced(root.b, targetId, replacement);
+  return rebalanceInsertedSplit(root, root.a, b, false);
 }
 
 /**
  * Move a pane relative to another pane's edge:
  * left/right split horizontally, top/bottom split vertically.
  * Center (or any other value) swaps the two panes.
+ * Edge moves use the same ancestor rebalancing as inserting a new pane.
  */
 export function movePane(root, sourceId, targetId, position = 'right') {
   if (!root || !sourceId || !targetId || sourceId === targetId) return root;
@@ -93,7 +101,7 @@ export function movePane(root, sourceId, targetId, position = 'right') {
   else if (position === 'top') replacement = split('col', sourceLeaf, targetLeaf, 0.5);
   else if (position === 'bottom') replacement = split('col', targetLeaf, sourceLeaf, 0.5);
   else return swapPaneIds(root, sourceId, targetId);
-  return replaceLeaf(withoutSource, targetId, replacement);
+  return replaceLeafRebalanced(withoutSource, targetId, replacement);
 }
 
 export function rightmostLeaf(node) {
@@ -142,19 +150,8 @@ export function splitPane(root, targetPaneId, newPaneId, dir = 'row') {
     return splitPane(root, rightmostLeaf(root)?.paneId, newPaneId, dir);
   }
   const nextDir = dir === 'col' ? 'col' : 'row';
-  const visit = (node) => {
-    if (node.type === 'leaf') {
-      if (node.paneId !== targetPaneId) return node;
-      return split(nextDir, leaf(node.paneId), leaf(newPaneId), 0.5);
-    }
-    if (findLeaf(node.a, targetPaneId)) {
-      const a = visit(node.a);
-      return rebalanceInsertedSplit(node, a, node.b, true);
-    }
-    const b = visit(node.b);
-    return rebalanceInsertedSplit(node, node.a, b, false);
-  };
-  return visit(root);
+  const replacement = split(nextDir, leaf(targetPaneId), leaf(newPaneId), 0.5);
+  return replaceLeafRebalanced(root, targetPaneId, replacement);
 }
 
 /** Return a new tree with the pane removed; empty splits collapse. */

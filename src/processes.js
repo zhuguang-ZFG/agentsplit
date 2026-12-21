@@ -358,7 +358,34 @@ export function parsePosixPs(stdout) {
     const commandLine = match[3].trim();
     const first = commandLine.split(/\s+/)[0] || '';
     const base = first.split(/[\\/]/).pop() || '';
-    map.set(pid, { pid, ppid, name: base, commandLine, createdAt: 0 });
+    map.set(pid, { pid, ppid, name: base, commandLine, createdAt: 0, cwd: '' });
+  }
+  return map;
+}
+
+/**
+ * Resolve `/proc/<pid>/cwd` only for processes that can be agent candidates.
+ * Reads are synchronous, so touching every process on every poll would block
+ * the event loop while holding each target's mmap lock.
+ */
+export function fillLinuxProcessCwds(
+  map,
+  cwdNeed = () => true,
+  readlinkSync = (pid) => fs.readlinkSync(`/proc/${pid}/cwd`),
+) {
+  for (const proc of map?.values?.() || []) {
+    let needed = false;
+    try {
+      needed = Boolean(cwdNeed(proc));
+    } catch {
+      needed = false;
+    }
+    if (!needed) continue;
+    try {
+      proc.cwd = readlinkSync(proc.pid) || '';
+    } catch {
+      proc.cwd = '';
+    }
   }
   return map;
 }
@@ -901,13 +928,7 @@ export class ProcessSampler {
           }
           const map = parsePosixPs(stdout);
           if (this.platform === 'linux') {
-            for (const proc of map.values()) {
-              try {
-                proc.cwd = fs.readlinkSync(`/proc/${proc.pid}/cwd`);
-              } catch {
-                proc.cwd = '';
-              }
-            }
+            fillLinuxProcessCwds(map, this.cwdNeed);
           }
           resolve(map);
         },

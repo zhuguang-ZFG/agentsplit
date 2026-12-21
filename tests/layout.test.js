@@ -7,6 +7,7 @@ import {
   collectPaneIds,
   findLeaf,
   splitPane,
+  movePane,
   removePane,
   pruneLayout,
   buildDefaultLayout,
@@ -28,6 +29,48 @@ test('buildDefaultLayout balances 1..6 panes with 2-3 columns', () => {
   assert.equal(six.a.dir, 'col');
   assert.equal(six.b.a.dir, 'col');
   assert.equal(six.b.b.dir, 'col');
+});
+
+function leafAreas(node, weight = 1, out = {}) {
+  if (!node) return out;
+  if (node.type === 'leaf') {
+    out[node.paneId] = weight;
+    return out;
+  }
+  leafAreas(node.a, weight * node.ratio, out);
+  leafAreas(node.b, weight * (1 - node.ratio), out);
+  return out;
+}
+
+test('splitPane widens ancestors so a third pane keeps equal area', () => {
+  const root = split('row', leaf('a'), leaf('b'), 0.5);
+  const next = splitPane(root, 'b', 'c', 'row');
+  assert.deepEqual(collectPaneIds(next), ['a', 'b', 'c']);
+  const areas = leafAreas(next);
+  for (const id of ['a', 'b', 'c']) assert.ok(Math.abs(areas[id] - 1 / 3) < 1e-9);
+
+  const custom = split('row', leaf('a'), leaf('b'), 0.3);
+  const customNext = splitPane(custom, 'b', 'c', 'row');
+  assert.equal(customNext.ratio, 0.3);
+  assert.deepEqual(leafAreas(customNext), { a: 0.3, b: 0.35, c: 0.35 });
+});
+
+test('movePane rebalances ancestor splits when moving a pane to an edge', () => {
+  const root = buildDefaultLayout(['a', 'b', 'c']);
+  const moved = movePane(root, 'a', 'c', 'right');
+  assert.deepEqual(collectPaneIds(moved), ['b', 'c', 'a']);
+  const areas = leafAreas(moved);
+  for (const id of ['b', 'c', 'a']) assert.ok(Math.abs(areas[id] - 1 / 3) < 1e-9);
+  assert.deepEqual(collectPaneIds(root), ['a', 'b', 'c']);
+
+  const vertical = movePane(buildDefaultLayout(['a', 'b']), 'a', 'b', 'bottom');
+  assert.equal(vertical.dir, 'col');
+  assert.deepEqual(collectPaneIds(vertical), ['b', 'a']);
+  assert.equal(vertical.ratio, 0.5);
+
+  const swapped = movePane(root, 'a', 'c', 'center');
+  assert.deepEqual(collectPaneIds(swapped), ['c', 'b', 'a']);
+  assert.equal(swapped.ratio, root.ratio);
 });
 
 test('splitPane replaces the target leaf with a 50/50 split, preserving other ratios', () => {

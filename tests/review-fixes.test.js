@@ -7,7 +7,7 @@ import { ensureShellIntegrationScripts, syncClinkUserScript } from '../src/shell
 import { buildSpawnSpec } from '../src/shell.js';
 import { isPathInsideProject } from '../src/sessions.js';
 import { describeOmpAsync } from '../src/omp-pi.js';
-import { ProcessSampler } from '../src/processes.js';
+import { ProcessSampler, fillLinuxProcessCwds, parsePosixPs } from '../src/processes.js';
 import { searchProjectFiles } from '../src/project-files.js';
 import { DEFAULT_SHORTCUTS as CLIENT_SHORTCUTS } from '../public/src/shortcuts.js';
 import { DEFAULT_SHORTCUTS as SERVER_SHORTCUTS } from '../src/settings.js';
@@ -85,6 +85,31 @@ test('describeOmpAsync reports a non-installed status without spawning', async (
   const info = await describeOmpAsync(null, process.cwd(), {});
   assert.equal(info.installed, false);
   assert.equal(info.herdrExtension, false);
+});
+
+test('fillLinuxProcessCwds reads /proc cwd only for candidate processes', () => {
+  const map = parsePosixPs(
+    [' 101 1 node claude-code/cli.js', ' 102 1 bash', ' 103 1 claude --resume'].join('\n'),
+  );
+  const checked = [];
+  const reads = [];
+  fillLinuxProcessCwds(
+    map,
+    (proc) => {
+      checked.push(proc.pid);
+      return proc.pid !== 102;
+    },
+    (pid) => {
+      reads.push(pid);
+      if (pid === 103) throw new Error('permission denied');
+      return `/work/${pid}`;
+    },
+  );
+  assert.deepEqual(checked, [101, 102, 103]);
+  assert.deepEqual(reads, [101, 103]);
+  assert.equal(map.get(101).cwd, '/work/101');
+  assert.equal(map.get(102).cwd, '');
+  assert.equal(map.get(103).cwd, '');
 });
 
 test('ProcessSampler refreshes expired cwd cache entries and reuses fresh ones', async () => {
