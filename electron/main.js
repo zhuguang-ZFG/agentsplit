@@ -422,10 +422,89 @@ function initializeAutoUpdater() {
   return updaterInitPromise;
 }
 
+function updateYamlScalar(value) {
+  if (typeof value === 'boolean' || typeof value === 'number') return String(value);
+  const text = String(value);
+  if (/^[A-Za-z0-9_.\/-]+$/.test(text)) return text;
+  return JSON.stringify(text);
+}
+
+function publishConfigFromPackage() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'));
+    const raw = pkg?.build?.publish;
+    const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    const publish = list.find(
+      (item) => item && typeof item === 'object' && typeof item.provider === 'string' && item.provider,
+    );
+    if (publish) {
+      if (publish.publishAutoUpdate === false) return null;
+      const config = { ...publish };
+      delete config.publishAutoUpdate;
+      config.updaterCacheDirName =
+        config.updaterCacheDirName ||
+        `${String(pkg.name || 'app').toLowerCase().replace(/[^a-z0-9._-]+/g, '-')}-updater`;
+      return config;
+    }
+    // electron-builder strips `build` from the packaged package.json. Fall
+    // back to repository metadata, matching electron-builder's own automatic
+    // GitHub publish detection.
+    const repository =
+      (typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url) || pkg.homepage || '';
+    const match = /github\.com[:/]([^/\s]+)\/([^/\s#?]+)/i.exec(String(repository));
+    if (!match) return null;
+    const repo = match[2].replace(/\.git$/i, '');
+    if (!repo) return null;
+    const updaterCacheDirName = `${String(pkg.name || 'app')
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '-')}-updater`;
+    return { provider: 'github', owner: match[1], repo, updaterCacheDirName };
+  } catch {
+    return null;
+  }
+}
+
+function ensureAppUpdateConfig() {
+  const configPath = path.join(process.resourcesPath, 'app-update.yml');
+  try {
+    if (fs.statSync(configPath).isFile()) return true;
+  } catch {
+    // electron-builder --dir unpacked builds do not generate app-update.yml.
+  }
+  const config = publishConfigFromPackage();
+  if (!config) return false;
+  const lines = Object.entries(config)
+    .filter(([, value]) => value !== undefined && value !== null)
+    .map(([key, value]) => `${key}: ${updateYamlScalar(value)}`);
+  if (!lines.length) return false;
+  try {
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(configPath, `${lines.join('\n')}\n`, { encoding: 'utf8', flag: 'wx' });
+    return true;
+  } catch (err) {
+    if (err?.code === 'EEXIST') {
+      try {
+        return fs.statSync(configPath).isFile();
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+}
+
 async function initAutoUpdater() {
   updateState.currentVersion = app.getVersion();
   if (!app.isPackaged) {
     setUpdateState({ status: 'disabled', message: '开发模式不执行自动更新（请使用安装包版本）' });
+    return null;
+  }
+  if (!ensureAppUpdateConfig()) {
+    setUpdateState({
+      status: 'disabled',
+      message: '当前版本缺少自动更新配置（app-update.yml），已跳过自动更新检查',
+      error: null,
+    });
     return null;
   }
   try {

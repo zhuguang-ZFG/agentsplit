@@ -16,6 +16,7 @@ import { createAgentManagementService } from './agent-management.js';
 import { listDirectories, discoverProjects } from './workspace.js';
 import {
   listGithubRepos,
+  searchGithubRepos,
   cloneGithubRepo,
   describeProjectGithub,
   getPullRequestDetails,
@@ -31,6 +32,7 @@ import {
   setIssueState,
   markGithubNotificationsRead,
   rerunWorkflowRun,
+  cancelWorkflowRun,
   setPullRequestDraft,
   editPullRequest,
   addPullRequestLineComment,
@@ -1116,6 +1118,17 @@ export async function startServer(options = {}) {
             sendJson(res, 405, { error: '不支持的请求方法' });
             return;
           }
+          const query = String(url.searchParams.get('q') || '').trim();
+          if (query) {
+            const data = await searchGithubRepos({
+              query,
+              limit: url.searchParams.get('limit') || 30,
+              env,
+              run: options.githubRun,
+            });
+            sendJson(res, 200, data);
+            return;
+          }
           const refresh = url.searchParams.get('refresh') === '1';
           if (!refresh && githubReposCache && Date.now() - githubReposCache.at < 60000) {
             sendJson(res, 200, githubReposCache.data);
@@ -1233,6 +1246,27 @@ export async function startServer(options = {}) {
             sendJson(res, 200, data);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 Issue 失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/github/run/cancel') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await cancelWorkflowRun(
+              target,
+              body.id,
+              { force: body.force === true },
+              { env, run: options.githubRun },
+            );
+            githubProjectCache.clear();
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '取消 Actions 运行失败', code: err?.code });
           }
           return;
         }

@@ -8058,6 +8058,32 @@ function githubRunLabel(run) {
   return RUN_CONCLUSION_TEXT[run.conclusion] || run.conclusion || '未知';
 }
 
+function githubCheckTone(check) {
+  const conclusion = String(check?.conclusion || '').toLowerCase();
+  const state = String(check?.state || '').toLowerCase();
+  const status = String(check?.status || '').toLowerCase();
+  if (['failure', 'error', 'timed_out', 'startup_failure', 'action_required'].includes(conclusion)) return 'failure';
+  if (['failure', 'error'].includes(state)) return 'failure';
+  if (['success', 'neutral', 'skipped'].includes(conclusion) || state === 'success') return 'success';
+  if (
+    ['in_progress', 'queued', 'waiting', 'pending', 'requested'].includes(status) ||
+    ['pending', 'expected', 'in_progress', 'queued'].includes(state)
+  ) {
+    return 'running';
+  }
+  return 'neutral';
+}
+
+function githubCheckLabel(check) {
+  const conclusion = String(check?.conclusion || '').toLowerCase();
+  const state = String(check?.state || '').toLowerCase();
+  const status = String(check?.status || '').toLowerCase();
+  if (conclusion) return RUN_CONCLUSION_TEXT[conclusion] || conclusion;
+  if (state) return RUN_CONCLUSION_TEXT[state] || (state === 'pending' ? '等待中' : state);
+  if (status) return RUN_CONCLUSION_TEXT[status] || (status === 'in_progress' ? '运行中' : status);
+  return '未知';
+}
+
 function renderGithubProjectData(data, { commits = [], commitsError = '' } = {}) {
   if (!data?.isGit) {
     return `<div class="gh-empty-card"><div class="gh-empty-title">不是 Git 仓库</div><div class="gh-empty-text">${esc(data?.reason || '当前工程不是 Git 仓库，无法读取 GitHub 信息。')}</div></div>`;
@@ -11032,6 +11058,7 @@ function openPullRequestModal(projectPath, number) {
         const reviewRequests = Array.isArray(pr.reviewRequests) ? pr.reviewRequests : [];
         const inlineComments = Array.isArray(data.inlineComments) ? data.inlineComments : [];
         const repoLabels = Array.isArray(data.repoLabels) ? data.repoLabels : [];
+        const checks = Array.isArray(pr.checks) ? pr.checks : [];
         const diffFiles = [
           ...new Set([
             ...(Array.isArray(pr.files) ? pr.files.map((file) => file.path) : []),
@@ -11048,13 +11075,32 @@ function openPullRequestModal(projectPath, number) {
           Array.isArray(pr.files) && pr.files.length
             ? `<details class="pr-files"><summary>变更文件（${pr.files.length}）</summary><ul>${pr.files.map((file) => `<li><code>${esc(file.path)}</code> <span class="gh-meta-sub">+${file.additions} -${file.deletions}</span></li>`).join('')}</ul></details>`
             : '';
+        const checksHtml = checks.length
+          ? `<div class="gh-section">
+              <div class="gh-section-head"><span>Checks</span><span class="gh-count">${checks.length}</span></div>
+              <div class="gh-list">${checks
+                .map((check) => {
+                  const tone = githubCheckTone(check);
+                  const mark = tone === 'running' ? '…' : tone === 'failure' ? '✗' : '●';
+                  return `<div class="gh-row">
+                    <span class="gh-row-dot is-${tone}">${mark}</span>
+                    <span class="gh-row-main">
+                      <span class="gh-row-title">${esc(check.name)}${check.workflow ? `<span class="gh-label">${esc(check.workflow)}</span>` : ''}</span>
+                      <span class="gh-row-sub">${esc(githubCheckLabel(check))}</span>
+                    </span>
+                  </div>`;
+                })
+                .join('')}</div>
+            </div>`
+          : '';
         bodyEl.innerHTML = `
           <div class="pr-detail-head">
             <div class="pr-detail-title">${esc(pr.title || `PR #${number}`)}</div>
             <div class="pr-badges">${badges.map((badge) => `<span class="magpie-badge">${esc(badge)}</span>`).join('')}<span class="gh-meta-sub">${esc(pr.author || '')}${pr.createdAt ? ` · ${esc(formatRelativeTime(pr.createdAt))}` : ''}</span></div>
-            <div class="gh-meta-sub">${esc(pr.baseBranch || '?')} ← ${esc(pr.headBranch || '?')} · +${pr.additions || 0} -${pr.deletions || 0} · ${pr.changedFiles || 0} 个文件${pr.mergeable ? ` · 可合并：${esc(pr.mergeable)}` : ''}</div>
+            <div class="gh-meta-sub">${esc(pr.baseBranch || '?')} ← ${esc(pr.headBranch || '?')} · +${pr.additions || 0} -${pr.deletions || 0} · ${pr.changedFiles || 0} 个文件${pr.mergeable ? ` · 可合并：${esc(pr.mergeable)}` : ''}${pr.mergeStateStatus ? ` · 合并状态：${esc(pr.mergeStateStatus)}` : ''}</div>
           </div>
           ${pr.body ? `<pre class="pr-body">${esc(pr.body)}</pre>` : ''}
+          ${checksHtml}
           ${filesHtml}
           <div class="gh-section pr-manage-section">
             <div class="gh-section-head">
@@ -11638,15 +11684,17 @@ function openWorkflowRunModal(projectPath, runId) {
           const failedRun =
             ['failure', 'timed_out', 'startup_failure', 'action_required'].includes(run.conclusion) ||
             jobs.some((job) => ['failure', 'timed_out', 'cancelled'].includes(job.conclusion));
+          const canCancel = Boolean(run.status && run.status !== 'completed');
           bodyEl.innerHTML = `
             <div class="pr-detail-head">
               <div class="pr-detail-title">${esc(run.title || run.workflow || `运行 #${runId}`)}</div>
               <div class="pr-badges"><span class="magpie-badge">${esc(githubRunLabel(run))}</span><span class="gh-meta-sub">${esc(run.workflow || '')}${run.branch ? ` · ${esc(run.branch)}` : ''}${run.sha ? ` · ${esc(String(run.sha).slice(0, 10))}` : ''}${run.event ? ` · ${esc(run.event)}` : ''}${run.createdAt ? ` · ${esc(formatRelativeTime(run.createdAt))}` : ''}</span></div>
             </div>
             <div class="gh-section">
-              <div class="gh-section-head"><span>重新运行</span></div>
+              <div class="gh-section-head"><span>运行操作</span></div>
               <div class="config-actions">
                 <button class="btn btn-primary btn-mini" type="button" id="run-rerun-btn">重新运行</button>
+                ${canCancel ? '<button class="btn btn-danger btn-mini" type="button" id="run-cancel-btn">取消运行</button>' : ''}
                 ${failedRun ? '<label class="settings-check"><input type="checkbox" id="run-rerun-failed" checked /><span>仅重新运行失败任务</span></label>' : ''}
                 <span class="window-hint" id="run-rerun-hint"></span>
               </div>
@@ -11699,6 +11747,42 @@ function openWorkflowRunModal(projectPath, runId) {
               setRerunError(err?.message || '重新运行失败');
             }
           });
+          const cancelBtn = bodyEl.querySelector('#run-cancel-btn');
+          if (cancelBtn) {
+            let cancelArmed = false;
+            cancelBtn.addEventListener('click', async () => {
+              setRerunError('');
+              if (!cancelArmed) {
+                cancelArmed = true;
+                cancelBtn.textContent = '确认取消运行';
+                cancelBtn.classList.add('is-armed');
+                rerunHintEl.textContent = '再次点击确认取消运行';
+                return;
+              }
+              cancelBtn.disabled = true;
+              rerunHintEl.textContent = '正在提交取消运行请求…';
+              try {
+                await apiFetch('/api/github/run/cancel', {
+                  method: 'POST',
+                  body: { path: projectPath, id: runId },
+                });
+                rerunHintEl.textContent = '已提交：取消运行';
+                cancelBtn.classList.remove('is-armed');
+                cancelBtn.textContent = '取消运行';
+                showToast({ tone: 'success', title: '已请求取消 Actions 运行', text: `#${runId}`, timeout: 3000 });
+                setTimeout(() => {
+                  if (modal.isConnected) load();
+                }, 1200);
+              } catch (err) {
+                cancelBtn.disabled = false;
+                cancelArmed = false;
+                cancelBtn.classList.remove('is-armed');
+                cancelBtn.textContent = '取消运行';
+                rerunHintEl.textContent = '';
+                setRerunError(err?.message || '取消运行失败');
+              }
+            });
+          }
         } catch (err) {
           if (modal.isConnected) {
             bodyEl.innerHTML = `<div class="form-error">${esc(err?.message || '读取 Actions 运行失败')}</div>`;
@@ -15757,7 +15841,13 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
         <label class="form-label" for="gh-dir"><span>克隆到目录</span><span class="hint">会在该目录下创建 &lt;仓库名&gt; 子文件夹</span></label>
         <input class="text-input" id="gh-dir" type="text" value="${esc(defaultCloneDir)}" spellcheck="false" autocomplete="off" placeholder="${esc(defaultCloneDir)}" />
         <div class="form-error" id="gh-error" hidden></div>
-        <div class="form-label"><span>我的 GitHub 仓库</span><span class="hint"><button class="link-btn" type="button" id="gh-refresh">重新读取</button></span></div>
+        <div class="form-label"><span>搜索 GitHub 仓库</span><span class="hint">支持名称、owner、language、topic 等 GitHub 搜索语法</span></div>
+        <div class="cwd-row">
+          <input class="text-input" id="gh-repo-search" type="text" placeholder="例如 cli language:javascript" spellcheck="false" autocomplete="off" />
+          <button class="btn btn-mini" type="button" id="gh-search-btn">搜索</button>
+        </div>
+        <div class="form-error" id="gh-search-error" hidden></div>
+        <div class="form-label"><span id="gh-repos-label">我的 GitHub 仓库</span><span class="hint"><button class="link-btn" type="button" id="gh-refresh">重新读取</button><button class="link-btn" type="button" id="gh-show-mine" hidden>返回我的仓库</button></span></div>
         <div class="project-list gh-repo-list" id="gh-repos"></div>
       </div>
     </div>
@@ -15791,6 +15881,11 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
       const ghOpenBrowserBtn = modal.querySelector('#gh-open-browser');
       const ghErrorEl = modal.querySelector('#gh-error');
       const ghRefreshBtn = modal.querySelector('#gh-refresh');
+      const ghShowMineBtn = modal.querySelector('#gh-show-mine');
+      const ghReposLabelEl = modal.querySelector('#gh-repos-label');
+      const ghSearchInput = modal.querySelector('#gh-repo-search');
+      const ghSearchBtn = modal.querySelector('#gh-search-btn');
+      const ghSearchErrorEl = modal.querySelector('#gh-search-error');
       const ghReposEl = modal.querySelector('#gh-repos');
       const ghCloneBtn = modal.querySelector('#gh-clone');
 
@@ -15808,6 +15903,10 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
       let ghRepos = [];
       let ghLoadError = '';
       let ghSelectedRepo = '';
+      let ghMode = 'mine';
+      let ghSearchResults = [];
+      let ghSearchLoading = false;
+      let ghSearchError = '';
 
       const setError = (message = '') => {
         errorEl.textContent = message;
@@ -15817,6 +15916,10 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
         ghErrorEl.textContent = message;
         ghErrorEl.hidden = !message;
       };
+      const setGhSearchError = (message = '') => {
+        ghSearchErrorEl.textContent = message;
+        ghSearchErrorEl.hidden = !message;
+      };
       const updateGhButtons = () => {
         const repoValue = ghRepoInput.value.trim();
         ghCloneBtn.disabled = ghBusy || !repoValue;
@@ -15825,28 +15928,41 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
       };
       const renderGithubRepos = () => {
         updateGhButtons();
+        const searching = ghMode === 'search';
+        ghReposLabelEl.textContent = searching ? 'GitHub 仓库搜索结果' : '我的 GitHub 仓库';
+        ghRefreshBtn.hidden = searching;
+        ghShowMineBtn.hidden = !searching;
         ghRefreshBtn.disabled = ghLoading;
         ghRefreshBtn.textContent = ghLoading ? '读取中…' : '重新读取';
-        if (ghLoading) {
+        if (searching && ghSearchLoading) {
+          ghReposEl.innerHTML = '<div class="project-empty">正在搜索 GitHub 仓库…</div>';
+          return;
+        }
+        if (!searching && ghLoading) {
           ghReposEl.innerHTML = '<div class="project-empty">正在读取 GitHub 账号下的仓库…</div>';
           return;
         }
-        if (ghLoadError) {
-          ghReposEl.innerHTML = `<div class="project-empty">${esc(ghLoadError)}</div>`;
+        const loadError = searching ? ghSearchError : ghLoadError;
+        if (loadError) {
+          ghReposEl.innerHTML = `<div class="project-empty">${esc(loadError)}</div>`;
           return;
         }
-        if (!ghRepos.length) {
-          ghReposEl.innerHTML = `<div class="project-empty">${esc(ghMeta?.reason || '账号下没有仓库；也可以直接输入任意公开仓库地址后克隆。')}</div>`;
+        const repos = searching ? ghSearchResults : ghRepos;
+        if (!repos.length) {
+          const emptyText = searching
+            ? '没有找到匹配的仓库；可尝试更宽泛的关键词或 GitHub 搜索限定符。'
+            : ghMeta?.reason || '账号下没有仓库；也可以直接输入任意公开仓库地址后克隆。';
+          ghReposEl.innerHTML = `<div class="project-empty">${esc(emptyText)}</div>`;
           return;
         }
-        ghReposEl.innerHTML = ghRepos
+        ghReposEl.innerHTML = repos
           .map(
             (item) => `
           <button class="project-item ${item.fullName === ghSelectedRepo ? 'is-selected' : ''}" type="button" data-gh-repo="${esc(item.fullName)}" title="${esc(item.url || item.fullName)}">
             <span class="project-item-icon is-gh">${GITHUB_SMALL_ICON}</span>
             <span class="project-item-main">
               <span class="project-item-name">${esc(item.name || item.fullName)}${item.private ? '<span class="lock-badge">私有</span>' : ''}<span class="project-item-owner">${esc(item.owner || '')}</span></span>
-              <span class="project-item-path">${esc(item.description || item.fullName)}${item.language ? ` · ${esc(item.language)}` : ''}</span>
+              <span class="project-item-path">${esc(item.description || item.fullName)}${item.language ? ` · ${esc(item.language)}` : ''}${item.stars ? ` · ★ ${esc(item.stars)}` : ''}</span>
             </span>
           </button>`,
           )
@@ -15867,7 +15983,33 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
           ghLoadError = `读取 GitHub 仓库失败：${err?.message || '未知错误'}`;
         } finally {
           ghLoading = false;
-          renderGithubRepos();
+          if (modal.isConnected) renderGithubRepos();
+        }
+      };
+      const searchGithubRepos = async () => {
+        if (ghSearchLoading) return;
+        const query = ghSearchInput.value.trim();
+        if (!query) {
+          setGhSearchError('请输入要搜索的仓库关键词或 GitHub 搜索限定符');
+          ghSearchInput.focus();
+          return;
+        }
+        setGhError('');
+        setGhSearchError('');
+        ghMode = 'search';
+        ghSearchLoading = true;
+        ghSearchResults = [];
+        renderGithubRepos();
+        try {
+          const data = await apiFetch(`/api/github/repos?q=${encodeURIComponent(query)}&limit=30`);
+          ghSearchResults = Array.isArray(data.repos) ? data.repos : [];
+          if (!data.authenticated && data.reason) ghSearchError = data.reason;
+          else if (data.error) ghSearchError = data.error;
+        } catch (err) {
+          ghSearchError = err?.message || '搜索 GitHub 仓库失败';
+        } finally {
+          ghSearchLoading = false;
+          if (modal.isConnected) renderGithubRepos();
         }
       };
       const switchTab = (tab) => {
@@ -16144,6 +16286,20 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
       });
       ghCloneBtn.addEventListener('click', cloneGithubRepoFromUi);
       ghRefreshBtn.addEventListener('click', () => loadGithubRepos(true));
+      ghSearchBtn.addEventListener('click', () => searchGithubRepos());
+      ghSearchInput.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          searchGithubRepos();
+        }
+      });
+      ghShowMineBtn.addEventListener('click', () => {
+        ghMode = 'mine';
+        ghSearchError = '';
+        setGhSearchError('');
+        renderGithubRepos();
+        if (!ghLoaded && !ghLoading) loadGithubRepos(false);
+      });
       ghReposEl.addEventListener('click', (event) => {
         const btn = event.target.closest('[data-gh-repo]');
         if (!btn) return;

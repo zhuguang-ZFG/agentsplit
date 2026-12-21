@@ -160,6 +160,29 @@ function normalizeRepoItem(item) {
   };
 }
 
+function normalizeSearchRepoItem(item) {
+  const fullName = String(item?.fullName || '').trim();
+  if (!/^[^/\s]+\/[^/\s]+$/.test(fullName)) return null;
+  const [owner, name] = fullName.split('/');
+  const language =
+    typeof item?.language === 'string' && item.language
+      ? item.language
+      : typeof item?.primaryLanguage?.name === 'string' && item.primaryLanguage.name
+        ? item.primaryLanguage.name
+        : null;
+  return {
+    fullName,
+    owner: typeof item?.owner?.login === 'string' && item.owner.login ? item.owner.login : owner,
+    name: typeof item?.name === 'string' && item.name ? item.name : name,
+    description: typeof item?.description === 'string' ? item.description : '',
+    private: Boolean(item?.isPrivate),
+    language,
+    stars: Number.isFinite(Number(item?.stargazersCount)) ? Number(item.stargazersCount) : 0,
+    updatedAt: typeof item?.updatedAt === 'string' ? item.updatedAt : null,
+    url: typeof item?.url === 'string' && item.url ? item.url : `https://github.com/${fullName}`,
+  };
+}
+
 /**
  * List repositories visible to the locally authenticated GitHub CLI account.
  * Never throws for missing gh / logged-out state; returns a UI-friendly payload.
@@ -201,6 +224,66 @@ export async function listGithubRepos({ env = process.env, run = defaultRun, lim
       authenticated: true,
       repos: [],
       error: `读取 GitHub 仓库失败：${commandFailure(err)}`,
+    };
+  }
+}
+
+/** Search GitHub repositories with `gh search repos` (query supports GitHub search qualifiers). */
+export async function searchGithubRepos(
+  { query = '', limit = 30, env = process.env, run = defaultRun } = {},
+) {
+  const cleanQuery = String(query ?? '').trim();
+  if (!cleanQuery || cleanQuery.length > 200 || /[\u0000-\u001f\u007f]/.test(cleanQuery)) {
+    throw httpError(400, '搜索关键词不能为空且最多 200 个字符', 'INVALID_QUERY');
+  }
+  const gh = ghCommand(env);
+  const auth = await checkGhAuth({ env, run, gh });
+  if (!auth.authenticated) {
+    return {
+      available: auth.available,
+      authenticated: false,
+      reason: auth.reason,
+      query: cleanQuery,
+      repos: [],
+    };
+  }
+  const count = Math.max(1, Math.min(50, Number(limit) || 30));
+  try {
+    const { stdout } = await run(
+      gh,
+      [
+        'search',
+        'repos',
+        '--limit',
+        String(count),
+        '--json',
+        'fullName,description,isPrivate,updatedAt,language,url,stargazersCount,owner,name',
+        '--',
+        cleanQuery,
+      ],
+      { env: { ...env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }, timeout: 30000 },
+    );
+    let parsed;
+    try {
+      parsed = JSON.parse(stdout || '[]');
+    } catch {
+      return {
+        available: true,
+        authenticated: true,
+        query: cleanQuery,
+        repos: [],
+        error: '无法解析 GitHub 仓库搜索结果',
+      };
+    }
+    const repos = (Array.isArray(parsed) ? parsed : []).map(normalizeSearchRepoItem).filter(Boolean);
+    return { available: true, authenticated: true, query: cleanQuery, repos };
+  } catch (err) {
+    return {
+      available: true,
+      authenticated: true,
+      query: cleanQuery,
+      repos: [],
+      error: `搜索 GitHub 仓库失败：${commandFailure(err)}`,
     };
   }
 }
@@ -698,6 +781,23 @@ function normalizeComment(item) {
   };
 }
 
+function normalizePrCheck(item) {
+  if (!item || typeof item !== 'object') return null;
+  const name = String(item.name || item.context || item.workflowName || '').trim();
+  if (!name) return null;
+  return {
+    name: name.slice(0, 200),
+    workflow: typeof item.workflowName === 'string' ? item.workflowName.slice(0, 120) : '',
+    status: item.status ? String(item.status).toLowerCase() : '',
+    conclusion: item.conclusion ? String(item.conclusion).toLowerCase() : null,
+    state: item.state ? String(item.state).toLowerCase() : null,
+    url:
+      (typeof item.detailsUrl === 'string' && item.detailsUrl) ||
+      (typeof item.targetUrl === 'string' && item.targetUrl) ||
+      null,
+  };
+}
+
 /** Read one Pull Request with metadata, comments/reviews, files and unified diff. */
 export async function getPullRequestDetails(rawPath, number, { env = process.env, run = defaultRun, maxDiffBytes = 512 * 1024 } = {}) {
   const prNumber = validatePrNumber(number);
@@ -712,7 +812,7 @@ export async function getPullRequestDetails(rawPath, number, { env = process.env
         'view',
         String(prNumber),
         '--json',
-        'number,title,body,url,state,isDraft,author,baseRefName,headRefName,headRefOid,additions,deletions,changedFiles,mergeable,reviewDecision,createdAt,updatedAt,comments,reviews,files,labels,reviewRequests',
+        'number,title,body,url,state,isDraft,author,baseRefName,headRefName,headRefOid,additions,deletions,changedFiles,mergeable,mergeStateStatus,reviewDecision,createdAt,updatedAt,comments,reviews,files,labels,reviewRequests,statusCheckRollup',
       ],
       { env, cwd: gitRoot, timeout: 30000 },
     );
@@ -811,7 +911,12 @@ export async function getPullRequestDetails(rawPath, number, { env = process.env
     deletions: Number(info.deletions) || 0,
     changedFiles: Number(info.changedFiles) || 0,
     mergeable: info.mergeable || null,
+    mergeStateStatus: info.mergeStateStatus || null,
     reviewDecision: info.reviewDecision || null,
+    checks: (Array.isArray(info.statusCheckRollup) ? info.statusCheckRollup : [])
+      .map(normalizePrCheck)
+      .filter(Boolean)
+      .slice(0, 50),
     labels: Array.isArray(info.labels)
       ? info.labels
           .map((label) => (typeof label === 'string' ? label : label?.name))
@@ -1000,7 +1105,8 @@ function notificationHtmlUrl(subject, repo) {
   const match = /^https:\/\/api\.github\.com\/repos\/([^/]+)\/([^/]+)\/(issues|pulls|commits|discussions|releases)\/([^/?#]+)$/.exec(apiUrl);
   if (!match) return repoUrl;
   const [, owner, name, kind, id] = match;
-  const segment = { issues: 'issues', pulls: 'pull', commits: 'commit', discussions: 'discussions', releases: 'releases' }[kind] || kind;
+  if (kind === 'releases') return `https://github.com/${owner}/${name}/releases`;
+  const segment = { issues: 'issues', pulls: 'pull', commits: 'commit', discussions: 'discussions' }[kind] || kind;
   return `https://github.com/${owner}/${name}/${segment}/${id}`;
 }
 
@@ -1199,6 +1305,34 @@ export async function getWorkflowRunDetails(
     logTruncated,
     logError,
     logAvailable: Boolean(failedLog.trim()),
+  };
+}
+
+/** Cancel a queued or in-progress Actions run. */
+export async function cancelWorkflowRun(
+  rawPath,
+  runId,
+  { force = false } = {},
+  { env = process.env, run = defaultRun, timeoutMs = 30000 } = {},
+) {
+  const idText = String(runId ?? '').trim();
+  if (!/^\d{1,20}$/.test(idText)) throw httpError(400, 'Actions 运行 ID 不合法', 'INVALID_RUN');
+  const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
+  const args = ['run', 'cancel', idText, '-R', repo.fullName];
+  if (force === true) args.push('--force');
+  let stdout = '';
+  try {
+    const res = await run(ghCommand(env), args, ghOptions(env, gitRoot, timeoutMs));
+    stdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(502, `取消 Actions 运行失败：${commandFailure(err)}`, 'RUN_CANCEL_FAILED');
+  }
+  return {
+    ok: true,
+    id: idText,
+    repo: repo.fullName,
+    forced: force === true,
+    output: stdout.trim().slice(0, 2000),
   };
 }
 
