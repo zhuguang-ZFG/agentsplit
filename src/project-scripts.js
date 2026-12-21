@@ -36,7 +36,7 @@ async function detectPackageManager(root, packageManagerField) {
 
 /** Read package.json scripts for a project. Returns isNodeProject:false when absent. */
 export async function readProjectScripts(rawPath) {
-  const target = path.resolve(String(rawPath || '.').trim() || '.');
+  const target = path.resolve(String(rawPath || '.'));
   let stat;
   try {
     stat = await fsp.stat(target);

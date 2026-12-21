@@ -89,7 +89,7 @@ export async function openFileLocation(
   input = {},
   { env = process.env, platform = process.platform, spawn = nodeSpawn } = {},
 ) {
-  const rawPath = String(input.path || '').trim();
+  const rawPath = String(input.path || '');
   if (!rawPath) throw httpError(400, '缺少文件路径', 'INVALID_PATH');
   const filePath = path.resolve(rawPath);
   let stat;
@@ -156,7 +156,7 @@ export async function revealFileLocation(
   input = {},
   { platform = process.platform, spawn = nodeSpawn } = {},
 ) {
-  const rawPath = String(input.path || '').trim();
+  const rawPath = String(input.path || '');
   if (!rawPath) throw httpError(400, '缺少文件路径', 'INVALID_PATH');
   const targetPath = path.resolve(rawPath);
   let stat;

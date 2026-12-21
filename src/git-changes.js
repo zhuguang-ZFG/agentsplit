@@ -163,7 +163,7 @@ async function assertRepoPathContained(gitRoot, abs, { followFinal = false } = {
 }
 
 async function requireDirectory(rawPath) {
-  const target = path.resolve(String(rawPath || '.').trim() || '.');
+  const target = path.resolve(String(rawPath || '.'));
   let stat;
   try {
     stat = await fsp.stat(target);
@@ -288,7 +288,7 @@ export async function listProjectChanges(rawPath, { env = process.env, run = def
 }
 
 async function normalizeRelativeFile(gitRoot, file, { followFinal = false } = {}) {
-  const raw = String(file ?? '').trim();
+  const raw = String(file ?? '');
   if (!raw || raw.includes('\u0000')) throw httpError(400, '文件路径不合法', 'INVALID_FILE');
   const driveRelative = process.platform === 'win32' && /^[A-Za-z]:/.test(raw);
   if (driveRelative || /^(?:[A-Za-z]:[\\/]|[\\/])/.test(raw)) {
@@ -791,7 +791,8 @@ export async function listCommits(
   if (!gitRoot) {
     return { projectPath, gitRoot: null, isGit: false, file: null, commits: [], filters: null };
   }
-  const rel = String(file || '').trim() ? (await normalizeRelativeFile(gitRoot, file)).rel : null;
+  const filePath = String(file ?? '');
+  const rel = filePath ? (await normalizeRelativeFile(gitRoot, filePath)).rel : null;
   const args = ['log', '-n', String(max), '--format=%H%x00%h%x00%an%x00%aI%x00%D%x00%s%x1e'];
   if (cleanAuthor) args.push(`--author=${cleanAuthor}`);
   if (cleanSince) args.push(`--since=${cleanSince}`);

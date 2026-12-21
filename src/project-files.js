@@ -37,7 +37,7 @@ function toPosix(value) {
 }
 
 function normalizeProjectFile(root, file) {
-  const raw = String(file ?? '').trim();
+  const raw = String(file ?? '');
   if (!raw || raw.includes('\u0000')) throw httpError(400, '文件路径不合法', 'INVALID_FILE');
   const driveRelative = process.platform === 'win32' && /^[A-Za-z]:/.test(raw);
   if (path.isAbsolute(raw) || driveRelative || /^(?:[A-Za-z]:[\\/]|[\\/])/.test(raw)) {
@@ -76,7 +76,7 @@ function isRealPathInside(rootReal, targetReal, platform = process.platform) {
 }
 
 async function resolveProjectTarget(projectPath, relativeDir = '') {
-  const root = path.resolve(String(projectPath || '.').trim() || '.');
+  const root = path.resolve(String(projectPath || '.'));
   let rootStat;
   try {
     rootStat = await fsp.stat(root);
@@ -84,7 +84,7 @@ async function resolveProjectTarget(projectPath, relativeDir = '') {
     throw httpError(400, `目录不存在：${root}`, 'INVALID_DIR');
   }
   if (!rootStat.isDirectory()) throw httpError(400, `不是目录：${root}`, 'INVALID_DIR');
-  const rawClean = String(relativeDir || '').trim();
+  const rawClean = String(relativeDir || '');
   if (rawClean.includes('\u0000')) throw httpError(400, '目录参数必须为工程内相对路径', 'INVALID_PATH');
   const clean =
     process.platform === 'win32' || hasLiteralBackslashPath(root, rawClean)
@@ -628,6 +628,7 @@ export async function searchProjectFiles(
     const globs = buildRgGlobs({ include: includeList, exclude: excludeList, types: typeList });
     const nameArgs = [
       '--files',
+      '--null',
       '--hidden',
       '--no-messages',
       ...globs,
@@ -673,8 +674,8 @@ export async function searchProjectFiles(
     const namePattern = regex ? new RegExp(cleanQuery, caseSensitive ? '' : 'i') : null;
     const needle = cleanQuery.toLowerCase();
     const filenameMatches = nameRes.stdout
-      .split(/\r?\n/)
-      .map((line) => toPosix(line.trim()).replace(/^\.\//, ''))
+      .split('\0')
+      .map((file) => toPosix(file).replace(/^\.\//, ''))
       .filter((file) => {
         if (!file || !matcher(file)) return false;
         return namePattern
@@ -691,42 +692,33 @@ export async function searchProjectFiles(
       results.push({ path: file, line: null, text: '', kind: 'filename' });
     }
     if (filenameMatches.length > maxResults) truncated = true;
-    const contentLines = contentRes.stdout.split(/\r?\n/).filter(Boolean);
-    for (const rawLine of contentLines) {
+    const contentOutput = contentRes.stdout;
+    let contentOffset = 0;
+    while (contentOffset < contentOutput.length) {
+      // With --null, the path ends at NUL. Read the path before looking for
+      // the newline that ends the matching line; POSIX filenames may contain
+      // newlines and must not be split as output records.
+      const nul = contentOutput.indexOf('\0', contentOffset);
+      if (nul < 0) break;
+      const filePath = toPosix(contentOutput.slice(contentOffset, nul)).replace(/^\.\//, '');
+      const lineEnd = contentOutput.indexOf('\n', nul + 1);
+      let rawMatch = contentOutput.slice(nul + 1, lineEnd < 0 ? contentOutput.length : lineEnd);
+      if (rawMatch.endsWith('\r')) rawMatch = rawMatch.slice(0, -1);
+      contentOffset = lineEnd < 0 ? contentOutput.length : lineEnd + 1;
+      if (!rawMatch) continue;
       if (results.length >= maxResults) {
         truncated = true;
         break;
       }
-      // `rg --null` separates the path from line:content with NUL, so colons
-      // in a valid POSIX filename cannot be mistaken for the line delimiter.
-      let filePath = '';
-      let lineNumber = 1;
-      let text = '';
-      const nul = rawLine.indexOf('\0');
-      if (nul >= 0) {
-        filePath = rawLine.slice(0, nul);
-        const match = /^(\d+):(.*)$/.exec(rawLine.slice(nul + 1));
-        if (!match) continue;
-        lineNumber = Number(match[1]) || 1;
-        text = match[2];
-      } else {
-        // Compatibility fallback for older rg builds without NUL output.
-        const match = /^(.+?):(\d+):(.*)$/.exec(rawLine);
-        if (!match) continue;
-        filePath = match[1];
-        lineNumber = Number(match[2]) || 1;
-        text = match[3];
-      }
-      filePath = toPosix(filePath).replace(/^\.\//, '');
-      if (!matcher(filePath)) continue;
+      const match = /^(\d+):(.*)$/.exec(rawMatch);
+      if (!match || !matcher(filePath)) continue;
       results.push({
         path: filePath,
-        line: lineNumber,
-        text: text.trim().slice(0, 240),
+        line: Number(match[1]) || 1,
+        text: match[2].trim().slice(0, 240),
         kind: 'content',
       });
     }
-    if (results.length >= maxResults && contentLines.length > maxResults) truncated = true;
     return {
       projectPath: root,
       query: cleanQuery,

@@ -11,7 +11,7 @@
 首次启动会自动显示简短引导，可随时从顶栏「?」或「更多 → 新手引导」重新查看。GitHub、通知、窗口与缩放、设置等低频入口集中在顶栏「更多」菜单中。
 
 
-- 桌面 App：`npm start` 或直接运行最新本地构建 `release/win-unpacked-<version>-<commit>/AgentSplit.exe`（NSIS 安装包见 `release/`）。
+- 桌面 App：`npm start` 或直接运行 `npm run pack` 默认生成的免安装版本 `release/win-unpacked/AgentSplit.exe`（NSIS 安装包见 `release/`）。
 - 真实 PTY：完整 ANSI / 真彩色 / 备用屏幕 / 鼠标上报 / bracketed paste / IME，不是命令输出的假终端。
 - 终端体验：WebGL2 加速渲染（加载失败时回退默认渲染器；上下文丢失时立即回退 DOM 渲染器并在延迟后自动尝试重建 WebGL）、Unicode 11 宽度（CJK / emoji）、8000 行回滚搜索、可点击 `http(s)` 链接（桌面版由系统浏览器打开）；设置中心「终端」可调整字号、字体族 / 字体预览、行高（1.00–2.00）与 5 套配色主题（深色 / 午夜蓝 / Solarized Dark / 浅色 / 高对比度）以及自定义主题 JSON 导入 / 导出与恢复默认外观，也可勾选「终端配色跟随界面外观」让终端随浅色 / 深色界面自动切换；浅色主题会同步调整窗格标题栏与搜索栏配色；可开启 xterm 无障碍屏幕阅读器模式。
 - 终端协议：支持 OSC 52 读写系统剪贴板（默认每次询问，可在帮助中改为始终允许/拒绝）与 Sixel / iTerm2 内联图像（`@xterm/addon-image`）；Kitty 图形协议常用静态图像子集（直接传输 PNG/RGB/RGBA、zlib 压缩、分块、存储/放置/查询）在服务端桥接为 IIP 渲染。支持 OSC 133 / 633 命令标记（Shell 集成发出 A/B/C/D 序列后）：窗格标题显示最近命令成功/失败与耗时，右侧概览标尺显示命令成功/失败/运行中标记，右键菜单 / 快捷键 / 命令面板可跳到上一条 / 下一条命令并打开命令记录弹窗查看状态、退出码与时间，点击定位命令行，支持复制命令、复制命令输出与重新执行命令；服务端在截断重连快照中附带命令摘要与起止行，避免命令历史丢失。应用启动时会把集成脚本与引导文件写到 `<AGENTSPLIT_HOME>/shell-integration/`，默认不修改用户 Shell profile；设置中心「终端」可开启自动加载，对新开的 PowerShell（`-NoExit -Command`）、Bash / Git Bash（临时 `--rcfile`）、Zsh（临时 `ZDOTDIR`）窗格生效，cmd/Clink 可使用生成目录中的 `agentsplit-clink.lua`。
@@ -63,14 +63,14 @@
 
 环境：Node.js ≥ 22（开发与运行）；Windows 10 1809+ / macOS / Linux。GitHub Release 发布 Windows NSIS 安装包，并在 `windows-release` 成功后由 `macos-release` / `linux-release` 构建并上传 macOS（dmg / zip）与 Linux（AppImage / deb）未签名安装包及 `latest-mac.yml` / `latest-linux.yml`；本地也可用 `npm run dist:mac` / `npm run dist:linux` 构建。macOS 公证与跨平台代码签名需要配置对应证书，当前流水线以未签名方式构建。
 
-Linux 包设置 `desktopName: "AgentSplit"` 与 `linux.syncDesktopName: true`，使 `.desktop` 文件名、`StartupWMClass` 与 Electron `app_id` 一致，桌面环境可正确关联运行窗口。Windows 本机 Desktop / Start Menu 快捷方式指向最新 `release/win-unpacked-<version>-<commit>/AgentSplit.exe`。
+Linux 包设置 `desktopName: "AgentSplit"` 与 `linux.syncDesktopName: true`，使 `.desktop` 文件名、`StartupWMClass` 与 Electron `app_id` 一致，桌面环境可正确关联运行窗口。Windows 本机 Desktop / Start Menu 快捷方式可指向 `npm run pack` 默认生成的 `release/win-unpacked/AgentSplit.exe`。
 
 ```bash
 npm install
 npm run fetch:magpie      # 下载内置 Magpie CLI 到 assets/magpie/（二进制不入库，校验 SHA256）
 npm start                 # 启动桌面应用（Electron）
-# 或直接运行最新本地免安装版本：
-release/win-unpacked-<version>-<commit>/AgentSplit.exe
+# 或直接运行 npm run pack 生成的免安装版本：
+release/win-unpacked/AgentSplit.exe
 ```
 
 浏览器调试模式（保留完整功能，无原生文件夹对话框和系统剪贴板桥时自动降级）：
@@ -540,7 +540,7 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 - 窗口与 Magpie：缩放钳制/状态清洗/越界回收/多显示器循环/居中重置；Magpie 解析顺序（覆盖/打包资源/仓库/ PATH）、URL 推导、`MAGPIE_API_KEY`/`local-key` 探测 key、401/403 `authRequired` 与 `MAGPIE_AUTH_REQUIRED`、`/v1/models` 模型分类与错误、网关管理器启动/复用外部网关/停止/早退/超时/自动启动开关/关闭中断、日志中 `k` 脱敏；API 鉴权/405/状态/启动/停止；打包版 Electron 实测原生缩放 125%、全屏、始终置顶、回到主屏、全局快捷键启用/停用、`window-state.json` 持久化、内置 Magpie 自动启动（v0.1.6649）、模型/管理链接/启停与退出清理；浏览器模式实测 CSS zoom 回退与桌面专属按钮禁用。
 - 会话发现：Windows 大小写不敏感路径包含判断、工程内/外过滤、本应用窗格优先映射、外部进程与终端类型推断、嵌套同 agent 去重、无 cwd 覆盖、标题回退窗格、已关闭窗格 PID 排除。
 - 端到端（真实 PTY + 假 Claude TUI）：从 Shell 内手动启动 `node .../@anthropic-ai/claude-code/cli.js` → 进程树识别 Claude → `working → blocked → idle` → 退出后回到 Shell；`/api/projects/sessions` 先报告本应用窗格 `p1`（`blocked`），再从外部启动同工程进程并用 PEB cwd 发现为 `external` 会话；6 窗格上限与关闭释放名额；重命名/手动覆盖；目录/工程接口；token 鉴权、跨站 REST 返回 `403 CROSS_ORIGIN`、跨站 WS 拒绝、非回环地址强制 token。
-- 打包：免安装版 `release/win-unpacked-<version>-<commit>/AgentSplit.exe` 实测启动、Embit 自动初始化与状态识别；Linux AppImage / deb 在 Ubuntu 24.04 构建，`desktopName` / `StartupWMClass` 一致，AppImage 与 deb 均实测启动；NSIS 安装包静默安装到临时目录、启动已安装程序、静默卸载均通过（退出码 0，安装目录与快捷方式清理干净）。
+- 打包：免安装版 `release/win-unpacked/AgentSplit.exe` 实测启动、Embit 自动初始化与状态识别；Linux AppImage / deb 在 Ubuntu 24.04 构建，`desktopName` / `StartupWMClass` 一致，AppImage 与 deb 均实测启动；NSIS 安装包静默安装到临时目录、启动已安装程序、静默卸载均通过（退出码 0，安装目录与快捷方式清理干净）。
 
 ## 参考项目与致谢
 
