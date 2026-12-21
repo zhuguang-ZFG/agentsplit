@@ -474,6 +474,7 @@ let contextMenuReturnFocus = null;
 let savePrefsTimer = null;
 let traySyncTimer = null;
 let reconnectToastShown = false;
+let outputResyncTimer = null;
 let listenersBound = false;
 const osc52Queue = [];
 let osc52Prompt = null;
@@ -481,6 +482,7 @@ let osc52Busy = false;
 let windowModalSync = null;
 let updateStatusSync = null;
 let updateNotifiedVersion = null;
+let githubNotificationsRequest = null;
 let projectSearchTimer = null;
 let workspaceSyncTimer = null;
 let workspaceSyncQueue = Promise.resolve();
@@ -1876,7 +1878,8 @@ function createPaneView(paneId) {
     searchHistoryEl,
     searchAddon: null,
     bellDisposable: null,
-    writeBacklog: '',
+    writeBacklog: [],
+    writeBacklogChars: 0,
     terminalWriting: false,
     pendingReplayQueue: [],
     searchResults: null,
@@ -2397,17 +2400,20 @@ function syncWebglForVisiblePanes() {
     if (b.paneId === state.focusedPaneId) return 1;
     return 0;
   });
-  let active = 0;
+  // Pick the panes that should hold a context before touching any of them: a
+  // pane currently holding one must be evicted when a higher-priority pane
+  // (e.g. the newly focused pane) is left without.
+  const keep = new Set();
   for (const view of visible) {
-    if (view.webgl) {
-      if (active < MAX_WEBGL_CONTEXTS) active += 1;
-      else detachWebglForView(view, { resetAttempts: false });
-    }
+    if (keep.size >= MAX_WEBGL_CONTEXTS) break;
+    if (!view.webglDisabled) keep.add(view);
   }
   for (const view of visible) {
-    if (active >= MAX_WEBGL_CONTEXTS) break;
-    if (view.webgl || view.webglDisabled) continue;
-    if (loadWebglForView(view)) active += 1;
+    if (view.webgl && !keep.has(view)) detachWebglForView(view, { resetAttempts: false });
+  }
+  for (const view of visible) {
+    if (!keep.has(view) || view.webgl) continue;
+    loadWebglForView(view);
   }
 }
 
@@ -3703,14 +3709,16 @@ function applyReplayToView(view, msg) {
   const resets = Boolean(msg.reset || msg.truncated);
   if (resets) {
     // A reset supersedes queued live output that arrived before this replay.
-    view.writeBacklog = '';
+    view.writeBacklog = [];
+    view.writeBacklogChars = 0;
     view.pendingReplayQueue.push({ kind: 'replay', msg, restoreMarks });
     flushTerminalOutput(view);
   } else if (msg.data) {
-    // Incremental replays are newer than queued live chunks; append them to
-    // the backlog so no chunk can overtake an older pending write.
-    view.writeBacklog = (view.writeBacklog || '') + msg.data;
-    if (view.writeBacklog.length > MAX_CLIENT_WRITE_BACKLOG) triggerClientOutputResync();
+    // Incremental replays are newer than queued live chunks; append chunks
+    // without repeatedly copying the whole backlog string under high output.
+    view.writeBacklog.push(msg.data);
+    view.writeBacklogChars += msg.data.length;
+    if (view.writeBacklogChars > MAX_CLIENT_WRITE_BACKLOG) triggerClientOutputResync();
     else flushTerminalOutput(view);
   } else if (restoreMarks) {
     view.pendingReplayQueue.push({ kind: 'replay', msg, restoreMarks });
@@ -3724,7 +3732,8 @@ function applyReplayToView(view, msg) {
 
 function queueTerminalReset(view) {
   if (!view?.term || view.disposed) return;
-  view.writeBacklog = '';
+  view.writeBacklog = [];
+  view.writeBacklogChars = 0;
   view.pendingReplayQueue.push({ kind: 'reset' });
   flushTerminalOutput(view);
 }
@@ -4198,9 +4207,10 @@ function flushTerminalOutput(view) {
     }
     if (action.restoreMarks) restoreCommandMarksFromSnapshot(view, action.restoreMarks);
   }
-  const data = view.writeBacklog || '';
-  if (!data) return;
-  view.writeBacklog = '';
+  if (!view.writeBacklog.length) return;
+  const data = view.writeBacklog.join('');
+  view.writeBacklog = [];
+  view.writeBacklogChars = 0;
   view.terminalWriting = true;
   try {
     term.write(data, () => {
@@ -4217,12 +4227,19 @@ function flushTerminalOutput(view) {
 function queueTerminalOutput(view, data) {
   if (!view?.term || view.disposed || typeof data !== 'string' || !data) return;
   if (state.outputResyncInProgress) return;
-  view.writeBacklog = (view.writeBacklog || '') + data;
-  if (view.writeBacklog.length > MAX_CLIENT_WRITE_BACKLOG) {
+  view.writeBacklog.push(data);
+  view.writeBacklogChars += data.length;
+  if (view.writeBacklogChars > MAX_CLIENT_WRITE_BACKLOG) {
     triggerClientOutputResync();
     return;
   }
   flushTerminalOutput(view);
+}
+
+function clearOutputResync() {
+  clearTimeout(outputResyncTimer);
+  outputResyncTimer = null;
+  state.outputResyncInProgress = false;
 }
 
 function triggerClientOutputResync() {
@@ -4233,19 +4250,24 @@ function triggerClientOutputResync() {
   state.pendingReplay.clear();
   for (const view of state.terminal.values()) {
     if (!view) continue;
-    view.writeBacklog = '';
+    view.writeBacklog = [];
+    view.writeBacklogChars = 0;
     view.pendingReplayQueue = [];
   }
   let attempts = 0;
   const send = () => {
     if (!socket || state.wsState !== 'open') {
-      state.outputResyncInProgress = false;
+      clearOutputResync();
       return;
     }
     try {
-      socket.send({ type: 'attach', seqs: {} });
+      if (!socket.send({ type: 'attach', seqs: {} })) {
+        clearOutputResync();
+        socket.reconnectNow?.();
+      }
     } catch {
-      state.outputResyncInProgress = false;
+      clearOutputResync();
+      socket.reconnectNow?.();
     }
   };
   const waitForIdle = () => {
@@ -4264,6 +4286,11 @@ function triggerClientOutputResync() {
     }
   };
   waitForIdle();
+  outputResyncTimer = setTimeout(() => {
+    if (!state.outputResyncInProgress) return;
+    clearOutputResync();
+    socket?.reconnectNow?.();
+  }, 10000);
 }
 
 function handleTerminalBell(view) {
@@ -4954,7 +4981,11 @@ async function refreshAgentStatus({ refresh = false, checkUpdates = false, silen
   }
   try {
     const data = checkUpdates
-      ? await apiFetch('/api/agents/check-updates', { method: 'POST', body: { refresh: Boolean(refresh) } })
+      ? await apiFetch('/api/agents/check-updates', {
+          method: 'POST',
+          body: { refresh: Boolean(refresh) },
+          timeoutMs: 300000,
+        })
       : await apiFetch(`/api/agents/status${refresh ? '?refresh=1' : ''}`);
     if (seq !== state.agentStatusSeq) return null;
     state.agentStatusError = '';
@@ -8169,8 +8200,15 @@ function renderGitChangesSection(data, { commitDraft = '', branch = null, stashe
   if (!data?.isGit) return '';
   const changes = Array.isArray(data.changes) ? data.changes : [];
   const stashList = Array.isArray(stashes) ? stashes : [];
-  const stagedCount = changes.filter((change) => change.staged).length;
-  const unstagedCount = changes.filter((change) => change.unstaged || change.untracked).length;
+  // The listed changes are capped at 500 entries; the server counts every
+  // change so commit/stage-all affordances stay correct for large worktrees.
+  const counts = data.counts && typeof data.counts === 'object' ? data.counts : null;
+  const stagedCount = Number.isFinite(counts?.staged)
+    ? counts.staged
+    : changes.filter((change) => change.staged).length;
+  const unstagedCount = Number.isFinite(counts?.unstaged) || Number.isFinite(counts?.untracked)
+    ? (Number(counts?.unstaged) || 0) + (Number(counts?.untracked) || 0)
+    : changes.filter((change) => change.unstaged || change.untracked).length;
   const branchText = branch?.name
     ? `当前分支 ${branch.name}${branch.ahead ? ` · 领先 ${branch.ahead}` : ''}${branch.behind ? ` · 落后 ${branch.behind}` : ''}`
     : branch
@@ -8464,17 +8502,26 @@ function updateNotificationsBadge() {
 
 async function refreshGithubNotifications({ force = false } = {}) {
   if (!state.ready) return null;
-  try {
-    const data = await apiFetch(`/api/github/notifications${force ? '?refresh=1' : ''}`);
-    if (data && typeof data === 'object') {
-      state.githubNotifications = data;
-      updateNotificationsBadge();
-      return data;
+  if (githubNotificationsRequest) return githubNotificationsRequest;
+  const request = (async () => {
+    try {
+      const data = await apiFetch(`/api/github/notifications${force ? '?refresh=1' : ''}`);
+      if (data && typeof data === 'object') {
+        state.githubNotifications = data;
+        updateNotificationsBadge();
+        return data;
+      }
+    } catch {
+      // Notifications are best-effort; keep the previous badge state.
     }
-  } catch {
-    // Notifications are best-effort; keep the previous badge state.
+    return null;
+  })();
+  githubNotificationsRequest = request;
+  try {
+    return await request;
+  } finally {
+    if (githubNotificationsRequest === request) githubNotificationsRequest = null;
   }
-  return null;
 }
 
 function openNotificationsModal() {
@@ -9766,9 +9813,11 @@ function openGithubProjectModal() {
             return;
           }
           const message = commitDraft.trim();
-          const stagedCount = Array.isArray(lastChanges?.changes)
-            ? lastChanges.changes.filter((change) => change.staged).length
-            : 0;
+          const stagedCount = Number.isFinite(lastChanges?.counts?.staged)
+            ? lastChanges.counts.staged
+            : Array.isArray(lastChanges?.changes)
+              ? lastChanges.changes.filter((change) => change.staged).length
+              : 0;
           const inputEl = changesEl.querySelector('#git-commit-message');
           if (!message && !stagedCount) {
             showToast({
@@ -9899,6 +9948,7 @@ function openGithubProjectModal() {
             const result = await apiFetch('/api/git/push', {
               method: 'POST',
               body: { path: projectPath },
+              timeoutMs: 90000,
             });
             showToast({
               tone: 'success',
@@ -10199,8 +10249,10 @@ function openCommitHistoryModal(projectPath, { file = '' } = {}) {
           if (file) params.set('file', file);
           if (branchEl.value.trim()) params.set('branch', branchEl.value.trim());
           if (authorEl.value.trim()) params.set('author', authorEl.value.trim());
-          if (sinceEl.value) params.set('since', sinceEl.value);
-          if (untilEl.value) params.set('until', untilEl.value);
+          // <input type="date"> yields YYYY-MM-DD; git would otherwise anchor a
+          // bare date to the current time of day instead of the day boundary.
+          if (sinceEl.value) params.set('since', `${sinceEl.value}T00:00:00`);
+          if (untilEl.value) params.set('until', `${untilEl.value}T23:59:59`);
           const data = await apiFetch(`/api/git/commits?${params.toString()}`);
           if (current !== seq || !modal.isConnected) return;
           if (!data?.isGit) {
@@ -11839,7 +11891,11 @@ function openAgentManagerModal() {
         output = '';
         render();
         try {
-          const result = await apiFetch('/api/agents/action', { method: 'POST', body: { agentId, action } });
+          const result = await apiFetch('/api/agents/action', {
+            method: 'POST',
+            body: { agentId, action },
+            timeoutMs: 240000,
+          });
           if (Array.isArray(result?.agents)) agents = result.agents;
           if (Array.isArray(result?.adapters)) applyRuntimeAdapters(result.adapters);
           output = result?.output || `${verb}完成`;
@@ -12106,7 +12162,11 @@ function openAgentResourcesModal(agentId, initialName = '') {
         output = '';
         render();
         try {
-          const result = await apiFetch('/api/agents/resources/action', { method: 'POST', body: payload });
+          const result = await apiFetch('/api/agents/resources/action', {
+            method: 'POST',
+            body: payload,
+            timeoutMs: 240000,
+          });
           output = result?.output ? `${successTitle || `${label}完成`}：\n${result.output}` : `${successTitle || `${label}完成`}`;
           showToast({ tone: 'success', title: successTitle || `${label}完成` });
           if (payload.kind === 'mcp') {
@@ -15848,6 +15908,7 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
           const result = await apiFetch('/api/github/clone', {
             method: 'POST',
             body: { repo: repoValue, dir: dirValue },
+            timeoutMs: 240000,
           });
           const clonedPath = result?.project?.path;
           if (!clonedPath) throw new Error('克隆完成但服务未返回工程路径');
@@ -16698,7 +16759,7 @@ function startSocket() {
     },
     onMessage: (message) => handleSocketMessage(message),
     onClose: () => {
-      state.outputResyncInProgress = false;
+      clearOutputResync();
       if (state.presenceCount > 0 || state.presence?.clients?.length || state.presence?.activeInputs?.length) {
         state.presence = { clients: [], activeInputs: [] };
         updatePresenceUI();
@@ -16777,7 +16838,7 @@ function handleSocketMessage(message) {
       break;
     }
     case 'sync': {
-      state.outputResyncInProgress = false;
+      clearOutputResync();
       applySnapshot(message.panes || []);
       scheduleSessionsRefresh(300);
       break;

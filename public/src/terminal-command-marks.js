@@ -2,9 +2,11 @@ export function formatCommandDuration(ms) {
   const value = Number(ms);
   if (!Number.isFinite(value) || value < 0) return '—';
   if (value < 1000) return `${Math.round(value)} ms`;
-  if (value < 60000) return `${(value / 1000).toFixed(value < 10000 ? 2 : 1)} s`;
-  const minutes = Math.floor(value / 60000);
-  const seconds = Math.round((value % 60000) / 1000);
+  const secondsText = (value / 1000).toFixed(value < 10000 ? 2 : 1);
+  if (Number(secondsText) < 60) return `${secondsText} s`;
+  const totalSeconds = Math.round(value / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
   return `${minutes}m ${seconds}s`;
 }
 

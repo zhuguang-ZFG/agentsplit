@@ -38,6 +38,26 @@ const SHORTCUT_ACTIONS = [
 ];
 const SHORTCUT_RE =
   /^(?:(?:Ctrl|Alt|Shift|Meta)\+){1,4}(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Arrow(?:Up|Down|Left|Right)|Enter|Escape|Tab|Space|Backspace|Delete|Insert)$/;
+const SHORTCUT_KEY_ALIASES = {
+  esc: 'Escape',
+  escape: 'Escape',
+  enter: 'Enter',
+  return: 'Enter',
+  space: 'Space',
+  tab: 'Tab',
+  backspace: 'Backspace',
+  delete: 'Delete',
+  del: 'Delete',
+  insert: 'Insert',
+  up: 'ArrowUp',
+  down: 'ArrowDown',
+  left: 'ArrowLeft',
+  right: 'ArrowRight',
+  arrowup: 'ArrowUp',
+  arrowdown: 'ArrowDown',
+  arrowleft: 'ArrowLeft',
+  arrowright: 'ArrowRight',
+};
 
 export function normalizeShortcutValue(value, fallback) {
   const text = String(value || '').trim();
@@ -64,7 +84,10 @@ export function normalizeShortcutValue(value, fallback) {
     if (!modifiers.includes(mapped)) modifiers.push(mapped);
   }
   const ordered = ['Ctrl', 'Alt', 'Shift', 'Meta'].filter((item) => modifiers.includes(item));
-  const keyText = key.length === 1 ? key.toUpperCase() : key === 'Esc' ? 'Escape' : key === 'Space' ? 'Space' : key;
+  const lowerKey = key.toLowerCase();
+  const keyText =
+    SHORTCUT_KEY_ALIASES[lowerKey] ||
+    (/^f(?:[1-9]|1[0-2])$/i.test(key) ? key.toUpperCase() : /^[a-z0-9]$/i.test(key) ? key.toUpperCase() : key);
   const normalized = [...ordered, keyText].join('+');
   if (!SHORTCUT_RE.test(normalized)) return fallback;
   return normalized;

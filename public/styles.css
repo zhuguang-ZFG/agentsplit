@@ -11414,3 +11414,57 @@ kbd {
     height: 54px;
   }
 }
+
+/* ------------------------------------------------------------ desktop visual refresh */
+
+@media (min-width: 861px) and (forced-colors: none) {
+  #app {
+    grid-template-rows: 60px minmax(0, 1fr);
+    column-gap: 12px;
+    row-gap: 12px;
+    padding: 12px;
+  }
+
+  .app-rail,
+  .sidebar {
+    border-radius: 18px;
+  }
+
+  .topbar {
+    border-radius: 16px;
+    padding-inline: 12px;
+  }
+
+  .workspace-area {
+    border-radius: 18px;
+  }
+
+  .workspace {
+    padding: 12px;
+  }
+
+  .pane {
+    border-radius: 16px;
+  }
+
+  .pane-header {
+    height: 40px;
+    flex-basis: 40px;
+  }
+
+  .pane-glyph {
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+  }
+
+  .pane.is-focused {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent),
+      0 16px 34px -28px color-mix(in srgb, var(--accent) 60%, transparent);
+  }
+
+  .topbar-start-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+}

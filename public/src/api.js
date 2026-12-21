@@ -27,34 +27,66 @@ export function desktopBridge() {
   return window.agentsplitDesktop || null;
 }
 
-export async function apiFetch(path, { method = 'GET', body, signal } = {}) {
+export async function apiFetch(path, { method = 'GET', body, signal, timeoutMs = 60000 } = {}) {
   const headers = { Accept: 'application/json' };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const timeout = Number(timeoutMs);
+  const timeoutEnabled = Number.isFinite(timeout) && timeout > 0 && typeof AbortController === 'function';
+  const controller = typeof AbortController === 'function' && (timeoutEnabled || signal) ? new AbortController() : null;
+  const requestSignal = controller?.signal || signal;
+  let timer = null;
+  let timedOut = false;
+  let removeAbortListener = null;
+  if (controller) {
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else {
+        const abort = () => controller.abort();
+        signal.addEventListener('abort', abort, { once: true });
+        removeAbortListener = () => signal.removeEventListener('abort', abort);
+      }
+    }
+    if (timeoutEnabled) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, Math.max(1, Math.min(10 * 60 * 1000, Math.trunc(timeout))));
+    }
+  }
   let response;
+  let data = null;
   try {
     response = await fetch(path, {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal,
+      signal: requestSignal,
       cache: 'no-store',
     });
+    const text = await response.text();
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = { error: text };
+      }
+    }
   } catch (err) {
+    if (timedOut) {
+      const wrapped = new Error('本地服务请求超时，请稍后重试');
+      wrapped.code = 'TIMEOUT';
+      wrapped.cause = err;
+      throw wrapped;
+    }
     const wrapped = new Error('无法连接到本地服务');
     wrapped.code = 'NETWORK';
     wrapped.cause = err;
     throw wrapped;
-  }
-  let data = null;
-  const text = await response.text();
-  if (text) {
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = { error: text };
-    }
+  } finally {
+    clearTimeout(timer);
+    removeAbortListener?.();
   }
   if (!response.ok) {
     const err = new Error(data?.error || `请求失败 (${response.status})`);

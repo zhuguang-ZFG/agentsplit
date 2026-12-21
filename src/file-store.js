@@ -25,6 +25,26 @@ function queueKey(filePath) {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+function existingFileModeSync(filePath) {
+  if (process.platform === 'win32') return undefined;
+  try {
+    const stat = fs.lstatSync(filePath);
+    return stat.isFile() && !stat.isSymbolicLink() ? stat.mode & 0o777 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function existingFileMode(filePath) {
+  if (process.platform === 'win32') return undefined;
+  try {
+    const stat = await fsp.lstat(filePath);
+    return stat.isFile() && !stat.isSymbolicLink() ? stat.mode & 0o777 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Serialize read-modify-write mutations for one file path. */
 export function serializeFileMutation(filePath, task) {
   const key = queueKey(filePath);
@@ -68,11 +88,13 @@ export function renameSyncWithRetry(from, to, { delays = DEFAULT_SYNC_DELAYS } =
 
 /** Synchronously write a file through a unique temp file and a retrying atomic rename. */
 export function writeFileAtomicSync(filePath, content, { encoding = 'utf8', mode } = {}) {
+  const previousMode = mode === undefined ? existingFileModeSync(filePath) : undefined;
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
     const options = mode !== undefined ? { encoding, mode } : encoding;
     fs.writeFileSync(tmp, content, options);
+    if (previousMode !== undefined) fs.chmodSync(tmp, previousMode);
     renameSyncWithRetry(tmp, filePath);
   } catch (err) {
     try {
@@ -86,11 +108,13 @@ export function writeFileAtomicSync(filePath, content, { encoding = 'utf8', mode
 
 /** Write a file through a unique temp file and a retrying atomic rename. */
 export async function writeFileAtomic(filePath, content, { encoding = 'utf8' } = {}) {
+  const previousMode = await existingFileMode(filePath);
   const dir = path.dirname(filePath);
   await fsp.mkdir(dir, { recursive: true });
   const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
     await fsp.writeFile(tmp, content, encoding);
+    if (previousMode !== undefined) await fsp.chmod(tmp, previousMode);
     await renameWithRetry(tmp, filePath);
   } catch (err) {
     await fsp.rm(tmp, { force: true }).catch(() => {});

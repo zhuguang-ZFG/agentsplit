@@ -313,6 +313,24 @@ async function normalizeRelativeFile(gitRoot, file, { followFinal = false } = {}
   return { rel: segments.join('/'), abs };
 }
 
+async function isLiteralPathTracked(gitRoot, raw, env, run) {
+  const rel = String(raw).replace(/^\.\/+/, '');
+  try {
+    const res = await run(gitCommand(env), ['ls-files', '--error-unmatch', '-z', '--', rel], {
+      env: literalPathspecEnv(env),
+      cwd: gitRoot,
+      timeout: 10000,
+    });
+    return String(res?.stdout || '').split('\u0000').some((entry) => entry === rel);
+  } catch (err) {
+    // --error-unmatch exits 1 when the path is not in the index. Any other
+    // failure (missing git, timeout, corrupt index) must not turn a tracked
+    // file into a bogus normalized path.
+    if (Number(err?.code) === 1) return false;
+    throw httpError(502, `检查文件跟踪状态失败：${commandFailure(err)}`, 'DIFF_FAILED');
+  }
+}
+
 async function isTrackedInIndex(gitRoot, rel, env, run) {
   try {
     const res = await run(gitCommand(env), ['ls-files', '--error-unmatch', '--', rel], {
@@ -385,7 +403,7 @@ export async function getProjectFileDiff(
   const projectPath = await requireDirectory(rawPath);
   const gitRoot = findGitRootUp(projectPath);
   if (!gitRoot) throw httpError(400, '当前工程不是 Git 仓库', 'NOT_GIT');
-  const { rel, abs } = await normalizeRelativeFile(gitRoot, file);
+  const { rel, abs } = await normalizeRelativeFile(gitRoot, file, { env, run });
   const wantStaged = staged === true || staged === 1 || staged === '1' || staged === 'true';
 
   const args = ['diff', '--no-color', '--no-ext-diff', '--no-textconv'];
@@ -416,9 +434,13 @@ export async function getProjectFileDiff(
     // file diff when git confirms the path is not tracked at all.
     if (stat && !(await isTrackedInIndex(gitRoot, rel, env, run))) {
       if (stat.isSymbolicLink()) {
+        // Keep the symlink metadata response, but do not disclose a target
+        // outside the repository. Dangling links are treated conservatively.
         let target = '';
         try {
-          target = fs.readlinkSync(abs);
+          const rootReal = await fsp.realpath(gitRoot).catch(() => path.resolve(gitRoot));
+          const fileReal = await fsp.realpath(abs);
+          if (isPathInsideRoot(rootReal, fileReal)) target = fs.readlinkSync(abs);
         } catch {
           target = '';
         }
@@ -433,8 +455,6 @@ export async function getProjectFileDiff(
         };
       }
       if (stat.isFile()) {
-        // lstat only checks the final component; reject paths that reach outside
-        // the repository through a symlinked/junction parent directory.
         const rootReal = await fsp.realpath(gitRoot).catch(() => path.resolve(gitRoot));
         const fileReal = await fsp.realpath(abs).catch(() => path.resolve(abs));
         if (!isPathInsideRoot(rootReal, fileReal)) {
@@ -600,7 +620,7 @@ export async function switchBranch(rawPath, name, { env = process.env, run = def
 
 export async function stageFile(rawPath, file, { env = process.env, run = defaultRun } = {}) {
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
-  const { rel } = await normalizeRelativeFile(gitRoot, file, { followFinal: true });
+  const { rel } = await normalizeRelativeFile(gitRoot, file, { followFinal: true, env, run });
   try {
     await run(gitCommand(env), ['add', '--', rel], { env: literalPathspecEnv(env), cwd: gitRoot, timeout: 15000 });
   } catch (err) {
@@ -611,7 +631,7 @@ export async function stageFile(rawPath, file, { env = process.env, run = defaul
 
 export async function unstageFile(rawPath, file, { env = process.env, run = defaultRun } = {}) {
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
-  const { rel } = await normalizeRelativeFile(gitRoot, file);
+  const { rel } = await normalizeRelativeFile(gitRoot, file, { env, run });
   try {
     await run(gitCommand(env), ['restore', '--staged', '--', rel], {
       env: literalPathspecEnv(env),
@@ -792,7 +812,7 @@ export async function listCommits(
     return { projectPath, gitRoot: null, isGit: false, file: null, commits: [], filters: null };
   }
   const filePath = String(file ?? '');
-  const rel = filePath ? (await normalizeRelativeFile(gitRoot, filePath)).rel : null;
+  const rel = filePath ? (await normalizeRelativeFile(gitRoot, filePath, { env, run })).rel : null;
   const args = ['log', '-n', String(max), '--format=%H%x00%h%x00%an%x00%aI%x00%D%x00%s%x1e'];
   if (cleanAuthor) args.push(`--author=${cleanAuthor}`);
   if (cleanSince) args.push(`--since=${cleanSince}`);
@@ -1082,7 +1102,7 @@ export async function applyFileHunk(
   { reverse = false, env = process.env, run = defaultRun } = {},
 ) {
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
-  const { rel } = await normalizeRelativeFile(gitRoot, file, { followFinal: true });
+  const { rel } = await normalizeRelativeFile(gitRoot, file, { followFinal: true, env, run });
   const index = Number(hunkIndex);
   if (!Number.isInteger(index) || index < 0) {
     throw httpError(400, 'Hunk 索引不合法', 'INVALID_HUNK');
@@ -1213,6 +1233,22 @@ async function resolvePushRemote(gitRoot, branch, env, run) {
     // Diagnostics are best-effort; keep the historical origin fallback.
   }
   return 'origin';
+}
+
+async function statusEntryFor(gitRoot, rel, { env, run }) {
+  let stdout;
+  try {
+    const res = await run(gitCommand(env), ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', rel], {
+      env: literalPathspecEnv(env),
+      cwd: gitRoot,
+      timeout: 20000,
+    });
+    stdout = res.stdout;
+  } catch (err) {
+    throw httpError(502, `读取 Git 状态失败：${commandFailure(err)}`, 'GIT_STATUS_FAILED');
+  }
+  const { changes } = parsePorcelainZ(stdout, 1000);
+  return changes.find((change) => change.path === rel) || null;
 }
 
 export async function discardFile(rawPath, file, { env = process.env, run = defaultRun } = {}) {
