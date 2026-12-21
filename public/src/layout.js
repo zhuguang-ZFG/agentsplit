@@ -108,18 +108,51 @@ export function clampRatio(value) {
   return Math.max(0.12, Math.min(0.88, n));
 }
 
-/** Return a new tree with `newPaneId` split beside `targetPaneId`. */
+function countLeaves(node) {
+  if (!node) return 0;
+  if (node.type === 'leaf') return 1;
+  if (node.type !== 'split') return 0;
+  return countLeaves(node.a) + countLeaves(node.b);
+}
+
+function rebalanceInsertedSplit(node, a, b, targetInA) {
+  const countA = countLeaves(a);
+  const countB = countLeaves(b);
+  const total = countA + countB;
+  let ratio = Number.isFinite(node.ratio) ? node.ratio : 0.5;
+  if (total > 0) {
+    const fairRatio = countA / total;
+    // Keep the target side at or above its fair share of the subtree. Custom
+    // ratios that already give it enough room stay untouched.
+    if (targetInA ? ratio < fairRatio : ratio > fairRatio) ratio = fairRatio;
+  }
+  return { ...node, a, b, ratio };
+}
+
+/**
+ * Return a new tree with `newPaneId` split beside `targetPaneId`.
+ * Ancestor splits are widened only as needed so the target's subtree gets at
+ * least its fair share by leaf count: adding a third pane to a 50/50 row
+ * yields three equal widths instead of 50/25/25, while a custom 30/70 split
+ * stays 30/35/35.
+ */
 export function splitPane(root, targetPaneId, newPaneId, dir = 'row') {
   if (!root) return leaf(newPaneId);
   if (!findLeaf(root, targetPaneId)) {
     return splitPane(root, rightmostLeaf(root)?.paneId, newPaneId, dir);
   }
+  const nextDir = dir === 'col' ? 'col' : 'row';
   const visit = (node) => {
     if (node.type === 'leaf') {
       if (node.paneId !== targetPaneId) return node;
-      return split(dir, leaf(node.paneId), leaf(newPaneId), 0.5);
+      return split(nextDir, leaf(node.paneId), leaf(newPaneId), 0.5);
     }
-    return { ...node, a: visit(node.a), b: visit(node.b) };
+    if (findLeaf(node.a, targetPaneId)) {
+      const a = visit(node.a);
+      return rebalanceInsertedSplit(node, a, node.b, true);
+    }
+    const b = visit(node.b);
+    return rebalanceInsertedSplit(node, node.a, b, false);
   };
   return visit(root);
 }

@@ -67,6 +67,8 @@ const EMPTY_OSC_EVENTS = Object.freeze({
   clipboardWrites: EMPTY_LIST,
   clipboardReads: EMPTY_LIST,
 });
+// Agents whose session reference can be restored via CLI arguments.
+const RESUMABLE_SESSION_AGENTS = new Set(['pi', 'omp', 'embit']);
 
 function embitResumeId(resume) {
   if (!resume || typeof resume !== 'object') return '';
@@ -537,7 +539,7 @@ export class PaneManager extends EventEmitter {
       else title = `终端 ${++this.shellSeq}`;
     }
     let resumeSession = null;
-    if ((requested === 'pi' || requested === 'omp' || requested === 'embit') && input.resumeSession && typeof input.resumeSession === 'object') {
+    if (RESUMABLE_SESSION_AGENTS.has(requested) && input.resumeSession && typeof input.resumeSession === 'object') {
       const sessionPath = typeof input.resumeSession.path === 'string' && input.resumeSession.path ? input.resumeSession.path : null;
       const sessionId =
         requested === 'embit'
@@ -650,8 +652,7 @@ export class PaneManager extends EventEmitter {
       }
       const resume =
         entry.resumeSession && typeof entry.resumeSession === 'object' ? entry.resumeSession : null;
-      const resumeAgent =
-        resume && (resume.agent === 'pi' || resume.agent === 'omp' || resume.agent === 'embit') ? resume.agent : null;
+      const resumeAgent = resume && RESUMABLE_SESSION_AGENTS.has(resume.agent) ? resume.agent : null;
       let requested = typeof entry.requestedAdapterId === 'string' ? entry.requestedAdapterId : 'shell';
       if (requested === 'shell' && resumeAgent) requested = resumeAgent;
       if (requested !== 'shell' && !this.runtime.catalog.byId.has(requested)) requested = resumeAgent || 'shell';
@@ -686,12 +687,11 @@ export class PaneManager extends EventEmitter {
       .map((pane) => {
         const session = pane.agentSession;
         const identityAgent = pane.identity.agentId;
-        const resumeAgent =
-          identityAgent === 'pi' || identityAgent === 'omp' || identityAgent === 'embit'
-            ? identityAgent
-            : session?.agent === 'pi' || session?.agent === 'omp' || session?.agent === 'embit'
-              ? session.agent
-              : null;
+        const resumeAgent = RESUMABLE_SESSION_AGENTS.has(identityAgent)
+          ? identityAgent
+          : RESUMABLE_SESSION_AGENTS.has(session?.agent)
+            ? session.agent
+            : null;
         let resumeSession = null;
         if (resumeAgent && session && (session.path || session.id)) {
           resumeSession = {
@@ -803,6 +803,7 @@ export class PaneManager extends EventEmitter {
       programStatus: null,
       agentSession: null,
       resumeSession: resumeSession || null,
+      exitedSession: null,
       envOverrides,
       embitSessionBaseline: null,
       lastEmbitSessionCheck: 0,
@@ -1549,10 +1550,11 @@ export class PaneManager extends EventEmitter {
       pane.autoRestartTimer = null;
     }
     if (!auto) pane.autoRestartAttempts = 0;
-    const resumeAgent = pane.identity.agentId || pane.agentSession?.agent || null;
+    const resumeSource = pane.agentSession || pane.exitedSession || null;
+    const resumeAgent = pane.identity.agentId || resumeSource?.agent || null;
     const resumeSession =
-      pane.agentSession && (resumeAgent === 'pi' || resumeAgent === 'omp' || resumeAgent === 'embit')
-        ? { ...pane.agentSession, agent: resumeAgent }
+      resumeSource && RESUMABLE_SESSION_AGENTS.has(resumeAgent)
+        ? { ...resumeSource, agent: resumeAgent }
         : null;
     this._clearTimers(pane);
     this._resetHeadless(pane);
@@ -1585,6 +1587,7 @@ export class PaneManager extends EventEmitter {
     pane.programStatus = null;
     pane.agentSession = null;
     pane.resumeSession = resumeSession;
+    pane.exitedSession = null;
     // Keep spawn-time environment overrides across restarts: Embit panes
     // launched with a Magpie model receive model/base/key env before the
     // project config is initialized, and losing them breaks the relaunch.
@@ -2427,6 +2430,11 @@ export class PaneManager extends EventEmitter {
     pane.processInfo = null;
     pane.agentReport = null;
     pane.programStatus = null;
+    const exitSession = pane.agentSession || pane.resumeSession || null;
+    const exitAgent = exitSession?.agent || pane.identity?.agentId || null;
+    const resumableExit =
+      exitSession && RESUMABLE_SESSION_AGENTS.has(exitAgent) ? { ...exitSession, agent: exitAgent } : null;
+    pane.exitedSession = pane.exitCode !== 0 && resumableExit ? resumableExit : null;
     pane.agentSession = null;
     pane.resumeSession = null;
     pane.reportProcessSeen = false;

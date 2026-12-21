@@ -114,6 +114,7 @@ const FONT_KEY = 'agentsplit.font.v1';
 const OSC52_KEY = 'agentsplit.osc52.v1';
 const BROWSER_ZOOM_KEY = 'agentsplit.zoom.v1';
 const SHELL_PROFILE_KEY = 'agentsplit.shellProfile.v1';
+const LAUNCH_PLACEMENT_KEY = 'agentsplit.launchPlacement.v1';
 const RECENT_SCRIPTS_KEY = 'agentsplit.scripts.recent.v1';
 const NOTIFY_MUTE_KEY = 'agentsplit.notify-mute.v1';
 const ONBOARDING_KEY = 'agentsplit.onboarding.v1';
@@ -6631,7 +6632,7 @@ function applySnapshot(panes, { initial = false } = {}) {
   }
 }
 
-function insertPane(meta, { targetId = null, dir = 'row', focus = true } = {}) {
+function insertPane(meta, { targetId = null, dir = 'row', focus = true, notifyBalance = null } = {}) {
   if (state.panes.has(meta.id)) {
     upsertPane(meta);
     return;
@@ -6655,7 +6656,8 @@ function insertPane(meta, { targetId = null, dir = 'row', focus = true } = {}) {
   }
   state.maximizedPaneId = null;
   renderWorkspace();
-  if (shouldFocus && state.layout !== expectedLayout) {
+  const shouldNotifyBalance = notifyBalance == null ? shouldFocus : Boolean(notifyBalance);
+  if (shouldNotifyBalance && state.layout !== expectedLayout) {
     showToast({
       tone: 'info',
       title: '已自动均衡分屏',
@@ -6696,7 +6698,12 @@ function upsertPane(meta) {
       normalizeProjectKey(pending.projectPath) === normalizeProjectKey(meta.projectPath);
     if (pending && pending.adapterId === meta.requestedAdapterId && projectMatches) {
       state.pendingSpawn = null;
-      insertPane(meta, { targetId: pending.targetId, dir: pending.dir, focus: pending.focus !== false });
+      insertPane(meta, {
+        targetId: pending.targetId,
+        dir: pending.dir,
+        focus: pending.focus !== false,
+        notifyBalance: pending.notifyBalance,
+      });
       return;
     }
     insertPane(meta, {});
@@ -7791,7 +7798,7 @@ function openHelpModal() {
           <li><strong>工程脚本</strong>：命令面板「运行工程脚本…」读取当前工程 <code>package.json</code> 的 <code>scripts</code>，自动识别 npm / pnpm / yarn / bun（<code>packageManager</code> 字段优先，其次 lockfile），选择脚本后在新分屏 Shell 窗格中运行，并在重启/恢复窗格时保留该启动命令；脚本弹窗与命令面板保留最近运行记录，脚本窗格右键可发送 Ctrl+C 停止脚本并保留 Shell，或打开「查看监听端口」检测该窗格进程树监听的 TCP 端口并在浏览器打开。</li>
           <li><strong>GitHub 写操作</strong>：GitHub 概览内可直接新建 Issue；Issue 详情可发表评论、关闭 / 重新打开；PR 详情可切换草稿、管理标签（仓库标签自动补全）与请求审查人、按文件过滤 Diff、点击 Diff 行发表行内评论，并可选择 Merge / Squash / Rebase 合并（可选删除分支）或 Checkout 到本地；GitHub 通知支持单条标为已读、按类型/仓库/原因过滤及本地静音规则。</li>
           <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 3 秒自动扫描该工程内正在运行的 agent。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID / PPID、工作目录、终端类型、启动时间、识别依据、父进程链（含 PID）与命令行，并复制 PID、命令行或诊断信息。侧栏标题旁 ↻ 可立即刷新；「诊断」打开分析定位诊断（进程扫描健康度状态标记、快照进程数 / 耗时、缺 cwd 候选统计、近期排除 PID、带识别依据的当前会话列表）；也可从命令面板搜索「诊断」或「刷新当前工程 Agent 扫描」。扫描异常时侧栏会提示已回退到窗格 / 标题识别，点击警告可直接打开诊断。仅展示位置，不嵌入、不接管外部进程。</li>
-          <li>每个窗格标题栏提供：拖动把手（拖到另一窗格中央交换位置，拖到边缘则移动到对应方向重新分屏）、向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例（双击等分，聚焦分隔条后可用方向键微调），顶栏「窗格」菜单提供等分全部窗格。窗格空间不足时自动切换为更均衡的布局，窄窗口会自动收起侧栏以免遮挡窗格。</li>
+          <li>每个窗格标题栏提供：拖动把手（拖到另一窗格中央交换位置，拖到边缘则移动到对应方向重新分屏）、向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例（双击等分，聚焦分隔条后可用方向键微调），顶栏「窗格」菜单提供等分全部窗格；启动器会记住上次选择的向右 / 向下分屏方向。新增窗格时会按窗格数自动扩展路径上的分割比例，避免出现 50/25/25 等失衡（已手动调好的比例在空间足够时保留）；窗格空间不足时自动切换为更均衡的布局，窄窗口会自动收起侧栏以免遮挡窗格。</li>
           <li><strong>Shell 类型</strong>：启动器选择 Shell 时可在系统默认、PowerShell 7、Windows PowerShell、cmd、Git Bash、WSL（按本机可用性列出）之间切换；每个 Shell 窗格的类型会随窗格状态和布局模板保存与恢复，快捷键新建 Shell 使用上次选择。</li>
           <li><strong>终端导出</strong>：窗格右键菜单或命令面板可把完整回滚缓冲区导出为 <code>.log</code>、带 ANSI 颜色的独立 HTML，或把当前会话录制帧导出为可播放/拖动进度的 HTML 回放；窗格搜索栏的 <kbd>⤓</kbd> 按钮可导出当前搜索词的全部匹配行。</li>
           <li>双击窗格标题可重命名；点击智能体徽标可手动指定 agent 或恢复自动识别。</li>
@@ -16401,6 +16408,22 @@ function saveShellProfilePref() {
   }
 }
 
+function loadLaunchPlacementPref() {
+  try {
+    return localStorage.getItem(LAUNCH_PLACEMENT_KEY) === 'col' ? 'col' : 'row';
+  } catch {
+    return 'row';
+  }
+}
+
+function saveLaunchPlacementPref(value) {
+  try {
+    localStorage.setItem(LAUNCH_PLACEMENT_KEY, value === 'col' ? 'col' : 'row');
+  } catch {
+    // storage may be unavailable
+  }
+}
+
 function openLaunchModal(preselectId, options = {}) {
   if (atPaneLimit()) {
     showToast({ tone: 'warning', title: '已达到窗格上限', text: `最多同时打开 ${state.maxPanes} 个窗格，请先关闭一个窗格。` });
@@ -16427,7 +16450,8 @@ function openLaunchModal(preselectId, options = {}) {
   const focused = state.panes.get(state.focusedPaneId) || null;
   const cwdDefault = options.cwd || state.projectPath || focused?.cwd || state.defaultCwd || '';
   const suggestions = uniqueStrings([state.projectPath, ...state.recentCwds, state.defaultCwd].filter(Boolean)).slice(0, 6);
-  let placement = options.placement === 'col' ? 'col' : 'row';
+  let placement =
+    options.placement === 'col' ? 'col' : options.placement === 'row' ? 'row' : loadLaunchPlacementPref();
   const shellProfiles = availableShellProfiles();
   let selectedShellProfileId = shellProfiles.some((profile) => profile.id === state.lastShellProfileId)
     ? state.lastShellProfileId
@@ -16524,8 +16548,8 @@ function openLaunchModal(preselectId, options = {}) {
 
         <div class="form-label"><span>打开方式</span><span class="hint">${state.layout ? '相对当前聚焦窗格' : '将创建第一个窗格'}</span></div>
         <div class="segmented" id="launch-placement">
-          <button type="button" data-placement="row" class="${placement === 'row' ? 'is-active' : ''}">向右分屏</button>
-          <button type="button" data-placement="col" class="${placement === 'col' ? 'is-active' : ''}">向下分屏</button>
+          <button type="button" data-placement="row" class="${placement === 'row' ? 'is-active' : ''}" aria-pressed="${placement === 'row'}">向右分屏</button>
+          <button type="button" data-placement="col" class="${placement === 'col' ? 'is-active' : ''}" aria-pressed="${placement === 'col'}">向下分屏</button>
         </div>
         <div class="form-error" id="launch-error" hidden></div>
       </div>
@@ -16801,7 +16825,12 @@ function openLaunchModal(preselectId, options = {}) {
         const btn = event.target.closest('[data-placement]');
         if (!btn) return;
         placement = btn.dataset.placement === 'col' ? 'col' : 'row';
-        placementEl.querySelectorAll('button').forEach((el) => el.classList.toggle('is-active', el === btn));
+        saveLaunchPlacementPref(placement);
+        placementEl.querySelectorAll('button').forEach((el) => {
+          const active = el === btn;
+          el.classList.toggle('is-active', active);
+          el.setAttribute('aria-pressed', String(active));
+        });
       });
 
       let submitting = false;
@@ -16866,6 +16895,7 @@ function openLaunchModal(preselectId, options = {}) {
             // outside the current workspace (cross-directory launch).
             projectPath: launchProjectPath,
             focus: false,
+            notifyBalance: true,
           });
           const { pane } = await apiFetch('/api/panes', {
             method: 'POST',
@@ -16875,7 +16905,7 @@ function openLaunchModal(preselectId, options = {}) {
           rememberRecentAgent(selectedTool);
           if (!state.projectPath) setProjectPath(pane.cwd || cwd);
           if (state.panes.has(pane.id)) upsertPane(pane);
-          else insertPane(pane, { targetId, dir: placement, focus: false });
+          else insertPane(pane, { targetId, dir: placement, focus: false, notifyBalance: true });
           if (!modal.isConnected) {
             // The launcher was dismissed while the request was in flight:
             // keep the pane without switching focus or closing whichever
