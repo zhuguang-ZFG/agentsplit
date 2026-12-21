@@ -673,25 +673,27 @@ export async function searchProjectFiles(
     let truncated = false;
     const namePattern = regex ? new RegExp(cleanQuery, caseSensitive ? '' : 'i') : null;
     const needle = cleanQuery.toLowerCase();
-    const filenameMatches = nameRes.stdout
-      .split('\0')
-      .map((file) => toPosix(file).replace(/^\.\//, ''))
-      .filter((file) => {
-        if (!file || !matcher(file)) return false;
-        return namePattern
-          ? namePattern.test(file)
-          : caseSensitive
-            ? file.includes(cleanQuery)
-            : file.toLowerCase().includes(needle);
-      });
-    for (const file of filenameMatches) {
+    const nameOutput = nameRes.stdout;
+    let nameOffset = 0;
+    let filesScanned = 0;
+    while (nameOffset < nameOutput.length) {
+      const end = nameOutput.indexOf('\0', nameOffset);
+      const file = toPosix(nameOutput.slice(nameOffset, end < 0 ? nameOutput.length : end)).replace(/^\.\//, '');
+      nameOffset = end < 0 ? nameOutput.length : end + 1;
+      if (!file || !matcher(file)) continue;
+      filesScanned += 1;
+      const nameMatches = namePattern
+        ? namePattern.test(file)
+        : caseSensitive
+          ? file.includes(cleanQuery)
+          : file.toLowerCase().includes(needle);
+      if (!nameMatches) continue;
       if (results.length >= maxResults) {
         truncated = true;
-        break;
+        continue;
       }
       results.push({ path: file, line: null, text: '', kind: 'filename' });
     }
-    if (filenameMatches.length > maxResults) truncated = true;
     const contentOutput = contentRes.stdout;
     let contentOffset = 0;
     while (contentOffset < contentOutput.length) {
@@ -724,7 +726,7 @@ export async function searchProjectFiles(
       query: cleanQuery,
       results,
       truncated,
-      filesScanned: filenameMatches.length,
+      filesScanned,
       engine: 'rg',
       filters,
     };

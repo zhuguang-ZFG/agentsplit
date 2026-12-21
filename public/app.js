@@ -168,7 +168,7 @@ const FONT_FAMILY =
 const COMMAND_MARK_LIMIT = 100;
 const MAX_WRAPPED_LINK_ROWS = 200;
 const WEBGL_RECOVERY_DELAYS = [1200, 3000, 6000];
-const MAX_WEBGL_CONTEXTS = 4;
+const MAX_WEBGL_CONTEXTS = 3;
 const UI_THEMES = new Set(['light', 'dark', 'system']);
 
 function normalizeUiTheme(value) {

@@ -174,17 +174,47 @@ async function requireDirectory(rawPath) {
   return target;
 }
 
-function parsePorcelainZ(stdout) {
+function parsePorcelainZ(stdout, maxChanges) {
   const changes = [];
-  const tokens = String(stdout || '').split('\u0000');
-  for (let i = 0; i < tokens.length; i++) {
-    const entry = tokens[i];
-    if (!entry || entry.length < 4) continue;
+  const counts = { total: 0, staged: 0, unstaged: 0, untracked: 0 };
+  const output = String(stdout || '');
+  let truncated = false;
+  let offset = 0;
+
+  while (offset < output.length) {
+    const entryEnd = output.indexOf('\u0000', offset);
+    const entry = output.slice(offset, entryEnd < 0 ? output.length : entryEnd);
+    offset = entryEnd < 0 ? output.length : entryEnd + 1;
+    if (entry.length < 4 || entry[0] === '!') continue;
+
     const x = entry[0];
     const y = entry[1];
+    let oldPath = null;
+    if (x === 'R' || x === 'C') {
+      const oldPathEnd = output.indexOf('\u0000', offset);
+      if (changes.length < maxChanges) {
+        const value = output.slice(offset, oldPathEnd < 0 ? output.length : oldPathEnd);
+        oldPath = value || null;
+      }
+      offset = oldPathEnd < 0 ? output.length : oldPathEnd + 1;
+    }
+
+    const untracked = x === '?' && y === '?';
+    counts.total += 1;
+    if (untracked) {
+      counts.untracked += 1;
+    } else {
+      if (x !== ' ') counts.staged += 1;
+      if (y !== ' ') counts.unstaged += 1;
+    }
+
+    if (changes.length >= maxChanges) {
+      truncated = true;
+      continue;
+    }
+
     const filePath = entry.slice(3);
-    if (!filePath || x === '!') continue;
-    if (x === '?' && y === '?') {
+    if (untracked) {
       changes.push({
         path: filePath,
         oldPath: null,
@@ -197,11 +227,7 @@ function parsePorcelainZ(stdout) {
       });
       continue;
     }
-    let oldPath = null;
-    if (x === 'R' || x === 'C') {
-      oldPath = tokens[i + 1] || null;
-      i++;
-    }
+
     let status;
     if (x === 'U' || y === 'U' || (x === 'A' && y === 'A') || (x === 'D' && y === 'D')) {
       status = 'conflicted';
@@ -221,19 +247,8 @@ function parsePorcelainZ(stdout) {
       untracked: false,
     });
   }
-  return changes;
-}
 
-function countChanges(changes) {
-  const counts = { total: changes.length, staged: 0, unstaged: 0, untracked: 0 };
-  for (const change of changes) {
-    if (change.untracked) counts.untracked += 1;
-    else {
-      if (change.staged) counts.staged += 1;
-      if (change.unstaged) counts.unstaged += 1;
-    }
-  }
-  return counts;
+  return { changes, counts, truncated };
 }
 
 /**
@@ -254,7 +269,7 @@ export async function listProjectChanges(rawPath, { env = process.env, run = def
       truncated: false,
     };
   }
-  const max = Math.max(1, Number(limit) || MAX_CHANGES);
+  const max = Math.max(1, Math.floor(Number(limit) || MAX_CHANGES));
   let stdout;
   try {
     const res = await run(gitCommand(env), ['status', '--porcelain=v1', '-z', '--untracked-files=all'], {
@@ -274,32 +289,53 @@ export async function listProjectChanges(rawPath, { env = process.env, run = def
       error: `读取 Git 状态失败：${commandFailure(err)}`,
     };
   }
-  const all = parsePorcelainZ(stdout);
-  const truncated = all.length > max;
-  const changes = truncated ? all.slice(0, max) : all;
+  const { changes, counts, truncated } = parsePorcelainZ(stdout, max);
   return {
     projectPath,
     gitRoot,
     isGit: true,
     changes,
-    counts: countChanges(all),
+    counts,
     truncated,
   };
 }
 
-async function normalizeRelativeFile(gitRoot, file, { followFinal = false } = {}) {
+async function normalizeRelativeFile(
+  gitRoot,
+  file,
+  {
+    followFinal = false,
+    preserveLiteralBackslash = false,
+    env = process.env,
+    run = defaultRun,
+  } = {},
+) {
   const raw = String(file ?? '');
   if (!raw || raw.includes('\u0000')) throw httpError(400, '文件路径不合法', 'INVALID_FILE');
   const driveRelative = process.platform === 'win32' && /^[A-Za-z]:/.test(raw);
   if (driveRelative || /^(?:[A-Za-z]:[\\/]|[\\/])/.test(raw)) {
     throw httpError(400, '只接受仓库内的相对路径', 'INVALID_FILE');
   }
-  // POSIX filenames may legally contain backslashes. When that literal path
-  // exists, keep it; otherwise continue accepting Windows-style separators.
-  const rel = (hasLiteralBackslashPath(gitRoot, raw) ? raw : raw.replace(/\\/g, '/')).replace(
-    /^\.\/+/,
-    '',
-  );
+  // POSIX filenames may legally contain backslashes. Keep them when the file
+  // exists or Git reports the path as changed; otherwise accept Windows separators.
+  const slashRaw = raw.replace(/\\/g, '/');
+  const slashSegments = slashRaw.replace(/^\.\/+/, '').split('/');
+  if (!slashSegments.length || slashSegments.some((seg) => !seg || seg === '..')) {
+    throw httpError(400, '文件路径不合法', 'INVALID_FILE');
+  }
+  let keepBackslash = process.platform !== 'win32' && preserveLiteralBackslash;
+  if (process.platform !== 'win32' && raw.includes('\\') && !keepBackslash) {
+    keepBackslash = hasLiteralBackslashPath(gitRoot, raw);
+    if (!keepBackslash) {
+      try {
+        fs.lstatSync(path.resolve(gitRoot, slashRaw));
+      } catch {
+        keepBackslash = await isLiteralPathTracked(gitRoot, raw, env, run);
+      }
+    }
+  }
+  const rel = (keepBackslash ? raw : slashRaw)
+    .replace(/^\.\/+/, '');
   const segments = rel.split('/');
   if (!segments.length || segments.some((seg) => !seg || seg === '..')) {
     throw httpError(400, '文件路径不合法', 'INVALID_FILE');
@@ -1253,9 +1289,22 @@ async function statusEntryFor(gitRoot, rel, { env, run }) {
 
 export async function discardFile(rawPath, file, { env = process.env, run = defaultRun } = {}) {
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
-  const { rel, abs } = await normalizeRelativeFile(gitRoot, file);
-  const before = await listProjectChanges(projectPath, { env, run });
-  const entry = before.changes.find((change) => change.path === rel);
+  const rawFile = String(file ?? '');
+  const probe = rawFile.replace(/^\.\/+/, '');
+  const canProbeLiteral =
+    process.platform !== 'win32' &&
+    probe.includes('\\') &&
+    !/^(?:[A-Za-z]:[\\/]|[\\/])/.test(probe) &&
+    !probe.split('/').some((segment) => !segment || segment === '..');
+  // Query only the target path: the capped change list omits entries past
+  // MAX_CHANGES, which would otherwise misclassify untracked files as tracked.
+  const literalEntry = canProbeLiteral ? await statusEntryFor(gitRoot, probe, { env, run }) : null;
+  const { rel, abs } = await normalizeRelativeFile(gitRoot, rawFile, {
+    preserveLiteralBackslash: Boolean(literalEntry),
+    env,
+    run,
+  });
+  const entry = literalEntry && rel === probe ? literalEntry : await statusEntryFor(gitRoot, rel, { env, run });
   if (entry && !entry.untracked && !entry.unstaged) {
     throw httpError(409, '该文件没有未暂存的改动可丢弃；如需撤回暂存请使用「取消暂存」', 'NOTHING_TO_DISCARD');
   }
