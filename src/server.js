@@ -497,6 +497,7 @@ export async function startServer(options = {}) {
       terminalScrollback: initialSettings.terminalScrollback,
       shellAutoIntegration: initialSettings.shellAutoIntegration === true,
       autoRestartPanes: initialSettings.autoRestartPanes === true,
+      restorePaneHistory: initialSettings.restorePaneHistory === true,
       paneStateFile,
       executableCache: runtime.pathLookupCache,
       shellIntegrationInfo,
@@ -776,6 +777,9 @@ export async function startServer(options = {}) {
               }
               if (Object.prototype.hasOwnProperty.call(body, 'autoRestartPanes')) {
                 manager.autoRestartPanes = settings.autoRestartPanes === true;
+              }
+              if (Object.prototype.hasOwnProperty.call(body, 'restorePaneHistory')) {
+                manager.setRestorePaneHistory?.(settings.restorePaneHistory === true);
               }
               if (Object.prototype.hasOwnProperty.call(body, 'terminalScrollback')) {
                 manager.setTerminalScrollback?.(settings.terminalScrollback);
@@ -1078,6 +1082,7 @@ export async function startServer(options = {}) {
             sendJson(res, 201, {
               pane,
               packageManager: resolved.packageManager,
+              runner: resolved.script?.runner || resolved.packageManager || null,
               script: resolved.script,
             });
           } catch (err) {
@@ -1123,6 +1128,7 @@ export async function startServer(options = {}) {
             const data = await searchGithubRepos({
               query,
               limit: url.searchParams.get('limit') || 30,
+              sort: url.searchParams.get('sort') || '',
               env,
               run: options.githubRun,
             });

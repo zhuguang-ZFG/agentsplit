@@ -30,6 +30,7 @@ test('normalizeSettings fills defaults, clamps font size and coerces booleans', 
     notificationSound: false,
     commandNotifyEnabled: false,
     commandNotifyThresholdMs: 1000,
+    restorePaneHistory: false,
     terminalFontSize: 22,
     terminalFontFamily: '',
     terminalLineHeight: 1.2,
@@ -87,6 +88,9 @@ test('normalizeSettings fills defaults, clamps font size and coerces booleans', 
   assert.equal(normalizeSettings(null).commandNotifyThresholdMs, 10000);
   assert.equal(normalizeSettings({ commandNotifyThresholdMs: 99999999 }).commandNotifyThresholdMs, 3600000);
   assert.equal(normalizeSettings({ commandNotifyThresholdMs: 'bad' }).commandNotifyThresholdMs, 10000);
+  assert.equal(normalizeSettings(null).restorePaneHistory, false);
+  assert.equal(normalizeSettings({ restorePaneHistory: 1 }).restorePaneHistory, true);
+  assert.equal(normalizeSettings({ restorePaneHistory: 0 }).restorePaneHistory, false);
   assert.equal(normalizeSettings({ terminalFontSize: 2 }).terminalFontSize, 10);
   assert.equal(normalizeSettings({ terminalFontSize: 'bad' }).terminalFontSize, 13);
   assert.equal(normalizeSettings({ terminalFontFamily: '  JetBrains Mono\n  ' }).terminalFontFamily, 'JetBrains Mono');

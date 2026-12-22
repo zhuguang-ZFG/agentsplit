@@ -228,13 +228,19 @@ export async function listGithubRepos({ env = process.env, run = defaultRun, lim
   }
 }
 
+const SEARCH_SORTS = new Set(['stars', 'updated']);
+
 /** Search GitHub repositories with `gh search repos` (query supports GitHub search qualifiers). */
 export async function searchGithubRepos(
-  { query = '', limit = 30, env = process.env, run = defaultRun } = {},
+  { query = '', limit = 30, sort = '', env = process.env, run = defaultRun } = {},
 ) {
   const cleanQuery = String(query ?? '').trim();
   if (!cleanQuery || cleanQuery.length > 200 || /[\u0000-\u001f\u007f]/.test(cleanQuery)) {
     throw httpError(400, '搜索关键词不能为空且最多 200 个字符', 'INVALID_QUERY');
+  }
+  const cleanSort = String(sort ?? '').trim();
+  if (cleanSort && !SEARCH_SORTS.has(cleanSort)) {
+    throw httpError(400, '不支持的 GitHub 仓库排序方式', 'INVALID_SORT');
   }
   const gh = ghCommand(env);
   const auth = await checkGhAuth({ env, run, gh });
@@ -244,23 +250,25 @@ export async function searchGithubRepos(
       authenticated: false,
       reason: auth.reason,
       query: cleanQuery,
+      sort: cleanSort || 'best-match',
       repos: [],
     };
   }
   const count = Math.max(1, Math.min(50, Number(limit) || 30));
+  const args = [
+    'search',
+    'repos',
+    '--limit',
+    String(count),
+    '--json',
+    'fullName,description,isPrivate,updatedAt,language,url,stargazersCount,owner,name',
+  ];
+  if (cleanSort) args.push('--sort', cleanSort, '--order', 'desc');
+  args.push('--', cleanQuery);
   try {
     const { stdout } = await run(
       gh,
-      [
-        'search',
-        'repos',
-        '--limit',
-        String(count),
-        '--json',
-        'fullName,description,isPrivate,updatedAt,language,url,stargazersCount,owner,name',
-        '--',
-        cleanQuery,
-      ],
+      args,
       { env: { ...env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }, timeout: 30000 },
     );
     let parsed;
@@ -271,17 +279,19 @@ export async function searchGithubRepos(
         available: true,
         authenticated: true,
         query: cleanQuery,
+        sort: cleanSort || 'best-match',
         repos: [],
         error: '无法解析 GitHub 仓库搜索结果',
       };
     }
     const repos = (Array.isArray(parsed) ? parsed : []).map(normalizeSearchRepoItem).filter(Boolean);
-    return { available: true, authenticated: true, query: cleanQuery, repos };
+    return { available: true, authenticated: true, query: cleanQuery, sort: cleanSort || 'best-match', repos };
   } catch (err) {
     return {
       available: true,
       authenticated: true,
       query: cleanQuery,
+      sort: cleanSort || 'best-match',
       repos: [],
       error: `搜索 GitHub 仓库失败：${commandFailure(err)}`,
     };

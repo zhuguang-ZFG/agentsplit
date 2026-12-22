@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +20,7 @@ import {
 } from './shell-integration.js';
 import { ProcessSampler } from './processes.js';
 import { discoverProjectSessions } from './sessions.js';
+import { readCodexSessions } from './agent-sessions.js';
 import { embitNeedsInit, embitMagpieRuntimeEnv, readEmbitSessions } from './embit.js';
 import { KittyGraphicsBridge } from './kitty.js';
 import { HerdrChannel } from './herdr-channel.js';
@@ -68,7 +70,17 @@ const EMPTY_OSC_EVENTS = Object.freeze({
   clipboardReads: EMPTY_LIST,
 });
 // Agents whose session reference can be restored via CLI arguments.
-const RESUMABLE_SESSION_AGENTS = new Set(['pi', 'omp', 'embit']);
+const RESUMABLE_SESSION_AGENTS = new Set(['pi', 'omp', 'embit', 'claude', 'codex']);
+const SESSION_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
+const PANE_HISTORY_VERSION = 1;
+const PANE_HISTORY_MAX_LINES = 1000;
+const PANE_HISTORY_MAX_CHARS = 192 * 1024;
+const PANE_HISTORY_MAX_FILE_BYTES = 2 * 1024 * 1024;
+const PANE_HISTORY_MARKER = '\x1b[0;2m── [AgentSplit] 上次会话输出已恢复 ──\x1b[0m\r\n';
+
+function cleanResumeId(resume) {
+  return resume && typeof resume.id === 'string' && SESSION_ID_RE.test(resume.id) ? resume.id : '';
+}
 
 function embitResumeId(resume) {
   if (!resume || typeof resume !== 'object') return '';
@@ -192,6 +204,7 @@ export class PaneManager extends EventEmitter {
     // panes; they must not briefly surface as external sessions while dying.
     this.recentPanePids = new Map();
     this.paneStateFile = options.paneStateFile ? path.resolve(options.paneStateFile) : null;
+    this.restorePaneHistory = options.restorePaneHistory === true;
     this.persistTimer = null;
     this.lastPersistedJson = null;
 
@@ -251,18 +264,170 @@ export class PaneManager extends EventEmitter {
         // ignore cleanup errors; shutdown still terminates panes
       }
     }
+    this._clearPaneHistory();
     this.lastPersistedJson = null;
+  }
+
+  _paneHistoryDir() {
+    return this.paneStateFile ? path.join(path.dirname(this.paneStateFile), 'pane-history') : '';
+  }
+
+  _paneHistoryFile(paneId) {
+    if (!/^p\d+$/.test(String(paneId || ''))) return '';
+    const dir = this._paneHistoryDir();
+    return dir ? path.join(dir, `${paneId}.json`) : '';
+  }
+
+  _clearPaneHistory() {
+    const dir = this._paneHistoryDir();
+    if (!dir) return;
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // history is best-effort
+    }
+  }
+
+  _removePaneHistory(paneId) {
+    const file = this._paneHistoryFile(paneId);
+    if (!file) return;
+    try {
+      fs.rmSync(file, { force: true });
+    } catch {
+      // ignore cleanup failures
+    }
+  }
+
+  _consumePaneHistory(paneId) {
+    this._removePaneHistory(paneId);
+  }
+
+  _capturePaneHistory(pane) {
+    if (!pane || pane.deleted || !pane.term) return null;
+    const replayBudget = Math.max(2048, this.replayLimit - 4096);
+    const charLimit = Math.min(PANE_HISTORY_MAX_CHARS, replayBudget);
+    try {
+      const snapshot = serializeTerminalSnapshotWithInfo(pane.term, {
+        maxLines: Math.min(this.terminalScrollback, PANE_HISTORY_MAX_LINES),
+        maxChars: charLimit,
+        mainScreenOnly: true,
+        endWithNewline: true,
+      });
+      if (!snapshot?.data || !snapshot.lineCount) return null;
+      const data = `${snapshot.data}${PANE_HISTORY_MARKER}`;
+      if (data.length > replayBudget) return null;
+      return {
+        version: PANE_HISTORY_VERSION,
+        paneId: pane.id,
+        cwd: pane.cwd,
+        title: pane.title,
+        savedAt: Date.now(),
+        lineCount: snapshot.lineCount,
+        omitted: snapshot.omitted,
+        data,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  _savePaneHistory() {
+    if (!this.paneStateFile) return;
+    const dir = this._paneHistoryDir();
+    if (!this.restorePaneHistory) {
+      this._clearPaneHistory();
+      return;
+    }
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch {
+      return;
+    }
+    const expected = new Set();
+    for (const pane of this.panes.values()) {
+      if (pane.deleted) continue;
+      const file = this._paneHistoryFile(pane.id);
+      if (!file) continue;
+      const history = this._capturePaneHistory(pane);
+      if (!history) {
+        try {
+          fs.rmSync(file, { force: true });
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+      const temp = `${file}.${process.pid}.tmp`;
+      try {
+        fs.writeFileSync(temp, JSON.stringify(history), { encoding: 'utf8', mode: 0o600 });
+        renameSyncWithRetry(temp, file);
+        expected.add(path.basename(file));
+      } catch (err) {
+        try {
+          fs.rmSync(temp, { force: true });
+        } catch {
+          // ignore
+        }
+        this.logger?.warn?.(`[agentsplit] could not save pane history for ${pane.id}: ${err.message}`);
+      }
+    }
+    try {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        if (!entry.name.endsWith('.json')) continue;
+        if (expected.has(entry.name)) continue;
+        fs.rmSync(path.join(dir, entry.name), { force: true });
+      }
+    } catch {
+      // ignore stale cleanup failures
+    }
+  }
+
+  _readPaneHistory(paneId, cwd) {
+    const file = this._paneHistoryFile(paneId);
+    if (!file) return null;
+    try {
+      const stat = fs.statSync(file);
+      if (!stat.isFile() || stat.size > PANE_HISTORY_MAX_FILE_BYTES) return null;
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!parsed || parsed.version !== PANE_HISTORY_VERSION) return null;
+      if (parsed.paneId !== paneId) return null;
+      if (!samePaneDirectory(this.platform, parsed.cwd, cwd)) return null;
+      if (typeof parsed.data !== 'string' || !parsed.data) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  _applyRestoredHistory(pane, history) {
+    if (!pane?.term || !history || history.version !== PANE_HISTORY_VERSION) return false;
+    if (history.paneId !== pane.id) return false;
+    if (!samePaneDirectory(this.platform, history.cwd, pane.cwd)) return false;
+    const data = history.data;
+    if (typeof data !== 'string' || !data) return false;
+    if (data.length > Math.max(2048, this.replayLimit - 1024)) return false;
+    pane.seq = 1;
+    pane.replay = [{ seq: 1, data }];
+    pane.replayChars = data.length;
+    this._queueHeadlessWrite(pane, data);
+    return true;
   }
 
   close({ clearPanes = false } = {}) {
     if (this.closed) return;
-    if (clearPanes) this._clearPersistedPanes();
-    else this._savePersistedPanes();
+    if (clearPanes) {
+      this._clearPersistedPanes();
+    } else {
+      this._savePersistedPanes();
+      if (this.restorePaneHistory) this._savePaneHistory();
+      else this._clearPaneHistory();
+    }
     this.closed = true;
     clearTimeout(this.persistTimer);
     this.persistTimer = null;
     for (const pane of Array.from(this.panes.values())) {
-      this._destroyPane(pane, { emit: false });
+      this._destroyPane(pane, { emit: false, keepHistory: true });
     }
     this.panes.clear();
     this.herdrBridge?.close();
@@ -288,6 +453,12 @@ export class PaneManager extends EventEmitter {
     const profile = findShellProfile(this.shellProfiles, id);
     if (!profile) throw httpError(400, `未知的 Shell 类型：${id}`, 'UNKNOWN_SHELL_PROFILE');
     return profile;
+  }
+
+  setRestorePaneHistory(enabled) {
+    this.restorePaneHistory = enabled === true;
+    if (!this.restorePaneHistory) this._clearPaneHistory();
+    return this.restorePaneHistory;
   }
 
   setTerminalScrollback(value) {
@@ -596,6 +767,13 @@ export class PaneManager extends EventEmitter {
       pane.term?.dispose();
       throw httpError(500, `启动终端失败：${err.message}`);
     }
+    if (spawnOptions.restoredHistory) {
+      try {
+        this._applyRestoredHistory(pane, spawnOptions.restoredHistory);
+      } catch (err) {
+        this.logger?.warn?.(`[agentsplit] could not restore pane history for ${pane.id}: ${err?.message || err}`);
+      }
+    }
     const meta = this._buildMeta(pane);
     pane.lastMetaJson = JSON.stringify(meta);
     this.emit('pane', meta);
@@ -614,7 +792,7 @@ export class PaneManager extends EventEmitter {
   /**
    * Restore pane list saved by the previous app session. IDs/titles/cwd are
    * preserved so the client layout (stored in localStorage) lines up again;
-   * Pi/OMP sessions are resumed via their reported session path/ID.
+   * resumable agent sessions are restored via their saved session reference.
    */
   _loadPersistedState() {
     for (const file of [this.paneStateFile, `${this.paneStateFile}.bak`]) {
@@ -659,6 +837,7 @@ export class PaneManager extends EventEmitter {
       const savedProfileId = typeof entry.shellProfileId === 'string' ? entry.shellProfileId : 'default';
       const shellProfileId =
         requested === 'shell' && !findShellProfile(this.shellProfiles, savedProfileId) ? 'default' : savedProfileId;
+      const history = this.restorePaneHistory ? this._readPaneHistory(entry.id, cwd) : null;
       try {
         this.spawn(
           {
@@ -671,8 +850,9 @@ export class PaneManager extends EventEmitter {
               requested === 'shell' && typeof entry.initialCommand === 'string' ? entry.initialCommand : null,
             shellProfileId,
           },
-          { id: entry.id },
+          { id: entry.id, restoredHistory: history },
         );
+        if (history) this._consumePaneHistory(entry.id);
         restored += 1;
       } catch (err) {
         this.logger?.warn?.(`[agentsplit] could not restore pane ${entry.id}: ${err.message}`);
@@ -909,8 +1089,8 @@ export class PaneManager extends EventEmitter {
       }
       return `if ${init} >/dev/null 2>&1; then ${launch}; else echo '[AgentSplit] Embit init failed; showing details:'; ${init}; fi`;
     }
-    // Resume the previous agent session on manual pane restart when the
-    // extension reported a session path/ID for Pi / OMP.
+    // Resume the previous agent session on restart using saved session
+    // references (Pi/OMP extensions, Embit index, Claude session-id, Codex rollout).
     const resume = pane?.resumeSession;
     if (resume) {
       const resumeAgent = resume.agent || pane?.identity?.agentId || null;
@@ -924,7 +1104,16 @@ export class PaneManager extends EventEmitter {
       } else if (adapter.id === 'embit' && (resumeAgent === 'embit' || pane?.requestedAdapterId === 'embit')) {
         const sessionId = embitResumeId(resume);
         if (sessionId) launch = `${launch} --session ${this._quoteArg(sessionId)}`;
+      } else if (adapter.id === 'claude' && resumeAgent === 'claude') {
+        const sessionId = cleanResumeId(resume);
+        if (sessionId) launch = `${launch} --resume ${this._quoteArg(sessionId)}`;
+        else if (pane?.claudeSessionId) launch = `${launch} --session-id ${this._quoteArg(pane.claudeSessionId)}`;
+      } else if (adapter.id === 'codex' && resumeAgent === 'codex') {
+        const sessionId = cleanResumeId(resume);
+        if (sessionId) launch = `${launch} resume ${this._quoteArg(sessionId)}`;
       }
+    } else if (adapter.id === 'claude' && pane?.claudeSessionId) {
+      launch = `${launch} --session-id ${this._quoteArg(pane.claudeSessionId)}`;
     }
     // Load AgentSplit's own state extension for Pi/OMP when it is not already
     // installed in the agent's global extension directory.
@@ -948,6 +1137,82 @@ export class PaneManager extends EventEmitter {
     } catch {
       return new Set();
     }
+  }
+
+  _prepareAgentSession(pane, adapter) {
+    if (adapter?.id === 'claude') {
+      const resume = pane.resumeSession?.agent === 'claude' ? pane.resumeSession : null;
+      const resumeId = cleanResumeId(resume);
+      const sessionId = resumeId || crypto.randomUUID();
+      pane.claudeSessionId = sessionId;
+      pane.agentSession = {
+        agent: 'claude',
+        id: sessionId,
+        path: resumeId ? resume.path || null : null,
+        source: resumeId ? resume.source || 'claude:resume' : 'claude:session-id',
+        updatedAt: Date.now(),
+      };
+    } else if (adapter?.id === 'codex') {
+      const resume = pane.resumeSession?.agent === 'codex' ? pane.resumeSession : null;
+      const resumeId = cleanResumeId(resume);
+      if (resumeId) {
+        pane.agentSession = {
+          agent: 'codex',
+          id: resumeId,
+          path: resume.path || null,
+          source: resume.source || 'codex:resume',
+          updatedAt: Date.now(),
+        };
+      }
+      pane.lastCodexSessionCheck = 0;
+    }
+  }
+
+  _maybeTrackCodexSession(pane) {
+    if (!pane || pane.deleted || !pane.running) return;
+    if (pane.requestedAdapterId !== 'codex') return;
+    if (pane.agentSession?.agent === 'codex' && cleanResumeId(pane.agentSession)) return;
+    const now = Date.now();
+    if (now - (Number(pane.lastCodexSessionCheck) || 0) < 1200) return;
+    pane.lastCodexSessionCheck = now;
+    const startedAt = Number(pane.startedAt) || 0;
+    if (!startedAt) return;
+    const claimed = new Set();
+    for (const other of this.panes.values()) {
+      if (other === pane || other.deleted) continue;
+      const id = cleanResumeId(other.agentSession);
+      if (id) claimed.add(id);
+    }
+    let sessions;
+    try {
+      sessions = readCodexSessions(pane.cwd, this.env, {
+        limit: 20,
+        sinceMs: startedAt - 5000,
+        now,
+      });
+    } catch {
+      return;
+    }
+    const candidates = sessions.filter((session) => !claimed.has(session.sessionId));
+    if (!candidates.length) return;
+    candidates.sort((a, b) => {
+      const da = Math.abs((Number(a.createdAt) || Number(a.updatedAt) || 0) - startedAt);
+      const db = Math.abs((Number(b.createdAt) || Number(b.updatedAt) || 0) - startedAt);
+      return da - db;
+    });
+    const candidate = candidates[0];
+    const id = cleanResumeId({ id: candidate.sessionId });
+    if (!id) return;
+    pane.agentSession = {
+      agent: 'codex',
+      id,
+      path: candidate.path || null,
+      source: 'codex:rollout',
+      updatedAt: now,
+    };
+    pane.resumeSession = null;
+    this._schedulePersist();
+    this._emitPane(pane);
   }
 
   _maybeTrackEmbitSession(pane) {
@@ -1006,6 +1271,7 @@ export class PaneManager extends EventEmitter {
   }
 
   _startPaneProcess(pane, adapter) {
+    this._prepareAgentSession(pane, adapter);
     if (adapter?.id === 'embit') {
       const resumeId = embitResumeId(pane.resumeSession);
       if (resumeId) {
@@ -1631,9 +1897,10 @@ export class PaneManager extends EventEmitter {
     return true;
   }
 
-  _destroyPane(pane, { emit }) {
+  _destroyPane(pane, { emit, keepHistory = false }) {
     if (pane.deleted) return;
     pane.deleted = true;
+    if (!keepHistory) this._removePaneHistory(pane.id);
     this._rememberPaneProcessTree(pane);
     this._clearTimers(pane);
     this._resetHeadless(pane);
@@ -2355,6 +2622,7 @@ export class PaneManager extends EventEmitter {
         }
       }
       this._maybeTrackEmbitSession(pane);
+      this._maybeTrackCodexSession(pane);
     } else {
       this._clearPendingIdle(pane);
       this._setStatus(pane, 'exited', 'none', null, false);

@@ -416,6 +416,25 @@ button {
   margin-top: 2px;
 }
 
+.gh-sort-select {
+  flex: 0 0 auto;
+  width: 124px;
+}
+
+.gh-recommend-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 4px;
+}
+
+.gh-recommend-row .chip-btn {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 10px;
+}
+
 .project-item-icon.is-gh {
   background: rgba(168, 85, 247, 0.12);
   color: #c4b5fd;

@@ -76,7 +76,10 @@ function lineToAnsi(line, cols) {
   return out;
 }
 
-export function serializeTerminalSnapshotWithInfo(term, { maxLines = 1000, maxChars = 256 * 1024 } = {}) {
+export function serializeTerminalSnapshotWithInfo(
+  term,
+  { maxLines = 1000, maxChars = 256 * 1024, mainScreenOnly = false, endWithNewline = false } = {},
+) {
   const buffer = term?.buffer?.active;
   if (!buffer) return { data: '', startLine: 0, lineCount: 0, omitted: false };
   const cols = Math.max(1, Math.trunc(Number(term.cols) || 80));
@@ -125,9 +128,12 @@ export function serializeTerminalSnapshotWithInfo(term, { maxLines = 1000, maxCh
   const cursorX = Math.max(0, Math.min(cols - 1, Number(buffer.cursorX) || 0));
   const cursorY = Math.max(0, Math.min(rows - 1, Number(buffer.cursorY) || 0));
   const header =
-    buffer.type === 'alternate' ? '\x1b[?1049h\x1b[2J\x1b[H' : '\x1b[2J\x1b[3J\x1b[H';
+    buffer.type === 'alternate' && !mainScreenOnly
+      ? '\x1b[?1049h\x1b[2J\x1b[H'
+      : '\x1b[2J\x1b[3J\x1b[H';
+  const tail = endWithNewline ? '\r\n' : `\x1b[${cursorY + 1};${cursorX + 1}H`;
   return {
-    data: `${header}${RESET}${body.join('\r\n')}${RESET}\x1b[${cursorY + 1};${cursorX + 1}H`,
+    data: `${header}${RESET}${body.join('\r\n')}${RESET}${tail}`,
     startLine,
     lineCount: kept.length,
     omitted,

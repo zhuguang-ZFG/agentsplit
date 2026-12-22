@@ -214,6 +214,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   notificationSound: true,
   commandNotifyEnabled: true,
   commandNotifyThresholdMs: 10000,
+  restorePaneHistory: false,
   terminalFontSize: 13,
   terminalFontFamily: '',
   terminalLineHeight: 1.2,
@@ -259,6 +260,10 @@ export function normalizeSettings(raw) {
         ? DEFAULT_SETTINGS.commandNotifyEnabled
         : Boolean(input.commandNotifyEnabled),
     commandNotifyThresholdMs: normalizeCommandNotifyThresholdMs(input.commandNotifyThresholdMs),
+    restorePaneHistory:
+      input.restorePaneHistory === undefined
+        ? DEFAULT_SETTINGS.restorePaneHistory
+        : Boolean(input.restorePaneHistory),
     terminalFontSize: Number.isFinite(fontSize)
       ? Math.max(10, Math.min(22, Math.round(fontSize)))
       : DEFAULT_SETTINGS.terminalFontSize,

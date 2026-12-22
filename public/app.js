@@ -61,6 +61,11 @@ import {
 } from '/src/agent-insight.js';
 import { filterCommandPalette } from '/src/command-palette.js';
 import {
+  GITHUB_RECOMMENDATION_PRESETS,
+  GITHUB_REPO_SORTS,
+  normalizeGithubRepoSort,
+} from '/src/github-recommendations.js';
+import {
   commandCompletionDecision,
   commandMarkCurrentDuration,
   commandMarkEndLine,
@@ -401,6 +406,7 @@ const state = {
     notificationSound: true,
     commandNotifyEnabled: true,
     commandNotifyThresholdMs: 10000,
+    restorePaneHistory: false,
     terminalFontSize: 13,
     terminalFontFamily: '',
     terminalLineHeight: 1.2,
@@ -1085,6 +1091,7 @@ function applySettings(raw) {
     notificationSound: raw.notificationSound !== false,
     commandNotifyEnabled: raw.commandNotifyEnabled !== false,
     commandNotifyThresholdMs: clampCommandNotifyThresholdMs(raw.commandNotifyThresholdMs),
+    restorePaneHistory: raw.restorePaneHistory === true,
     terminalFontSize: Number.isFinite(size) ? Math.max(10, Math.min(22, Math.round(size))) : 13,
     terminalFontFamily: normalizeTerminalFontFamily(raw.terminalFontFamily),
     terminalLineHeight: clampTerminalLineHeight(raw.terminalLineHeight),
@@ -7816,7 +7823,7 @@ function openHelpModal() {
         <ul>
           <li><strong>系统通知</strong>：等待输入 / 任务完成 / Shell 命令完成或失败时发送系统通知；失败命令不受耗时阈值限制，成功命令达到设置的长命令阈值（默认 10 秒）才通知；点击通知会显示窗口并聚焦对应窗格；可在设置中心关闭通知、仅在窗口不在前台时通知、关闭系统提示音或调整阈值（浏览器模式需授予通知权限）。</li>
           <li>点击顶栏的工程名（如 <code>cmd</code>）可切换工程：支持输入路径、浏览本机目录、最近工程、自动扫描主目录中的 Git 工程；桌面版还提供系统文件夹选择器。</li>
-          <li>工程选择窗口的「GitHub 仓库」页：输入 <code>https://github.com/owner/repo</code>、<code>git@github.com:owner/repo.git</code> 或 <code>owner/repo</code>，克隆到指定目录（默认 <code>~/projects</code>）并切换为当前工程；已登录 GitHub CLI（<code>gh</code>）时可直接从「我的 GitHub 仓库」选择并克隆私有仓库，未登录时走 <code>git clone</code> 克隆公开仓库。</li>
+          <li>工程选择窗口的「GitHub 仓库」页：输入 <code>https://github.com/owner/repo</code>、<code>git@github.com:owner/repo.git</code> 或 <code>owner/repo</code>，克隆到指定目录（默认 <code>~/projects</code>）并切换为当前工程；已登录 GitHub CLI（<code>gh</code>）时可直接从「我的 GitHub 仓库」选择并克隆私有仓库，未登录时走 <code>git clone</code> 克隆公开仓库；搜索支持最佳匹配 / 星标最多 / 最近更新排序，并提供 AI 工作流 / Coding Agent / Claude Code / MCP 服务 / Starter 模板的高星推荐，一键填入仓库地址后克隆。</li>
           <li><strong>「更多」菜单 → GitHub → 工程信息</strong>：查看当前工程的 GitHub 概览——仓库信息、当前分支与领先/落后、未提交变更、最近提交（点击查看提交详情与 Diff，「全部历史」可查看文件级历史）、打开的 Pull Request、打开的 Issue 与最近 Actions 运行记录；Actions 详情支持重新运行全部或失败任务；PR 详情支持切换草稿状态、添加/移除标签与请求审查人。聚焦到其他工程目录的窗格时，顶部工程上下文会自动跟随。</li>
           <li><strong>工作区变更与 Diff</strong>：概览弹窗顶部列出当前工程未提交变更（修改 / 新增 / 删除 / 未跟踪 / 重命名 / 冲突）；点击文件行查看 unified diff（新增/删除行着色），可按 Hunk 暂存/取消暂存（未跟踪文件需整文件暂存），同时存在暂存与未暂存变更时可切换查看；支持全部暂存、填写提交信息提交、Amend 上次提交、Stash 全部变更并在列表查看 Diff / 弹出 / 应用 / 删除、推送当前分支（没有上游时自动执行 <code>git push -u origin &lt;branch&gt;</code>），Diff 面板可查看该文件的提交历史。</li>
           <li><strong>文件拖放 / 截图粘贴 / 文件链接</strong>：把文件拖进窗格会插入按当前 Shell 转义的本地路径（桌面版；浏览器模式无法读取本地路径）；剪贴板里的截图在 Ctrl+V / 粘贴时保存为临时 PNG 并插入路径；终端里的 <code>file:line:col</code> 可点击（支持带空格的引号路径、<code>file://</code> URI 与软换行长路径），优先用 VS Code/Cursor 定位行打开（<code>AGENTSPLIT_EDITOR</code> 可覆盖），否则用系统默认程序打开；支持 OSC 8 超链接且仅允许 <code>http(s)</code> / <code>file://</code> 协议。</li>
@@ -7827,7 +7834,7 @@ function openHelpModal() {
           <li><strong>自动更新</strong>：安装版启动约 6 秒后自动检查 GitHub Releases，发现新版本会发送系统通知并在设置中心「自动更新」区提示，可手动检查更新、下载并「重启并安装」（命令面板 / 托盘菜单「检查更新…」可直接打开设置并检查）；可用 <code>AGENTSPLIT_DISABLE_UPDATE_CHECK=1</code> 关闭启动检查，或用 <code>AGENTSPLIT_UPDATE_FEED_URL</code> 指定自定义 generic 更新源。</li>
           <li>选中的工程会设为「当前工程」并带入启动窗口，新建的智能体与终端默认在该工程目录中启动；启动成功后也会自动记住该工程。</li>
           <li><strong>工程文件与搜索</strong>：侧栏「工程文件」默认折叠，点击标题展开并按层加载目录；文件行点击在编辑器中打开，右侧 <kbd>＋</kbd> 把绝对路径插入当前终端；右键文件可先在应用内预览或直接编辑保存（带行号、冲突检测与重新加载/强制保存、可转入外部编辑器），或复制绝对/相对路径、插入相对/绝对路径、在资源管理器中显示或打开所在目录；上方搜索框可搜索文件名与内容（优先使用 ripgrep），支持区分大小写、正则（仅内容）、包含/排除路径与文件类型过滤（筛选条件随界面偏好保存），点击结果定位文件行号，<kbd>＋</kbd> 插入带行号路径。</li>
-          <li><strong>工程脚本</strong>：命令面板「运行工程脚本…」读取当前工程 <code>package.json</code> 的 <code>scripts</code>，自动识别 npm / pnpm / yarn / bun（<code>packageManager</code> 字段优先，其次 lockfile），选择脚本后在新分屏 Shell 窗格中运行，并在重启/恢复窗格时保留该启动命令；脚本弹窗与命令面板保留最近运行记录，脚本窗格右键可发送 Ctrl+C 停止脚本并保留 Shell，或打开「查看监听端口」检测该窗格进程树监听的 TCP 端口并在浏览器打开。</li>
+          <li><strong>工程脚本</strong>：命令面板「运行工程脚本…」读取当前工程的 <code>package.json</code> scripts、<code>deno.json(.jsonc)</code> tasks、<code>Makefile</code> 目标与 <code>justfile</code> recipes（合并展示，重复任务用 <code>make:</code> / <code>just:</code> / <code>deno:</code> 前缀 ID 区分）；<code>package.json</code> 自动识别 npm / pnpm / yarn / bun（<code>packageManager</code> 字段优先，其次 lockfile），选择任务后在新分屏 Shell 窗格中运行，并在重启/恢复窗格时保留该启动命令；脚本弹窗与命令面板保留最近运行记录，脚本窗格右键可发送 Ctrl+C 停止脚本并保留 Shell，或打开「查看监听端口」检测该窗格进程树监听的 TCP 端口并在浏览器打开。</li>
           <li><strong>GitHub 写操作</strong>：GitHub 概览内可直接新建 Issue；Issue 详情可发表评论、关闭 / 重新打开；PR 详情可切换草稿、管理标签（仓库标签自动补全）与请求审查人、按文件过滤 Diff、点击 Diff 行发表行内评论，并可选择 Merge / Squash / Rebase 合并（可选删除分支）或 Checkout 到本地；GitHub 通知支持单条标为已读、按类型/仓库/原因过滤及本地静音规则。</li>
           <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 3 秒自动扫描该工程内正在运行的 agent。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID / PPID、工作目录、终端类型、启动时间、识别依据、父进程链（含 PID）与命令行，并复制 PID、命令行或诊断信息。侧栏标题旁 ↻ 可立即刷新；「诊断」打开分析定位诊断（进程扫描健康度状态标记、快照进程数 / 耗时、缺 cwd 候选统计、近期排除 PID、带识别依据的当前会话列表）；也可从命令面板搜索「诊断」或「刷新当前工程 Agent 扫描」。扫描异常时侧栏会提示已回退到窗格 / 标题识别，点击警告可直接打开诊断。仅展示位置，不嵌入、不接管外部进程。</li>
           <li>每个窗格标题栏提供：拖动把手（拖到另一窗格中央交换位置，拖到边缘则移动到对应方向重新分屏）、向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例（双击等分，聚焦分隔条后可用方向键微调），顶栏「窗格」菜单提供等分全部窗格；启动器会记住上次选择的向右 / 向下分屏方向。新增窗格时会按窗格数自动扩展路径上的分割比例，避免出现 50/25/25 等失衡（已手动调好的比例在空间足够时保留）；窗格空间不足时自动切换为更均衡的布局，窄窗口会自动收起侧栏以免遮挡窗格。</li>
@@ -7835,6 +7842,7 @@ function openHelpModal() {
           <li><strong>终端导出</strong>：窗格右键菜单或命令面板可把完整回滚缓冲区导出为 <code>.log</code>、带 ANSI 颜色的独立 HTML，或把当前会话录制帧导出为可播放/拖动进度的 HTML 回放；窗格搜索栏的 <kbd>⤓</kbd> 按钮可导出当前搜索词的全部匹配行。</li>
           <li>双击窗格标题可重命名；点击智能体徽标可手动指定 agent 或恢复自动识别。</li>
           <li><strong>无障碍与终端响铃</strong>：弹窗支持 <code>Esc</code> 关闭、<code>Tab</code> / <code>Shift+Tab</code> 焦点循环并在关闭后回到打开它的控件；菜单支持方向键 / Home / End 导航与 Esc 返回；侧栏宽度可用方向键调整（Hold Shift 大步进，Enter 重置），命令面板与快速打开提供组合框 / 列表语义；界面尊重系统「减少动态效果」并适配 Windows 高对比度（forced-colors）；设置中心「终端」可开启「屏幕阅读器模式」，启用 xterm 无障碍文本层供辅助技术读取终端内容；终端 BEL 默认闪烁窗格，可选择在窗口失焦时发送响铃通知（3 秒内最多一次）；WebGL 上下文丢失时立即回退 DOM 渲染器，随后自动尝试重建。</li>
+          <li><strong>重启后输出恢复</strong>：设置中心「终端」可开启后，在关闭或更新守护前把各窗格最近最多 1000 行主屏幕输出保存到 <code>&lt;AGENTSPLIT_HOME&gt;/pane-history/</code>（默认关闭，凭据/密钥可能出现在终端输出中）；服务恢复重建窗格时按窗格 ID 与工作目录校验并写入回放与终端镜像，显示「上次会话输出已恢复」分隔标记；彻底退出或关闭开关会清除历史文件。</li>
           <li><strong>文件编辑器撤销/重做</strong>：文件预览的编辑模式支持撤销 / 重做按钮与 <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>（连续输入会合并为一步），有未保存修改时按 Esc 或点取消会先要求确认放弃。</li>
           <li><strong>广播输入范围</strong>：顶栏「窗格」菜单 → 广播输入…，先勾选接收窗格再开启；只有从已选中的窗格输入时才会广播到选中的目标，从其他窗格输入仍只发送到当前窗格。开启后顶部横幅会列出接收范围的窗格名称，可随时「调整范围」或关闭；终端的自动应答（如光标位置回复）不会广播。</li>
           <li>最多同时打开 ${esc(String(state.maxPanes))} 个窗格。关闭窗格会结束其中的进程；agent 运行中关闭前会二次确认。</li>
@@ -7846,7 +7854,7 @@ function openHelpModal() {
           <li><strong>身份识别</strong>：优先读取窗格进程树（穿透 node / npx / bun / sh -c 等包装器）；进程扫描不可用时回退到 OSC 窗口标题与屏幕输出。</li>
           <li><strong>状态判定</strong>：使用 herdr 的 23 份 TOML 检测清单，读取实时屏幕、标题与 OSC 9;4 进度，区分「工作中 / 等待输入 / 空闲」；working/blocked → idle 需稳定 600ms，避免重绘闪烁。</li>
           <li><strong>不猜测</strong>：没有清单的 agent 显示「已识别」；空闲但未命中规则时标记为兜底，不误报等待输入。</li>
-          <li><strong>扩展状态通道（Pi / Oh My Pi）</strong>：为窗格注入 herdr 兼容环境变量并启动本地状态通道；AgentSplit 启动时会在已有的 <code>~/.pi/agent/extensions</code> / <code>~/.omp/agent/extensions</code> 放置可删除的内置状态扩展（不改现有配置，<code>AGENTSPLIT_INSTALL_EXTENSIONS=0</code> 可关闭），因此从启动器或 Shell 窗格手动运行 Pi / OMP 都会自动加载：已安装 herdr 扩展时以桥接模式补全权限/UI 阻塞提示，未安装时以完整模式直接上报 工作中 / 等待输入 / 空闲、审批/提问/重试失败原因与会话 ID。OMP 在主目录启动时自动追加 <code>--allow-home</code>；重启窗格或重新启动应用后会恢复窗格并自动恢复 Pi / OMP 会话。启动器显示版本、配置、模型、扩展与状态通道就绪状态。</li>
+          <li><strong>扩展状态通道（Pi / Oh My Pi）</strong>：为窗格注入 herdr 兼容环境变量并启动本地状态通道；AgentSplit 启动时会在已有的 <code>~/.pi/agent/extensions</code> / <code>~/.omp/agent/extensions</code> 放置可删除的内置状态扩展（不改现有配置，<code>AGENTSPLIT_INSTALL_EXTENSIONS=0</code> 可关闭），因此从启动器或 Shell 窗格手动运行 Pi / OMP 都会自动加载：已安装 herdr 扩展时以桥接模式补全权限/UI 阻塞提示，未安装时以完整模式直接上报 工作中 / 等待输入 / 空闲、审批/提问/重试失败原因与会话 ID。OMP 在主目录启动时自动追加 <code>--allow-home</code>；重启窗格或重新启动应用后会恢复窗格并自动恢复 Pi / OMP / Claude Code / Codex 会话（Claude 使用 <code>--resume</code>，Codex 使用 <code>resume</code>）。启动器显示版本、配置、模型、扩展与状态通道就绪状态。</li>
           <li>自定义 agent：<code>~/.agentsplit/agents.json</code>；覆盖或新增 herdr 清单：<code>~/.agentsplit/manifests/&lt;id&gt;.toml</code>。修改后重启应用生效。</li>
         </ul>
       </div>
@@ -9380,12 +9388,12 @@ function buildPaletteCommands() {
     })),
     ...recentScripts.map((item) => ({
       id: `script:${item.name}`,
-      title: `运行脚本：${item.name}`,
+      title: `运行脚本：${item.label || item.name}`,
       hint: state.projectPath,
-      keywords: `script run ${item.name} 脚本`,
+      keywords: `script run ${item.name} ${item.label || ''} 脚本`,
       run: async () => {
         try {
-          await spawnProjectScript(state.projectPath, item.name);
+          await spawnProjectScript(state.projectPath, item.name, item.label || item.name);
         } catch (err) {
           showToast({ tone: 'error', title: '脚本启动失败', text: err?.message || '未知错误' });
         }
@@ -10491,13 +10499,13 @@ function recentScriptsForProject(projectPath) {
   return loadRecentScripts().filter((item) => normalizeProjectKey(item.projectPath) === key);
 }
 
-function rememberScriptRun(projectPath, name) {
+function rememberScriptRun(projectPath, name, label = '') {
   if (!projectPath || !name) return;
   const key = normalizeProjectKey(projectPath);
   const rest = loadRecentScripts().filter(
     (item) => !(normalizeProjectKey(item.projectPath) === key && item.name === name),
   );
-  const next = [{ projectPath, name, at: Date.now() }, ...rest].slice(0, 20);
+  const next = [{ projectPath, name, label: label || name, at: Date.now() }, ...rest].slice(0, 20);
   try {
     localStorage.setItem(RECENT_SCRIPTS_KEY, JSON.stringify(next));
   } catch {
@@ -10505,7 +10513,7 @@ function rememberScriptRun(projectPath, name) {
   }
 }
 
-async function spawnProjectScript(projectPath, name) {
+async function spawnProjectScript(projectPath, name, scriptLabel = '') {
   if (atPaneLimit()) {
     showToast({
       tone: 'warning',
@@ -10533,11 +10541,12 @@ async function spawnProjectScript(projectPath, name) {
     if (state.panes.has(pane.id)) upsertPane(pane);
     else insertPane(pane, { targetId, dir: 'row' });
     focusTerminal(pane.id);
-    rememberScriptRun(projectPath, name);
+    const label = result.script?.name || scriptLabel || name;
+    rememberScriptRun(projectPath, name, label);
     showToast({
       tone: 'success',
       title: '已启动工程脚本',
-      text: `${name} · ${result.packageManager || ''}`,
+      text: `${label} · ${result.runner || result.packageManager || ''}`,
       timeout: 2800,
     });
     return result;
@@ -10661,7 +10670,7 @@ function openProjectScriptsModal(projectPath = state.projectPath || state.defaul
     ${modalHeader('运行工程脚本', `工程：${projectNameOf(projectPath)}`)}
     <div class="modal-body">
       <div class="form-error" id="project-scripts-error" hidden></div>
-      <div class="window-hint" id="project-scripts-hint">正在读取 package.json…</div>
+      <div class="window-hint" id="project-scripts-hint">正在读取工程脚本与任务…</div>
       <div id="project-scripts-list"><div class="project-empty">正在读取脚本…</div></div>
     </div>
     <div class="modal-foot">
@@ -10681,19 +10690,25 @@ function openProjectScriptsModal(projectPath = state.projectPath || state.defaul
       };
       const render = () => {
         if (!modal.isConnected) return;
-        if (!info?.isNodeProject) {
+        const scripts = Array.isArray(info?.scripts) ? info.scripts : [];
+        if (!scripts.length) {
           hintEl.textContent = '';
-          listEl.innerHTML = '<div class="project-empty">当前工程没有 package.json。</div>';
+          const present = (info?.sources || []).map((source) => source.label).filter(Boolean);
+          listEl.innerHTML = `<div class="project-empty">${
+            present.length
+              ? `${esc(present.join('、'))} 中没有可运行的任务。`
+              : '当前工程没有 package.json、Makefile、justfile 或 deno.json 任务配置。'
+          }</div>`;
           return;
         }
+        const sourceSummary = (info.sources || [])
+          .filter((source) => source.count > 0 || source.file === 'package.json')
+          .map((source) => `${source.label}${source.count ? ` · ${source.count}` : ''}`)
+          .join(' / ');
         hintEl.textContent =
-          `${info.packageName ? `${info.packageName} · ` : ''}${info.packageManager} · ${info.scripts.length} 个脚本` +
-          (info.skipped ? ` · 已忽略 ${info.skipped} 个名称不安全的脚本` : '');
-        if (!info.scripts.length) {
-          listEl.innerHTML = '<div class="project-empty">package.json 中没有可运行的 scripts。</div>';
-          return;
-        }
-        const validNames = new Set(info.scripts.map((script) => script.name));
+          `${info.packageName ? `${info.packageName} · ` : ''}${sourceSummary || `${scripts.length} 个脚本`}` +
+          (info.skipped ? ` · 已忽略 ${info.skipped} 项不安全的脚本名称或配置` : '');
+        const validNames = new Set(scripts.map((script) => script.id || script.name));
         const recent = recentScriptsForProject(projectPath)
           .filter((item) => validNames.has(item.name))
           .slice(0, 5);
@@ -10705,31 +10720,31 @@ function openProjectScriptsModal(projectPath = state.projectPath || state.defaul
                   <div class="script-recent-list">${recent
                     .map(
                       (item) =>
-                        `<button class="chip-btn" type="button" data-run-script="${esc(item.name)}">${esc(item.name)}</button>`,
+                        `<button class="chip-btn" type="button" data-run-script="${esc(item.name)}" data-script-label="${esc(item.label || item.name)}">${esc(item.label || item.name)}</button>`,
                     )
                     .join('')}</div>
                 </div>`
               : ''
           }
-          <div class="script-list">${info.scripts
+          <div class="script-list">${scripts
             .map(
               (script) => `
             <div class="script-row">
               <div class="script-main">
                 <span class="script-name">${esc(script.name)}</span>
                 <code class="script-cmd">${esc(script.runCommand)}</code>
-                <span class="gh-meta-sub" title="${esc(script.command)}">${esc(script.command)}</span>
+                <span class="gh-meta-sub" title="${esc(script.command || script.runCommand)}">${esc(script.source || '')}${script.source && script.command ? ' · ' : ''}${esc(script.command || '')}</span>
               </div>
-              <button class="btn btn-primary btn-mini" type="button" data-run-script="${esc(script.name)}">运行</button>
+              <button class="btn btn-primary btn-mini" type="button" data-run-script="${esc(script.id || script.name)}" data-script-label="${esc(script.name)}">运行</button>
             </div>`,
             )
             .join('')}</div>`;
       };
-      const runScript = async (name, button) => {
+      const runScript = async (name, label, button) => {
         setError('');
         if (button) button.disabled = true;
         try {
-          const result = await spawnProjectScript(projectPath, name);
+          const result = await spawnProjectScript(projectPath, name, label);
           if (!result) {
             if (button) button.disabled = false;
             return;
@@ -10742,7 +10757,9 @@ function openProjectScriptsModal(projectPath = state.projectPath || state.defaul
       };
       listEl.addEventListener('click', (event) => {
         const button = event.target.closest('[data-run-script]');
-        if (button && !button.disabled) runScript(button.dataset.runScript, button);
+        if (button && !button.disabled) {
+          runScript(button.dataset.runScript, button.dataset.scriptLabel || '', button);
+        }
       });
       apiFetch(`/api/project/scripts?path=${encodeURIComponent(projectPath)}`)
         .then((data) => {
@@ -12761,6 +12778,7 @@ function openSettingsModal(options = {}) {
           <label class="settings-check"><input type="checkbox" id="settings-magpie-autostart" ${state.settings.magpieAutoStart ? 'checked' : ''} /><span>启动 AgentSplit 时自动启动内置 Magpie 网关</span></label>
           <label class="settings-check"><input type="checkbox" id="settings-shell-auto-integration" ${state.settings.shellAutoIntegration ? 'checked' : ''} /><span>自动加载 Shell 集成：OSC 133 命令标记 + OSC 7 目录跟踪（PowerShell / Bash / Zsh / Fish / Git Bash，新开窗格生效）</span></label>
           <label class="settings-check"><input type="checkbox" id="settings-auto-restart-panes" ${state.settings.autoRestartPanes ? 'checked' : ''} /><span>窗格异常退出时自动重启（仅非零退出码；连续失败 3 次后停止自动重启）</span></label>
+          <label class="settings-check"><input type="checkbox" id="settings-restore-pane-history" ${state.settings.restorePaneHistory === true ? 'checked' : ''} /><span>重启 / 自动更新后恢复窗格最近输出（保存最近输出快照到本机，默认关闭）</span></label>
         </div>
         <div class="window-hint">浅色主题会同步调整窗格标题栏与搜索栏；自定义主题可粘贴 JSON 后点击应用。Shell 自动集成仅对随后新建的匹配 Shell 窗格生效（不改写用户 profile；Bash 使用临时 --rcfile，Zsh 使用临时 ZDOTDIR，Fish 使用临时 --init-command）；cmd/Clink 优先通过已安装的 Clink 启动并写入独立的 <code>agentsplit-osc133.lua</code>（不覆盖用户脚本）；OSC 7 跟踪 <code>cd</code> 后的当前工作目录，用于相对文件链接、新分屏目录与持久化。</div>
         <div class="config-actions settings-terminal-reset-row">
@@ -12900,6 +12918,7 @@ function openSettingsModal(options = {}) {
       const magpieAutoEl = modal.querySelector('#settings-magpie-autostart');
       const shellAutoIntegrationEl = modal.querySelector('#settings-shell-auto-integration');
       const autoRestartPanesEl = modal.querySelector('#settings-auto-restart-panes');
+      const restorePaneHistoryEl = modal.querySelector('#settings-restore-pane-history');
       const embitBody = modal.querySelector('#settings-embit-body');
       const ccsBody = modal.querySelector('#settings-ccs-body');
       const agentsBodyEl = modal.querySelector('#settings-agents-body');
@@ -13158,6 +13177,12 @@ function openSettingsModal(options = {}) {
       );
       autoRestartPanesEl.addEventListener('change', () =>
         persist({ autoRestartPanes: autoRestartPanesEl.checked }, '窗格异常自动重启设置已保存'),
+      );
+      restorePaneHistoryEl?.addEventListener('change', () =>
+        persist(
+          { restorePaneHistory: restorePaneHistoryEl.checked },
+          restorePaneHistoryEl.checked ? '已开启重启后输出恢复' : '已关闭重启后输出恢复',
+        ),
       );
       const saveShortcuts = async (shortcuts, message = '快捷键已保存') => {
         try {
@@ -15939,7 +15964,14 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
         <div class="form-label"><span>搜索 GitHub 仓库</span><span class="hint">支持名称、owner、language、topic 等 GitHub 搜索语法</span></div>
         <div class="cwd-row">
           <input class="text-input" id="gh-repo-search" type="text" placeholder="例如 cli language:javascript" spellcheck="false" autocomplete="off" />
+          <select class="text-input gh-sort-select" id="gh-sort" aria-label="GitHub 仓库搜索排序">
+            ${GITHUB_REPO_SORTS.map((item) => `<option value="${esc(item.id)}">${esc(item.label)}</option>`).join('')}
+          </select>
           <button class="btn btn-mini" type="button" id="gh-search-btn">搜索</button>
+        </div>
+        <div class="gh-recommend-row" id="gh-recommend-row" role="group" aria-label="GitHub 高星推荐">
+          <span class="window-hint">高星推荐：</span>
+          ${GITHUB_RECOMMENDATION_PRESETS.map((preset) => `<button class="chip-btn" type="button" data-gh-preset="${esc(preset.id)}" title="${esc(preset.hint || preset.query)}">${esc(preset.label)}</button>`).join('')}
         </div>
         <div class="form-error" id="gh-search-error" hidden></div>
         <div class="form-label"><span id="gh-repos-label">我的 GitHub 仓库</span><span class="hint"><button class="link-btn" type="button" id="gh-refresh">重新读取</button><button class="link-btn" type="button" id="gh-show-mine" hidden>返回我的仓库</button></span></div>
@@ -15979,7 +16011,9 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
       const ghShowMineBtn = modal.querySelector('#gh-show-mine');
       const ghReposLabelEl = modal.querySelector('#gh-repos-label');
       const ghSearchInput = modal.querySelector('#gh-repo-search');
+      const ghSortEl = modal.querySelector('#gh-sort');
       const ghSearchBtn = modal.querySelector('#gh-search-btn');
+      const ghRecommendRow = modal.querySelector('#gh-recommend-row');
       const ghSearchErrorEl = modal.querySelector('#gh-search-error');
       const ghReposEl = modal.querySelector('#gh-repos');
       const ghCloneBtn = modal.querySelector('#gh-clone');
@@ -16002,6 +16036,7 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
       let ghSearchResults = [];
       let ghSearchLoading = false;
       let ghSearchError = '';
+      let ghPresetLabel = '';
 
       const setError = (message = '') => {
         errorEl.textContent = message;
@@ -16024,7 +16059,11 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
       const renderGithubRepos = () => {
         updateGhButtons();
         const searching = ghMode === 'search';
-        ghReposLabelEl.textContent = searching ? 'GitHub 仓库搜索结果' : '我的 GitHub 仓库';
+        ghReposLabelEl.textContent = searching
+          ? ghPresetLabel
+            ? `高星推荐 · ${ghPresetLabel}`
+            : 'GitHub 仓库搜索结果'
+          : '我的 GitHub 仓库';
         ghRefreshBtn.hidden = searching;
         ghShowMineBtn.hidden = !searching;
         ghRefreshBtn.disabled = ghLoading;
@@ -16081,8 +16120,15 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
           if (modal.isConnected) renderGithubRepos();
         }
       };
-      const searchGithubRepos = async () => {
+      const searchGithubRepos = async (preset = null) => {
         if (ghSearchLoading) return;
+        if (preset && typeof preset === 'object') {
+          ghSearchInput.value = preset.query || '';
+          if (ghSortEl) ghSortEl.value = normalizeGithubRepoSort(preset.sort || 'stars');
+          ghPresetLabel = preset.label || '';
+        } else {
+          ghPresetLabel = '';
+        }
         const query = ghSearchInput.value.trim();
         if (!query) {
           setGhSearchError('请输入要搜索的仓库关键词或 GitHub 搜索限定符');
@@ -16096,7 +16142,10 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
         ghSearchResults = [];
         renderGithubRepos();
         try {
-          const data = await apiFetch(`/api/github/repos?q=${encodeURIComponent(query)}&limit=30`);
+          const sort = normalizeGithubRepoSort(ghSortEl?.value);
+          const params = new URLSearchParams({ q: query, limit: '30' });
+          if (sort) params.set('sort', sort);
+          const data = await apiFetch(`/api/github/repos?${params.toString()}`);
           ghSearchResults = Array.isArray(data.repos) ? data.repos : [];
           if (!data.authenticated && data.reason) ghSearchError = data.reason;
           else if (data.error) ghSearchError = data.error;
@@ -16382,14 +16431,27 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
       ghCloneBtn.addEventListener('click', cloneGithubRepoFromUi);
       ghRefreshBtn.addEventListener('click', () => loadGithubRepos(true));
       ghSearchBtn.addEventListener('click', () => searchGithubRepos());
+      ghSearchInput.addEventListener('input', () => {
+        ghPresetLabel = '';
+      });
       ghSearchInput.addEventListener('keydown', (event) => {
         if (event.key === 'Enter') {
           event.preventDefault();
           searchGithubRepos();
         }
       });
+      ghSortEl?.addEventListener('change', () => {
+        ghPresetLabel = '';
+      });
+      ghRecommendRow?.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-gh-preset]');
+        if (!btn) return;
+        const preset = GITHUB_RECOMMENDATION_PRESETS.find((item) => item.id === btn.dataset.ghPreset);
+        if (preset) searchGithubRepos(preset);
+      });
       ghShowMineBtn.addEventListener('click', () => {
         ghMode = 'mine';
+        ghPresetLabel = '';
         ghSearchError = '';
         setGhSearchError('');
         renderGithubRepos();
