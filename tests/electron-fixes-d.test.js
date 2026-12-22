@@ -53,21 +53,42 @@ test('readProcessExecutable parses tasklist CSV and ps output', async () => {
 
 test('isLikelyDaemonProcess refuses PIDs reused by other programs', async () => {
   const pid = process.ppid;
-  const runAs = (image) => async () => `"${image}","${pid}","Console","1","1 K"\r\n`;
   const execPath = 'C:\\Program Files\\AgentSplit\\AgentSplit.exe';
+  const daemonScript = 'C:\\Program Files\\AgentSplit\\resources\\app.asar\\bin\\agentsplit-daemon.js';
+  const runFor = ({ image = 'AgentSplit.exe', commandLine = `"${execPath}" "${daemonScript}"` } = {}) =>
+    async (command) => {
+      if (command === 'tasklist') return `"${image}","${pid}","Console","1","1 K"\r\n`;
+      if (command === 'powershell.exe' || command === 'ps') return `${commandLine}\r\n`;
+      return null;
+    };
+  assert.equal(await isLikelyDaemonProcess(pid, { platform: 'win32', execPath, run: runFor() }), true);
+  assert.equal(await isLikelyDaemonProcess(pid, { platform: 'win32', execPath, run: runFor({ image: 'chrome.exe' }) }), false);
+  // Same Electron image, but another app's command line must not match.
   assert.equal(
-    await isLikelyDaemonProcess(pid, { platform: 'win32', execPath, run: runAs('AgentSplit.exe') }),
-    true,
-  );
-  assert.equal(await isLikelyDaemonProcess(pid, { platform: 'win32', execPath, run: runAs('chrome.exe') }), false);
-  assert.equal(
-    await isLikelyDaemonProcess(pid, { platform: 'win32', execPath, excludePids: [pid], run: runAs('AgentSplit.exe') }),
+    await isLikelyDaemonProcess(pid, {
+      platform: 'win32',
+      execPath,
+      run: runFor({ commandLine: `"${execPath}" "C:\\other\\app\\main.js"` }),
+    }),
     false,
   );
-  assert.equal(await isLikelyDaemonProcess(process.pid, { platform: 'win32', execPath, run: runAs('x') }), false);
+  // An unreadable command line is refused conservatively.
+  assert.equal(
+    await isLikelyDaemonProcess(pid, { platform: 'win32', execPath, run: runFor({ commandLine: '' }) }),
+    false,
+  );
+  assert.equal(
+    await isLikelyDaemonProcess(pid, { platform: 'win32', execPath, excludePids: [pid], run: runFor() }),
+    false,
+  );
+  assert.equal(await isLikelyDaemonProcess(process.pid, { platform: 'win32', execPath, run: runFor() }), false);
   const unknown = async () => null;
   assert.equal(await isLikelyDaemonProcess(pid, { platform: 'win32', execPath, run: unknown }), false);
-  const truncated = async () => 'agentsplit-desk\n';
+  const truncated = async (command, args) => {
+    if (command === 'ps' && args.includes('comm=')) return 'agentsplit-desk\n';
+    if (command === 'ps' && args.includes('command=')) return 'node /opt/AgentSplit/bin/agentsplit-daemon.js\n';
+    return null;
+  };
   assert.equal(
     await isLikelyDaemonProcess(pid, {
       platform: 'linux',

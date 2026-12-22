@@ -1167,6 +1167,20 @@ function inspectEmbitToolchain(env = process.env) {
 const SERIAL_PORT_CACHE_MS = 5000;
 let serialPortCache = null;
 
+/** True when a cached serial-port probe may be reused for `key`. */
+export function isSerialPortCacheFresh(cache, key, now = Date.now()) {
+  if (!cache || cache.key !== key) return false;
+  // Coalesce concurrent callers onto an in-flight Promise; a settled result
+  // expires SERIAL_PORT_CACHE_MS after the probe completed.
+  if (typeof cache.result?.then === 'function') return true;
+  return now - cache.at < SERIAL_PORT_CACHE_MS;
+}
+
+function serialPortCacheKey(powershell, env) {
+  const pathValue = env?.PATH ?? env?.Path ?? '';
+  return [powershell, env?.SystemRoot || '', env?.WINDIR || '', pathValue].join('\0');
+}
+
 async function enumerateSerialPorts(env, options = {}) {
   if (Array.isArray(options.serialPorts)) {
     return { ports: [...new Set(options.serialPorts.map((port) => String(port).trim()).filter(Boolean))] };
@@ -1183,9 +1197,8 @@ async function enumerateSerialPorts(env, options = {}) {
       return { ports: [], warning: 'Windows PowerShell was not found; serial port enumeration is unavailable.' };
     }
     const script = '[Console]::Out.WriteLine(([System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object -Unique) -join "`n")';
-    if (serialPortCache && serialPortCache.powershell === powershell && Date.now() - serialPortCache.at < SERIAL_PORT_CACHE_MS) {
-      return serialPortCache.result;
-    }
+    const cacheKey = serialPortCacheKey(powershell, env);
+    if (isSerialPortCacheFresh(serialPortCache, cacheKey)) return serialPortCache.result;
     const pending = runPowerShell(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
       env,
       timeout: 10000,
@@ -1196,9 +1209,12 @@ async function enumerateSerialPorts(env, options = {}) {
         .split(/\r?\n/)
         .map((line) => line.trim().toUpperCase())
         .filter((line) => /^COM\d{1,3}$/.test(line));
-      return { ports: [...new Set(ports)] };
+      const result = { ports: [...new Set(ports)] };
+      // TTL starts when the probe completes, not when it was launched.
+      if (serialPortCache?.result === pending) serialPortCache = { key: cacheKey, at: Date.now(), result };
+      return result;
     });
-    serialPortCache = { powershell, at: Date.now(), result: pending };
+    serialPortCache = { key: cacheKey, at: Date.now(), result: pending };
     const result = await pending;
     if (result.warning && serialPortCache?.result === pending) serialPortCache = null;
     return result;

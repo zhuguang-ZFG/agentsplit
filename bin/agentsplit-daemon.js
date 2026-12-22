@@ -26,6 +26,7 @@ let stopping = false;
 async function shutdown(options = {}) {
   if (stopping) return;
   stopping = true;
+  const exitCode = Number.isInteger(options.exitCode) ? options.exitCode : 0;
   let forceTimer = null;
   try {
     const closeTask = Promise.resolve(handle?.close(options)).catch(() => {});
@@ -48,7 +49,7 @@ async function shutdown(options = {}) {
         // fall through
       }
     }
-    process.exit(0);
+    process.exit(exitCode);
   }
 }
 
@@ -61,7 +62,7 @@ process.on('SIGINT', () => {
 installProcessErrorGuards({
   logger: console,
   onFatal: () => {
-    shutdown().catch(() => process.exit(1));
+    shutdown({ exitCode: 1 }).catch(() => process.exit(1));
   },
 });
 

@@ -25,8 +25,9 @@ function hashBuffer(buffer) {
 }
 
 function looksBinary(buffer) {
-  const slice = buffer.subarray(0, Math.min(buffer.length, 8192));
-  return buffer.includes(0) || slice.includes(0xff);
+  // Scan the whole buffer for both markers; a text preview truncates the
+  // content, so only the bytes actually read here matter.
+  return buffer.includes(0) || buffer.includes(0xff);
 }
 
 const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);

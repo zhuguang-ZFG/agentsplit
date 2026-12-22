@@ -340,8 +340,10 @@ export function isRecoverableProcessError(err) {
 
 /**
  * Keep a long-lived server alive across stray stream errors and rejections.
- * Other uncaught exceptions are tolerated until `maxFatal` occur within
- * `windowMs`, after which `onFatal` is invoked to shut down cleanly.
+ * Non-recoverable uncaught exceptions are a deliberate tolerance tradeoff
+ * (state may be corrupted before shutdown): up to `maxFatal` within `windowMs`
+ * are logged and the process keeps serving; reaching the threshold invokes
+ * `onFatal` once, and a further uncaught exception force-exits with code 1.
  */
 export function installProcessErrorGuards({
   logger = console,
@@ -360,6 +362,11 @@ export function installProcessErrorGuards({
       return;
     }
     logger.error?.(`[agentsplit] ${origin || 'uncaughtException'}: ${describe(err)}`);
+    if (fatalTriggered) {
+      logger.error?.('[agentsplit] further uncaught exception after fatal shutdown; exiting immediately');
+      target.exit?.(1);
+      return;
+    }
     const time = now();
     fatalTimes.push(time);
     while (fatalTimes.length && time - fatalTimes[0] > windowMs) fatalTimes.shift();

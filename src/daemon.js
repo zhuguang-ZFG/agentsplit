@@ -211,6 +211,22 @@ export async function readProcessExecutable(
   return String(out || '').trim();
 }
 
+/** Return the command line of a running PID, or '' when unknown. */
+export async function readProcessCommandLine(
+  pid,
+  { platform = process.platform, run = runQuiet, timeoutMs = 8000 } = {},
+) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return '';
+  if (platform === 'win32') {
+    const script = `(Get-CimInstance Win32_Process -Filter "ProcessId=${n}").CommandLine`;
+    const out = await run('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], timeoutMs);
+    return String(out || '').trim();
+  }
+  const out = await run('ps', ['-p', String(n), '-o', 'command='], timeoutMs);
+  return String(out || '').trim();
+}
+
 function executableNamesMatch(actual, expected, platform) {
   const fold = (value) => (platform === 'win32' ? value.toLowerCase() : value);
   const a = fold(path.basename(String(actual || '').trim()));
@@ -223,18 +239,22 @@ function executableNamesMatch(actual, expected, platform) {
 
 /**
  * Best-effort guard against PID reuse before signalling a daemon PID that no
- * longer answers authenticated requests: the daemon runs from the same
- * executable as the desktop app, so a PID running anything else is not ours.
+ * longer answers authenticated requests: the process must run the same
+ * executable as the desktop app and its command line must reference the
+ * AgentSplit daemon script (image names alone collide across Electron apps).
  */
 export async function isLikelyDaemonProcess(
   pid,
-  { execPath = process.execPath, excludePids = [], platform = process.platform, ...options } = {},
+  { execPath = process.execPath, excludePids = [], platform = process.platform, scriptHint = 'agentsplit-daemon', ...options } = {},
 ) {
   const n = Number(pid);
   if (!isProcessAlive(n) || n === process.pid) return false;
   if (excludePids.some((value) => Number(value) === n)) return false;
   const actual = await readProcessExecutable(n, { platform, ...options });
-  return executableNamesMatch(actual, execPath, platform);
+  if (!executableNamesMatch(actual, execPath, platform)) return false;
+  if (!scriptHint) return true;
+  const commandLine = await readProcessCommandLine(n, { platform, ...options });
+  return Boolean(commandLine) && commandLine.toLowerCase().includes(scriptHint.toLowerCase());
 }
 
 export async function removeDaemonDirectory(dir) {
