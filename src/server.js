@@ -944,6 +944,23 @@ export async function startServer(options = {}) {
           sendJson(res, 200, data);
           return;
         }
+        if (pathname === '/api/projects/sessions/external-resume' && method === 'GET') {
+          try {
+            const data = manager.resolveExternalSessionResume({
+              agentId: url.searchParams.get('agent'),
+              cwd: url.searchParams.get('cwd'),
+              startedAt: url.searchParams.get('startedAt'),
+              projectPath: url.searchParams.get('path') || '',
+            });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, {
+              error: err?.message || '无法查找可恢复的会话',
+              code: err?.code,
+            });
+          }
+          return;
+        }
         if (pathname === '/api/project/tree') {
           if (method !== 'GET') {
             sendJson(res, 405, { error: '不支持的请求方法' });

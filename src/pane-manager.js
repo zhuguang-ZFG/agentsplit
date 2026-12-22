@@ -19,8 +19,8 @@ import {
   isClinkAutorunActive,
 } from './shell-integration.js';
 import { ProcessSampler } from './processes.js';
-import { discoverProjectSessions } from './sessions.js';
-import { readCodexSessions } from './agent-sessions.js';
+import { discoverProjectSessions, isPathInsideProject } from './sessions.js';
+import { findExternalSessionResume, readCodexSessions } from './agent-sessions.js';
 import { embitNeedsInit, embitMagpieRuntimeEnv, readEmbitSessions } from './embit.js';
 import { KittyGraphicsBridge } from './kitty.js';
 import { HerdrChannel } from './herdr-channel.js';
@@ -651,6 +651,56 @@ export class PaneManager extends EventEmitter {
         recentExcludedPids: this.recentPanePids.size,
       },
     };
+  }
+
+  /** Session IDs already owned/resumed by AgentSplit panes. */
+  claimedSessionIds() {
+    const claimed = new Set();
+    for (const pane of this.panes.values()) {
+      if (!pane || pane.deleted) continue;
+      const id = cleanResumeId(pane.agentSession) || cleanResumeId(pane.resumeSession);
+      if (id) claimed.add(id);
+    }
+    return claimed;
+  }
+
+  /**
+   * Look up the latest Claude Code / Codex session created by an external
+   * agent process so it can be continued inside a new AgentSplit pane.
+   */
+  resolveExternalSessionResume({ agentId, cwd, startedAt, projectPath } = {}) {
+    const agent = String(agentId || '').trim();
+    if (agent !== 'claude' && agent !== 'codex') {
+      return { available: false, reason: 'unsupported-agent' };
+    }
+    let target;
+    try {
+      target = resolveWorkingDirectory(cwd, this.defaultCwd);
+    } catch (err) {
+      throw httpError(400, err?.message || '工作目录不存在', 'INVALID_DIR');
+    }
+    if (projectPath) {
+      let projectRoot;
+      try {
+        projectRoot = resolveWorkingDirectory(projectPath, this.defaultCwd);
+      } catch {
+        projectRoot = '';
+      }
+      if (projectRoot && !isPathInsideProject(target, projectRoot, { platform: this.platform })) {
+        return { available: false, reason: 'outside-project' };
+      }
+    }
+    const start = Number(startedAt);
+    const found = findExternalSessionResume({
+      adapterId: agent,
+      cwd: target,
+      startedAt: Number.isFinite(start) && start > 0 ? start : 0,
+      env: this.env,
+      now: Date.now(),
+      claimedSessionIds: this.claimedSessionIds(),
+    });
+    if (!found) return { available: false };
+    return { available: true, ...found };
   }
 
   // ---------------------------------------------------------------- spawn

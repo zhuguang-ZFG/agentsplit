@@ -1613,6 +1613,48 @@ function identitySourceLabel(via, matched) {
   return [labels[via] || via, matched].filter(Boolean).join(' · ');
 }
 
+async function resumeExternalSessionPane(session, resumeSession) {
+  const agentId = session?.agent?.id;
+  if (!agentId || !resumeSession?.id) return;
+  if (atPaneLimit()) {
+    showToast({
+      tone: 'warning',
+      title: '已达到窗格上限',
+      text: `最多同时打开 ${state.maxPanes} 个窗格，请先关闭一个窗格。`,
+    });
+    return;
+  }
+  const focused = state.panes.get(state.focusedPaneId) || null;
+  const targetId = focused?.id && findLeaf(state.layout, focused.id) ? focused.id : rightmostLeaf(state.layout)?.paneId || null;
+  const launchProject = state.projectPath || session.cwd || state.defaultCwd;
+  const pendingSpawn = beginPendingSpawn({
+    targetId,
+    dir: 'row',
+    adapterId: agentId,
+    projectPath: launchProject,
+  });
+  try {
+    const { pane } = await apiFetch('/api/panes', {
+      method: 'POST',
+      body: {
+        adapterId: agentId,
+        cwd: session.cwd || launchProject,
+        projectPath: launchProject,
+        resumeSession,
+        title: `${session.agent?.name || agentId} · 继续会话`,
+      },
+    });
+    clearPendingSpawn(pendingSpawn);
+    if (state.panes.has(pane.id)) upsertPane(pane);
+    else insertPane(pane, { targetId, dir: 'row' });
+    if (paneBelongsToProject(pane)) focusTerminal(pane.id);
+    scheduleSessionsRefresh(300);
+  } catch (err) {
+    clearPendingSpawn(pendingSpawn);
+    showToast({ tone: 'error', title: '继续会话失败', text: err?.message || '无法启动窗格' });
+  }
+}
+
 function openExternalSessionModal(session) {
   const parentProcesses = Array.isArray(session.parentProcesses) ? session.parentProcesses : null;
   const chain =
@@ -1633,12 +1675,16 @@ function openExternalSessionModal(session) {
     `父进程链: ${chain}`,
     `命令行: ${session.commandLine || '—'}`,
   ].join('\n');
-  const note =
-    'AgentSplit 通过进程树与工作目录发现了它，但外部终端的 PTY 由其他应用托管，无法直接接管或镜像已有窗格。可在本应用中打开同一工程的新窗格。';
+  const agentId = session.agent?.id || '';
+  const canResume = agentId === 'claude' || agentId === 'codex';
+  const note = canResume
+    ? 'AgentSplit 通过进程树与工作目录发现了它，但外部终端的 PTY 由其他应用托管，无法直接接管或镜像已有窗格。可在本应用中打开同一工程的新窗格，或继续此 agent 最近的会话。'
+    : 'AgentSplit 通过进程树与工作目录发现了它，但外部终端的 PTY 由其他应用托管，无法直接接管或镜像已有窗格。可在本应用中打开同一工程的新窗格。';
   const html = `
     ${modalHeader(`${session.agent.name} · 外部会话`, '该 agent 正在 AgentSplit 之外运行，但工作目录位于当前工程中。')}
     <div class="modal-body">
       <div class="manual-note">${esc(note)}</div>
+      ${canResume ? '<div class="external-resume" id="external-resume-box" hidden></div>' : ''}
       <div class="detail-list">
         <div class="detail-key">智能体</div><div class="detail-val">${esc(session.agent.glyph)} ${esc(session.agent.name)}</div>
         <div class="detail-key">位置</div><div class="detail-val">外部 · PID ${esc(session.pid)}${session.ppid ? `（PPID ${esc(session.ppid)}）` : ''}</div>
@@ -1658,6 +1704,7 @@ function openExternalSessionModal(session) {
       <span class="foot-spacer"></span>
       <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
       <button class="btn btn-primary" type="button" id="external-launch">在工程中启动新窗格…</button>
+      ${canResume ? '<button class="btn btn-primary" type="button" id="external-resume-btn" hidden disabled>继续此会话</button>' : ''}
     </div>`;
   openModal({
     html,
@@ -1676,10 +1723,52 @@ function openExternalSessionModal(session) {
         .querySelector('#external-copy-command')
         ?.addEventListener('click', () => copy(String(session.commandLine || ''), '已复制命令行'));
       modal.querySelector('#external-copy-diagnostics')?.addEventListener('click', () => copy(diagnosticText, '已复制会话诊断信息'));
-      modal.querySelector('#external-launch').addEventListener('click', () => {
+      const launchBtn = modal.querySelector('#external-launch');
+      launchBtn.addEventListener('click', () => {
         close({ restoreFocus: false, silent: true });
         openLaunchModal(session.agent.id, { cwd: session.cwd || state.projectPath });
       });
+      if (canResume) {
+        const resumeBox = modal.querySelector('#external-resume-box');
+        const resumeBtn = modal.querySelector('#external-resume-btn');
+        let resumeSession = null;
+        const params = new URLSearchParams({
+          agent: agentId,
+          cwd: session.cwd || '',
+          startedAt: String(session.startedAt || 0),
+        });
+        if (state.projectPath) params.set('path', state.projectPath);
+        apiFetch(`/api/projects/sessions/external-resume?${params.toString()}`)
+          .then((data) => {
+            if (!modal.isConnected || !resumeBox || !resumeBtn) return;
+            resumeBox.hidden = false;
+            if (data?.available && data.resumeSession?.id) {
+              resumeSession = data.resumeSession;
+              const updatedText = formatLocalTimestamp(data.session?.updatedAt || 0);
+              resumeBox.classList.add('is-available');
+              resumeBox.innerHTML = `<div class="external-resume-title">找到可继续的会话</div><div class="external-resume-text">${esc(updatedText ? `最后活动：${updatedText}。` : '')}将在新窗格中继续该会话（外部终端里的进程不会被影响）。</div>`;
+              resumeBtn.hidden = false;
+              resumeBtn.disabled = false;
+              launchBtn.classList.remove('btn-primary');
+              launchBtn.classList.add('btn-ghost');
+            } else {
+              resumeBox.innerHTML =
+                '<div class="external-resume-text">未找到可继续的会话记录（可能尚未产生记录，或该会话已被其他窗格使用）。</div>';
+            }
+          })
+          .catch((err) => {
+            if (!modal.isConnected || !resumeBox) return;
+            resumeBox.hidden = false;
+            resumeBox.classList.add('is-error');
+            resumeBox.innerHTML = `<div class="external-resume-text">查找可继续的会话失败：${esc(err?.message || '未知错误')}</div>`;
+          });
+        resumeBtn?.addEventListener('click', () => {
+          if (!resumeSession) return;
+          resumeBtn.disabled = true;
+          close({ restoreFocus: false, silent: true });
+          resumeExternalSessionPane(session, resumeSession);
+        });
+      }
     },
   });
 }
