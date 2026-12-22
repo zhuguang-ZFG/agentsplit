@@ -128,7 +128,10 @@ async function runForTruncatedOutput(run, command, args, options, maxBytes) {
 function truncateUtf8(text, maxBytes) {
   const buffer = Buffer.from(String(text || ''), 'utf8');
   if (buffer.length <= maxBytes) return { text: buffer.toString('utf8'), truncated: false };
-  return { text: buffer.subarray(0, maxBytes).toString('utf8'), truncated: true };
+  let end = Math.max(0, Math.min(buffer.length, Math.floor(Number(maxBytes) || 0)));
+  // Never cut in the middle of a multi-byte character.
+  while (end > 0 && (buffer[end] & 0xc0) === 0x80) end -= 1;
+  return { text: buffer.subarray(0, end).toString('utf8'), truncated: true };
 }
 
 function isTimeout(err) {

@@ -403,7 +403,8 @@ function readJsonBody(req, limit = 1024 * 1024) {
         err.status = 413;
         err.code = 'BODY_TOO_LARGE';
         // Stop buffering the rest of the upload; the handler still sends 413
-        // and `Connection: close` tears the socket down after the response.
+        // and `Connection: close` lets Node end the socket gracefully after
+        // the response is flushed (destroying it on finish can RST the reply).
         req.off('data', onData);
         req.pause();
         req.bodyTooLarge = true;
@@ -721,9 +722,6 @@ export async function startServer(options = {}) {
   });
 
   const handler = async (req, res) => {
-    res.on('finish', () => {
-      if (req.bodyTooLarge) req.socket?.destroy();
-    });
     let url;
     let pathname;
     try {

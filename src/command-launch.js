@@ -117,19 +117,22 @@ export function runCommandCapture(
     let child;
     let timer = null;
     let settled = false;
-    let stdout = '';
-    let stderr = '';
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    const decode = (chunks) => Buffer.concat(chunks).toString('utf8');
     const finish = (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (err) {
-        err.stdout = stdout;
-        err.stderr = stderr;
+        err.stdout = decode(stdoutChunks);
+        err.stderr = decode(stderrChunks);
         reject(err);
         return;
       }
-      resolve({ stdout, stderr });
+      resolve({ stdout: decode(stdoutChunks), stderr: decode(stderrChunks) });
     };
     const detached = platform !== 'win32';
     let invocation;
@@ -153,9 +156,15 @@ export function runCommandCapture(
     const limit = Math.max(0, Number(maxBuffer) || 0);
     const append = (which, chunk) => {
       if (settled) return;
-      if (which === 'stdout') stdout += chunk;
-      else stderr += chunk;
-      const size = which === 'stdout' ? stdout.length : stderr.length;
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+      if (which === 'stdout') {
+        stdoutChunks.push(buffer);
+        stdoutBytes += buffer.length;
+      } else {
+        stderrChunks.push(buffer);
+        stderrBytes += buffer.length;
+      }
+      const size = which === 'stdout' ? stdoutBytes : stderrBytes;
       if (limit && size > limit) {
         killTree();
         const err = new RangeError(`${which} maxBuffer length exceeded`);
@@ -164,8 +173,6 @@ export function runCommandCapture(
         finish(err);
       }
     };
-    child.stdout?.setEncoding('utf8');
-    child.stderr?.setEncoding('utf8');
     child.stdout?.on('data', (chunk) => append('stdout', chunk));
     child.stderr?.on('data', (chunk) => append('stderr', chunk));
     child.stdin?.on('error', () => {});
@@ -176,7 +183,8 @@ export function runCommandCapture(
         return;
       }
       const cmdText = [command, ...list].join(' ');
-      const err = new Error(`Command failed: ${cmdText}${stderr ? `\n${stderr}` : ''}`);
+      const stderrText = decode(stderrChunks);
+      const err = new Error(`Command failed: ${cmdText}${stderrText ? `\n${stderrText}` : ''}`);
       err.code = code;
       err.signal = signal;
       err.killed = Boolean(child.killed);

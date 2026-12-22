@@ -283,22 +283,62 @@ export class PaneManager extends EventEmitter {
     fs.writeFileSync(this.paneStateLockFile, payload, { encoding: 'utf8', mode: 0o600, flag });
   }
 
-  _readPaneStateLock() {
+  _refreshPaneStateLock() {
+    // Replace the lock atomically so a concurrent reader never sees a
+    // truncated JSON file and mistakes our live lock for a stale one.
+    const temp = `${this.paneStateLockFile}.${process.pid}.tmp`;
+    const payload = JSON.stringify({ pid: process.pid, token: this.paneStateLockToken, updatedAt: Date.now() });
     try {
-      const stat = fs.statSync(this.paneStateLockFile);
-      const data = JSON.parse(fs.readFileSync(this.paneStateLockFile, 'utf8'));
-      return { ...data, mtimeMs: stat.mtimeMs };
+      fs.writeFileSync(temp, payload, { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(temp, this.paneStateLockFile);
+    } catch (err) {
+      try {
+        fs.rmSync(temp, { force: true });
+      } catch {
+        // ignore cleanup failures
+      }
+      throw err;
+    }
+  }
+
+  _readPaneStateLock() {
+    let stat;
+    try {
+      stat = fs.statSync(this.paneStateLockFile);
     } catch (err) {
       return err?.code === 'ENOENT' ? null : { invalid: true, mtimeMs: 0 };
+    }
+    try {
+      const data = JSON.parse(fs.readFileSync(this.paneStateLockFile, 'utf8'));
+      if (!data || typeof data !== 'object') return { invalid: true, mtimeMs: stat.mtimeMs };
+      return { ...data, mtimeMs: stat.mtimeMs };
+    } catch {
+      return { invalid: true, mtimeMs: stat.mtimeMs };
     }
   }
 
   _paneStateLockIsStale(lock) {
-    if (!lock || lock.invalid) return true;
+    if (!lock) return true;
+    const mtimeMs = Number(lock.mtimeMs) || 0;
+    if (lock.invalid) {
+      // An unreadable lock may just be mid-replacement; only take over once it
+      // has stayed unreadable past the stale window.
+      return Date.now() - mtimeMs > PANE_STATE_LOCK_STALE_MS;
+    }
     if (!processAlive(Number(lock.pid))) return true;
     // Owners refresh the lock periodically, so an old mtime means a crashed
     // owner whose PID has since been reused.
-    return Date.now() - Number(lock.mtimeMs || 0) > PANE_STATE_LOCK_STALE_MS;
+    return Date.now() - mtimeMs > PANE_STATE_LOCK_STALE_MS;
+  }
+
+  _demotePaneStateLock() {
+    clearInterval(this.paneStateLockTimer);
+    this.paneStateLockTimer = null;
+    this.paneStateLockHeld = false;
+    if (!this.paneStateLockWarned) {
+      this.paneStateLockWarned = true;
+      this.logger?.warn?.('[agentsplit] pane state lock was taken over by another instance; restore/persist disabled');
+    }
   }
 
   /**
@@ -307,7 +347,13 @@ export class PaneManager extends EventEmitter {
    */
   _ownsPaneState() {
     if (!this.paneStateFile) return false;
-    if (this.paneStateLockHeld) return true;
+    if (this.paneStateLockHeld) {
+      // A suspended process can have its lock declared stale and taken over;
+      // verify ownership before every write instead of trusting the flag.
+      if (this._readPaneStateLock()?.token === this.paneStateLockToken) return true;
+      this._demotePaneStateLock();
+      return false;
+    }
     if (this.closed) return false;
     try {
       fs.mkdirSync(path.dirname(this.paneStateLockFile), { recursive: true });
@@ -320,9 +366,14 @@ export class PaneManager extends EventEmitter {
         const written = this._readPaneStateLock();
         if (written?.token !== this.paneStateLockToken) return false;
         this.paneStateLockHeld = true;
+        this.paneStateLockWarned = false;
         this.paneStateLockTimer = setInterval(() => {
           try {
-            if (this._readPaneStateLock()?.token === this.paneStateLockToken) this._writePaneStateLock('w');
+            if (this._readPaneStateLock()?.token !== this.paneStateLockToken) {
+              this._demotePaneStateLock();
+              return;
+            }
+            this._refreshPaneStateLock();
           } catch {
             // the next refresh retries
           }

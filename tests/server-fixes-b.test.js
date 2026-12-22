@@ -200,8 +200,6 @@ test('openFileLocation falls back when the editor fails to spawn asynchronously'
   }
 });
 
-// @@CONTINUE@@
-
 // ---------------------------------------------------------------- unreadable stores are never overwritten
 
 test('snippet and workspace writes refuse to overwrite a corrupt store', async () => {

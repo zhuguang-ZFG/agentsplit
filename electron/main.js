@@ -1389,6 +1389,7 @@ function registerIpc() {
     });
     magpiePanelWindow.on('closed', () => {
       magpiePanelWindow = null;
+      magpiePanelOrigin = '';
     });
     magpiePanelWindow.loadURL(parsed.toString());
     return { ok: true };
