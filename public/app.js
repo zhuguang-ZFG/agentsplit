@@ -7299,6 +7299,7 @@ function openMoreMenu(anchor) {
     <button class="menu-item" type="button" data-app-action="pick-project">切换工程…</button>
     <button class="menu-item" type="button" data-app-action="project-files">工程文件与搜索</button>
     <button class="menu-item" type="button" data-app-action="project-scripts" ${project ? '' : 'disabled'}>运行工程脚本…</button>
+    <button class="menu-item" type="button" data-app-action="worktrees" ${project ? '' : 'disabled'}>Git Worktree 并行工作区…</button>
     <div class="menu-sep"></div>
     <div class="menu-label">GitHub</div>
     <button class="menu-item" type="button" data-app-action="github-project">工程信息（分支 / PR / Actions）</button>
@@ -7360,6 +7361,9 @@ function handleAppMenuAction(action) {
       openProjectScriptsModal(project);
       break;
     }
+    case 'worktrees':
+      openWorktreeModal();
+      break;
     case 'github-project':
       openGithubProjectModal();
       break;
@@ -9142,6 +9146,13 @@ function buildPaletteCommands() {
         }
         openCommitHistoryModal(state.projectPath);
       },
+    },
+    {
+      id: 'git-worktrees',
+      title: 'Git Worktree 并行工作区…',
+      hint: '为同一仓库创建独立分支目录，切换或移除 Worktree',
+      keywords: 'git worktree branch parallel workspace 并行 工作区 分支 目录',
+      run: () => openWorktreeModal(),
     },
     {
       id: 'project-scripts',
@@ -15979,25 +15990,287 @@ function githubUrlFromInput(value) {
   return shorthand ? `https://github.com/${shorthand[1]}/${shorthand[2]}` : null;
 }
 
+function switchToProjectWorkspace(selected) {
+  setProjectPath(selected);
+  const panes = activePanes();
+  if (panes.length > 0) {
+    showToast({
+      tone: 'success',
+      title: `已切换到工程「${projectNameOf(selected)}」`,
+      text: `已显示该工程保存的 ${panes.length} 个窗格；需要新增窗格时点击顶栏「启动 Agent」。`,
+      timeout: 3200,
+    });
+    return;
+  }
+  openLaunchModal(null, { cwd: selected });
+}
+
 function openProjectPickerFromTopbar() {
   openProjectPicker({
     initialPath: state.projectPath || state.defaultCwd || state.home,
     selectLabel: '使用此目录并继续',
     subtitle:
       '选择本机工程文件夹，或从 GitHub 克隆仓库；确认后设为当前工程：已有运行中的窗格会直接显示，空工程则打开启动器。',
-    onSelect: (selected) => {
-      setProjectPath(selected);
-      const panes = activePanes();
-      if (panes.length > 0) {
+    onSelect: (selected) => switchToProjectWorkspace(selected),
+  });
+}
+
+function worktreePathSuggestion(repoRoot, branch) {
+  const clean = String(repoRoot || '').replace(/[\\/]+$/, '');
+  if (!clean) return '';
+  const sep = state.platform === 'win32' ? '\\' : '/';
+  const idx = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'));
+  const parent = idx > 0 ? clean.slice(0, idx) : idx === 0 ? '' : '.';
+  const name = clean.slice(idx + 1) || 'repo';
+  const slug =
+    String(branch || '')
+      .trim()
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^[-.]+|[-.]+$/g, '')
+      .slice(0, 60) || 'worktree';
+  return `${parent || (state.platform === 'win32' ? '' : '/')}${sep}${name}-worktrees${sep}${slug}`;
+}
+
+function openWorktreeModal({ repoPath = state.projectPath, onSelect = null } = {}) {
+  const baseRepo = String(repoPath || state.projectPath || '').trim();
+  if (!baseRepo) {
+    showToast({ tone: 'warning', title: '未选择工程', text: '请先选择一个 Git 工程，再管理 Worktree。' });
+    return;
+  }
+  const html = `
+    ${modalHeader('Git Worktree 并行工作区', '为同一仓库创建多个独立分支目录，让多个 Agent 并行工作互不覆盖；移除 Worktree 不会删除分支。')}
+    <div class="modal-body">
+      <div class="detail-list">
+        <div class="detail-key">基准仓库</div><div class="detail-val" id="wt-repo">${esc(baseRepo)}</div>
+      </div>
+      <div class="form-error" id="wt-error" hidden></div>
+      <div class="form-label"><span>现有 Worktree</span><span class="hint"><button class="link-btn" type="button" id="wt-refresh">刷新</button></span></div>
+      <div class="wt-list" id="wt-list"><div class="project-empty">正在读取 Worktree…</div></div>
+      <div class="form-label"><span>新建 Worktree</span><span class="hint">已存在的本地分支会直接检出；否则基于基准引用新建分支</span></div>
+      <label class="form-label" for="wt-branch"><span>分支名</span></label>
+      <input class="text-input" id="wt-branch" type="text" placeholder="例如 feat/my-feature" spellcheck="false" autocomplete="off" />
+      <label class="form-label" for="wt-base"><span>基准引用（可选）</span><span class="hint">留空基于当前 HEAD；可填分支、远程分支或提交</span></label>
+      <input class="text-input" id="wt-base" type="text" placeholder="例如 main、origin/main 或提交哈希" spellcheck="false" autocomplete="off" />
+      <label class="form-label" for="wt-target"><span>目标目录（可选）</span><span class="hint">留空使用默认同级目录；必须为绝对路径</span></label>
+      <input class="text-input" id="wt-target" type="text" placeholder="留空自动创建到默认目录" spellcheck="false" autocomplete="off" />
+      <div class="window-hint" id="wt-target-hint"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
+      <button class="btn btn-primary" type="button" id="wt-create" disabled>创建 Worktree 并打开</button>
+    </div>`;
+  openModal({
+    html,
+    onMount(modal, close) {
+      const repoEl = modal.querySelector('#wt-repo');
+      const errorEl = modal.querySelector('#wt-error');
+      const listEl = modal.querySelector('#wt-list');
+      const refreshBtn = modal.querySelector('#wt-refresh');
+      const branchInput = modal.querySelector('#wt-branch');
+      const baseInput = modal.querySelector('#wt-base');
+      const targetInput = modal.querySelector('#wt-target');
+      const targetHintEl = modal.querySelector('#wt-target-hint');
+      const createBtn = modal.querySelector('#wt-create');
+      let repo = baseRepo;
+      let gitRoot = baseRepo;
+      let worktrees = [];
+      let loading = false;
+      let busy = false;
+      let isGitRepo = true;
+
+      const setError = (message = '') => {
+        errorEl.textContent = message;
+        errorEl.hidden = !message;
+      };
+      const updateCreate = () => {
+        createBtn.disabled = busy || loading || !isGitRepo || !branchInput.value.trim();
+        createBtn.textContent = busy ? '创建中…' : '创建 Worktree 并打开';
+      };
+      const updateTargetHint = () => {
+        const suggestion = worktreePathSuggestion(gitRoot, branchInput.value.trim());
+        targetHintEl.innerHTML = suggestion
+          ? `默认目录：<code>${esc(targetInput.value.trim() || suggestion)}</code>${targetInput.value.trim() ? '（当前使用手动填写路径）' : ''}`
+          : '留空时自动创建到仓库同级的 <code>&lt;仓库名&gt;-worktrees/&lt;分支名&gt;</code> 目录。';
+      };
+      const choose = (target) => {
+        close({ restoreFocus: false, silent: true });
+        if (typeof onSelect === 'function') onSelect(target);
+        else switchToProjectWorkspace(target);
+      };
+      const renderList = () => {
+        if (!worktrees.length) {
+          listEl.innerHTML = '<div class="project-empty">当前仓库没有可用 Worktree。</div>';
+          return;
+        }
+        listEl.innerHTML = worktrees
+          .map((wt) => {
+            const branchText = wt.branch || (wt.bare ? 'bare' : wt.detached ? `detached · ${wt.headShort || '—'}` : wt.headShort || '—');
+            return `<div class="wt-row ${wt.isCurrent ? 'is-current' : ''}">
+              <div class="wt-main">
+                <div class="wt-title">
+                  <span class="wt-branch" title="${esc(branchText)}">${esc(branchText)}</span>
+                  ${wt.isMain ? '<span class="wt-badge">主工作区</span>' : ''}
+                  ${wt.isCurrent ? '<span class="wt-badge is-current">当前</span>' : ''}
+                  ${wt.locked ? '<span class="wt-badge is-warn">锁定</span>' : ''}
+                  ${wt.prunable ? '<span class="wt-badge is-warn">可清理</span>' : ''}
+                </div>
+                <div class="wt-path" title="${esc(wt.path)}">${esc(wt.path)}</div>
+                <div class="wt-meta">${esc(wt.headShort || '—')}${wt.exists === false ? ' · 目录不存在' : ''}</div>
+              </div>
+              <div class="wt-actions">
+                ${!wt.isCurrent && wt.exists !== false ? `<button class="btn btn-mini" type="button" data-wt-open="${esc(wt.path)}">切换</button>` : ''}
+                ${!wt.isMain ? `<button class="btn btn-ghost btn-mini" type="button" data-wt-remove="${esc(wt.path)}">移除</button>` : ''}
+              </div>
+            </div>`;
+          })
+          .join('');
+      };
+      const load = async () => {
+        if (loading) return;
+        loading = true;
+        setError('');
+        refreshBtn.disabled = true;
+        refreshBtn.textContent = '读取中…';
+        updateCreate();
+        try {
+          const data = await apiFetch(`/api/git/worktrees?path=${encodeURIComponent(repo)}`);
+          if (!modal.isConnected) return;
+          if (data?.isGit === false) {
+            isGitRepo = false;
+            worktrees = [];
+            listEl.innerHTML = '<div class="project-empty">当前工程不是 Git 仓库，无法使用 Worktree。</div>';
+          } else {
+            isGitRepo = true;
+            gitRoot = data.gitRoot || repo;
+            repoEl.textContent = gitRoot;
+            worktrees = Array.isArray(data.worktrees) ? data.worktrees : [];
+            renderList();
+          }
+          updateTargetHint();
+        } catch (err) {
+          if (!modal.isConnected) return;
+          worktrees = [];
+          listEl.innerHTML = '<div class="project-empty">无法读取 Worktree 列表。</div>';
+          setError(err?.message || '读取 Worktree 列表失败');
+        } finally {
+          loading = false;
+          if (modal.isConnected) {
+            refreshBtn.disabled = false;
+            refreshBtn.textContent = '刷新';
+            updateCreate();
+          }
+        }
+      };
+      const removeWorktreeFromUi = async (worktreePath, force = false) => {
+        const result = await apiFetch('/api/git/worktrees', {
+          method: 'DELETE',
+          body: { path: repo, worktreePath, force },
+        });
+        worktrees = Array.isArray(result.worktrees) ? result.worktrees : [];
+        renderList();
         showToast({
           tone: 'success',
-          title: `已切换到工程「${projectNameOf(selected)}」`,
-          text: `已显示该工程保存的 ${panes.length} 个窗格；需要新增窗格时点击顶栏「启动 Agent」。`,
+          title: 'Worktree 已移除',
+          text: `${result.removedPath || worktreePath}${result.branch ? `（分支 ${result.branch} 已保留）` : ''}`,
           timeout: 3200,
         });
-        return;
-      }
-      openLaunchModal(null, { cwd: selected });
+        scheduleSessionsRefresh(300);
+        return true;
+      };
+      branchInput.addEventListener('input', () => {
+        updateCreate();
+        updateTargetHint();
+      });
+      baseInput.addEventListener('input', () => setError(''));
+      targetInput.addEventListener('input', () => {
+        setError('');
+        updateTargetHint();
+      });
+      refreshBtn.addEventListener('click', () => load());
+      listEl.addEventListener('click', async (event) => {
+        const openBtn = event.target.closest('[data-wt-open]');
+        if (openBtn) {
+          choose(openBtn.dataset.wtOpen);
+          return;
+        }
+        const removeBtn = event.target.closest('[data-wt-remove]');
+        if (!removeBtn) return;
+        const worktreePath = removeBtn.dataset.wtRemove;
+        const target = worktrees.find((wt) => wt.path === worktreePath);
+        const label = target?.branch || worktreePath;
+        if (!window.confirm(`移除 Worktree「${label}」？\n${worktreePath}\n\n分支会保留；worktree 目录会被删除。`)) return;
+        removeBtn.disabled = true;
+        setError('');
+        try {
+          await removeWorktreeFromUi(worktreePath, false);
+        } catch (err) {
+          if (err?.code === 'WORKTREE_DIRTY') {
+            removeBtn.disabled = false;
+            const ok = window.confirm(`${err.message}\n\n强制移除会永久删除其中未提交的修改与未跟踪文件，确定继续？`);
+            if (!ok) return;
+            removeBtn.disabled = true;
+            try {
+              await removeWorktreeFromUi(worktreePath, true);
+            } catch (forceErr) {
+              removeBtn.disabled = false;
+              setError(forceErr?.message || '移除 Worktree 失败');
+            }
+          } else {
+            removeBtn.disabled = false;
+            setError(err?.message || '移除 Worktree 失败');
+          }
+        }
+      });
+      createBtn.addEventListener('click', async () => {
+        if (busy) return;
+        const branch = branchInput.value.trim();
+        if (!branch) {
+          setError('请填写分支名');
+          branchInput.focus();
+          return;
+        }
+        setError('');
+        busy = true;
+        updateCreate();
+        try {
+          const result = await apiFetch('/api/git/worktrees', {
+            method: 'POST',
+            body: {
+              path: repo,
+              branch,
+              base: baseInput.value.trim(),
+              targetPath: targetInput.value.trim(),
+            },
+            timeoutMs: 180000,
+          });
+          busy = false;
+          const createdPath = result?.projectPath || result?.worktree?.path || '';
+          if (!createdPath) throw new Error('Worktree 创建成功但服务未返回目录');
+          rememberCwd(createdPath);
+          showToast({
+            tone: 'success',
+            title: 'Worktree 已创建',
+            text: `${result.branch || branch} · ${createdPath}`,
+            timeout: 3600,
+          });
+          choose(createdPath);
+        } catch (err) {
+          busy = false;
+          if (modal.isConnected) {
+            updateCreate();
+            setError(err?.message || '创建 Worktree 失败');
+          }
+        }
+      });
+      branchInput.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.isComposing && branchInput.value.trim() && !busy && !loading) {
+          event.preventDefault();
+          createBtn.click();
+        }
+      });
+      updateCreate();
+      updateTargetHint();
+      load();
     },
   });
 }

@@ -104,7 +104,7 @@ npm run release -- --build --publish # 一步构建、校验并发布
 | 分屏终端 | 每工程最多 6 窗格、全局最多 24 窗格；横竖分屏、拖拽重排 / 交换、最大化、等分、布局模板；后台工程窗格保活，切回即恢复终端缓冲 |
 | Agent 识别 | 进程树 → 窗口标题 → 屏幕输出 → 手动指定；内置 29 个 agent，23 份 herdr 状态清单（152 条规则）；显示工作中 / 等待输入 / 空闲 |
 | 启动与恢复 | 启动器搜索 / 收藏 / 最近使用；Claude Code、Codex、Pi、OMP、Embit 会话自动恢复；外部 Claude Code / Codex 会话可一键「继续此会话」 |
-| 工程与 GitHub | 目录 / Git 工程发现、GitHub 仓库克隆 / 搜索 / 高星推荐；GitHub 工程概览、PR / Issue / Actions、通知、Git 写操作与 Diff |
+| 工程与 GitHub | 目录 / Git 工程发现、GitHub 仓库克隆 / 搜索 / 高星推荐；GitHub 工程概览、PR / Issue / Actions、通知、Git 写操作与 Diff；Git Worktree 并行工作区创建 / 切换 / 移除 |
 | 文件与任务 | 工程文件树、轻量编辑、全文搜索、快速打开；`package.json` / Deno / Makefile / justfile 任务运行；监听端口检测 |
 | 模型网关 | 内置 Magpie 网关（OpenAI / Anthropic / Gemini 兼容）；插件、Provider、Profile 管理与 CC Switch 迁移导入 |
 | 体验与运维 | 命令面板、自定义快捷键、浅色 / 深色主题、系统通知、系统托盘、后台守护、自动更新、Windows / macOS / Linux 打包 |
@@ -138,6 +138,7 @@ npm run release -- --build --publish # 一步构建、校验并发布
 - **GitHub 通知**：未读徽标（每 90 秒及窗口回到前台刷新，30 秒缓存可手动刷新）、最近未读列表（仓库 / 类型 / 原因 / 相对时间）、单条与全部标为已读、过滤，以及本地静音规则（仓库 / 类型 / 原因，从徽标未读数扣除）；点击通知用系统浏览器打开对应页面。
 - **工作区变更与 Diff**：列出修改 / 新增 / 删除 / 未跟踪 / 重命名 / 复制 / 冲突 / 类型变更；点击文件查看 unified diff（暂存 / 未暂存切换、未跟踪文本合成新增 Diff、二进制或过长提示），并可打开该文件的提交历史与提交详情。
 - **Git 工作流**：暂存 / 全部暂存 / 取消暂存 / 丢弃（两步确认，仅暂存文件时不显示无效的丢弃按钮）、按 Hunk 暂存 / 取消暂存、提交已暂存变更、Amend 上次提交、Stash 全部变更并在列表查看 Diff / 弹出 / 应用 / 删除、推送当前分支（无上游自动 `git push -u origin <branch>`）、分支列表 / 新建 / 切换（脏工作区保护）、从当前分支创建 PR、PR 详情内嵌审查与提交历史 / 详情。
+- **Git Worktree 并行工作区**：顶栏「更多 → 项目 → Git Worktree 并行工作区…」或命令面板打开管理弹窗，列出主工作区与所有 worktree（分支、短提交、当前 / 主工作区 / 锁定 / 可清理状态）；可一键切换为当前工程，或移除非主且非当前工程的 worktree（保留分支；包含未提交修改或未跟踪文件时需二次确认强制移除）。创建时已存在的本地分支直接检出，否则基于当前 HEAD / 指定分支、远程引用或提交新建分支；默认创建到同级目录 `<仓库名>-worktrees/<分支名>`，也可手动填写绝对路径（必须位于现有工作区之外）。
 
 ### 工程文件、搜索与任务
 
@@ -470,6 +471,9 @@ flowchart LR
 | `POST` | `/api/github/run/rerun` | `{ path, id, failedOnly? }`：`gh run rerun` 重新运行全部或失败任务 |
 | `GET` | `/api/git/branches?path=` | 本地/远端分支与当前分支、领先落后、脏工作区标记 |
 | `POST` | `/api/git/branch` / `/api/git/switch` | `{ path, name }`：新建并切换分支 / 切换分支（脏工作区保护） |
+| `GET` | `/api/git/worktrees?path=` | 当前仓库的 Git Worktree 列表：`{ isGit, gitRoot, projectPath, worktrees: [{ path, branch, head, headShort, detached, bare, locked, prunable, exists, isMain, isCurrent }] }` |
+| `POST` | `/api/git/worktrees` | `{ path, branch, base?, targetPath? }`：创建 worktree（分支已存在则检出，否则从 `base` 或 HEAD 新建；默认同级 `<仓库名>-worktrees/<分支名>`），返回 `201 { projectPath, branch, createdBranch, worktree, worktrees }`；非法分支 / 基准 / 目标目录返回 `400`，目标已存在或分支已被检出返回 `409` |
+| `DELETE` | `/api/git/worktrees` | `{ path, worktreePath, force? }`：移除非主、非当前工程的 worktree（分支保留；脏 worktree 返回 `409 WORKTREE_DIRTY`，`force: true` 强制移除） |
 | `POST` | `/api/github/pr/create` | `{ path, title, body?, base?, draft? }`：为当前分支创建 PR |
 | `GET` | `/api/github/pr?path=&number=` | PR 详情：正文、评论、审查、行内评论（`inlineComments`）、仓库标签（`repoLabels`）、`headSha`、文件与统一 Diff |
 | `POST` | `/api/github/pr/review` | `{ path, number, action, body? }`：提交 comment / approve / request-changes 审查 |
@@ -560,7 +564,7 @@ flowchart LR
 ## 测试与验证
 
 ```bash
-npm test                  # 单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作/行内评论 + 工程文件树/搜索过滤/预览编辑 + 工程脚本/端口 + 快捷键 + 变更/Diff/Hunk/提交/推送/Amend/Stash/提交历史筛选/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
+npm test                  # 单元 + 真实 PTY 端到端 + 会话发现 + 终端协议 + OMP/Pi/Embit 适配 + GitHub/分支/PR/Issue/Actions/通知/写操作/行内评论 + 工程文件树/搜索过滤/预览编辑 + 工程脚本/端口 + Worktree + 快捷键 + 变更/Diff/Hunk/提交/推送/Amend/Stash/提交历史筛选/模板/窗口/Magpie（插件/Provider/Profile）/设置/CCS（导入/去重/回滚）/守护 + 鉴权/安全
 npm run test:ui           # Electron/CDP 冒烟：启动、弹窗保护、Quick Open、客户端模块、工作区持久化、设置持久化、Magpie 日志、命令片段、跨工程窗格后台存活与布局恢复、文件编辑器放弃保护、多行粘贴确认、断线重连输入队列补发（CDP 离线/WebSocket 帧校验）
 npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-baselines/<平台>/）对比 + axe-core WCAG 2 A/AA 无障碍检查（严重/致命违规失败；加 -- --update 更新基线）
 ```
@@ -602,6 +606,7 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 - 窗口与 Magpie：缩放钳制/状态清洗/越界回收/多显示器循环/居中重置；Magpie 解析顺序（覆盖/打包资源/仓库/ PATH）、URL 推导、`MAGPIE_API_KEY`/`local-key` 探测 key、401/403 `authRequired` 与 `MAGPIE_AUTH_REQUIRED`、`/v1/models` 模型分类与错误、网关管理器启动/复用外部网关/停止/早退/超时/自动启动开关/关闭中断、日志中 `k` 脱敏；API 鉴权/405/状态/启动/停止；打包版 Electron 实测原生缩放 125%、全屏、始终置顶、回到主屏、全局快捷键启用/停用、`window-state.json` 持久化、内置 Magpie 自动启动（v0.1.6649）、模型/管理链接/启停与退出清理；浏览器模式实测 CSS zoom 回退与桌面专属按钮禁用。
 - 会话发现：Windows 大小写不敏感路径包含判断、工程内/外过滤、本应用窗格优先映射、外部进程与终端类型推断、嵌套同 agent 去重、无 cwd 覆盖、标题回退窗格、已关闭窗格 PID 排除。
 - 外部会话继续：Claude Code JSONL 会话目录编码与 `cwd` 校验、按活动时间过滤与已占用会话排除、Codex rollout 旧会话续写（mtime 活跃）匹配、按进程启动时间选择最近会话、`PaneManager` 工程范围/不支持类型处理与 `/api/projects/sessions/external-resume` 鉴权接口。
+- Git Worktree：`git worktree list --porcelain` 解析（普通 / 锁定 / 游离 HEAD / 可清理）、真实 Git 仓库中的新建分支 / 复用已有分支 / 切换工程 / 移除 worktree、分支已被检出 / 非法分支 / 非法基准 / 仓库内目标 / 目标已存在拒绝、脏 worktree 二次确认强制移除且保留分支、API 列表 / 创建 / 移除端到端。
 - 端到端（真实 PTY + 假 Claude TUI）：从 Shell 内手动启动 `node .../@anthropic-ai/claude-code/cli.js` → 进程树识别 Claude → `working → blocked → idle` → 退出后回到 Shell；`/api/projects/sessions` 先报告本应用窗格 `p1`（`blocked`），再从外部启动同工程进程并用 PEB cwd 发现为 `external` 会话；6 窗格上限与关闭释放名额；重命名/手动覆盖；目录/工程接口；token 鉴权、跨站 REST 返回 `403 CROSS_ORIGIN`、跨站 WS 拒绝、非回环地址强制 token。
 - 打包：免安装版 `release/win-unpacked/AgentSplit.exe` 实测启动、Embit 自动初始化与状态识别；Linux AppImage / deb 在 Ubuntu 24.04 构建，`desktopName` / `StartupWMClass` 一致，AppImage 与 deb 均实测启动；NSIS 安装包静默安装到临时目录、启动已安装程序、静默卸载均通过（退出码 0，安装目录与快捷方式清理干净）。
 
@@ -639,7 +644,7 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 - 外部会话仅做发现与位置展示，不接管或镜像已有 PTY，也不嵌入外部进程；终端类型（Windows Terminal、VS Code 等）由父进程链推断，未知时显示「外部终端」，Windows Terminal 内部的具体 pane 编号无法获取。外部会话的「继续此会话」只会在新窗格中按匹配到的会话 ID 恢复对话（当前支持 Claude Code / Codex；找不到会话记录或同一目录存在多个同时运行的会话时可能无法匹配或匹配到最近活跃的会话），不会向原外部进程发送输入或改变其状态。
 - 回放缓冲溢出后的屏幕快照取自服务端 `@xterm/headless` 镜像（保留 1000 行回滚 + 当前屏幕，快照最多输出 1000 行），因此客户端更早的完整回滚历史（默认 8000 行）在该场景下无法完全恢复；快照恢复后继续接收实时输出。
 - OSC 7501 当前仅建模 root record（无 `id` 或空 `id`）；带子记录 `id` 的上报会被忽略，`done / error` 映射为空闲并在提示/通知中保留原始状态文字，不新增独立状态筛选。Windows ConPTY 若过滤 OSC 7501 序列，则程序无法通过该协议上报，仍回退到进程/标题/屏幕/扩展识别。
-- 不做 SSH / 远程主机、git worktree 隔离、agent 间编排。
+- 不做 SSH / 远程主机、agent 间编排。Git Worktree 仅管理本机仓库的 worktree（不支持远程仓库）；不能移除主工作区或当前工程所在的 worktree，移除 worktree 不会删除对应分支；创建的目标目录必须位于所有现有工作区之外且不能已存在。
 - OSC 52 读写默认每次询问，可在帮助中设为始终允许/拒绝，单次数据上限 96 KiB base64（约 72 KiB 文本）。Kitty 图形协议仅支持常用静态图像子集：直接传输 `t=d`、PNG/RGB/RGBA、`o=z`、分块 `m=1/0`、动作 `a=t/T/p/d/q`、`c/r` 单元尺寸与 `C=1` 光标保持；不支持文件/共享内存传输、动画、源裁剪/偏移、placement id、z-index 与 Unicode 占位符，删除或覆盖操作不会擦除已渲染像素。图像由 `@xterm/addon-image` 渲染（Sixel 为 beta、iTerm2 IIP 为 alpha），限制单图 4M 像素、每窗格图像存储 24 MB、单序列 8 MB。Windows ConPTY 实测会过滤 DCS（Sixel）、APC（Kitty）与 OSC 52 查询序列，因此这些协议在 Windows 上能否到达应用取决于 ConPTY（OSC 52 写入与 iTerm2 IIP 可正常穿过）；WebGL 渲染在驱动/GPU 不可用或 WebGL 上下文丢失时会回退到 xterm 默认渲染器（性能较低但功能不受影响）。
 - 极窄窗格中若用户 PowerShell 开启了 PSReadLine 预测式 IntelliSense，PowerShell 会打印窗口过小的提示（原生终端在同样尺寸下行为一致）。
 - Web 模式受浏览器安全策略限制（剪贴板权限、部分快捷键可能被浏览器占用、无原生文件夹对话框）；桌面版不受这些限制。

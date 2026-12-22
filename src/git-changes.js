@@ -106,7 +106,7 @@ function defaultRun(command, args, { env, cwd, timeout = 15000, input = null } =
   });
 }
 
-function commandFailure(err) {
+export function commandFailure(err) {
   const text = String(err?.stderr || err?.stdout || err?.message || '').trim();
   const lines = text
     .split(/\r?\n/)
@@ -527,14 +527,14 @@ export async function getProjectFileDiff(
   };
 }
 
-async function requireGitRoot(rawPath) {
+export async function requireGitRoot(rawPath) {
   const projectPath = await requireDirectory(rawPath);
   const gitRoot = findGitRootUp(projectPath);
   if (!gitRoot) throw httpError(400, '当前工程不是 Git 仓库', 'NOT_GIT');
   return { projectPath, gitRoot };
 }
 
-async function validateBranchName(name, env, run) {
+export async function validateBranchName(name, env, run) {
   const value = String(name ?? '').trim();
   if (!value || value.length > 200 || /[\x00-\x1f\x7f]/.test(value)) {
     throw httpError(400, '分支名不合法', 'INVALID_BRANCH');
