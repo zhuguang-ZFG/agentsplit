@@ -9340,6 +9340,43 @@ a:focus-visible,
   outline-offset: 2px;
 }
 
+button,
+a,
+[role='button'] {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+button:active:not(:disabled),
+a:active,
+[role='button']:active:not([aria-disabled='true']) {
+  transform: translateY(1px);
+}
+
+.icon-btn:active:not(:disabled),
+.side-icon-btn:active:not(:disabled),
+.pane-btn:active:not(:disabled),
+.project-chip:active:not(:disabled),
+.topbar #command-btn:active:not(:disabled),
+.topbar-pane-btn:active:not(:disabled),
+.link-btn:active:not(:disabled),
+.btn:not(.btn-primary):not(.btn-danger):active:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
 #app {
   grid-template-columns: 52px var(--sidebar-width, 252px) minmax(0, 1fr);
   grid-template-rows: 48px minmax(0, 1fr);
