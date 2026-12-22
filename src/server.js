@@ -498,6 +498,7 @@ export async function startServer(options = {}) {
       shellAutoIntegration: initialSettings.shellAutoIntegration === true,
       autoRestartPanes: initialSettings.autoRestartPanes === true,
       restorePaneHistory: initialSettings.restorePaneHistory === true,
+      opencodeRun: options.opencodeRun,
       paneStateFile,
       executableCache: runtime.pathLookupCache,
       shellIntegrationInfo,
@@ -946,7 +947,7 @@ export async function startServer(options = {}) {
         }
         if (pathname === '/api/projects/sessions/external-resume' && method === 'GET') {
           try {
-            const data = manager.resolveExternalSessionResume({
+            const data = await manager.resolveExternalSessionResumeAsync({
               agentId: url.searchParams.get('agent'),
               cwd: url.searchParams.get('cwd'),
               startedAt: url.searchParams.get('startedAt'),

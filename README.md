@@ -103,7 +103,7 @@ npm run release -- --build --publish # 一步构建、校验并发布
 | --- | --- |
 | 分屏终端 | 每工程最多 6 窗格、全局最多 24 窗格；横竖分屏、拖拽重排 / 交换、最大化、等分、布局模板；后台工程窗格保活，切回即恢复终端缓冲 |
 | Agent 识别 | 进程树 → 窗口标题 → 屏幕输出 → 手动指定；内置 29 个 agent，23 份 herdr 状态清单（152 条规则）；显示工作中 / 等待输入 / 空闲 |
-| 启动与恢复 | 启动器搜索 / 收藏 / 最近使用；Claude Code、Codex、Pi、OMP、Embit 会话自动恢复；外部 Claude Code / Codex 会话可一键「继续此会话」 |
+| 启动与恢复 | 启动器搜索 / 收藏 / 最近使用；Claude Code、Codex、OpenCode、Pi、OMP、Embit 会话自动恢复；外部 Claude Code / Codex / OpenCode 会话可一键「继续此会话」 |
 | 工程与 GitHub | 目录 / Git 工程发现、GitHub 仓库克隆 / 搜索 / 高星推荐；GitHub 工程概览、PR / Issue / Actions、通知、Git 写操作与 Diff；Git Worktree 并行工作区创建 / 切换 / 移除 |
 | 文件与任务 | 工程文件树、轻量编辑、全文搜索、快速打开；`package.json` / Deno / Makefile / justfile 任务运行；监听端口检测 |
 | 模型网关 | 内置 Magpie 网关（OpenAI / Anthropic / Gemini 兼容）；插件、Provider、Profile 管理与 CC Switch 迁移导入 |
@@ -128,7 +128,7 @@ npm run release -- --build --publish # 一步构建、校验并发布
 - **OSC 7501 与扩展状态通道**：程序可在 PTY 内自报 `working / blocked / idle / done / error / clear`；Pi / Oh My Pi 通过本地 herdr 兼容状态通道与内置扩展上报状态、阻塞原因和会话引用（桥接 / 完整两种模式，不修改现有配置）。
 - **Pi / Oh My Pi 适配**：支持 `OMP_PROFILE` / `--profile` 与工程 `.omp/config.yml` 叠加；启动器展示模型角色、默认思考等级、主题、Provider、扩展 / 禁用扩展、MCP（含禁用）、LSP、技能、Agents 与 hooks；在用户主目录启动时自动追加 `--allow-home`；区分 `π >`（OMP）与 `π -` / `pi`（Pi）标题；Pi / OMP 会话自动恢复。
 - **Embit 适配**：兼容 Embit 0.7/0.8 的 `runtime/embit` 与 `embit-agent.cmd` 路径 shim；读写工程 `config.toml`、`mcp.json`、`gateway-client.json`；支持 Windows DPAPI 与本地明文凭据（保持原格式、可一键迁移至 DPAPI）；首次启动自动 `init --project .`；提供 ESP-IDF / 目标芯片 / 串口诊断、只读 `/models` 连通性测试；会话自动恢复并同步 Magpie 模型配置。
-- **Claude Code / Codex 会话恢复**：Claude 首次启动注入 `--session-id <uuid>`，恢复使用 `--resume <uuid>`；Codex 从 `~/.codex/sessions` 的 rollout `session_meta` 按 cwd 与启动时间认领会话，恢复使用 `codex resume <id>`；外部 Claude / Codex 会话详情可一键「继续此会话」，按 `CLAUDE_CONFIG_DIR` / `CODEX_HOME` 匹配会话记录后在新窗格继续。
+- **Claude Code / Codex / OpenCode 会话恢复**：Claude 首次启动注入 `--session-id <uuid>`，恢复使用 `--resume <uuid>`；Codex 从 `~/.codex/sessions` 的 rollout `session_meta` 按 cwd 与启动时间认领会话，恢复使用 `codex resume <id>`；OpenCode 通过 `opencode session list -n 50 --format json` 按 cwd 与启动时间认领新会话（`AGENTSPLIT_OPENCODE` 可覆盖可执行文件），恢复使用 `opencode --session <id>`；外部 Claude / Codex / OpenCode 会话详情可一键「继续此会话」，按 `CLAUDE_CONFIG_DIR` / `CODEX_HOME` 或 OpenCode CLI 匹配会话记录后在新窗格继续。
 - **本机 Agent 版本与更新检查**：侧栏、启动器、设置中心与「更多 → 本机 Agent → 版本与更新…」显示已安装版本、路径与安装来源；npm 来源查询 registry，Oh My Pi / Qoder CLI 调用只读检查命令，其他自管工具提示在工具内更新；结果缓存 12 小时，只检查不自动安装。
 
 ### 工程与 GitHub 工作流
@@ -187,7 +187,7 @@ npm run release -- --build --publish # 一步构建、校验并发布
 
 - **侧栏「当前工程 Agent」**：每 3 秒自动刷新（切换工程、窗格变化、窗口重新可见时立即刷新），同时顶栏工程按钮显示 `N 运行中` 徽标（有等待输入的窗格时变琥珀色）。
 - **本应用窗格**：属于当前工程的 AgentSplit 窗格显示为 `Claude Code · 窗格 p2 · 等待输入`，点击直接聚焦该窗格；即使窗格是通过标题/屏幕回退识别、或进程扫描关闭时也会列出。状态通过 WebSocket 实时合并到会话行，无需等待 3 秒轮询。
-- **外部会话**：在 AgentSplit 之外（Windows Terminal、VS Code 集成终端、Cursor、WezTerm、tmux、普通 Shell…）运行、且**进程工作目录位于当前工程内**的 agent 也会被发现，显示 `✳ Claude Code · 外部 · PID 19404 · 外部会话 · Windows Terminal`。点击打开详情：PID / PPID、工作目录、终端类型、启动时间、识别依据、父进程链（含 PID）、命令行，并可复制 PID / 命令行 / 诊断信息或一键打开该工程的启动器新建窗格。外部 Claude Code / Codex 会话还会查询本机会话记录（`~/.claude/projects/<编码目录>/<sessionId>.jsonl` 或 `~/.codex/sessions` rollout，支持 `CLAUDE_CONFIG_DIR` / `CODEX_HOME`），按 cwd 与进程启动时间匹配最近会话；找到后详情弹窗显示「继续此会话」，点击即可在新窗格中以 `claude --resume <id>` 或 `codex resume <id>` 继续该对话，外部终端里的原进程不受影响。
+- **外部会话**：在 AgentSplit 之外（Windows Terminal、VS Code 集成终端、Cursor、WezTerm、tmux、普通 Shell…）运行、且**进程工作目录位于当前工程内**的 agent 也会被发现，显示 `✳ Claude Code · 外部 · PID 19404 · 外部会话 · Windows Terminal`。点击打开详情：PID / PPID、工作目录、终端类型、启动时间、识别依据、父进程链（含 PID）、命令行，并可复制 PID / 命令行 / 诊断信息或一键打开该工程的启动器新建窗格。外部 Claude Code / Codex / OpenCode 会话还会查询本机会话记录（`~/.claude/projects/<编码目录>/<sessionId>.jsonl`、`~/.codex/sessions` rollout 或 `opencode session list --format json`，支持 `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `AGENTSPLIT_OPENCODE`），按 cwd 与进程启动时间匹配最近会话；找到后详情弹窗显示「继续此会话」，点击即可在新窗格中以 `claude --resume <id>`、`codex resume <id>` 或 `opencode --session <id>` 继续该对话，外部终端里的原进程不受影响。
 - **工作目录来源**：Windows 由常驻 PowerShell 读取目标进程 PEB 的 `CurrentDirectory`（同用户进程，约 57ms/300 进程；原生 x64 与 WOW64 / 32 位进程分别通过 PEB64 / `ProcessWow64Information` 的 PEB32 偏移读取）；Linux 读取 `/proc/<pid>/cwd`；macOS 批量 `lsof -a -d cwd`。无法读取工作目录的进程不会猜测归属，不会误报。
 - **分析定位诊断**：侧栏「当前工程 Agent」标题旁 ↻ 可强制刷新（手动刷新时按钮立即进入忙碌态）；「诊断」弹窗显示进程扫描健康度（带正常 / 提示 / 异常状态标记）、扫描模式与间隔、最近快照进程数与耗时、本次扫描耗时、缺 cwd 候选及补全数量、近期关闭窗格排除 PID，以及带识别依据的当前会话列表（点击可聚焦窗格或打开外部会话详情），支持重新扫描（按钮显示「扫描中…」与 aria-busy）和复制诊断信息；命令面板也可搜索「Agent 分析定位诊断」「刷新当前工程 Agent 扫描」。扫描器异常时侧栏会话区会显示可点击的降级警告、诊断按钮高亮提醒，空状态提供立即刷新 / 查看诊断入口。
 - **去重规则**：本应用窗格的后代进程只按窗格会话报告，不再重复列为外部会话；同一 agent 的嵌套子进程（如 node 包装器再启动自身）只保留最外层；Shell 包装进程（`pwsh -Command claude`）本身不计为 agent，只报告实际 agent 进程。
@@ -399,7 +399,7 @@ flowchart LR
 | `src/window-state.js` | 缩放钳制、窗口状态归一化、可见性/多显示器循环/居中计算 |
 | `src/magpie.js` | 内置/外部 Magpie CLI 解析、`serve --web` 网关进程生命周期、异常自动重启与探测缓存、持久化脱敏日志、Provider/Profile/插件/配额管理 |
 | `src/sessions.js` | 当前工程运行会话发现：本应用窗格映射 + 外部进程工作目录过滤 + 终端类型推断 + 去重 |
-| `src/agent-sessions.js` | Claude Code / Codex 会话恢复：Claude JSONL 记录查找、Codex rollout `session_meta` 匹配、外部会话「继续此会话」候选解析 |
+| `src/agent-sessions.js` | Claude Code / Codex / OpenCode 会话恢复：Claude JSONL 记录查找、Codex rollout `session_meta` 匹配、OpenCode `session list --format json` 解析、外部会话「继续此会话」候选解析 |
 | `src/snippets.js` | 命令片段校验、<AGENTSPLIT_HOME>/snippets.json 原子读写与增删改 |
 | `src/project-workspaces.js` | 按工程保存/读取窗格描述符与布局快照（<AGENTSPLIT_HOME>/project-workspaces.json，限制数量与路径字段） |
 | `src/project-scripts.js` | 读取 `package.json` / `deno.json(.jsonc)` / `Makefile` / `justfile` 任务，校验并解析脚本命令 |
@@ -427,7 +427,7 @@ flowchart LR
 | `GET` | `/api/project/ports?path=&paneId=&refresh=1` | 检测窗格进程树监听的 TCP 端口（Windows `netstat -ano` / POSIX `lsof`），返回 `{ ports: [{ port, host, pid, paneId, url, processName }], available, error }`；不可用时优雅降级 |
 | `GET` | `/api/projects?refresh=1` | 自动发现的 Git 工程（30 秒缓存） |
 | `GET` | `/api/projects/sessions?path=&refresh=1` | 当前工程运行中的 agent 会话：`{ projectPath, scannedAt, processScan, processScanStatus, diagnostics, counts, sessions }`；`processScanStatus` 包含扫描器健康状态 / 上次成功时间 / 错误 / 快照年龄，`diagnostics` 包含扫描耗时、快照进程数、缺 cwd 候选与补全数量、近期排除 PID；`sessions` 包含 `source: "pane"`（带 `paneId`/`status`/`identitySource`）与 `source: "external"`（带 `pid`/`terminalHint`/`parentChain`/`parentProcesses`/`identitySource`/`startedAt`） |
-| `GET` | `/api/projects/sessions/external-resume?path=&agent=claude\|codex&cwd=&startedAt=` | 为外部 Claude Code / Codex 会话查找可继续的会话记录：按 cwd 与进程启动时间匹配 `~/.claude/projects` 或 `~/.codex/sessions`（排除已被本应用窗格占用的会话），返回 `{ available, resumeSession: { agent, id, path, source }, session: { createdAt, updatedAt } }`；未找到时 `{ available: false }` |
+| `GET` | `/api/projects/sessions/external-resume?path=&agent=claude\|codex\|opencode&cwd=&startedAt=` | 为外部 Claude Code / Codex / OpenCode 会话查找可继续的会话记录：按 cwd 与进程启动时间匹配 `~/.claude/projects`、`~/.codex/sessions` 或 `opencode session list --format json`（排除已被本应用窗格占用的会话），返回 `{ available, resumeSession: { agent, id, path, source }, session: { createdAt, updatedAt } }`；未找到时 `{ available: false }` |
 | `GET` | `/api/github/repos?refresh=1` | 当前登录 GitHub CLI 账号可见仓库列表（60 秒缓存）：`{ available, authenticated, repos, reason?, error? }`；未安装或未登录 `gh` 时返回 `available/authenticated: false` 与提示 |
 | `POST` | `/api/github/clone` | `{ repo, dir?, name? }`：克隆 `owner/repo`、HTTPS 或 SSH 地址到 `dir`（默认 `~/projects`）下的 `<仓库名>`；成功 `201 { project, repo, method }`，目标已存在 `409 TARGET_EXISTS`（附 `existingPath`），地址非法 `400 INVALID_REPO`，克隆失败 `502 CLONE_FAILED` |
 | `GET` | `/api/github/project?path=&refresh=1` | 当前工程 GitHub 概览（30 秒缓存）：origin 是否 GitHub 仓库、本地分支/领先落后/变更数、最近提交、`gh repo view` 仓库信息、打开的 PR / Issue 与最近 Actions 运行；非 Git/非 GitHub/未登录 `gh` 时返回可展示原因而非报错 |
@@ -535,6 +535,7 @@ flowchart LR
 | `AGENTSPLIT_HOME` | 配置目录（默认 `~/.agentsplit`） |
 | `AGENTSPLIT_PROJECT_ROOTS` | 额外工程扫描根目录（路径分隔符分隔） |
 | `AGENTSPLIT_GH` / `AGENTSPLIT_GIT` | 覆盖 `gh` / `git` 可执行文件名或路径（默认 `gh` / `git`） |
+| `AGENTSPLIT_OPENCODE` | 覆盖 OpenCode 会话列表探测使用的可执行文件（默认使用已检测到的 `opencode` 路径或 PATH 中的 `opencode`） |
 | `AGENTSPLIT_EDITOR` | 文件链接打开使用的编辑器可执行文件（支持 `--goto file:line:col`；默认自动检测 VS Code / Cursor） |
 | `AGENTSPLIT_PASTE_DIR` | 剪贴板截图临时目录（默认 `<tmp>/agentsplit-paste`） |
 | `AGENTSPLIT_MAGPIE` | 覆盖 Magpie 可执行文件路径（默认依次检查打包资源、仓库内置 `assets/magpie/`、PATH `magpie`） |
@@ -601,7 +602,7 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 - 剪贴板图片与文件打开：PNG 校验/落盘/过期清理/超限、`--goto file:line:col` 编辑器优先与系统默认打开回退（Windows 经环境变量传路径）、路径校验与行列钳制。
 - 布局模板：节点校验、比例钳制、6 窗格上限、智能体白名单、Shell 启动命令（长度上限、控制字符清理、仅 Shell 保留）、同名更新、持久化读写与删除、追加合并时的叶数权重；API 端到端保存/读取/删除、鉴权、剪贴板图片与文件打开接口。
 - 命令完成通知：失败命令与长命令阈值判定、禁用/缺失开始时间/运行中忽略、阈值上下限与设置持久化。
-- Agent 会话恢复：Claude 首次 `--session-id` 注入与 `--resume` 使用、Codex rollout `session_meta` 解析（cwd 匹配、时间窗口过滤、单窗格认领不重复）、启动参数与 `panes.json` 恢复字段。
+- Agent 会话恢复：Claude 首次 `--session-id` 注入与 `--resume` 使用、Codex rollout `session_meta` 解析（cwd 匹配、时间窗口过滤、单窗格认领不重复）、OpenCode `session list --format json` 解析 / 新会话认领 / `--session` 恢复与外部会话探测、启动参数与 `panes.json` 恢复字段。
 - 窗格输出恢复：默认关闭时不写历史；开启后关闭保存最近输出到 `pane-history/p1.json`，恢复时校验版本/窗格 ID/cwd、写入 seq=1 回放块与 headless 镜像、恢复后消费历史文件、Alt 屏幕内容强制按主屏幕保存；彻底退出/关闭窗格/关闭开关清理历史。
 - 窗口与 Magpie：缩放钳制/状态清洗/越界回收/多显示器循环/居中重置；Magpie 解析顺序（覆盖/打包资源/仓库/ PATH）、URL 推导、`MAGPIE_API_KEY`/`local-key` 探测 key、401/403 `authRequired` 与 `MAGPIE_AUTH_REQUIRED`、`/v1/models` 模型分类与错误、网关管理器启动/复用外部网关/停止/早退/超时/自动启动开关/关闭中断、日志中 `k` 脱敏；API 鉴权/405/状态/启动/停止；打包版 Electron 实测原生缩放 125%、全屏、始终置顶、回到主屏、全局快捷键启用/停用、`window-state.json` 持久化、内置 Magpie 自动启动（v0.1.6649）、模型/管理链接/启停与退出清理；浏览器模式实测 CSS zoom 回退与桌面专属按钮禁用。
 - 会话发现：Windows 大小写不敏感路径包含判断、工程内/外过滤、本应用窗格优先映射、外部进程与终端类型推断、嵌套同 agent 去重、无 cwd 覆盖、标题回退窗格、已关闭窗格 PID 排除。
@@ -641,7 +642,7 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 - 每个工程最多 6 个窗格，应用全局最多同时保留 24 个后台/前台窗格；不同工程窗格切换时保持存活，但服务端进程重启后仅按 `panes.json` 重建窗格（Shell 进程重启，Pi/OMP/Embit/Claude Code/Codex 通过会话引用恢复），不保留旧进程内存。开启「重启 / 自动更新后恢复窗格最近输出」后会额外恢复各窗格最近最多 1000 行的主屏幕输出快照（默认关闭；只保存服务端镜像能表示的内容，不保存隐藏的 Alt 屏幕历史与图像像素，也不保存命令历史以外的客户端本地状态）；未开启时或异常崩溃未触发关闭保存时不保留滚动历史。按快照「恢复工程窗格」属于重建缺失窗格，不会恢复已退出进程的实时状态（Pi/OMP/Embit/Claude Code/Codex 仍通过会话参数继续会话）。
 - 外部会话发现依赖进程工作目录：以其他用户 / 管理员身份运行、无法读取 PEB 或 `/proc` 的进程会被跳过（不猜测归属）；Windows 上已区分原生 x64 与 WOW64 / 32 位目标（PEB64 / PEB32 偏移），但未来系统结构变化仍可能影响读取（失败时仅退化为 `cwd` 为空，可在「诊断」中查看缺 cwd 候选数量）。
 - 内置状态扩展默认安装到已存在的 Pi/OMP 全局扩展目录，手动在 Shell 中运行也会生效；若设置 `AGENTSPLIT_INSTALL_EXTENSIONS=0`、启动时对应 agent 配置目录尚不存在，或用户以 `--no-extensions` 启动 agent，则回退到已有 herdr 扩展/屏幕规则（Oh My Pi 无内置屏幕清单时仅识别身份）。真实 Pi TUI 的 UI 提示阻塞态已用临时提示扩展验证（无需付费模型）；权限系统/工具审批链路由本地 socket 事件模拟与桥接单测覆盖，未使用付费模型触发完整模型工具调用。
-- 外部会话仅做发现与位置展示，不接管或镜像已有 PTY，也不嵌入外部进程；终端类型（Windows Terminal、VS Code 等）由父进程链推断，未知时显示「外部终端」，Windows Terminal 内部的具体 pane 编号无法获取。外部会话的「继续此会话」只会在新窗格中按匹配到的会话 ID 恢复对话（当前支持 Claude Code / Codex；找不到会话记录或同一目录存在多个同时运行的会话时可能无法匹配或匹配到最近活跃的会话），不会向原外部进程发送输入或改变其状态。
+- 外部会话仅做发现与位置展示，不接管或镜像已有 PTY，也不嵌入外部进程；终端类型（Windows Terminal、VS Code 等）由父进程链推断，未知时显示「外部终端」，Windows Terminal 内部的具体 pane 编号无法获取。外部会话的「继续此会话」只会在新窗格中按匹配到的会话 ID 恢复对话（当前支持 Claude Code / Codex / OpenCode；找不到会话记录或同一目录存在多个同时运行的会话时可能无法匹配或匹配到最近活跃的会话），不会向原外部进程发送输入或改变其状态。OpenCode 会话探测依赖 `opencode session list --format json`，首次调用可能需要启动 OpenCode 后台服务而较慢（冷启动可达十余秒），后续调用通常很快。
 - 回放缓冲溢出后的屏幕快照取自服务端 `@xterm/headless` 镜像（保留 1000 行回滚 + 当前屏幕，快照最多输出 1000 行），因此客户端更早的完整回滚历史（默认 8000 行）在该场景下无法完全恢复；快照恢复后继续接收实时输出。
 - OSC 7501 当前仅建模 root record（无 `id` 或空 `id`）；带子记录 `id` 的上报会被忽略，`done / error` 映射为空闲并在提示/通知中保留原始状态文字，不新增独立状态筛选。Windows ConPTY 若过滤 OSC 7501 序列，则程序无法通过该协议上报，仍回退到进程/标题/屏幕/扩展识别。
 - 不做 SSH / 远程主机、agent 间编排。Git Worktree 仅管理本机仓库的 worktree（不支持远程仓库）；不能移除主工作区或当前工程所在的 worktree，移除 worktree 不会删除对应分支；创建的目标目录必须位于所有现有工作区之外且不能已存在。

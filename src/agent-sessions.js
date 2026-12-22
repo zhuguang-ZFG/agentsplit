@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { runCommandCapture } from './command-launch.js';
 
 const SESSION_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
 const MAX_META_BYTES = 512 * 1024;
@@ -369,7 +370,7 @@ export function readCodexSessionsForProcess(
  * `startedAt`: either a new session whose created/updated time is close to
  * process start, or a resumed older session updated around process start.
  */
-function selectSessionForProcess(sessions, startedAt, claimedSessionIds) {
+export function selectSessionForProcess(sessions, startedAt, claimedSessionIds) {
   const claimed =
     claimedSessionIds instanceof Set
       ? claimedSessionIds
@@ -389,6 +390,110 @@ function selectSessionForProcess(sessions, startedAt, claimedSessionIds) {
   });
   scored.sort((a, b) => a.score - b.score);
   return scored[0].session;
+}
+
+/**
+ * List recent OpenCode sessions for the project containing `cwd` via the
+ * official `opencode session list --format json` CLI. Returns [] when the CLI
+ * is unavailable, fails or returns malformed output.
+ */
+export async function readOpenCodeSessions(
+  cwd,
+  env = process.env,
+  { executable = '', timeout = 20000, run = null } = {},
+) {
+  const rawCwd = String(cwd || '').trim();
+  if (!rawCwd) return [];
+  const command = String(executable || env?.AGENTSPLIT_OPENCODE || 'opencode');
+  const args = ['session', 'list', '-n', '50', '--format', 'json'];
+  let result;
+  try {
+    if (typeof run === 'function') {
+      result = await run(command, args, { env, cwd: rawCwd, timeout });
+    } else {
+      result = await runCommandCapture(command, args, {
+        env,
+        cwd: rawCwd,
+        timeoutMs: timeout,
+        maxBuffer: 1024 * 1024,
+      });
+    }
+  } catch {
+    return [];
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(String(result?.stdout || '').trim() || '[]');
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const sessions = [];
+  const seen = new Set();
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const sessionId = typeof item.id === 'string' ? item.id.trim() : '';
+    if (!SESSION_ID_RE.test(sessionId) || seen.has(sessionId)) continue;
+    const created = Number(item.created);
+    const updated = Number(item.updated);
+    const createdAt = Number.isFinite(created) && created > 0 ? created : 0;
+    const updatedAt = Number.isFinite(updated) && updated > 0 ? updated : createdAt;
+    if (!createdAt && !updatedAt) continue;
+    seen.add(sessionId);
+    sessions.push({
+      sessionId,
+      path: null,
+      cwd: typeof item.directory === 'string' && item.directory ? item.directory : path.resolve(rawCwd),
+      createdAt,
+      updatedAt,
+      title: typeof item.title === 'string' ? item.title.slice(0, 120) : '',
+    });
+  }
+  sessions.sort(sortRecentFirst);
+  return sessions.slice(0, 50);
+}
+
+/**
+ * Find a resumable OpenCode session active around `startedAt`. A newly started
+ * pane claims the session created at startup; a resumed pane claims an older
+ * session whose `updated` timestamp moved after the process started.
+ */
+export async function findOpenCodeSessionResume({
+  cwd,
+  startedAt,
+  env = process.env,
+  claimedSessionIds = null,
+  executable = '',
+  timeout = 20000,
+  run = null,
+} = {}) {
+  const rawCwd = String(cwd || '').trim();
+  if (!rawCwd) return null;
+  const start = Number(startedAt);
+  const hasStart = Number.isFinite(start) && start > 0;
+  const sessions = await readOpenCodeSessions(rawCwd, env, { executable, timeout, run });
+  const active = hasStart
+    ? sessions.filter(
+        (session) =>
+          (session.createdAt && session.createdAt >= start - 5000) ||
+          (session.updatedAt && session.updatedAt >= start - 5000),
+      )
+    : sessions;
+  const chosen = selectSessionForProcess(active, hasStart ? start : 0, claimedSessionIds);
+  if (!chosen) return null;
+  return {
+    resumeSession: {
+      agent: 'opencode',
+      id: chosen.sessionId,
+      path: null,
+      source: 'opencode:session-list',
+    },
+    session: {
+      createdAt: chosen.createdAt || 0,
+      updatedAt: chosen.updatedAt || 0,
+      title: chosen.title || '',
+    },
+  };
 }
 
 /**

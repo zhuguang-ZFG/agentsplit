@@ -1676,7 +1676,7 @@ function openExternalSessionModal(session) {
     `命令行: ${session.commandLine || '—'}`,
   ].join('\n');
   const agentId = session.agent?.id || '';
-  const canResume = agentId === 'claude' || agentId === 'codex';
+  const canResume = agentId === 'claude' || agentId === 'codex' || agentId === 'opencode';
   const note = canResume
     ? 'AgentSplit 通过进程树与工作目录发现了它，但外部终端的 PTY 由其他应用托管，无法直接接管或镜像已有窗格。可在本应用中打开同一工程的新窗格，或继续此 agent 最近的会话。'
     : 'AgentSplit 通过进程树与工作目录发现了它，但外部终端的 PTY 由其他应用托管，无法直接接管或镜像已有窗格。可在本应用中打开同一工程的新窗格。';

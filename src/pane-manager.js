@@ -20,7 +20,7 @@ import {
 } from './shell-integration.js';
 import { ProcessSampler } from './processes.js';
 import { discoverProjectSessions, isPathInsideProject } from './sessions.js';
-import { findExternalSessionResume, readCodexSessions } from './agent-sessions.js';
+import { findExternalSessionResume, findOpenCodeSessionResume, readCodexSessions } from './agent-sessions.js';
 import { embitNeedsInit, embitMagpieRuntimeEnv, readEmbitSessions } from './embit.js';
 import { KittyGraphicsBridge } from './kitty.js';
 import { HerdrChannel } from './herdr-channel.js';
@@ -70,7 +70,7 @@ const EMPTY_OSC_EVENTS = Object.freeze({
   clipboardReads: EMPTY_LIST,
 });
 // Agents whose session reference can be restored via CLI arguments.
-const RESUMABLE_SESSION_AGENTS = new Set(['pi', 'omp', 'embit', 'claude', 'codex']);
+const RESUMABLE_SESSION_AGENTS = new Set(['pi', 'omp', 'embit', 'claude', 'codex', 'opencode']);
 const SESSION_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
 const PANE_HISTORY_VERSION = 1;
 const PANE_HISTORY_MAX_LINES = 1000;
@@ -205,6 +205,7 @@ export class PaneManager extends EventEmitter {
     this.recentPanePids = new Map();
     this.paneStateFile = options.paneStateFile ? path.resolve(options.paneStateFile) : null;
     this.restorePaneHistory = options.restorePaneHistory === true;
+    this.opencodeRun = typeof options.opencodeRun === 'function' ? options.opencodeRun : null;
     this.persistTimer = null;
     this.lastPersistedJson = null;
 
@@ -664,15 +665,7 @@ export class PaneManager extends EventEmitter {
     return claimed;
   }
 
-  /**
-   * Look up the latest Claude Code / Codex session created by an external
-   * agent process so it can be continued inside a new AgentSplit pane.
-   */
-  resolveExternalSessionResume({ agentId, cwd, startedAt, projectPath } = {}) {
-    const agent = String(agentId || '').trim();
-    if (agent !== 'claude' && agent !== 'codex') {
-      return { available: false, reason: 'unsupported-agent' };
-    }
+  _externalResumeScope({ cwd, projectPath } = {}) {
     let target;
     try {
       target = resolveWorkingDirectory(cwd, this.defaultCwd);
@@ -690,14 +683,52 @@ export class PaneManager extends EventEmitter {
         return { available: false, reason: 'outside-project' };
       }
     }
+    return { target };
+  }
+
+  /**
+   * Look up the latest Claude Code / Codex session created by an external
+   * agent process so it can be continued inside a new AgentSplit pane.
+   */
+  resolveExternalSessionResume({ agentId, cwd, startedAt, projectPath } = {}) {
+    const agent = String(agentId || '').trim();
+    if (agent !== 'claude' && agent !== 'codex') {
+      return { available: false, reason: 'unsupported-agent' };
+    }
+    const scope = this._externalResumeScope({ cwd, projectPath });
+    if (scope.available === false) return scope;
     const start = Number(startedAt);
     const found = findExternalSessionResume({
       adapterId: agent,
-      cwd: target,
+      cwd: scope.target,
       startedAt: Number.isFinite(start) && start > 0 ? start : 0,
       env: this.env,
       now: Date.now(),
       claimedSessionIds: this.claimedSessionIds(),
+    });
+    if (!found) return { available: false };
+    return { available: true, ...found };
+  }
+
+  /** Async external session lookup that also supports OpenCode's CLI listing. */
+  async resolveExternalSessionResumeAsync({ agentId, cwd, startedAt, projectPath } = {}) {
+    const agent = String(agentId || '').trim();
+    if (agent !== 'opencode') {
+      return this.resolveExternalSessionResume({ agentId, cwd, startedAt, projectPath });
+    }
+    const scope = this._externalResumeScope({ cwd, projectPath });
+    if (scope.available === false) return scope;
+    const adapter = this.runtime.catalog?.byId?.get?.('opencode');
+    const executable = this.env.AGENTSPLIT_OPENCODE || adapter?.executablePath || adapter?.command || 'opencode';
+    const start = Number(startedAt);
+    const found = await findOpenCodeSessionResume({
+      cwd: scope.target,
+      startedAt: Number.isFinite(start) && start > 0 ? start : 0,
+      env: this.env,
+      claimedSessionIds: this.claimedSessionIds(),
+      executable,
+      timeout: 20000,
+      run: this.opencodeRun,
     });
     if (!found) return { available: false };
     return { available: true, ...found };
@@ -1161,6 +1192,9 @@ export class PaneManager extends EventEmitter {
       } else if (adapter.id === 'codex' && resumeAgent === 'codex') {
         const sessionId = cleanResumeId(resume);
         if (sessionId) launch = `${launch} resume ${this._quoteArg(sessionId)}`;
+      } else if (adapter.id === 'opencode' && resumeAgent === 'opencode') {
+        const sessionId = cleanResumeId(resume);
+        if (sessionId) launch = `${launch} --session ${this._quoteArg(sessionId)}`;
       }
     } else if (adapter.id === 'claude' && pane?.claudeSessionId) {
       launch = `${launch} --session-id ${this._quoteArg(pane.claudeSessionId)}`;
@@ -1215,7 +1249,80 @@ export class PaneManager extends EventEmitter {
         };
       }
       pane.lastCodexSessionCheck = 0;
+    } else if (adapter?.id === 'opencode') {
+      const resume = pane.resumeSession?.agent === 'opencode' ? pane.resumeSession : null;
+      const resumeId = cleanResumeId(resume);
+      if (resumeId) {
+        pane.agentSession = {
+          agent: 'opencode',
+          id: resumeId,
+          path: null,
+          source: resume.source || 'opencode:resume',
+          updatedAt: Date.now(),
+        };
+      }
+      pane.lastOpenCodeSessionCheck = 0;
+      pane.openCodeSessionAttempts = 0;
+      pane.openCodeLastStatus = null;
+      pane.openCodeSessionCheckInFlight = false;
     }
+  }
+
+  _maybeTrackOpenCodeSession(pane) {
+    if (!pane || pane.deleted || !pane.running) return;
+    if (pane.requestedAdapterId !== 'opencode') return;
+    if (pane.agentSession?.agent === 'opencode' && cleanResumeId(pane.agentSession)) return;
+    if (pane.openCodeSessionCheckInFlight) return;
+    const startedAt = Number(pane.startedAt) || 0;
+    if (!startedAt) return;
+    const now = Date.now();
+    if (pane.status !== pane.openCodeLastStatus) {
+      pane.openCodeLastStatus = pane.status;
+      if (pane.status === 'working' || pane.status === 'blocked') {
+        pane.lastOpenCodeSessionCheck = 0;
+        pane.openCodeSessionAttempts = 0;
+      }
+    }
+    const activeStatus = pane.status === 'working' || pane.status === 'blocked';
+    const interval = activeStatus ? 1500 : 3000;
+    if (now - (Number(pane.lastOpenCodeSessionCheck) || 0) < interval) return;
+    const attempts = Number(pane.openCodeSessionAttempts) || 0;
+    if (attempts >= 80) return;
+    pane.lastOpenCodeSessionCheck = now;
+    pane.openCodeSessionAttempts = attempts + 1;
+    pane.openCodeSessionCheckInFlight = true;
+    const adapter = this.runtime.catalog?.byId?.get?.('opencode');
+    const executable = this.env.AGENTSPLIT_OPENCODE || adapter?.executablePath || adapter?.command || 'opencode';
+    findOpenCodeSessionResume({
+      cwd: pane.cwd,
+      startedAt,
+      env: this.env,
+      claimedSessionIds: this.claimedSessionIds(),
+      executable,
+      timeout: 8000,
+      run: this.opencodeRun,
+    })
+      .then((found) => {
+        if (this.closed || pane.deleted || !pane.running) return;
+        if (Number(pane.startedAt) !== startedAt) return;
+        if (pane.agentSession?.agent === 'opencode' && cleanResumeId(pane.agentSession)) return;
+        const id = cleanResumeId(found?.resumeSession);
+        if (!id || this.claimedSessionIds().has(id)) return;
+        pane.agentSession = {
+          agent: 'opencode',
+          id,
+          path: null,
+          source: 'opencode:session-list',
+          updatedAt: Date.now(),
+        };
+        pane.resumeSession = null;
+        this._schedulePersist();
+        this._emitPane(pane);
+      })
+      .catch(() => {})
+      .finally(() => {
+        pane.openCodeSessionCheckInFlight = false;
+      });
   }
 
   _maybeTrackCodexSession(pane) {
@@ -2673,6 +2780,7 @@ export class PaneManager extends EventEmitter {
       }
       this._maybeTrackEmbitSession(pane);
       this._maybeTrackCodexSession(pane);
+      this._maybeTrackOpenCodeSession(pane);
     } else {
       this._clearPendingIdle(pane);
       this._setStatus(pane, 'exited', 'none', null, false);
