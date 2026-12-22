@@ -1115,3 +1115,22 @@ html[data-ui-theme='dark'] .boot-card {
     border-left: 1px solid var(--border);
   }
 }
+
+/* Chrome refinement dark overrides */
+
+html[data-ui-theme='dark'] .sidebar > .status-summary {
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+
+html[data-ui-theme='dark'] .sidebar > .status-summary .summary-chip {
+  background: transparent;
+}
+
+html[data-ui-theme='dark'] .agent-row.st-working .row-dot,
+html[data-ui-theme='dark'] .agent-row.st-blocked .row-dot {
+  animation: none;
+  box-shadow: none;
+}

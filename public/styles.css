@@ -12606,3 +12606,299 @@ kbd {
     font-size: 10.5px;
   }
 }
+
+/* ------------------------------------------------------------ workbench chrome refinement */
+
+@media (forced-colors: none) {
+  .modal,
+  .modal-backdrop,
+  .toast {
+    animation: none;
+  }
+
+  .toast.is-leaving {
+    transform: none;
+    transition: opacity 0.12s linear;
+  }
+
+  .conn-pill[data-state='connecting'] .conn-dot,
+  .agent-row.st-working .row-dot,
+  .agent-row.st-blocked .row-dot,
+  .status-pill.st-working .status-dot,
+  .status-pill.st-blocked .status-dot,
+  .auto-dot,
+  .broadcast-pulse {
+    animation: none;
+    box-shadow: none;
+  }
+
+  .sidebar > .status-summary {
+    justify-content: flex-start;
+    gap: 10px;
+    height: auto;
+    margin: 0;
+    padding: 6px 12px;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .sidebar > .status-summary .summary-chip {
+    flex: 0 0 auto;
+    height: 20px;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    font-size: 10px;
+    font-weight: 550;
+  }
+
+  .side-head {
+    padding: 0 4px 6px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  .side-count,
+  .gh-count,
+  .menu-badge,
+  .gh-notify-badge {
+    min-width: 0;
+    height: auto;
+    padding: 0 4px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--surface-2);
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    line-height: 16px;
+    box-shadow: none;
+  }
+
+  .chip-btn,
+  .embit-chip,
+  .diag-status,
+  .agent-manage-badge,
+  .notify-mute-chip,
+  .pane-resource,
+  .pane-conflict {
+    border-color: var(--border);
+    border-radius: 3px;
+    background: var(--surface-2);
+    color: var(--text-dim);
+    box-shadow: none;
+  }
+
+  .chip-btn:hover {
+    border-color: var(--border-strong);
+    background: var(--surface-3);
+    color: var(--text);
+  }
+
+  .notify-mute-chip {
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+  }
+
+  .notify-mute-chip button {
+    border-radius: 2px;
+    background: transparent;
+    color: var(--text-faint);
+  }
+
+  .toast-accent {
+    border-radius: 1px;
+  }
+
+  .update-progress {
+    border-radius: 2px;
+    background: var(--surface-3);
+  }
+
+  .update-progress > span {
+    border-radius: 2px;
+    background: var(--accent);
+    transition: none;
+  }
+
+  .pane-scroll-bottom {
+    border-radius: 4px;
+    border-color: var(--border-strong);
+    background: var(--surface);
+    color: var(--text-dim);
+    box-shadow: none;
+  }
+
+  .gh-label {
+    padding: 0 4px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--surface-2);
+    color: var(--text-dim);
+    font-weight: 550;
+  }
+
+  .gh-row-dot.is-pr,
+  .gh-row-dot.is-issue,
+  .gh-row-dot.is-success,
+  .gh-row-dot.is-failure,
+  .gh-row-dot.is-running,
+  .gh-row-dot.is-commit {
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+
+  .gh-repo-icon,
+  .project-item-icon.is-gh {
+    width: 26px;
+    height: 26px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface-2);
+    color: var(--text-dim);
+  }
+
+  .project-item-icon.is-gh {
+    width: 24px;
+    height: 24px;
+  }
+
+  .git-commit-box,
+  .git-stash-box {
+    border-color: var(--border);
+    border-radius: 5px;
+    background: var(--surface-2);
+  }
+
+  .menu-label,
+  .magpie-plugin-subhead,
+  .settings-nav-group-label {
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  .onboarding-body {
+    gap: 8px;
+  }
+
+  .onboarding-steps {
+    gap: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .onboarding-step {
+    gap: 10px;
+    padding: 10px 2px;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
+  }
+
+  button.onboarding-step:hover {
+    border-color: var(--border);
+    background: var(--surface-2);
+  }
+
+  button.onboarding-step:hover .onboarding-step-go {
+    text-decoration: underline;
+  }
+
+  .onboarding-step-num {
+    width: 20px;
+    height: 20px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--surface-2);
+    color: var(--text-dim);
+    font-size: 10px;
+    font-weight: 600;
+  }
+
+  .onboarding-step-main strong {
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 620;
+  }
+
+  .onboarding-step-main span {
+    color: var(--text-dim);
+    font-size: 11.5px;
+  }
+
+  .onboarding-step-go {
+    color: var(--accent-strong);
+    font-size: 11px;
+  }
+
+  .onboarding-tip {
+    padding: 2px 0 2px 10px;
+    border: 0;
+    border-left: 2px solid var(--border-strong);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-faint);
+  }
+
+  .help-quick-step {
+    padding: 9px 10px;
+    border-color: var(--border);
+    border-radius: 4px;
+    background: var(--surface-2);
+  }
+
+  button.help-quick-step:hover {
+    border-color: var(--border-strong);
+    background: var(--surface-3);
+  }
+
+  .empty-logo {
+    width: 48px;
+    height: 48px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+  }
+
+  .empty-logo svg {
+    width: 26px;
+    height: 26px;
+  }
+
+  .empty-state h2 {
+    font-size: 20px;
+    font-weight: 650;
+    letter-spacing: 0;
+  }
+
+  .empty-state p {
+    max-width: 480px;
+    font-size: 12.5px;
+    line-height: 1.55;
+  }
+
+  .empty-steps {
+    gap: 6px;
+    margin-top: 14px;
+    width: min(640px, 100%);
+  }
+
+  .empty-step {
+    padding: 10px 12px;
+  }
+
+  .empty-step > span {
+    width: 20px;
+    height: 20px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+  }
+
+  .empty-step em {
+    font-style: normal;
+  }
+}
