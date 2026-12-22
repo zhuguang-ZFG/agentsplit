@@ -133,8 +133,9 @@ function securityHeaders(res) {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; font-src 'self' data:; base-uri 'none'; form-action 'none'",
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; base-uri 'none'; form-action 'none'",
   );
+  if (res.req?.bodyTooLarge) res.setHeader('Connection', 'close');
 }
 
 function sendJson(res, status, body) {
@@ -314,6 +315,75 @@ async function sendFile(req, res, filePath, method, cacheControl = 'no-cache') {
   stream.pipe(res);
 }
 
+const RECOVERABLE_ERROR_CODES = new Set([
+  'EPIPE',
+  'ECONNRESET',
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EIO',
+  'EBADF',
+  'ENOTCONN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ERR_STREAM_DESTROYED',
+  'ERR_STREAM_WRITE_AFTER_END',
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'ERR_SOCKET_CLOSED',
+  'ERR_IPC_CHANNEL_CLOSED',
+]);
+
+/** I/O errors on a single stream/socket/pty do not corrupt shared state. */
+export function isRecoverableProcessError(err) {
+  return Boolean(err && typeof err === 'object' && RECOVERABLE_ERROR_CODES.has(err.code));
+}
+
+/**
+ * Keep a long-lived server alive across stray stream errors and rejections.
+ * Other uncaught exceptions are tolerated until `maxFatal` occur within
+ * `windowMs`, after which `onFatal` is invoked to shut down cleanly.
+ */
+export function installProcessErrorGuards({
+  logger = console,
+  onFatal = () => process.exit(1),
+  maxFatal = 5,
+  windowMs = 60000,
+  target = process,
+  now = () => Date.now(),
+} = {}) {
+  const fatalTimes = [];
+  let fatalTriggered = false;
+  const describe = (err) => err?.stack || err?.message || String(err);
+  const onException = (err, origin) => {
+    if (isRecoverableProcessError(err)) {
+      logger.warn?.(`[agentsplit] ignored ${origin || 'uncaughtException'} (${err.code}): ${err.message}`);
+      return;
+    }
+    logger.error?.(`[agentsplit] ${origin || 'uncaughtException'}: ${describe(err)}`);
+    const time = now();
+    fatalTimes.push(time);
+    while (fatalTimes.length && time - fatalTimes[0] > windowMs) fatalTimes.shift();
+    if (fatalTimes.length >= maxFatal && !fatalTriggered) {
+      fatalTriggered = true;
+      logger.error?.(`[agentsplit] ${fatalTimes.length} uncaught exceptions within ${windowMs}ms; shutting down`);
+      try {
+        onFatal(err);
+      } catch {
+        target.exit?.(1);
+      }
+    }
+  };
+  const onRejection = (reason) => {
+    logger.error?.(`[agentsplit] unhandledRejection: ${describe(reason)}`);
+  };
+  target.on('uncaughtException', onException);
+  target.on('unhandledRejection', onRejection);
+  return () => {
+    target.off?.('uncaughtException', onException);
+    target.off?.('unhandledRejection', onRejection);
+  };
+}
+
 function readJsonBody(req, limit = 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
@@ -325,20 +395,24 @@ function readJsonBody(req, limit = 1024 * 1024) {
       chunks.length = 0;
       reject(err);
     };
-    req.on('data', (chunk) => {
+    const onData = (chunk) => {
       if (settled) return;
       size += chunk.length;
       if (size > limit) {
-        // Reject without destroying the socket so the handler can send a real
-        // 413 response; remaining body chunks are drained and discarded.
         const err = new Error('请求体过大');
         err.status = 413;
         err.code = 'BODY_TOO_LARGE';
+        // Stop buffering the rest of the upload; the handler still sends 413
+        // and `Connection: close` tears the socket down after the response.
+        req.off('data', onData);
+        req.pause();
+        req.bodyTooLarge = true;
         fail(err);
         return;
       }
       chunks.push(chunk);
-    });
+    };
+    req.on('data', onData);
     req.on('end', () => {
       if (settled) return;
       settled = true;
@@ -647,6 +721,9 @@ export async function startServer(options = {}) {
   });
 
   const handler = async (req, res) => {
+    res.on('finish', () => {
+      if (req.bodyTooLarge) req.socket?.destroy();
+    });
     let url;
     let pathname;
     try {
@@ -760,7 +837,9 @@ export async function startServer(options = {}) {
             url.searchParams.get('clearPanes') === '1' || url.searchParams.get('clearPanes') === 'true';
           sendJson(res, 200, { ok: true, clearPanes });
           setTimeout(() => {
-            Promise.resolve(options.onDaemonShutdown({ clearPanes })).catch(() => {});
+            Promise.resolve()
+              .then(() => options.onDaemonShutdown({ clearPanes }))
+              .catch((err) => logger.error?.(`[agentsplit] daemon shutdown failed: ${err?.message || err}`));
           }, 80);
           return;
         }
@@ -2028,7 +2107,7 @@ export async function startServer(options = {}) {
             const env = runtime.env || process.env;
             const info =
               agentId === 'embit'
-                ? describeEmbit(executable, target, env)
+                ? await describeEmbit(executable, target, env)
                 : agentId === 'omp'
                   ? await describeOmpAsync(executable, target, env)
                   : describePi(executable, target, env);
@@ -2072,7 +2151,7 @@ export async function startServer(options = {}) {
                   ? body.credentialStore
                   : undefined,
             });
-            sendJson(res, 200, { ...data, info: describeEmbit(executable, target, env) });
+            sendJson(res, 200, { ...data, info: await describeEmbit(executable, target, env) });
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || '配置 Embit 失败', code: err?.code });
           }
@@ -2095,7 +2174,7 @@ export async function startServer(options = {}) {
             const action = String(body.action || '').trim();
             let data;
             if (action === 'save') {
-              data = saveEmbitProjectCredential(executable, target, env, {
+              data = await saveEmbitProjectCredential(executable, target, env, {
                 apiKeyEnv: body.apiKeyEnv || 'EMBIT_API_KEY',
                 apiKey: body.apiKey,
                 credentialStore:
@@ -2104,16 +2183,16 @@ export async function startServer(options = {}) {
                     : undefined,
               });
             } else if (action === 'clear') {
-              data = clearEmbitProjectCredential(executable, target, env, {
+              data = await clearEmbitProjectCredential(executable, target, env, {
                 apiKeyEnv: body.apiKeyEnv || 'EMBIT_API_KEY',
               });
             } else if (action === 'secure') {
-              data = secureEmbitProjectCredential(executable, target, env);
+              data = await secureEmbitProjectCredential(executable, target, env);
             } else {
               sendJson(res, 400, { error: '不支持的 Embit 凭据操作', code: 'INVALID_CREDENTIAL_ACTION' });
               return;
             }
-            sendJson(res, 200, { ...data, info: describeEmbit(executable, target, env) });
+            sendJson(res, 200, { ...data, info: await describeEmbit(executable, target, env) });
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, {
               error: err?.message || '更新 Embit 凭据失败',
@@ -2136,7 +2215,7 @@ export async function startServer(options = {}) {
               sendJson(res, 400, { error: '未检测到 Embit 可执行文件', code: 'EMBIT_UNAVAILABLE' });
               return;
             }
-            const result = inspectEmbitDoctor(executable, target, env);
+            const result = await inspectEmbitDoctor(executable, target, env);
             sendJson(res, 200, result);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, {

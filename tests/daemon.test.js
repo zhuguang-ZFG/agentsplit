@@ -48,16 +48,16 @@ test('resolveDaemonConfigDir and checkDaemonHealth use env override and injected
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-daemon-'));
   try {
     assert.equal(resolveDaemonConfigDir({ env: { AGENTSPLIT_HOME: root }, home: root }), path.resolve(root));
-    const info = { baseUrl: 'http://127.0.0.1:4321' };
+    const info = { baseUrl: 'http://127.0.0.1:4321', token: 'tok', version: '1.0.0' };
     const calls = [];
     const ok = await checkDaemonHealth(info, {
-      fetchImpl: async (url) => {
-        calls.push(url);
-        return { ok: true };
+      fetchImpl: async (url, init) => {
+        calls.push([url, init.headers.Authorization]);
+        return { ok: true, json: async () => ({ serverId: 's1', version: '1.0.0' }) };
       },
     });
     assert.equal(ok, true);
-    assert.deepEqual(calls, ['http://127.0.0.1:4321/healthz']);
+    assert.deepEqual(calls, [['http://127.0.0.1:4321/api/state', 'Bearer tok']]);
     const failed = await checkDaemonHealth(info, {
       fetchImpl: async () => {
         throw new Error('refused');

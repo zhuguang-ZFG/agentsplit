@@ -1074,7 +1074,8 @@ export async function stashAction(
 }
 
 function splitUnifiedDiff(diff) {
-  const lines = String(diff || '').replace(/\r\n/g, '\n').split('\n');
+  // Split on LF only: a trailing CR is file content (CRLF files) and must reach `git apply` intact.
+  const lines = String(diff || '').split('\n');
   const starts = [];
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].startsWith('@@ ')) starts.push(i);

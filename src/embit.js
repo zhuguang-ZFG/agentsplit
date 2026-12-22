@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +9,7 @@ import { renameSyncWithRetry } from './file-store.js';
 import { resolveMagpieApiKey, resolveMagpieUrl } from './magpie.js';
 
 const PROVIDER_TYPES = new Set(['openai', 'openai_responses', 'kimi', 'anthropic']);
-const MODEL_RE = /^[A-Za-z0-9_.@+:/[\]-]{1,200}$/;
+const MODEL_RE = /^[A-Za-z0-9_.@+:/[\]][A-Za-z0-9_.@+:/[\]-]{0,199}$/;
 const API_KEY_ENV_RE = /^[A-Z_][A-Z0-9_]{1,60}$/;
 const MAX_CREDENTIAL_BYTES = 128 * 1024;
 const CREDENTIAL_ENTROPY = 'Embit.credentials.v1';
@@ -434,7 +434,26 @@ export function readEmbitConfig(agentExecutable, cwd, env = process.env) {
 
 const credentialCache = new Map();
 
-function runWindowsDpapi(inputBase64, action) {
+function runPowerShell(powershell, args, { input, env, timeout, maxBuffer }) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = execFile(
+        powershell,
+        args,
+        { encoding: 'utf8', windowsHide: true, timeout, maxBuffer, ...(env ? { env } : {}) },
+        (error, stdout) => resolve({ error, stdout: String(stdout || '') }),
+      );
+    } catch (error) {
+      resolve({ error, stdout: '' });
+      return;
+    }
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(input ?? '');
+  });
+}
+
+async function runWindowsDpapi(inputBase64, action) {
   if (process.platform !== 'win32' || !['Protect', 'Unprotect'].includes(action)) {
     throw new Error('Windows DPAPI credential protection is unavailable.');
   }
@@ -443,13 +462,13 @@ function runWindowsDpapi(inputBase64, action) {
     process.env.SystemRoot || 'C:/Windows',
     'System32/WindowsPowerShell/v1.0/powershell.exe',
   );
-  const result = spawnSync(
-    powershell,
-    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
-    { input: inputBase64, encoding: 'utf8', windowsHide: true, timeout: 15000, maxBuffer: 256 * 1024 },
-  );
-  const output = String(result.stdout || '').trim();
-  if (result.error || result.status !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(output)) {
+  const result = await runPowerShell(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
+    input: inputBase64,
+    timeout: 15000,
+    maxBuffer: 256 * 1024,
+  });
+  const output = result.stdout.trim();
+  if (result.error || !/^[A-Za-z0-9+/]+={0,2}$/.test(output)) {
     throw new Error('Windows DPAPI credential operation failed; the existing file has been preserved.');
   }
   return output;
@@ -459,8 +478,8 @@ const defaultCredentialCrypto = Object.freeze({
   protect(value) {
     return runWindowsDpapi(Buffer.from(String(value), 'utf8').toString('base64'), 'Protect');
   },
-  unprotect(ciphertext) {
-    const output = runWindowsDpapi(String(ciphertext), 'Unprotect');
+  async unprotect(ciphertext) {
+    const output = await runWindowsDpapi(String(ciphertext), 'Unprotect');
     return Buffer.from(output, 'base64').toString('utf8');
   },
 });
@@ -480,7 +499,7 @@ function invalidCredentialError() {
   return httpError(400, 'Embit 凭据文件不合法或无法解锁（保持原文件不变）', 'INVALID_CREDENTIALS');
 }
 
-function readCredentialStore(home, { strict = false, ...options } = {}) {
+async function readCredentialStore(home, { strict = false, ...options } = {}) {
   const file = path.join(home, 'credentials.json');
   let stat;
   try {
@@ -519,7 +538,7 @@ function readCredentialStore(home, { strict = false, ...options } = {}) {
       plain = credentialCache.get(cacheKey);
     } else {
       try {
-        plain = JSON.parse(codec.unprotect(parsed.ciphertext));
+        plain = JSON.parse(await codec.unprotect(parsed.ciphertext));
       } catch {
         if (strict) throw invalidCredentialError();
         return { data: null, source: null, file, error: true };
@@ -556,7 +575,7 @@ function resolveCredentialStore(existingSource, explicit, options = {}) {
   return process.platform === 'win32' ? 'windows-dpapi' : 'file';
 }
 
-function writeCredentialStore(home, store, storage = 'file', options = {}) {
+async function writeCredentialStore(home, store, storage = 'file', options = {}) {
   const file = path.join(home, 'credentials.json');
   const keys = Object.keys(store).filter((key) => CREDENTIAL_KEY_RE.test(key) && typeof store[key] === 'string' && store[key]);
   // Validate the parent before deleting the final credential as well as before writing.
@@ -589,7 +608,7 @@ function writeCredentialStore(home, store, storage = 'file', options = {}) {
         ? {
             schemaVersion: 1,
             storage,
-            ciphertext: credentialCodec(options).protect(JSON.stringify(values)),
+            ciphertext: await credentialCodec(options).protect(JSON.stringify(values)),
           }
         : values;
   } catch (err) {
@@ -609,11 +628,11 @@ function writeCredentialStore(home, store, storage = 'file', options = {}) {
   }
 }
 
-function localCredentialState(home, apiKeyEnv, options = {}) {
+async function localCredentialState(home, apiKeyEnv, options = {}) {
   if (!home || !API_KEY_ENV_RE.test(apiKeyEnv || '')) {
     return { present: false, source: 'missing', error: false, data: {} };
   }
-  const store = readCredentialStore(home, options);
+  const store = await readCredentialStore(home, options);
   if (!store.data) return { present: false, source: 'missing', error: Boolean(store.error), data: {} };
   return {
     present: typeof store.data[apiKeyEnv] === 'string' && Boolean(store.data[apiKeyEnv]),
@@ -631,7 +650,7 @@ function validateEmbitApiKey(apiKey) {
   return cleanKey;
 }
 
-export function saveEmbitProjectCredential(
+export async function saveEmbitProjectCredential(
   agentExecutable,
   cwd,
   env = process.env,
@@ -643,14 +662,14 @@ export function saveEmbitProjectCredential(
   const cleanKey = validateEmbitApiKey(apiKey);
   const options = { credentialCrypto };
   const home = embitProjectHome(path.resolve(agentExecutable), path.resolve(cwd || '.'), env);
-  const existing = readCredentialStore(home, { strict: true, ...options });
+  const existing = await readCredentialStore(home, { strict: true, ...options });
   const storage = resolveCredentialStore(existing.source, credentialStore, options);
   const store = { ...(existing.data || {}), [cleanKeyEnv]: cleanKey };
-  writeCredentialStore(home, store, storage, options);
+  await writeCredentialStore(home, store, storage, options);
   return { ok: true, apiKeyEnv: cleanKeyEnv, apiKeyPresent: true, credentialStore: storage };
 }
 
-export function clearEmbitProjectCredential(
+export async function clearEmbitProjectCredential(
   agentExecutable,
   cwd,
   env = process.env,
@@ -661,18 +680,18 @@ export function clearEmbitProjectCredential(
   if (!API_KEY_ENV_RE.test(cleanKeyEnv)) throw httpError(400, 'API Key 环境变量名不合法', 'INVALID_KEY_ENV');
   const options = { credentialCrypto };
   const home = embitProjectHome(path.resolve(agentExecutable), path.resolve(cwd || '.'), env);
-  const existing = readCredentialStore(home, { strict: true, ...options });
+  const existing = await readCredentialStore(home, { strict: true, ...options });
   const store = { ...(existing.data || {}) };
   const removed = Object.prototype.hasOwnProperty.call(store, cleanKeyEnv);
   if (removed) {
     delete store[cleanKeyEnv];
     const storage = resolveCredentialStore(existing.source, undefined, options);
-    writeCredentialStore(home, store, storage, options);
+    await writeCredentialStore(home, store, storage, options);
   }
   return { ok: true, removed, apiKeyEnv: cleanKeyEnv, apiKeyPresent: Boolean(env[cleanKeyEnv]) };
 }
 
-export function secureEmbitProjectCredential(
+export async function secureEmbitProjectCredential(
   agentExecutable,
   cwd,
   env = process.env,
@@ -684,18 +703,18 @@ export function secureEmbitProjectCredential(
     throw httpError(400, 'Windows DPAPI 仅在 Windows 上可用', 'INVALID_CREDENTIAL_STORE');
   }
   const home = embitProjectHome(path.resolve(agentExecutable), path.resolve(cwd || '.'), env);
-  const existing = readCredentialStore(home, { strict: true, ...options });
+  const existing = await readCredentialStore(home, { strict: true, ...options });
   if (existing.source === 'missing') {
     return { ok: true, migrated: false, credentialStore: 'missing' };
   }
   if (existing.source === 'windows-dpapi') {
     return { ok: true, migrated: false, credentialStore: 'windows-dpapi' };
   }
-  writeCredentialStore(home, existing.data || {}, 'windows-dpapi', options);
+  await writeCredentialStore(home, existing.data || {}, 'windows-dpapi', options);
   return { ok: true, migrated: true, credentialStore: 'windows-dpapi' };
 }
 
-export function copyEmbitProjectCredential({
+export async function copyEmbitProjectCredential({
   agentExecutable,
   fromCwd,
   toCwd,
@@ -711,22 +730,22 @@ export function copyEmbitProjectCredential({
   const fromHome = embitProjectHome(executable, path.resolve(fromCwd), env);
   const toHome = embitProjectHome(executable, path.resolve(toCwd), env);
   if (fromHome === toHome) return false;
-  const source = readCredentialStore(fromHome, options);
+  const source = await readCredentialStore(fromHome, options);
   const value = source.data && typeof source.data[cleanKeyEnv] === 'string' ? source.data[cleanKeyEnv] : '';
   if (!value) return false;
-  const target = readCredentialStore(toHome, { strict: true, ...options });
+  const target = await readCredentialStore(toHome, { strict: true, ...options });
   if (target.data && typeof target.data[cleanKeyEnv] === 'string' && target.data[cleanKeyEnv]) return false;
   const storage = resolveCredentialStore(
     target.source === 'missing' ? source.source : target.source,
     credentialStore,
     options,
   );
-  writeCredentialStore(toHome, { ...(target.data || {}), [cleanKeyEnv]: value }, storage, options);
+  await writeCredentialStore(toHome, { ...(target.data || {}), [cleanKeyEnv]: value }, storage, options);
   return true;
 }
 
 /** Read-only Embit installation/project readiness for the launch UI. */
-export function describeEmbit(agentExecutable, cwd, env = process.env, options = {}) {
+export async function describeEmbit(agentExecutable, cwd, env = process.env, options = {}) {
   const projectPath = path.resolve(cwd || '.');
   if (!agentExecutable) {
     return { installed: false, name: 'Embit', projectPath, initialized: false };
@@ -747,7 +766,7 @@ export function describeEmbit(agentExecutable, cwd, env = process.env, options =
   const stateRoot = path.resolve(projectPath, env.EMBIT_HOME || path.join(agentRoot, '.embit'));
   const localKey = envKeyPresent
     ? { present: false, source: 'missing', error: false }
-    : localCredentialState(projectHome, apiKeyEnv, { credentialCrypto: options.credentialCrypto });
+    : await localCredentialState(projectHome, apiKeyEnv, { credentialCrypto: options.credentialCrypto });
   const localSource = localKey.present ? localKey.source : null;
   const apiKeyPresent = envKeyPresent || localKey.present;
   const modelReady = Boolean(config.model && config.providerType && config.baseUrl);
@@ -1145,7 +1164,10 @@ function inspectEmbitToolchain(env = process.env) {
   };
 }
 
-function enumerateSerialPorts(env, options = {}) {
+const SERIAL_PORT_CACHE_MS = 5000;
+let serialPortCache = null;
+
+async function enumerateSerialPorts(env, options = {}) {
   if (Array.isArray(options.serialPorts)) {
     return { ports: [...new Set(options.serialPorts.map((port) => String(port).trim()).filter(Boolean))] };
   }
@@ -1161,19 +1183,25 @@ function enumerateSerialPorts(env, options = {}) {
       return { ports: [], warning: 'Windows PowerShell was not found; serial port enumeration is unavailable.' };
     }
     const script = '[Console]::Out.WriteLine(([System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object -Unique) -join "`n")';
-    const result = spawnSync(
-      powershell,
-      ['-NoProfile', '-NonInteractive', '-Command', script],
-      { env, timeout: 10000, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 },
-    );
-    if (result.error || result.status !== 0) {
-      return { ports: [], warning: 'Serial port enumeration failed.' };
+    if (serialPortCache && serialPortCache.powershell === powershell && Date.now() - serialPortCache.at < SERIAL_PORT_CACHE_MS) {
+      return serialPortCache.result;
     }
-    const ports = String(result.stdout || '')
-      .split(/\r?\n/)
-      .map((line) => line.trim().toUpperCase())
-      .filter((line) => /^COM\d{1,3}$/.test(line));
-    return { ports: [...new Set(ports)] };
+    const pending = runPowerShell(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+      env,
+      timeout: 10000,
+      maxBuffer: 64 * 1024,
+    }).then((res) => {
+      if (res.error) return { ports: [], warning: 'Serial port enumeration failed.' };
+      const ports = res.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim().toUpperCase())
+        .filter((line) => /^COM\d{1,3}$/.test(line));
+      return { ports: [...new Set(ports)] };
+    });
+    serialPortCache = { powershell, at: Date.now(), result: pending };
+    const result = await pending;
+    if (result.warning && serialPortCache?.result === pending) serialPortCache = null;
+    return result;
   }
   const ports = [];
   try {
@@ -1186,8 +1214,8 @@ function enumerateSerialPorts(env, options = {}) {
   return { ports: ports.sort() };
 }
 
-function inspectEmbitHardware(env = process.env, { projectInfo = {}, toolchain = null } = {}, options = {}) {
-  const serial = enumerateSerialPorts(env, options);
+async function inspectEmbitHardware(env = process.env, { projectInfo = {}, toolchain = null } = {}, options = {}) {
+  const serial = await enumerateSerialPorts(env, options);
   const summary = toolchain || inspectEmbitToolchain(env);
   const pythonEnvPath = summary.pythonEnvPath || null;
   const pythonBinDir = pythonEnvPath
@@ -1296,7 +1324,7 @@ function inspectEmbitHardware(env = process.env, { projectInfo = {}, toolchain =
   };
 }
 
-export function inspectEmbitDoctor(agentExecutable, cwd, env = process.env, options = {}) {
+export async function inspectEmbitDoctor(agentExecutable, cwd, env = process.env, options = {}) {
   if (!agentExecutable) throw httpError(400, '未检测到 Embit 可执行文件', 'EMBIT_UNAVAILABLE');
   const executable = path.resolve(agentExecutable);
   const projectPath = path.resolve(cwd || '.');
@@ -1313,12 +1341,12 @@ export function inspectEmbitDoctor(agentExecutable, cwd, env = process.env, opti
   const stateRoot = path.resolve(projectPath, env.EMBIT_HOME || path.join(agentRoot, '.embit'));
   const local = envKeyPresent
     ? { present: false, source: 'missing', error: false }
-    : localCredentialState(projectHome, apiKeyEnv, { credentialCrypto: options.credentialCrypto });
+    : await localCredentialState(projectHome, apiKeyEnv, { credentialCrypto: options.credentialCrypto });
   const apiKeyPresent = envKeyPresent || local.present;
   const modelReady = Boolean(config.model && config.providerType && config.baseUrl);
   const projectInfo = inspectEmbitProject(projectPath);
   const toolchain = inspectEmbitToolchain(env);
-  const hardware = inspectEmbitHardware(env, { projectInfo, toolchain }, options);
+  const hardware = await inspectEmbitHardware(env, { projectInfo, toolchain }, options);
   const gateway = readEmbitGatewaySummary(stateRoot);
   const nodePresent =
     Boolean(env.EMBIT_NODE && fs.existsSync(env.EMBIT_NODE)) ||
@@ -1456,7 +1484,7 @@ export async function testEmbitModel({
   let apiKey = typeof envKey === 'string' && envKey ? envKey : '';
   let apiKeySource = apiKey ? 'environment' : 'missing';
   if (!apiKey) {
-    const store = readCredentialStore(projectHome, { credentialCrypto });
+    const store = await readCredentialStore(projectHome, { credentialCrypto });
     if (!store.data) {
       return {
         ok: false,
@@ -1695,7 +1723,7 @@ export async function initializeAndConfigureEmbitProject({
   let credentialSaved = false;
   let credentialCopied = false;
   if (apiKey) {
-    saveEmbitProjectCredential(executable, projectPath, env, {
+    await saveEmbitProjectCredential(executable, projectPath, env, {
       apiKeyEnv: cleanKeyEnv,
       apiKey,
       credentialStore,
@@ -1703,7 +1731,7 @@ export async function initializeAndConfigureEmbitProject({
     });
     credentialSaved = true;
   } else if (credentialSourceProject) {
-    credentialCopied = copyEmbitProjectCredential({
+    credentialCopied = await copyEmbitProjectCredential({
       agentExecutable: executable,
       fromCwd: credentialSourceProject,
       toCwd: projectPath,

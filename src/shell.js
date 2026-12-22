@@ -82,6 +82,20 @@ function quotePosix(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
+/** Single-quoted PowerShell literal. PowerShell also treats U+2018-U+201B as single quotes. */
+export function quotePowerShellLiteral(value) {
+  return `'${String(value).replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&')}'`;
+}
+
+/** Single-quoted fish literal; fish honours `\\` and `\'` inside single quotes. */
+export function quoteFish(value) {
+  return `'${String(value).replace(/[\\']/g, '\\$&')}'`;
+}
+
+export function isFishShell(shell) {
+  return shell?.kind === 'fish' || shell?.basename === 'fish';
+}
+
 function scanShellTail(command) {
   let quote = '';
   let escaped = false;
@@ -164,8 +178,8 @@ export function buildSpawnSpec(shell, launchCommand = null, { env = process.env,
       const args = ['-NoLogo'];
       if (env.AGENTSPLIT_SHELL_NO_PROFILE === '1') args.push('-NoProfile');
       if (shellIntegration?.scriptPath) {
-        const scriptPath = String(shellIntegration.scriptPath).replace(/[\r\n]/g, '').replace(/'/g, "''");
-        args.push('-NoExit', '-Command', `. '${scriptPath}'`);
+        const scriptPath = String(shellIntegration.scriptPath).replace(/[\r\n]/g, '');
+        args.push('-NoExit', '-Command', `. ${quotePowerShellLiteral(scriptPath)}`);
       }
       return { file: shell.executable, args };
     }
@@ -181,13 +195,13 @@ export function buildSpawnSpec(shell, launchCommand = null, { env = process.env,
       args: ['--', 'bash', '-lc', withExec(command, 'exec bash -l')],
     };
   }
-  if (shell.kind === 'fish' || shell.basename === 'fish') {
+  if (isFishShell(shell)) {
     const args = ['-l'];
     if (!command && shellIntegration?.scriptPath) {
-      const scriptPath = String(shellIntegration.scriptPath).replace(/\\/g, '/').replace(/'/g, "\\'");
-      args.push('-C', `source '${scriptPath}'`);
+      const scriptPath = String(shellIntegration.scriptPath).replace(/\\/g, '/');
+      args.push('-C', `source ${quoteFish(scriptPath)}`);
     }
-    if (command) args.push('-c', withExec(command, `exec ${quotePosix(shell.executable)} -l`));
+    if (command) args.push('-c', withExec(command, `exec ${quoteFish(shell.executable)} -l`));
     return { file: shell.executable, args };
   }
 

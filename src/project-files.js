@@ -26,7 +26,23 @@ function hashBuffer(buffer) {
 
 function looksBinary(buffer) {
   const slice = buffer.subarray(0, Math.min(buffer.length, 8192));
-  return slice.includes(0) || slice.includes(0xff);
+  return buffer.includes(0) || slice.includes(0xff);
+}
+
+const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+
+function hasUtf8Bom(buffer) {
+  return buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf;
+}
+
+/** True when the bytes decode as UTF-8; `partial` tolerates a sequence cut off at the end. */
+function isValidUtf8(buffer, { partial = false } = {}) {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(buffer, { stream: partial });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function toPosix(value) {
@@ -429,6 +445,9 @@ export async function readProjectFile(
   }
   const binary = looksBinary(buffer);
   const truncated = stat.size > limit;
+  const utf8 = !binary && isValidUtf8(buffer, { partial: truncated });
+  const encoding = binary ? null : utf8 ? (hasUtf8Bom(buffer) ? 'utf-8-bom' : 'utf-8') : 'unknown';
+  const editable = !binary && !truncated && utf8;
   return {
     projectPath: root,
     file: rel,
@@ -436,7 +455,10 @@ export async function readProjectFile(
     bytesRead: buffer.length,
     truncated,
     binary,
-    hash: truncated || binary ? null : hashBuffer(buffer),
+    encoding,
+    editable,
+    // The client treats a null hash as read-only, so non-UTF-8 text stays previewable but not editable.
+    hash: editable ? hashBuffer(buffer) : null,
     mtimeMs: stat.mtimeMs,
     content: binary ? '' : buffer.toString('utf8'),
   };
@@ -476,10 +498,14 @@ async function writeProjectFileUnlocked(
   }
   const limit = Math.max(1024, Math.min(4 * 1024 * 1024, Number(maxBytes) || 2 * 1024 * 1024));
   if (stat.size > limit) throw httpError(413, '文件过大，无法在应用内编辑', 'FILE_TOO_LARGE');
-  const nextBuffer = Buffer.from(String(content ?? ''), 'utf8');
+  let nextBuffer = Buffer.from(String(content ?? ''), 'utf8');
   if (nextBuffer.length > limit) throw httpError(413, '保存内容过大', 'FILE_TOO_LARGE');
   const currentBuffer = await fsp.readFile(abs);
   if (looksBinary(currentBuffer)) throw httpError(400, '二进制文件不支持编辑', 'BINARY_FILE');
+  if (!isValidUtf8(currentBuffer)) {
+    throw httpError(400, '文件不是 UTF-8 编码，应用内保存会损坏内容', 'UNSUPPORTED_ENCODING');
+  }
+  if (hasUtf8Bom(currentBuffer) && !hasUtf8Bom(nextBuffer)) nextBuffer = Buffer.concat([UTF8_BOM, nextBuffer]);
   const currentHash = hashBuffer(currentBuffer);
   if (!force && expectedHash && String(expectedHash) !== currentHash) {
     throw httpError(409, '文件已被外部修改，请重新加载或强制保存', 'FILE_CHANGED', {
@@ -490,6 +516,7 @@ async function writeProjectFileUnlocked(
   const tempFile = `${abs}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
     await fsp.writeFile(tempFile, nextBuffer);
+    if (process.platform !== 'win32') await fsp.chmod(tempFile, stat.mode & 0o7777);
     await renameWithRetry(tempFile, abs);
   } catch (err) {
     await fsp.rm(tempFile, { force: true }).catch(() => {});
@@ -519,13 +546,71 @@ async function writeProjectFileUnlocked(
   };
 }
 
+/** Apply filename matching and include/exclude/type filters to raw `rg --null` output. */
+export function filterRgOutput(nameOutput, contentOutput, { query, caseSensitive, regex, maxResults, include, exclude, types }) {
+  const matcher = createFilterMatcher({ include, exclude, types });
+  const results = [];
+  let truncated = false;
+  const namePattern = regex ? new RegExp(query, caseSensitive ? '' : 'i') : null;
+  const needle = query.toLowerCase();
+  let nameOffset = 0;
+  let filesScanned = 0;
+  while (nameOffset < nameOutput.length) {
+    const end = nameOutput.indexOf('\0', nameOffset);
+    const file = toPosix(nameOutput.slice(nameOffset, end < 0 ? nameOutput.length : end)).replace(/^\.\//, '');
+    nameOffset = end < 0 ? nameOutput.length : end + 1;
+    if (!file || !matcher(file)) continue;
+    filesScanned += 1;
+    const nameMatches = namePattern
+      ? namePattern.test(file)
+      : caseSensitive
+        ? file.includes(query)
+        : file.toLowerCase().includes(needle);
+    if (!nameMatches) continue;
+    if (results.length >= maxResults) {
+      truncated = true;
+      continue;
+    }
+    results.push({ path: file, line: null, text: '', kind: 'filename' });
+  }
+  let contentOffset = 0;
+  while (contentOffset < contentOutput.length) {
+    // With --null, the path ends at NUL. Read the path before looking for
+    // the newline that ends the matching line; POSIX filenames may contain
+    // newlines and must not be split as output records.
+    const nul = contentOutput.indexOf('\0', contentOffset);
+    if (nul < 0) break;
+    const filePath = toPosix(contentOutput.slice(contentOffset, nul)).replace(/^\.\//, '');
+    const lineEnd = contentOutput.indexOf('\n', nul + 1);
+    let rawMatch = contentOutput.slice(nul + 1, lineEnd < 0 ? contentOutput.length : lineEnd);
+    if (rawMatch.endsWith('\r')) rawMatch = rawMatch.slice(0, -1);
+    contentOffset = lineEnd < 0 ? contentOutput.length : lineEnd + 1;
+    if (!rawMatch) continue;
+    if (results.length >= maxResults) {
+      truncated = true;
+      break;
+    }
+    const match = /^(\d+):(.*)$/.exec(rawMatch);
+    if (!match || !matcher(filePath)) continue;
+    results.push({
+      path: filePath,
+      line: Number(match[1]) || 1,
+      text: match[2].trim().slice(0, 240),
+      kind: 'content',
+    });
+  }
+  return { results, truncated, filesScanned };
+}
+
 function runNodeSearchWorker(root, query, maxResults, options, timeoutMs) {
+  return runSearchWorker({ mode: 'search', root, query, limit: maxResults, ...options }, timeoutMs);
+}
+
+function runSearchWorker(workerData, timeoutMs) {
   return new Promise((resolve, reject) => {
     let worker;
     try {
-      worker = new Worker(new URL('./project-files-worker.js', import.meta.url), {
-        workerData: { root, query, limit: maxResults, ...options },
-      });
+      worker = new Worker(new URL('./project-files-worker.js', import.meta.url), { workerData });
     } catch (err) {
       reject(httpError(500, `搜索失败：${err?.message || err}`, 'SEARCH_FAILED'));
       return;
@@ -624,6 +709,7 @@ export async function searchProjectFiles(
   };
   const rg = useRg ? findExecutable('rg', { env }) : null;
   if (!rg) return runNodeFallback();
+  let filtered;
   try {
     const globs = buildRgGlobs({ include: includeList, exclude: excludeList, types: typeList });
     const nameArgs = [
@@ -669,68 +755,36 @@ export async function searchProjectFiles(
       controller.abort();
       throw err;
     }
-    const results = [];
-    let truncated = false;
-    const namePattern = regex ? new RegExp(cleanQuery, caseSensitive ? '' : 'i') : null;
-    const needle = cleanQuery.toLowerCase();
-    const nameOutput = nameRes.stdout;
-    let nameOffset = 0;
-    let filesScanned = 0;
-    while (nameOffset < nameOutput.length) {
-      const end = nameOutput.indexOf('\0', nameOffset);
-      const file = toPosix(nameOutput.slice(nameOffset, end < 0 ? nameOutput.length : end)).replace(/^\.\//, '');
-      nameOffset = end < 0 ? nameOutput.length : end + 1;
-      if (!file || !matcher(file)) continue;
-      filesScanned += 1;
-      const nameMatches = namePattern
-        ? namePattern.test(file)
-        : caseSensitive
-          ? file.includes(cleanQuery)
-          : file.toLowerCase().includes(needle);
-      if (!nameMatches) continue;
-      if (results.length >= maxResults) {
-        truncated = true;
-        continue;
-      }
-      results.push({ path: file, line: null, text: '', kind: 'filename' });
-    }
-    const contentOutput = contentRes.stdout;
-    let contentOffset = 0;
-    while (contentOffset < contentOutput.length) {
-      // With --null, the path ends at NUL. Read the path before looking for
-      // the newline that ends the matching line; POSIX filenames may contain
-      // newlines and must not be split as output records.
-      const nul = contentOutput.indexOf('\0', contentOffset);
-      if (nul < 0) break;
-      const filePath = toPosix(contentOutput.slice(contentOffset, nul)).replace(/^\.\//, '');
-      const lineEnd = contentOutput.indexOf('\n', nul + 1);
-      let rawMatch = contentOutput.slice(nul + 1, lineEnd < 0 ? contentOutput.length : lineEnd);
-      if (rawMatch.endsWith('\r')) rawMatch = rawMatch.slice(0, -1);
-      contentOffset = lineEnd < 0 ? contentOutput.length : lineEnd + 1;
-      if (!rawMatch) continue;
-      if (results.length >= maxResults) {
-        truncated = true;
-        break;
-      }
-      const match = /^(\d+):(.*)$/.exec(rawMatch);
-      if (!match || !matcher(filePath)) continue;
-      results.push({
-        path: filePath,
-        line: Number(match[1]) || 1,
-        text: match[2].trim().slice(0, 240),
-        kind: 'content',
-      });
-    }
-    return {
-      projectPath: root,
+    const filterOptions = {
       query: cleanQuery,
-      results,
-      truncated,
-      filesScanned,
-      engine: 'rg',
-      filters,
+      caseSensitive: filters.caseSensitive,
+      regex: filters.regex,
+      maxResults,
+      include: includeList,
+      exclude: excludeList,
+      types: typeList,
     };
-  } catch {
+    // User regexes and glob-derived regexes can backtrack catastrophically;
+    // they must never run on the main event loop.
+    const needsWorker = Number(searchTimeoutMs) > 0 && (regex || includeList.length > 0 || excludeList.length > 0);
+    filtered = needsWorker
+      ? await runSearchWorker(
+          { mode: 'rg-filter', nameOutput: nameRes.stdout, contentOutput: contentRes.stdout, options: filterOptions },
+          searchTimeoutMs,
+        )
+      : filterRgOutput(nameRes.stdout, contentRes.stdout, filterOptions);
+  } catch (err) {
+    if (err?.code === 'SEARCH_TIMEOUT') throw err;
     return runNodeFallback();
   }
+  const { results, truncated, filesScanned } = filtered;
+  return {
+    projectPath: root,
+    query: cleanQuery,
+    results,
+    truncated,
+    filesScanned,
+    engine: 'rg',
+    filters,
+  };
 }

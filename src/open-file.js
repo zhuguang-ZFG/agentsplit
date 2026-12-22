@@ -17,6 +17,63 @@ function clampInt(value, fallback, max) {
   return Math.min(max, Math.trunc(n));
 }
 
+const DEFAULT_PATHEXT = '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC';
+const WINDOWS_LAUNCHABLE_EXTENSIONS = [
+  '.lnk', '.url', '.pif', '.scf', '.scr', '.cpl', '.hta', '.msi', '.msp', '.mst', '.msix', '.msixbundle',
+  '.appx', '.appxbundle', '.appinstaller', '.application', '.appref-ms', '.ps1', '.psm1', '.psd1', '.vb',
+  '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.wsc', '.reg', '.jar', '.chm', '.inf', '.gadget',
+  '.settingcontent-ms', '.library-ms', '.search-ms', '.searchconnector-ms', '.diagcab', '.xll', '.website',
+];
+const DARWIN_LAUNCHABLE_EXTENSIONS = [
+  '.app', '.command', '.tool', '.terminal', '.workflow', '.action', '.pkg', '.mpkg', '.scpt', '.scptd',
+  '.applescript', '.jar', '.webloc', '.inetloc', '.fileloc', '.prefpane', '.qlgenerator', '.saver',
+];
+const LINUX_LAUNCHABLE_EXTENSIONS = ['.desktop', '.appimage', '.run', '.jar'];
+
+/** Windows UNC / device paths reach the network or raw devices before any check can run. */
+export function isWindowsNetworkPath(value) {
+  return /^[\\/]{2}/.test(String(value || ''));
+}
+
+/** True when handing the file to the OS default opener would run it rather than open it. */
+export function isLaunchableFile(filePath, { platform = process.platform, env = process.env, mode = 0 } = {}) {
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  if (platform === 'win32') {
+    const pathext = String(env.PATHEXT || env.Pathext || DEFAULT_PATHEXT)
+      .split(';')
+      .map((item) => item.trim().toLowerCase())
+      .filter((item) => item.startsWith('.'));
+    return Boolean(ext) && (pathext.includes(ext) || WINDOWS_LAUNCHABLE_EXTENSIONS.includes(ext));
+  }
+  if ((Number(mode) & 0o111) !== 0) return true;
+  const list = platform === 'darwin' ? DARWIN_LAUNCHABLE_EXTENSIONS : LINUX_LAUNCHABLE_EXTENSIONS;
+  return Boolean(ext) && list.includes(ext);
+}
+
+function assertLocalPath(rawPath, resolved, platform) {
+  if (platform === 'win32' && (isWindowsNetworkPath(rawPath) || isWindowsNetworkPath(resolved))) {
+    throw httpError(403, '不允许打开网络（UNC）或设备路径', 'NETWORK_PATH_REFUSED');
+  }
+}
+
+function waitForLaunch(child, timeoutMs = 2000) {
+  if (!child || typeof child.once !== 'function') return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    // Node always emits 'spawn' or 'error'; the timer only covers injected stubs.
+    const timer = setTimeout(() => finish(true), timeoutMs);
+    timer.unref?.();
+    child.once('spawn', () => finish(true));
+    child.once('error', () => finish(false));
+  });
+}
+
 /**
  * Detect an installed VS Code–compatible editor CLI (`--goto file:line:col`).
  * `AGENTSPLIT_EDITOR` overrides auto-detection with an explicit executable path or command.
@@ -92,6 +149,7 @@ export async function openFileLocation(
   const rawPath = String(input.path || '');
   if (!rawPath) throw httpError(400, '缺少文件路径', 'INVALID_PATH');
   const filePath = path.resolve(rawPath);
+  assertLocalPath(rawPath, filePath, platform);
   let stat;
   try {
     stat = fs.statSync(filePath);
@@ -104,11 +162,12 @@ export async function openFileLocation(
   const column = clampInt(input.column, 1, 100000);
   const target = `${filePath}:${line}:${column}`;
 
-  const launch = (command, args, extraEnv) => {
+  const launch = async (command, args, extraEnv) => {
+    let child;
     try {
       const childEnv = extraEnv ? { ...process.env, ...env, ...extraEnv } : { ...process.env, ...env };
       const invocation = resolveCommandInvocation(command, args, { platform, env: childEnv });
-      const child = spawn(invocation.command, invocation.args, {
+      child = spawn(invocation.command, invocation.args, {
         detached: true,
         stdio: 'ignore',
         windowsHide: false,
@@ -116,16 +175,25 @@ export async function openFileLocation(
         ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
       child?.on?.('error', () => {});
-      child?.unref?.();
-      return true;
     } catch {
       return false;
     }
+    const ok = await waitForLaunch(child);
+    if (ok) child?.unref?.();
+    return ok;
   };
 
   const editor = resolveFileEditor({ env, platform });
-  if (editor && launch(editor.command, ['--goto', target])) {
+  if (editor && (await launch(editor.command, ['--goto', target]))) {
     return { ok: true, opener: 'editor', command: editor.command, file: filePath, line, column };
+  }
+
+  if (isLaunchableFile(filePath, { platform, env, mode: stat.mode })) {
+    throw httpError(
+      403,
+      `未检测到编辑器，且该文件类型交给系统默认程序会被直接执行，已拒绝打开：${filePath}`,
+      'EXECUTABLE_REFUSED',
+    );
   }
 
   let command;
@@ -144,7 +212,7 @@ export async function openFileLocation(
     command = 'xdg-open';
     args = [filePath];
   }
-  if (!launch(command, args, extraEnv)) throw httpError(500, '无法启动编辑器或系统默认打开方式', 'OPEN_FAILED');
+  if (!(await launch(command, args, extraEnv))) throw httpError(500, '无法启动编辑器或系统默认打开方式', 'OPEN_FAILED');
   return { ok: true, opener: 'default', command, file: filePath, line, column };
 }
 
@@ -159,6 +227,7 @@ export async function revealFileLocation(
   const rawPath = String(input.path || '');
   if (!rawPath) throw httpError(400, '缺少文件路径', 'INVALID_PATH');
   const targetPath = path.resolve(rawPath);
+  assertLocalPath(rawPath, targetPath, platform);
   let stat;
   try {
     stat = fs.statSync(targetPath);

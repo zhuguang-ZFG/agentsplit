@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import { serializeFileMutation, writeFileAtomic } from './file-store.js';
 
 const MAX_TEMPLATE_PANES = 6;
+const STORAGE_MAX_PANES = 32;
 const MAX_TEMPLATE_DEPTH = 8;
 const MAX_TEMPLATES = 50;
 
@@ -109,18 +110,33 @@ function sanitizeStoredTemplate(raw, options = {}) {
   };
 }
 
+/**
+ * `strict` is for read-modify-write paths: only a missing file counts as
+ * empty, so a locked or corrupt file is never overwritten.
+ */
 export async function readTemplateStore(filePath, options = {}) {
+  let text;
+  try {
+    text = await fsp.readFile(filePath, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT' || !options.strict) return { templates: [] };
+    throw httpError(503, `无法读取模板文件，已停止写入以免覆盖：${err?.message || err}`, 'TEMPLATES_UNREADABLE');
+  }
   let parsed;
   try {
-    parsed = JSON.parse(await fsp.readFile(filePath, 'utf8'));
+    parsed = JSON.parse(text);
   } catch {
-    return { templates: [] };
+    if (!options.strict) return { templates: [] };
+    throw httpError(500, `模板文件已损坏，请修复或移走后重试：${filePath}`, 'TEMPLATES_CORRUPT');
   }
   const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.templates) ? parsed.templates : [];
   const templates = list.map((item) => sanitizeStoredTemplate(item, options)).filter(Boolean);
   templates.sort((a, b) => b.updatedAt - a.updatedAt);
   return { templates };
 }
+
+// Writes keep templates saved under a larger pane limit; only listing filters by the current limit.
+const STORAGE_READ_OPTIONS = { maxPanes: STORAGE_MAX_PANES, strict: true };
 
 async function writeTemplateStore(filePath, templates) {
   const sorted = templates.slice().sort((a, b) => b.updatedAt - a.updatedAt);
@@ -150,7 +166,7 @@ async function saveTemplateUnlocked(
 ) {
   const cleanName = normalizeTemplateName(name);
   const cleanLayout = normalizeTemplateLayout(layout, { allowedAdapters, allowedShellProfiles, maxPanes });
-  const store = await readTemplateStore(filePath, { maxPanes });
+  const store = await readTemplateStore(filePath, STORAGE_READ_OPTIONS);
   const existingIndex = store.templates.findIndex((item) => item.name === cleanName);
   let saved;
   if (existingIndex >= 0) {
@@ -168,7 +184,7 @@ async function saveTemplateUnlocked(
 
 export function deleteTemplate(filePath, id, options = {}) {
   return serializeFileMutation(filePath, async () => {
-    const store = await readTemplateStore(filePath, options);
+    const store = await readTemplateStore(filePath, STORAGE_READ_OPTIONS);
     const index = store.templates.findIndex((item) => item.id === id);
     if (index < 0) return false;
     store.templates.splice(index, 1);

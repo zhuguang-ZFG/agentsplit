@@ -394,10 +394,10 @@ const BUILTIN_UPDATE_META = Object.freeze({
   claude: { kind: 'npm', package: '@anthropic-ai/claude-code' },
   codex: { kind: 'npm', package: '@openai/codex' },
   gemini: { kind: 'npm', package: '@google/gemini-cli' },
-  opencode: { kind: 'npm', package: '@opencode/cli' },
+  opencode: { kind: 'npm', package: 'opencode-ai' },
   cursor: { kind: 'self' },
   copilot: { kind: 'npm', package: '@github/copilot' },
-  amp: { kind: 'npm', package: '@ampcode/cli' },
+  amp: { kind: 'npm', package: '@sourcegraph/amp' },
   cline: { kind: 'npm', package: 'cline' },
   qwen: { kind: 'npm', package: '@qwen-code/qwen-code' },
   kilo: { kind: 'npm', package: '@kilocode/cli' },
@@ -666,11 +666,13 @@ export function findExecutable(command, options = {}) {
   };
 
   if (isWin) {
+    // .ps1 is never a candidate: CreateProcess cannot run it and the launch
+    // path only wraps .cmd/.bat, so resolving to it yields an unspawnable agent.
     const pathext = pathextText
       .split(';')
       .map((e) => e.trim().toLowerCase())
-      .filter(Boolean);
-    const extra = ['.exe', '.cmd', '.bat', '.com', '.ps1'].filter((e) => !pathext.includes(e));
+      .filter((e) => e && e !== '.ps1');
+    const extra = ['.exe', '.cmd', '.bat', '.com'].filter((e) => !pathext.includes(e));
     const exts = [...pathext, ...extra];
     const hasExt = /\.[a-z0-9]+$/i.test(raw);
     for (const dir of dirs) {

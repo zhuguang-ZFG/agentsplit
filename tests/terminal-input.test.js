@@ -147,11 +147,10 @@ test('findFileLinks detects quoted paths with spaces and file:// URIs', () => {
     line: 5,
     column: null,
   });
-  assert.deepEqual(parseFileUri('file://server/share/a.ts'), {
-    path: '//server/share/a.ts',
-    line: null,
-    column: null,
-  });
+  assert.equal(parseFileUri('file://server/share/a.ts'), null);
+  assert.equal(parseFileUri('file:////server/share/a.ts'), null);
+  assert.equal(parseFileUri('file:///%5C%5Cserver/share/a.ts'), null);
+  assert.equal(parseTerminalLinkUri('file://attacker.example/s/a.exe'), null);
   assert.equal(parseFileUri('https://example.com/a.ts'), null);
   assert.deepEqual(parseTerminalLinkUri('https://example.com/docs?q=1'), {
     kind: 'url',

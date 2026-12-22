@@ -1,6 +1,34 @@
-import { execFile, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+
+/**
+ * Quote one argument for a `cmd.exe /c` line that runs a batch file.
+ * cmd expands %VAR% even inside quotes; `%%cd:~,%` expands to an empty
+ * substring after a literal `%`, so the variable name never forms. Backslashes
+ * before a quote are doubled for the CRT argv parser, and quotes are doubled so
+ * cmd's quote state stays balanced when the batch file re-parses `%*`.
+ */
+export function quoteBatchArgument(value) {
+  const text = String(value);
+  if (/[\r\n\0]/.test(text)) {
+    throw new Error('批处理命令参数不能包含换行或空字符');
+  }
+  let out = '"';
+  let backslashes = 0;
+  for (const ch of text) {
+    if (ch === '\\') {
+      backslashes += 1;
+      out += ch;
+      continue;
+    }
+    if (ch === '"') out += `${'\\'.repeat(backslashes)}"`;
+    else if (ch === '%') out += '%%cd:~,';
+    backslashes = 0;
+    out += ch;
+  }
+  return `${out}${'\\'.repeat(backslashes)}"`;
+}
 
 /**
  * Return Node child_process spawn/execFile arguments for a command.
@@ -17,11 +45,10 @@ export function resolveCommandInvocation(
   if (platform !== 'win32' || !/\.(?:cmd|bat)$/i.test(String(command || ''))) {
     return { command, args: list, windowsVerbatimArguments: false };
   }
-  const quote = (value) => `"${String(value).replace(/"/g, '""')}"`;
-  const line = `"${[quote(command), ...list.map(quote)].join(' ')}"`;
+  const line = `"${[quoteBatchArgument(command), ...list.map(quoteBatchArgument)].join(' ')}"`;
   return {
     command: env?.ComSpec || process.env.ComSpec || 'cmd.exe',
-    args: ['/d', '/s', '/c', line],
+    args: ['/d', '/s', '/e:ON', '/v:OFF', '/c', line],
     windowsVerbatimArguments: true,
   };
 }
@@ -86,53 +113,87 @@ export function runCommandCapture(
   } = {},
 ) {
   const list = (Array.isArray(args) ? args : []).map((value) => String(value));
-  const invocation = resolveCommandInvocation(command, list, { platform, env });
   return new Promise((resolve, reject) => {
     let child;
     let timer = null;
     let settled = false;
-    const finish = (err, stdout, stderr) => {
+    let stdout = '';
+    let stderr = '';
+    const finish = (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (err) {
-        err.stdout = String(stdout || '');
-        err.stderr = String(stderr || '');
+        err.stdout = stdout;
+        err.stderr = stderr;
         reject(err);
         return;
       }
-      resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+      resolve({ stdout, stderr });
     };
     const detached = platform !== 'win32';
-    const verbatim = Boolean(windowsVerbatimArguments || invocation.windowsVerbatimArguments);
-    const options = {
-      env,
-      windowsHide: true,
-      detached,
-      maxBuffer,
-      encoding: 'utf8',
-      ...(cwd ? { cwd } : {}),
-      ...(verbatim ? { windowsVerbatimArguments: true } : {}),
-    };
+    let invocation;
     try {
-      child = execFile(invocation.command, invocation.args, options, (err, stdout, stderr) => {
-        finish(err, stdout, stderr);
+      invocation = resolveCommandInvocation(command, list, { platform, env });
+      const verbatim = Boolean(windowsVerbatimArguments || invocation.windowsVerbatimArguments);
+      child = spawn(invocation.command, invocation.args, {
+        env,
+        windowsHide: true,
+        detached,
+        ...(cwd ? { cwd } : {}),
+        ...(verbatim ? { windowsVerbatimArguments: true } : {}),
       });
     } catch (err) {
-      finish(err, '', '');
+      finish(err);
       return;
     }
-    const limit = Number(timeoutMs);
-    if (Number.isFinite(limit) && limit > 0) {
+    // Killing only the direct child would leave a cmd.exe-wrapped CLI running,
+    // so every failure path tears down the whole tree before settling.
+    const killTree = () => terminateProcessTree(child, { platform, env, processGroup: detached });
+    const limit = Math.max(0, Number(maxBuffer) || 0);
+    const append = (which, chunk) => {
+      if (settled) return;
+      if (which === 'stdout') stdout += chunk;
+      else stderr += chunk;
+      const size = which === 'stdout' ? stdout.length : stderr.length;
+      if (limit && size > limit) {
+        killTree();
+        const err = new RangeError(`${which} maxBuffer length exceeded`);
+        err.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+        err.killed = true;
+        finish(err);
+      }
+    };
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk) => append('stdout', chunk));
+    child.stderr?.on('data', (chunk) => append('stderr', chunk));
+    child.stdin?.on('error', () => {});
+    child.on('error', (err) => finish(err));
+    child.on('close', (code, signal) => {
+      if (code === 0) {
+        finish(null);
+        return;
+      }
+      const cmdText = [command, ...list].join(' ');
+      const err = new Error(`Command failed: ${cmdText}${stderr ? `\n${stderr}` : ''}`);
+      err.code = code;
+      err.signal = signal;
+      err.killed = Boolean(child.killed);
+      err.cmd = cmdText;
+      finish(err);
+    });
+    const timeLimit = Number(timeoutMs);
+    if (Number.isFinite(timeLimit) && timeLimit > 0) {
       timer = setTimeout(() => {
         if (settled) return;
-        terminateProcessTree(child, { platform, env, processGroup: detached });
-        const err = new Error(`命令超时（${limit}ms）`);
+        killTree();
+        const err = new Error(`命令超时（${timeLimit}ms）`);
         err.killed = true;
         err.code = 'ETIMEDOUT';
         err.timedOut = true;
-        finish(err, '', '');
-      }, limit);
+        finish(err);
+      }, timeLimit);
     }
   });
 }

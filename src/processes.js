@@ -677,6 +677,19 @@ export class ProcessSampler {
     child.stderr.on('data', (chunk) => {
       stderrTail = (stderrTail + chunk).slice(-500);
     });
+    child.stdin.on('error', (err) => {
+      if (this.worker !== child) return;
+      this.workerReady = false;
+      this.workerWarmedUp = false;
+      this.worker = null;
+      this.workerBlockedUntil = Date.now() + 3000;
+      this._rejectPending(new Error(`PowerShell stdin failed: ${err.message}`));
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+    });
     child.on('error', (err) => {
       if (this.worker !== child) return;
       this.workerReady = false;
@@ -723,7 +736,7 @@ export class ProcessSampler {
     this._rejectPending(new Error('PowerShell worker stopped'));
     if (!worker) return;
     try {
-      worker.stdin?.write('quit\n');
+      if (worker.stdin?.writable && !worker.stdin.destroyed) worker.stdin.write('quit\n');
     } catch {
       // ignore
     }
@@ -801,7 +814,7 @@ export class ProcessSampler {
           return;
         }
         const worker = this.worker;
-        if (!worker || !worker.stdin) {
+        if (!worker || !worker.stdin || !worker.stdin.writable || worker.stdin.destroyed) {
           reject(new Error('PowerShell worker not available'));
           return;
         }

@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startServer } from '../src/server.js';
+import { installProcessErrorGuards, startServer } from '../src/server.js';
 import {
   clearDaemonInfo,
   computeAppBuildId,
@@ -58,6 +58,12 @@ process.on('SIGTERM', () => {
 process.on('SIGINT', () => {
   shutdown().catch(() => process.exit(0));
 });
+installProcessErrorGuards({
+  logger: console,
+  onFatal: () => {
+    shutdown().catch(() => process.exit(1));
+  },
+});
 
 try {
   handle = await startServer({
@@ -76,6 +82,7 @@ try {
     pid: process.pid,
     port: handle.port,
     token,
+    serverId: handle.serverId,
     baseUrl: handle.baseUrl,
     url: handle.url,
     version,

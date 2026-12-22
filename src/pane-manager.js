@@ -9,7 +9,14 @@ import { PROGRAM_STATUS_QUERY_REPLY } from './program-status.js';
 import { executableKey } from './catalog.js';
 import { detectState } from './manifest.js';
 import { selectForegroundAgent, detectAgentFromSignals, identifyProcess } from './identity.js';
-import { resolveShell, buildSpawnSpec, resolveWorkingDirectory } from './shell.js';
+import {
+  resolveShell,
+  buildSpawnSpec,
+  resolveWorkingDirectory,
+  quotePowerShellLiteral,
+  quoteFish,
+  isFishShell,
+} from './shell.js';
 import { discoverShellProfiles, findShellProfile, publicShellProfile } from './shell-profiles.js';
 import { CommandMarkScanner } from './command-marks.js';
 import {
@@ -71,12 +78,24 @@ const EMPTY_OSC_EVENTS = Object.freeze({
 });
 // Agents whose session reference can be restored via CLI arguments.
 const RESUMABLE_SESSION_AGENTS = new Set(['pi', 'omp', 'embit', 'claude', 'codex', 'opencode']);
-const SESSION_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
+const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/;
 const PANE_HISTORY_VERSION = 1;
 const PANE_HISTORY_MAX_LINES = 1000;
 const PANE_HISTORY_MAX_CHARS = 192 * 1024;
 const PANE_HISTORY_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const PANE_HISTORY_MARKER = '\x1b[0;2m── [AgentSplit] 上次会话输出已恢复 ──\x1b[0m\r\n';
+const PANE_STATE_LOCK_REFRESH_MS = 30000;
+const PANE_STATE_LOCK_STALE_MS = 120000;
+
+function processAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
 
 function cleanResumeId(resume) {
   return resume && typeof resume.id === 'string' && SESSION_ID_RE.test(resume.id) ? resume.id : '';
@@ -84,7 +103,7 @@ function cleanResumeId(resume) {
 
 function embitResumeId(resume) {
   if (!resume || typeof resume !== 'object') return '';
-  if (typeof resume.id === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(resume.id)) return resume.id;
+  if (typeof resume.id === 'string' && SESSION_ID_RE.test(resume.id)) return resume.id;
   if (typeof resume.path === 'string' && resume.path) {
     const base = path.basename(resume.path.replace(/[\\/]+$/, ''));
     if (/^session_[A-Za-z0-9-]+$/i.test(base)) return base;
@@ -208,6 +227,11 @@ export class PaneManager extends EventEmitter {
     this.opencodeRun = typeof options.opencodeRun === 'function' ? options.opencodeRun : null;
     this.persistTimer = null;
     this.lastPersistedJson = null;
+    this.paneStateLockFile = this.paneStateFile ? `${this.paneStateFile}.lock` : null;
+    this.paneStateLockToken = crypto.randomUUID();
+    this.paneStateLockHeld = false;
+    this.paneStateLockTimer = null;
+    this.paneStateLockWarned = false;
 
     if (options.processSampler) {
       this.sampler = options.processSampler;
@@ -254,10 +278,96 @@ export class PaneManager extends EventEmitter {
     if (this.ownsSampler) this.sampler.setSuspended?.(!active);
   }
 
+  _writePaneStateLock(flag) {
+    const payload = JSON.stringify({ pid: process.pid, token: this.paneStateLockToken, updatedAt: Date.now() });
+    fs.writeFileSync(this.paneStateLockFile, payload, { encoding: 'utf8', mode: 0o600, flag });
+  }
+
+  _readPaneStateLock() {
+    try {
+      const stat = fs.statSync(this.paneStateLockFile);
+      const data = JSON.parse(fs.readFileSync(this.paneStateLockFile, 'utf8'));
+      return { ...data, mtimeMs: stat.mtimeMs };
+    } catch (err) {
+      return err?.code === 'ENOENT' ? null : { invalid: true, mtimeMs: 0 };
+    }
+  }
+
+  _paneStateLockIsStale(lock) {
+    if (!lock || lock.invalid) return true;
+    if (!processAlive(Number(lock.pid))) return true;
+    // Owners refresh the lock periodically, so an old mtime means a crashed
+    // owner whose PID has since been reused.
+    return Date.now() - Number(lock.mtimeMs || 0) > PANE_STATE_LOCK_STALE_MS;
+  }
+
+  /**
+   * Only one process may restore/write a given panes.json and its history
+   * directory; others run without persistence until the lock is released.
+   */
+  _ownsPaneState() {
+    if (!this.paneStateFile) return false;
+    if (this.paneStateLockHeld) return true;
+    if (this.closed) return false;
+    try {
+      fs.mkdirSync(path.dirname(this.paneStateLockFile), { recursive: true });
+    } catch {
+      // writeFileSync below reports the real error
+    }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        this._writePaneStateLock('wx');
+        const written = this._readPaneStateLock();
+        if (written?.token !== this.paneStateLockToken) return false;
+        this.paneStateLockHeld = true;
+        this.paneStateLockTimer = setInterval(() => {
+          try {
+            if (this._readPaneStateLock()?.token === this.paneStateLockToken) this._writePaneStateLock('w');
+          } catch {
+            // the next refresh retries
+          }
+        }, PANE_STATE_LOCK_REFRESH_MS);
+        this.paneStateLockTimer.unref?.();
+        return true;
+      } catch (err) {
+        if (err?.code !== 'EEXIST') {
+          this.logger?.warn?.(`[agentsplit] could not lock pane state: ${err.message}`);
+          return false;
+        }
+      }
+      const current = this._readPaneStateLock();
+      if (!this._paneStateLockIsStale(current)) break;
+      try {
+        fs.rmSync(this.paneStateLockFile, { force: true });
+      } catch {
+        break;
+      }
+    }
+    if (!this.paneStateLockWarned) {
+      this.paneStateLockWarned = true;
+      this.logger?.warn?.('[agentsplit] pane state is in use by another AgentSplit instance; restore/persist disabled');
+    }
+    return false;
+  }
+
+  _releasePaneStateLock() {
+    clearInterval(this.paneStateLockTimer);
+    this.paneStateLockTimer = null;
+    if (!this.paneStateLockHeld) return;
+    this.paneStateLockHeld = false;
+    try {
+      if (this._readPaneStateLock()?.token === this.paneStateLockToken) {
+        fs.rmSync(this.paneStateLockFile, { force: true });
+      }
+    } catch {
+      // a stale lock is detected by the next owner
+    }
+  }
+
   _clearPersistedPanes() {
     clearTimeout(this.persistTimer);
     this.persistTimer = null;
-    if (!this.paneStateFile) return;
+    if (!this._ownsPaneState()) return;
     for (const file of [this.paneStateFile, `${this.paneStateFile}.bak`]) {
       try {
         fs.rmSync(file, { force: true });
@@ -281,7 +391,7 @@ export class PaneManager extends EventEmitter {
 
   _clearPaneHistory() {
     const dir = this._paneHistoryDir();
-    if (!dir) return;
+    if (!dir || !this._ownsPaneState()) return;
     try {
       fs.rmSync(dir, { recursive: true, force: true });
     } catch {
@@ -291,7 +401,7 @@ export class PaneManager extends EventEmitter {
 
   _removePaneHistory(paneId) {
     const file = this._paneHistoryFile(paneId);
-    if (!file) return;
+    if (!file || !this._ownsPaneState()) return;
     try {
       fs.rmSync(file, { force: true });
     } catch {
@@ -333,7 +443,7 @@ export class PaneManager extends EventEmitter {
   }
 
   _savePaneHistory() {
-    if (!this.paneStateFile) return;
+    if (!this._ownsPaneState()) return;
     const dir = this._paneHistoryDir();
     if (!this.restorePaneHistory) {
       this._clearPaneHistory();
@@ -431,6 +541,7 @@ export class PaneManager extends EventEmitter {
       this._destroyPane(pane, { emit: false, keepHistory: true });
     }
     this.panes.clear();
+    this._releasePaneStateLock();
     this.herdrBridge?.close();
     if (this.ownsSampler) this.sampler.stop();
     else this.sampler.onSnapshot = null;
@@ -513,18 +624,39 @@ export class PaneManager extends EventEmitter {
     for (const proc of snapshot.values()) {
       if (!proc || !Number.isInteger(proc.pid)) continue;
       if (!children.has(proc.ppid)) children.set(proc.ppid, []);
-      children.get(proc.ppid).push(proc.pid);
+      children.get(proc.ppid).push(proc);
     }
-    const queue = [...(children.get(rootPid) || [])];
+    const rootCreatedAt = Number(snapshot.get(rootPid)?.createdAt) || 0;
+    const queue = (children.get(rootPid) || []).map((proc) => ({ proc, parentCreatedAt: rootCreatedAt }));
     const visited = new Set();
     while (queue.length) {
-      const pid = queue.shift();
+      const { proc, parentCreatedAt } = queue.shift();
+      const pid = proc.pid;
       if (pid === rootPid || visited.has(pid)) continue;
       visited.add(pid);
+      const createdAt = Number(proc.createdAt) || 0;
+      // A child older than its parent means the parent PID was reused; ppid
+      // links are not reliable on Windows.
+      if (createdAt && parentCreatedAt && createdAt + 1000 < parentCreatedAt) continue;
       result.push(pid);
-      for (const child of children.get(pid) || []) queue.push(child);
+      for (const child of children.get(pid) || []) queue.push({ proc: child, parentCreatedAt: createdAt });
     }
     return result;
+  }
+
+  /** Descendants that are safe to signal: requires a fresh snapshot that still shows this pane's root process. */
+  _killablePaneDescendants(pane, rootPid) {
+    const sampler = this.sampler;
+    if (!sampler?.enabled || !sampler.updatedAt) return EMPTY_LIST;
+    const maxAge = Math.max(5000, (Number(sampler.intervalMs) || 0) * 3);
+    if (Date.now() - sampler.updatedAt > maxAge) return EMPTY_LIST;
+    const root = sampler.snapshot?.get(rootPid);
+    if (!root) return EMPTY_LIST;
+    const startedAt = Number(pane?.startedAt) || 0;
+    const rootCreatedAt = Number(root.createdAt) || 0;
+    if (startedAt && rootCreatedAt && Math.abs(rootCreatedAt - startedAt) > 10000) return EMPTY_LIST;
+    if (startedAt && sampler.updatedAt < startedAt) return EMPTY_LIST;
+    return this._collectPaneProcessTreePids(rootPid);
   }
 
   _rememberPaneProcessTree(pane) {
@@ -555,7 +687,7 @@ export class PaneManager extends EventEmitter {
     // process first (for example with taskkill /T) removes node-pty's native
     // handle before ClosePseudoConsole runs, leaving conhost.exe and its pipes
     // alive and preventing the app/test process from exiting.
-    const descendants = this._collectPaneProcessTreePids(pid);
+    const descendants = this._killablePaneDescendants(pane, pid);
     if (process.platform !== 'win32') {
       try {
         process.kill(-pid, 'SIGHUP');
@@ -895,7 +1027,7 @@ export class PaneManager extends EventEmitter {
   }
 
   restorePersistedPanes() {
-    if (!this.paneStateFile) return 0;
+    if (!this._ownsPaneState()) return 0;
     const data = this._loadPersistedState();
     if (!data) return 0;
     const entries = Array.isArray(data?.panes) ? data.panes : [];
@@ -961,13 +1093,18 @@ export class PaneManager extends EventEmitter {
             id: session.id || null,
             source: session.source || null,
           };
-        } else if (pane.resumeSession && (pane.resumeSession.path || pane.resumeSession.id)) {
-          resumeSession = {
-            agent: pane.resumeSession.agent || null,
-            path: pane.resumeSession.path || null,
-            id: pane.resumeSession.id || null,
-            source: pane.resumeSession.source || null,
-          };
+        } else {
+          const fallback = [pane.resumeSession, pane.exitedSession].find(
+            (candidate) => candidate && (candidate.path || candidate.id),
+          );
+          if (fallback) {
+            resumeSession = {
+              agent: fallback.agent || null,
+              path: fallback.path || null,
+              id: fallback.id || null,
+              source: fallback.source || null,
+            };
+          }
         }
         return {
           id: pane.id,
@@ -993,15 +1130,15 @@ export class PaneManager extends EventEmitter {
   }
 
   _savePersistedPanes() {
-    if (!this.paneStateFile) return;
     clearTimeout(this.persistTimer);
     this.persistTimer = null;
+    if (!this._ownsPaneState()) return;
     const payload = JSON.stringify({ version: 2, panes: this._persistedPaneEntries() }, null, 2);
     if (payload === this.lastPersistedJson) return;
     const temp = `${this.paneStateFile}.${process.pid}.tmp`;
     try {
       fs.mkdirSync(path.dirname(this.paneStateFile), { recursive: true });
-      fs.writeFileSync(temp, payload);
+      fs.writeFileSync(temp, payload, { mode: 0o600 });
       try {
         if (fs.existsSync(this.paneStateFile)) fs.copyFileSync(this.paneStateFile, `${this.paneStateFile}.bak`);
       } catch {
@@ -1112,11 +1249,12 @@ export class PaneManager extends EventEmitter {
     if (this.shell.kind === 'powershell') {
       // PowerShell expands $ and backticks inside double quotes; single
       // quotes keep session paths/IDs with those characters literal.
-      return `'${text.replace(/'/g, "''")}'`;
+      return quotePowerShellLiteral(text);
     }
     if (this.shell.kind === 'cmd') {
       return `"${text.replace(/"/g, '""')}"`;
     }
+    if (isFishShell(this.shell)) return quoteFish(text);
     return `'${text.replace(/'/g, `'\\''`)}'`;
   }
 
@@ -1126,12 +1264,13 @@ export class PaneManager extends EventEmitter {
     if (this.shell.kind === 'powershell') {
       // Always use the call operator with a single-quoted path so spaces,
       // dollar signs, apostrophes and other PowerShell metacharacters work.
-      return `& '${exe.replace(/'/g, "''")}'`;
+      return `& ${quotePowerShellLiteral(exe)}`;
     }
     if (this.shell.kind === 'cmd') {
       // Quoting is always safe in cmd and protects spaces and metacharacters.
       return `"${exe}"`;
     }
+    if (isFishShell(this.shell)) return quoteFish(exe);
     return `'${exe.replace(/'/g, `'\\''`)}'`;
   }
 
@@ -1175,13 +1314,16 @@ export class PaneManager extends EventEmitter {
     const resume = pane?.resumeSession;
     if (resume) {
       const resumeAgent = resume.agent || pane?.identity?.agentId || null;
-      const pathExists = Boolean(resume.path && fs.existsSync(resume.path));
+      const pathExists = Boolean(
+        typeof resume.path === 'string' && path.isAbsolute(resume.path) && fs.existsSync(resume.path),
+      );
+      const resumeId = cleanResumeId(resume);
       if (adapter.id === 'pi' && resumeAgent === 'pi') {
         if (pathExists) launch = `${launch} --session ${this._quoteArg(resume.path)}`;
-        else if (resume.id) launch = `${launch} --session-id ${this._quoteArg(resume.id)}`;
+        else if (resumeId) launch = `${launch} --session-id ${this._quoteArg(resumeId)}`;
       } else if (adapter.id === 'omp' && resumeAgent === 'omp') {
         if (pathExists) launch = `${launch} --resume=${this._quoteArg(resume.path)}`;
-        else if (resume.id) launch = `${launch} --session-id=${this._quoteArg(resume.id)}`;
+        else if (resumeId) launch = `${launch} --session-id=${this._quoteArg(resumeId)}`;
       } else if (adapter.id === 'embit' && (resumeAgent === 'embit' || pane?.requestedAdapterId === 'embit')) {
         const sessionId = embitResumeId(resume);
         if (sessionId) launch = `${launch} --session ${this._quoteArg(sessionId)}`;
@@ -2604,8 +2746,8 @@ export class PaneManager extends EventEmitter {
         ? params.agent_session_path.slice(0, 600)
         : null;
     const sessionId =
-      typeof params.agent_session_id === 'string' && params.agent_session_id
-        ? params.agent_session_id.slice(0, 200)
+      typeof params.agent_session_id === 'string' && SESSION_ID_RE.test(params.agent_session_id)
+        ? params.agent_session_id
         : null;
     if (!sessionPath && !sessionId) return;
     const previous = pane.agentSession || {};
@@ -2863,6 +3005,7 @@ export class PaneManager extends EventEmitter {
     pane.exitedSession = pane.exitCode !== 0 && resumableExit ? resumableExit : null;
     pane.agentSession = null;
     pane.resumeSession = null;
+    this._schedulePersist();
     pane.reportProcessSeen = false;
     // Parse any buffered output before marking the pane exited so later
     // replay snapshots include the final screen.

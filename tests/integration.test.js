@@ -62,9 +62,13 @@ function spawnCli(options = {}) {
     AGENTSPLIT_PROCESS_INTERVAL_MS: '300',
     AGENTSPLIT_IDLE_SETTLE_MS: '250',
     AGENTSPLIT_MAGPIE_AUTOSTART: '0',
+    AGENTSPLIT_NO_TOKEN: '1',
     FAKE_CLAUDE_WORK_MS: '3000',
     ...extraEnv,
   };
+  for (const [key, value] of Object.entries(extraEnv)) {
+    if (value === undefined) delete env[key];
+  }
   // The test may run inside an AgentSplit pane. Do not inherit the host
   // daemon's desktop-only pane caps or Electron runtime markers.
   for (const key of [

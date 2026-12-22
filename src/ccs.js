@@ -564,15 +564,27 @@ export async function listCcsProviders({ env = process.env, home = env.USERPROFI
   };
 }
 
+/**
+ * Only a missing file counts as empty history; an unreadable or corrupt file
+ * throws so the rollback history is never overwritten.
+ */
 function readCcsImportHistory(file) {
   if (!file) return [];
+  let text;
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const batches = Array.isArray(parsed?.batches) ? parsed.batches : [];
-    return batches.filter((item) => item && typeof item === 'object' && typeof item.id === 'string');
-  } catch {
-    return [];
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return [];
+    throw httpError(503, `无法读取 CCS 导入历史：${err?.message || err}`, 'CCS_HISTORY_UNREADABLE');
   }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw httpError(500, `CCS 导入历史文件已损坏，请修复或移走后重试：${file}`, 'CCS_HISTORY_CORRUPT');
+  }
+  const batches = Array.isArray(parsed?.batches) ? parsed.batches : [];
+  return batches.filter((item) => item && typeof item === 'object' && typeof item.id === 'string');
 }
 
 function writeCcsImportHistory(file, batches) {
@@ -734,20 +746,28 @@ export async function importCcsProviders({
     }
   }
   let batchId = null;
+  let historyError = null;
   if (historyFile && imported.length) {
-    batchId = `ccs-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
-    const batches = readCcsImportHistory(historyFile);
-    batches.push({
-      id: batchId,
-      createdAt: Date.now(),
-      imported: imported.map((item) => ({ providerId: item.providerId, name: item.name })),
-      rolledBackAt: null,
-    });
-    writeCcsImportHistory(historyFile, batches.slice(-20));
+    try {
+      const batches = readCcsImportHistory(historyFile);
+      const nextId = `ccs-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+      batches.push({
+        id: nextId,
+        createdAt: Date.now(),
+        imported: imported.map((item) => ({ providerId: item.providerId, name: item.name })),
+        rolledBackAt: null,
+      });
+      writeCcsImportHistory(historyFile, batches.slice(-20));
+      batchId = nextId;
+    } catch (err) {
+      // The providers are already imported; report the history problem instead of failing the import.
+      historyError = `导入已完成，但未能记录回滚历史：${err?.message || err}`;
+    }
   }
   return {
     ok: failed.length === 0,
     batchId,
+    historyError,
     requested: cleanIds.length,
     imported,
     skipped,

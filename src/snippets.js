@@ -59,12 +59,23 @@ export function normalizeSnippets(raw) {
   return result;
 }
 
-export async function readSnippets(filePath) {
+/**
+ * `strict` is for read-modify-write paths: only a missing file counts as
+ * empty, so a locked or corrupt file is never overwritten with a partial list.
+ */
+export async function readSnippets(filePath, { strict = false } = {}) {
+  let text;
   try {
-    const raw = JSON.parse(await fsp.readFile(filePath, 'utf8'));
-    return normalizeSnippets(raw);
+    text = await fsp.readFile(filePath, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT' || !strict) return [];
+    throw httpError(503, `无法读取命令片段文件，已停止写入以免覆盖：${err?.message || err}`, 'SNIPPETS_UNREADABLE');
+  }
+  try {
+    return normalizeSnippets(JSON.parse(text));
   } catch {
-    return [];
+    if (!strict) return [];
+    throw httpError(500, `命令片段文件已损坏，请修复或移走后重试：${filePath}`, 'SNIPPETS_CORRUPT');
   }
 }
 
@@ -77,7 +88,7 @@ export function upsertSnippet(filePath, input) {
 }
 
 async function upsertSnippetUnlocked(filePath, input) {
-  const snippets = await readSnippets(filePath);
+  const snippets = await readSnippets(filePath, { strict: true });
   const inputId = typeof input?.id === 'string' ? input.id.trim() : '';
   const index = inputId ? snippets.findIndex((item) => item.id === inputId) : -1;
   if (inputId && !ID_RE.test(inputId)) throw httpError(400, '片段 ID 不合法', 'INVALID_SNIPPET_ID');
@@ -101,7 +112,7 @@ export function deleteSnippet(filePath, id) {
   return serializeFileMutation(filePath, async () => {
     const cleanId = typeof id === 'string' ? id.trim() : '';
     if (!ID_RE.test(cleanId)) throw httpError(400, '片段 ID 不合法', 'INVALID_SNIPPET_ID');
-    const snippets = await readSnippets(filePath);
+    const snippets = await readSnippets(filePath, { strict: true });
     const next = snippets.filter((item) => item.id !== cleanId);
     if (next.length === snippets.length) throw httpError(404, '命令片段不存在', 'SNIPPET_NOT_FOUND');
     await writeSnippets(filePath, next);

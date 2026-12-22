@@ -118,6 +118,7 @@ export class KittyGraphicsBridge {
     this.transfer = null;
     this.pending = '';
     this.discardApc = false;
+    this.discardTail = '';
   }
 
   reset() {
@@ -128,6 +129,7 @@ export class KittyGraphicsBridge {
     this.transfer = null;
     this.pending = '';
     this.discardApc = false;
+    this.discardTail = '';
   }
 
   /**
@@ -144,10 +146,16 @@ export class KittyGraphicsBridge {
     }
     const out = [];
     if (this.discardApc) {
-      const end = text.indexOf(APC_END);
-      if (end === -1) return { data: '', responses };
-      text = text.slice(end + APC_END.length);
+      const discarded = this.discardTail + text;
+      const end = discarded.indexOf(APC_END);
+      if (end === -1) {
+        this.discardTail = discarded.endsWith('\x1b') ? '\x1b' : '';
+        return { data: '', responses };
+      }
+      text = discarded.slice(end + APC_END.length);
       this.discardApc = false;
+      this.discardTail = '';
+      if (!text) return { data: '', responses };
     }
     text = this.pending + text;
     this.pending = '';
@@ -262,9 +270,10 @@ export class KittyGraphicsBridge {
       const image = { png: decoded.png };
       let id = positiveInt(control.i);
       let assignedNumber = null;
-      if (!id && control.I) {
+      const imageNumber = positiveInt(control.I);
+      if (!id && imageNumber) {
         id = this.nextId++;
-        assignedNumber = String(control.I);
+        assignedNumber = String(imageNumber);
         this.imageNumbers.set(assignedNumber, id);
       } else if (id) {
         this.nextId = Math.max(this.nextId, id + 1);
@@ -287,7 +296,7 @@ export class KittyGraphicsBridge {
     }
     if (action === 'p') {
       let id = positiveInt(control.i);
-      if (!id && control.I) id = this.imageNumbers.get(String(control.I)) || 0;
+      if (!id && positiveInt(control.I)) id = this.imageNumbers.get(String(positiveInt(control.I))) || 0;
       const image = id ? this.images.get(id) : null;
       if (!image) {
         this._reply(control, false, 'ENOENT:No such image', responses);

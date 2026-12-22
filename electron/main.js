@@ -12,10 +12,12 @@ import {
   computeAppBuildId,
   daemonMatchesApp,
   daemonPaths,
+  isLikelyDaemonProcess,
   isProcessAlive,
   readDaemonInfo,
   resolveDaemonConfigDir,
 } from '../src/daemon.js';
+import { isRendererPermissionAllowed, isTrustedAppOrigin, normalizeUpdateFeedUrl } from './security.js';
 import { writeFileAtomicSync } from '../src/file-store.js';
 import {
   clampZoom,
@@ -40,6 +42,7 @@ const {
   globalShortcut,
   Notification,
   Tray,
+  session,
 } = electron;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -108,6 +111,7 @@ let lastUpdateNotifiedVersion = null;
 let appUrl = null;
 let appBaseUrl = null;
 let magpiePanelWindow = null;
+let magpiePanelOrigin = '';
 let windowState = normalizeWindowState(null);
 let windowStateFile = null;
 let windowStateSaveTimer = null;
@@ -418,7 +422,18 @@ function loadAutoUpdater() {
 }
 
 function initializeAutoUpdater() {
-  if (!updaterInitPromise) updaterInitPromise = initAutoUpdater();
+  if (!updaterInitPromise) {
+    updaterInitPromise = initAutoUpdater().then(
+      (result) => {
+        if (!result) updaterInitPromise = null;
+        return result;
+      },
+      (err) => {
+        updaterInitPromise = null;
+        throw err;
+      },
+    );
+  }
   return updaterInitPromise;
 }
 
@@ -527,12 +542,17 @@ async function initAutoUpdater() {
     error: (...args) => console.error('[updater]', ...args),
     debug: () => {},
   };
-  const feedOverride = String(process.env.AGENTSPLIT_UPDATE_FEED_URL || '').trim();
-  if (feedOverride) {
-    try {
-      autoUpdater.setFeedURL({ provider: 'generic', url: feedOverride.replace(/\/+$/, '') });
-    } catch (err) {
-      console.warn('[updater] 自定义更新源无效：', err?.message || err);
+  const feedOverrideRaw = String(process.env.AGENTSPLIT_UPDATE_FEED_URL || '').trim();
+  if (feedOverrideRaw) {
+    const feedOverride = normalizeUpdateFeedUrl(feedOverrideRaw);
+    if (!feedOverride) {
+      console.warn('[updater] 自定义更新源必须使用 https（http 仅允许本机地址），已忽略：', feedOverrideRaw);
+    } else {
+      try {
+        autoUpdater.setFeedURL({ provider: 'generic', url: feedOverride });
+      } catch (err) {
+        console.warn('[updater] 自定义更新源无效：', err?.message || err);
+      }
     }
   }
   autoUpdater.on('checking-for-update', () => {
@@ -708,15 +728,10 @@ async function installUpdate() {
         }
         return !isProcessAlive(info.pid);
       };
-      if (!(await waitForExit(3000)) && isProcessAlive(info.pid)) {
-        try {
-          process.kill(info.pid, 'SIGTERM');
-        } catch {
-          // The process may have exited between the liveness check and signal.
-        }
+      if (!(await waitForExit(3000)) && (await terminateDaemonPid(info.pid))) {
         await waitForExit(2000);
       }
-      if (isProcessAlive(info.pid)) {
+      if (await daemonPidIsOurs(info.pid)) {
         return setUpdateState({
           status: 'downloaded',
           message: '\u540e\u53f0\u670d\u52a1\u6ca1\u6709\u5173\u95ed\uff0c\u5c1a\u672a\u542f\u52a8\u66f4\u65b0\u5b89\u88c5',
@@ -849,6 +864,32 @@ function daemonContext() {
   return { configDir, ...daemonPaths(configDir) };
 }
 
+function ownElectronPids() {
+  try {
+    return app.getAppMetrics().map((metric) => metric.pid);
+  } catch {
+    return [];
+  }
+}
+
+function daemonPidIsOurs(pid) {
+  return isLikelyDaemonProcess(pid, { execPath: process.execPath, excludePids: ownElectronPids() });
+}
+
+async function terminateDaemonPid(pid) {
+  if (!(await daemonPidIsOurs(pid))) {
+    console.warn(`[agentsplit] PID ${pid} is not an AgentSplit daemon (PID reused?); not signalling it`);
+    return false;
+  }
+  try {
+    process.kill(pid, 'SIGTERM');
+    return true;
+  } catch {
+    // The process may have exited between the check and the signal.
+    return false;
+  }
+}
+
 async function requestDaemonShutdown(info, { clearPanes = false } = {}) {
   if (!info?.baseUrl || !info?.token) return false;
   try {
@@ -893,23 +934,18 @@ async function ensureDaemonServer() {
         if (!isProcessAlive(existing.pid) || attempt === 2) break;
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
-      if (isProcessAlive(existing.pid)) {
-        // Keep a live, matching-version daemon even when /healthz timed out.
-        // Under heavy multi-pane output the event loop can stall long enough
-        // to miss probes while PTYs are still healthy; killing the daemon here
-        // would terminate every active terminal.
+      if (await daemonPidIsOurs(existing.pid)) {
+        // Keep a live, matching-version daemon even when the health probe timed
+        // out. Under heavy multi-pane output the event loop can stall long
+        // enough to miss probes while PTYs are still healthy; killing the
+        // daemon here would terminate every active terminal.
         console.warn('[agentsplit] daemon health probe timed out; keeping live daemon and panes');
         return existing;
       }
     }
     if (isProcessAlive(existing.pid)) {
       const stopped = await requestDaemonShutdown(existing);
-      if (!stopped && isProcessAlive(existing.pid)) {
-        try {
-          process.kill(existing.pid, 'SIGTERM');
-        } catch {
-          // ignore
-        }
+      if (!stopped && isProcessAlive(existing.pid) && (await terminateDaemonPid(existing.pid))) {
         await new Promise((resolve) => setTimeout(resolve, 350));
       }
     }
@@ -964,12 +1000,8 @@ async function ensureDaemonServer() {
     if (child && child.exitCode !== null && child.exitCode !== undefined) break;
   }
   const bad = readDaemonInfo(infoFile);
-  if (bad && isProcessAlive(bad.pid) && !(await checkDaemonHealth(bad, { timeoutMs: 500 }))) {
-    try {
-      process.kill(bad.pid, 'SIGTERM');
-    } catch {
-      // ignore
-    }
+  if (bad && !(await checkDaemonHealth(bad, { timeoutMs: 500 }))) {
+    if (isProcessAlive(bad.pid)) await terminateDaemonPid(bad.pid);
     clearDaemonInfo(infoFile);
   }
   return null;
@@ -986,10 +1018,10 @@ function startDaemonWatchdog() {
       consecutiveHealthFailures = 0;
       return;
     }
-    if (info && isProcessAlive(info.pid)) {
+    if (info && (await daemonPidIsOurs(info.pid))) {
       consecutiveHealthFailures += 1;
       // Never replace a live daemon solely because health probes timed out:
-      // a busy multi-pane daemon can miss /healthz while its PTYs keep
+      // a busy multi-pane daemon can miss probes while its PTYs keep
       // running, and shutting it down would exit every terminal pane.
       if (consecutiveHealthFailures === 3) {
         console.warn('[agentsplit] daemon health probe timed out; keeping daemon and panes alive');
@@ -1031,12 +1063,7 @@ async function stopDaemonProcess() {
   daemonWatchdogTimer = null;
   const stopped = await requestDaemonShutdown(info, { clearPanes: true });
   if (!stopped) {
-    if (isProcessAlive(info.pid)) {
-      try {
-        process.kill(info.pid, 'SIGTERM');
-      } catch {
-        // ignore
-      }
+    if (isProcessAlive(info.pid) && (await terminateDaemonPid(info.pid))) {
       // Wait for the daemon process itself to exit: a graceful SIGTERM handler
       // saves pane state during close, and unlinking before it finishes would
       // let the just-stopped daemon recreate panes.json.
@@ -1113,9 +1140,53 @@ function resolveStartupCwd() {
   return process.cwd();
 }
 
+function isTrustedIpcSender(event) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (!event || event.sender !== mainWindow.webContents) return false;
+  try {
+    const frame = event.senderFrame;
+    if (!frame || frame.parent) return false;
+    return isTrustedAppOrigin(frame.url, appBaseUrl);
+  } catch {
+    return false;
+  }
+}
+
+function handleTrustedIpc(channel, listener) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!isTrustedIpcSender(event)) {
+      console.warn(`[agentsplit] rejected IPC "${channel}" from untrusted sender`);
+      throw new Error('IPC sender is not trusted');
+    }
+    return listener(event, ...args);
+  });
+}
+
+function installPermissionHandlers() {
+  const ses = session.defaultSession;
+  const requestingUrlOf = (webContents, url) => {
+    if (url) return url;
+    try {
+      return webContents?.getURL() || '';
+    } catch {
+      return '';
+    }
+  };
+  const allowed = (webContents, permission, url) =>
+    isRendererPermissionAllowed(permission, requestingUrlOf(webContents, url), appBaseUrl, {
+      panelOrigin: magpiePanelOrigin,
+    });
+  ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    callback(allowed(webContents, permission, details?.requestingUrl));
+  });
+  ses.setPermissionCheckHandler((webContents, permission, requestingOrigin) =>
+    allowed(webContents, permission, requestingOrigin),
+  );
+}
+
 function registerIpc() {
-  ipcMain.handle('clipboard:read', () => clipboard.readText());
-  ipcMain.handle('clipboard:readImage', async () => {
+  handleTrustedIpc('clipboard:read', () => clipboard.readText());
+  handleTrustedIpc('clipboard:readImage', async () => {
     try {
       const items = await clipboard.read();
       for (const item of items || []) {
@@ -1145,24 +1216,24 @@ function registerIpc() {
       return null;
     }
   });
-  ipcMain.handle('clipboard:write', async (_event, text) => {
+  handleTrustedIpc('clipboard:write', async (_event, text) => {
     await clipboard.writeText(String(text ?? ''));
     return true;
   });
-  ipcMain.handle('app:openExternal', async (_event, url) => {
+  handleTrustedIpc('app:openExternal', async (_event, url) => {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
       await shell.openExternal(url);
       return true;
     }
     return false;
   });
-  ipcMain.handle('app:info', () => ({
+  handleTrustedIpc('app:info', () => ({
     isDesktop: true,
     platform: process.platform,
     version: app.getVersion(),
     electron: process.versions.electron,
   }));
-  ipcMain.handle('app:setUiTheme', (_event, payload = {}) => {
+  handleTrustedIpc('app:setUiTheme', (_event, payload = {}) => {
     const preference = ['light', 'dark', 'system'].includes(payload?.preference) ? payload.preference : 'system';
     const resolved = payload?.resolved === 'dark' ? 'dark' : 'light';
     try {
@@ -1186,7 +1257,7 @@ function registerIpc() {
       shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
     };
   });
-  ipcMain.handle('dialog:pickDirectory', async (_event, options = {}) => {
+  handleTrustedIpc('dialog:pickDirectory', async (_event, options = {}) => {
     const owner = BrowserWindow.getFocusedWindow() || mainWindow;
     const result = await dialog.showOpenDialog(owner || undefined, {
       title: typeof options.title === 'string' ? options.title : '选择工程文件夹',
@@ -1197,7 +1268,7 @@ function registerIpc() {
     if (result.canceled || !result.filePaths?.length) return null;
     return result.filePaths[0];
   });
-  ipcMain.handle('dialog:saveTextFile', async (_event, options = {}) => {
+  handleTrustedIpc('dialog:saveTextFile', async (_event, options = {}) => {
     try {
       const content = String(options?.content ?? '');
       const bytes = Buffer.byteLength(content, 'utf8');
@@ -1223,21 +1294,21 @@ function registerIpc() {
       return { ok: false, error: String(err?.message || err) };
     }
   });
-  ipcMain.handle('window:getState', () => windowStateSnapshot());
-  ipcMain.handle('window:setZoom', (_event, value) => applyZoom(value));
-  ipcMain.handle('window:stepZoom', (_event, delta) => stepZoom(delta));
-  ipcMain.handle('window:setFullscreen', (_event, enabled) => setFullscreen(enabled));
-  ipcMain.handle('window:setAlwaysOnTop', (_event, enabled) => setAlwaysOnTop(enabled));
-  ipcMain.handle('window:moveToNextDisplay', () => moveToNextDisplay());
-  ipcMain.handle('window:resetPosition', () => resetWindowPosition());
-  ipcMain.handle('window:setGlobalShortcuts', (_event, enabled) => {
+  handleTrustedIpc('window:getState', () => windowStateSnapshot());
+  handleTrustedIpc('window:setZoom', (_event, value) => applyZoom(value));
+  handleTrustedIpc('window:stepZoom', (_event, delta) => stepZoom(delta));
+  handleTrustedIpc('window:setFullscreen', (_event, enabled) => setFullscreen(enabled));
+  handleTrustedIpc('window:setAlwaysOnTop', (_event, enabled) => setAlwaysOnTop(enabled));
+  handleTrustedIpc('window:moveToNextDisplay', () => moveToNextDisplay());
+  handleTrustedIpc('window:resetPosition', () => resetWindowPosition());
+  handleTrustedIpc('window:setGlobalShortcuts', (_event, enabled) => {
     try {
       return { ok: true, state: applyGlobalShortcuts(enabled) };
     } catch (err) {
       return { ok: false, error: err?.message || '无法注册全局快捷键', state: windowStateSnapshot() };
     }
   });
-  ipcMain.handle('app:notify', (_event, payload = {}) => {
+  handleTrustedIpc('app:notify', (_event, payload = {}) => {
     try {
       if (!Notification.isSupported()) return false;
       const { title, body, paneId, silent } = normalizeNotificationPayload(payload);
@@ -1260,7 +1331,7 @@ function registerIpc() {
       return false;
     }
   });
-  ipcMain.handle('magpie:openPanel', async (_event, targetUrl) => {
+  handleTrustedIpc('magpie:openPanel', async (_event, targetUrl) => {
     let parsed;
     try {
       parsed = new URL(String(targetUrl || ''));
@@ -1270,6 +1341,7 @@ function registerIpc() {
     if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1') {
       return { ok: false, error: '只允许打开本机 Magpie 管理页面' };
     }
+    magpiePanelOrigin = parsed.origin;
     if (magpiePanelWindow && !magpiePanelWindow.isDestroyed()) {
       magpiePanelWindow.loadURL(parsed.toString());
       if (magpiePanelWindow.isMinimized()) magpiePanelWindow.restore();
@@ -1298,7 +1370,7 @@ function registerIpc() {
       return { action: 'deny' };
     });
     magpiePanelWindow.webContents.on('will-navigate', (event, target) => {
-      if (!isSameOrigin(target, parsed.origin)) {
+      if (!isSameOrigin(target, magpiePanelOrigin)) {
         event.preventDefault();
         if (/^https?:\/\//i.test(target)) shell.openExternal(target).catch(() => {});
       }
@@ -1321,12 +1393,12 @@ function registerIpc() {
     magpiePanelWindow.loadURL(parsed.toString());
     return { ok: true };
   });
-  ipcMain.handle('daemon:stop', () => stopDaemonProcess());
-  ipcMain.handle('tray:update', (_event, payload = {}) => updateTrayState(payload || {}));
-  ipcMain.handle('update:getStatus', () => updateSnapshot());
-  ipcMain.handle('update:check', () => checkForUpdates({ manual: true }));
-  ipcMain.handle('update:download', () => downloadUpdate());
-  ipcMain.handle('update:install', () => installUpdate());
+  handleTrustedIpc('daemon:stop', () => stopDaemonProcess());
+  handleTrustedIpc('tray:update', (_event, payload = {}) => updateTrayState(payload || {}));
+  handleTrustedIpc('update:getStatus', () => updateSnapshot());
+  handleTrustedIpc('update:check', () => checkForUpdates({ manual: true }));
+  handleTrustedIpc('update:download', () => downloadUpdate());
+  handleTrustedIpc('update:install', () => installUpdate());
 }
 
 function createWindow(url, origin) {
@@ -1537,6 +1609,7 @@ if (gotLock) {
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
     loadWindowState();
+    installPermissionHandlers();
     registerIpc();
     try {
       try {

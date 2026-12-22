@@ -90,17 +90,45 @@ function expandHome(raw, home) {
   return path.resolve(value);
 }
 
-function defaultRun(command, args, { env, cwd, timeout = 30000 } = {}) {
+const DEFAULT_MAX_BUFFER = 4 * 1024 * 1024;
+
+function defaultRun(command, args, { env, cwd, timeout = 30000, maxBuffer = DEFAULT_MAX_BUFFER } = {}) {
   return runCommandCapture(command, args, {
     env: env || process.env,
     cwd,
     timeoutMs: timeout,
-    maxBuffer: 4 * 1024 * 1024,
+    maxBuffer,
   });
 }
 
 function isCommandMissing(err) {
   return err?.code === 'ENOENT';
+}
+
+function isMaxBufferError(err) {
+  return err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || /maxBuffer/i.test(String(err?.message || ''));
+}
+
+/**
+ * Run a command whose output is only shown truncated: hitting the capture
+ * limit keeps the partial stdout instead of failing the whole request.
+ */
+async function runForTruncatedOutput(run, command, args, options, maxBytes) {
+  try {
+    const res = await run(command, args, { ...options, maxBuffer: Math.max(DEFAULT_MAX_BUFFER, maxBytes * 2) });
+    return { stdout: String(res?.stdout || ''), overflow: false };
+  } catch (err) {
+    if (isMaxBufferError(err) && typeof err?.stdout === 'string' && err.stdout) {
+      return { stdout: err.stdout, overflow: true };
+    }
+    throw err;
+  }
+}
+
+function truncateUtf8(text, maxBytes) {
+  const buffer = Buffer.from(String(text || ''), 'utf8');
+  if (buffer.length <= maxBytes) return { text: buffer.toString('utf8'), truncated: false };
+  return { text: buffer.subarray(0, maxBytes).toString('utf8'), truncated: true };
 }
 
 function isTimeout(err) {
@@ -834,7 +862,7 @@ export async function getPullRequestDetails(rawPath, number, { env = process.env
   let truncated = false;
   let diffError = null;
   const [diffResult, inlineResult, labelsResult] = await Promise.all([
-    run(gh, ['pr', 'diff', String(prNumber)], ghOptions(env, gitRoot)).then(
+    runForTruncatedOutput(run, gh, ['pr', 'diff', String(prNumber)], ghOptions(env, gitRoot), maxDiffBytes).then(
       (res) => ({ ok: true, res }),
       (err) => ({ ok: false, err }),
     ),
@@ -856,13 +884,9 @@ export async function getPullRequestDetails(rawPath, number, { env = process.env
     ),
   ]);
   if (diffResult.ok) {
-    const buffer = Buffer.from(diffResult.res.stdout || '', 'utf8');
-    if (buffer.length > maxDiffBytes) {
-      diff = buffer.subarray(0, maxDiffBytes).toString('utf8');
-      truncated = true;
-    } else {
-      diff = buffer.toString('utf8');
-    }
+    const cut = truncateUtf8(diffResult.res.stdout, maxDiffBytes);
+    diff = cut.text;
+    truncated = cut.truncated || diffResult.res.overflow;
   } else {
     diffError = commandFailure(diffResult.err);
   }
@@ -1148,7 +1172,7 @@ export async function listGithubNotifications(
   const auth = await checkGhAuth({ env, run, gh });
   if (!auth.authenticated) {
     return {
-      available: true,
+      available: auth.available !== false,
       authenticated: false,
       reason: auth.reason || '未登录 GitHub CLI',
       notifications: [],
@@ -1279,14 +1303,16 @@ export async function getWorkflowRunDetails(
   let logError = null;
   if (failedConclusion || failedJob) {
     try {
-      const res = await run(gh, ['run', 'view', idText, '-R', repo.fullName, '--log-failed'], ghOptions(env, gitRoot, 60000));
-      const buffer = Buffer.from(res.stdout || '', 'utf8');
-      if (buffer.length > maxLogBytes) {
-        failedLog = buffer.subarray(0, maxLogBytes).toString('utf8');
-        logTruncated = true;
-      } else {
-        failedLog = buffer.toString('utf8');
-      }
+      const res = await runForTruncatedOutput(
+        run,
+        gh,
+        ['run', 'view', idText, '-R', repo.fullName, '--log-failed'],
+        ghOptions(env, gitRoot, 60000),
+        maxLogBytes,
+      );
+      const cut = truncateUtf8(res.stdout, maxLogBytes);
+      failedLog = cut.text;
+      logTruncated = cut.truncated || res.overflow;
     } catch (err) {
       logError = commandFailure(err);
     }

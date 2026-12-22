@@ -77,22 +77,22 @@ test('readEmbitConfig parses model, provider and Magpie usage from config.toml',
   }
 });
 
-test('describeEmbit reports environment and local-file credentials for the configured key env', () => {
+test('describeEmbit reports environment and local-file credentials for the configured key env', async () => {
   const ctx = setupProject(BASE_CONFIG.replace('EMBIT_API_KEY', 'CUSTOM_KEY'));
   try {
-    const missing = describeEmbit(ctx.executable, ctx.project, ctx.env);
+    const missing = await describeEmbit(ctx.executable, ctx.project, ctx.env);
     assert.equal(missing.initialized, true);
     assert.equal(missing.modelConfigured, true);
     assert.equal(missing.apiKeyEnv, 'CUSTOM_KEY');
     assert.equal(missing.apiKeyPresent, false);
     assert.equal(missing.apiKeySource, 'missing');
 
-    const fromEnv = describeEmbit(ctx.executable, ctx.project, { ...ctx.env, CUSTOM_KEY: 'env-secret' });
+    const fromEnv = await describeEmbit(ctx.executable, ctx.project, { ...ctx.env, CUSTOM_KEY: 'env-secret' });
     assert.equal(fromEnv.apiKeyPresent, true);
     assert.equal(fromEnv.apiKeySource, 'environment');
 
     fs.writeFileSync(path.join(ctx.home, 'credentials.json'), JSON.stringify({ CUSTOM_KEY: 'local-secret' }));
-    const fromFile = describeEmbit(ctx.executable, ctx.project, ctx.env);
+    const fromFile = await describeEmbit(ctx.executable, ctx.project, ctx.env);
     assert.equal(fromFile.apiKeyPresent, true);
     assert.equal(fromFile.apiKeySource, 'local-file');
   } finally {
@@ -100,12 +100,12 @@ test('describeEmbit reports environment and local-file credentials for the confi
   }
 });
 
-test('Embit project credentials save, clear, copy and reject unsafe files', () => {
+test('Embit project credentials save, clear, copy and reject unsafe files', async () => {
   const ctx = setupProject(BASE_CONFIG);
   const targetProject = path.join(ctx.root, 'project-target');
   fs.mkdirSync(targetProject, { recursive: true });
   try {
-    const saved = saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+    const saved = await saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
       apiKeyEnv: 'EMBIT_API_KEY',
       apiKey: ' secret-token ',
       credentialStore: 'file',
@@ -114,9 +114,9 @@ test('Embit project credentials save, clear, copy and reject unsafe files', () =
     assert.equal(saved.apiKeyPresent, true);
     const file = path.join(ctx.home, 'credentials.json');
     assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).EMBIT_API_KEY, 'secret-token');
-    assert.equal(describeEmbit(ctx.executable, ctx.project, ctx.env).apiKeySource, 'local-file');
+    assert.equal((await describeEmbit(ctx.executable, ctx.project, ctx.env)).apiKeySource, 'local-file');
 
-    const copied = copyEmbitProjectCredential({
+    const copied = await copyEmbitProjectCredential({
       agentExecutable: ctx.executable,
       fromCwd: ctx.project,
       toCwd: targetProject,
@@ -125,9 +125,9 @@ test('Embit project credentials save, clear, copy and reject unsafe files', () =
       credentialStore: 'file',
     });
     assert.equal(copied, true);
-    assert.equal(describeEmbit(ctx.executable, targetProject, ctx.env).apiKeySource, 'local-file');
+    assert.equal((await describeEmbit(ctx.executable, targetProject, ctx.env)).apiKeySource, 'local-file');
     assert.equal(
-      copyEmbitProjectCredential({
+      await copyEmbitProjectCredential({
         agentExecutable: ctx.executable,
         fromCwd: ctx.project,
         toCwd: targetProject,
@@ -137,31 +137,31 @@ test('Embit project credentials save, clear, copy and reject unsafe files', () =
       false,
     );
 
-    const cleared = clearEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+    const cleared = await clearEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
       apiKeyEnv: 'EMBIT_API_KEY',
     });
     assert.equal(cleared.removed, true);
     assert.equal(fs.existsSync(file), false);
-    assert.throws(
-      () =>
-        saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+    await assert.rejects(
+      async () =>
+        await saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
           apiKeyEnv: 'EMBIT_API_KEY',
           apiKey: '',
         }),
       (err) => err.status === 400 && err.code === 'INVALID_API_KEY',
     );
-    assert.throws(
-      () =>
-        saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+    await assert.rejects(
+      async () =>
+        await saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
           apiKeyEnv: 'bad-key',
           apiKey: 'value',
         }),
       (err) => err.status === 400 && err.code === 'INVALID_KEY_ENV',
     );
     fs.mkdirSync(file);
-    assert.throws(
-      () =>
-        saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+    await assert.rejects(
+      async () =>
+        await saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
           apiKeyEnv: 'EMBIT_API_KEY',
           apiKey: 'value',
         }),
@@ -173,10 +173,10 @@ test('Embit project credentials save, clear, copy and reject unsafe files', () =
   }
 });
 
-test('clearing credentials rejects a symlinked project credential directory without deleting its target', () => {
+test('clearing credentials rejects a symlinked project credential directory without deleting its target', async () => {
   const ctx = setupProject(BASE_CONFIG);
   try {
-    saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+    await saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
       apiKeyEnv: 'EMBIT_API_KEY',
       apiKey: 'preserve-this-secret',
       credentialStore: 'file',
@@ -186,8 +186,8 @@ test('clearing credentials rejects a symlinked project credential directory with
     fs.mkdirSync(path.dirname(redirectedHome), { recursive: true });
     fs.symlinkSync(ctx.home, redirectedHome, 'junction');
 
-    assert.throws(
-      () => clearEmbitProjectCredential(ctx.executable, ctx.project, redirectedEnv),
+    await assert.rejects(
+      async () => await clearEmbitProjectCredential(ctx.executable, ctx.project, redirectedEnv),
       (err) => err.code === 'INVALID_CREDENTIALS',
     );
     const file = path.join(ctx.home, 'credentials.json');
@@ -247,7 +247,7 @@ model = ${JSON.stringify(model)}
     assert.equal(config.initialized, true);
     assert.equal(config.model, 'deepseek-v4.1-flash');
     assert.equal(config.baseUrl, 'http://127.0.0.1:3002/v1');
-    assert.equal(describeEmbit(ctx.executable, ctx.project, ctx.env).apiKeySource, 'local-file');
+    assert.equal((await describeEmbit(ctx.executable, ctx.project, ctx.env)).apiKeySource, 'local-file');
 
     let called = false;
     await assert.rejects(
@@ -543,7 +543,7 @@ test('resolveEmbitRoot follows cmd shims and supports the runtime/embit layout',
     assert.equal(resolveEmbitRoot(shim), realRoot);
     const defaultHome = embitProjectHome(shim, project, {});
     assert.ok(defaultHome.startsWith(path.join(realRoot, '.embit')));
-    const info = describeEmbit(shim, project, {});
+    const info = await describeEmbit(shim, project, {});
     assert.equal(info.path, shim);
     assert.equal(info.root, realRoot);
     assert.equal(info.version, '0.7.0');
@@ -582,7 +582,7 @@ test('resolveEmbitRoot follows cmd shims and supports the runtime/embit layout',
   }
 });
 
-test('Embit DPAPI credential envelope supports describe, copy and clear with preserved format', () => {
+test('Embit DPAPI credential envelope supports describe, copy and clear with preserved format', async () => {
   const ctx = setupProject(BASE_CONFIG);
   const targetProject = path.join(ctx.root, 'project-target');
   fs.mkdirSync(targetProject, { recursive: true });
@@ -597,7 +597,7 @@ test('Embit DPAPI credential envelope supports describe, copy and clear with pre
     },
   };
   try {
-    const saved = saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+    const saved = await saveEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
       apiKeyEnv: 'EMBIT_API_KEY',
       apiKey: 'dpapi-secret',
       credentialStore: 'windows-dpapi',
@@ -611,13 +611,13 @@ test('Embit DPAPI credential envelope supports describe, copy and clear with pre
     assert.equal(raw.schemaVersion, 1);
     assert.equal(JSON.stringify(raw).includes('dpapi-secret'), false);
 
-    const info = describeEmbit(ctx.executable, ctx.project, ctx.env, { credentialCrypto: codec });
+    const info = await describeEmbit(ctx.executable, ctx.project, ctx.env, { credentialCrypto: codec });
     assert.equal(info.apiKeyPresent, true);
     assert.equal(info.apiKeySource, 'windows-dpapi');
     assert.equal(info.credentialStore, 'windows-dpapi');
     assert.equal(JSON.stringify(info).includes('dpapi-secret'), false);
 
-    const copied = copyEmbitProjectCredential({
+    const copied = await copyEmbitProjectCredential({
       agentExecutable: ctx.executable,
       fromCwd: ctx.project,
       toCwd: targetProject,
@@ -626,12 +626,12 @@ test('Embit DPAPI credential envelope supports describe, copy and clear with pre
       credentialCrypto: codec,
     });
     assert.equal(copied, true);
-    const targetInfo = describeEmbit(ctx.executable, targetProject, ctx.env, { credentialCrypto: codec });
+    const targetInfo = await describeEmbit(ctx.executable, targetProject, ctx.env, { credentialCrypto: codec });
     assert.equal(targetInfo.apiKeySource, 'windows-dpapi');
 
-    assert.throws(
-      () =>
-        clearEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+    await assert.rejects(
+      async () =>
+        await clearEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
           apiKeyEnv: 'EMBIT_API_KEY',
           credentialCrypto: {
             protect: codec.protect,
@@ -643,7 +643,7 @@ test('Embit DPAPI credential envelope supports describe, copy and clear with pre
       (err) => err.status === 400 && err.code === 'INVALID_CREDENTIALS',
     );
 
-    const cleared = clearEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
+    const cleared = await clearEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, {
       apiKeyEnv: 'EMBIT_API_KEY',
       credentialCrypto: codec,
     });
@@ -654,7 +654,7 @@ test('Embit DPAPI credential envelope supports describe, copy and clear with pre
   }
 });
 
-test('describeEmbit exposes project profile/target, MCP bridge, gateway summary and launch readiness', () => {
+test('describeEmbit exposes project profile/target, MCP bridge, gateway summary and launch readiness', async () => {
   const ctx = setupProject(BASE_CONFIG);
   try {
     fs.writeFileSync(
@@ -675,7 +675,7 @@ test('describeEmbit exposes project profile/target, MCP bridge, gateway summary 
         fallbacks: [{ url: 'https://fallback.example' }],
       }),
     );
-    const info = describeEmbit(ctx.executable, ctx.project, ctx.env);
+    const info = await describeEmbit(ctx.executable, ctx.project, ctx.env);
     assert.equal(info.projectInfo.profile, 'esp-idf');
     assert.equal(info.projectInfo.name, 'MyFirmware');
     assert.equal(info.projectInfo.target, 'esp32s3');
@@ -689,7 +689,7 @@ test('describeEmbit exposes project profile/target, MCP bridge, gateway summary 
     assert.equal(info.launchReady, false);
     assert.equal(JSON.stringify(info).includes(token), false);
 
-    const ready = describeEmbit(ctx.executable, ctx.project, { ...ctx.env, EMBIT_API_KEY: 'test-key' });
+    const ready = await describeEmbit(ctx.executable, ctx.project, { ...ctx.env, EMBIT_API_KEY: 'test-key' });
     assert.equal(ready.apiKeyPresent, true);
     assert.equal(ready.launchReady, true);
     const inspected = inspectEmbitProject(ctx.project);
@@ -735,7 +735,7 @@ test('readEmbitSessions parses project session index newest-first', () => {
   }
 });
 
-test('secureEmbitProjectCredential migrates plaintext credentials to DPAPI format', () => {
+test('secureEmbitProjectCredential migrates plaintext credentials to DPAPI format', async () => {
   const ctx = setupProject(BASE_CONFIG);
   const codec = {
     protect(value) {
@@ -750,15 +750,15 @@ test('secureEmbitProjectCredential migrates plaintext credentials to DPAPI forma
   try {
     const file = path.join(ctx.home, 'credentials.json');
     fs.writeFileSync(file, JSON.stringify({ EMBIT_API_KEY: 'plain-key' }));
-    const migrated = secureEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, { credentialCrypto: codec });
+    const migrated = await secureEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, { credentialCrypto: codec });
     assert.deepEqual(migrated, { ok: true, migrated: true, credentialStore: 'windows-dpapi' });
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(raw.storage, 'windows-dpapi');
     assert.equal(JSON.stringify(raw).includes('plain-key'), false);
-    const info = describeEmbit(ctx.executable, ctx.project, ctx.env, { credentialCrypto: codec });
+    const info = await describeEmbit(ctx.executable, ctx.project, ctx.env, { credentialCrypto: codec });
     assert.equal(info.apiKeySource, 'windows-dpapi');
     assert.equal(info.apiKeyPresent, true);
-    const again = secureEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, { credentialCrypto: codec });
+    const again = await secureEmbitProjectCredential(ctx.executable, ctx.project, ctx.env, { credentialCrypto: codec });
     assert.deepEqual(again, { ok: true, migrated: false, credentialStore: 'windows-dpapi' });
   } finally {
     fs.rmSync(ctx.root, { recursive: true, force: true });
@@ -873,7 +873,7 @@ test('testEmbitModel checks /models with redaction and local/environment credent
   }
 });
 
-test('inspectEmbitDoctor reports local checks, toolchain, hardware and remediation without secrets', () => {
+test('inspectEmbitDoctor reports local checks, toolchain, hardware and remediation without secrets', async () => {
   const ctx = setupProject(BASE_CONFIG);
   try {
     const agentRoot = path.dirname(ctx.executable);
@@ -927,7 +927,7 @@ test('inspectEmbitDoctor reports local checks, toolchain, hardware and remediati
       EMBIT_OPENOCD_PATH: openocdPath,
       EMBIT_GDB_PATH: gdbPath,
     };
-    const doctor = inspectEmbitDoctor(ctx.executable, ctx.project, env, { serialPorts: ['COM8'] });
+    const doctor = await inspectEmbitDoctor(ctx.executable, ctx.project, env, { serialPorts: ['COM8'] });
     assert.equal(doctor.ok, true);
     assert.equal(doctor.version, '0.7.0');
     assert.equal(doctor.checks.engine, true);
@@ -954,7 +954,7 @@ test('inspectEmbitDoctor reports local checks, toolchain, hardware and remediati
       HOME: path.join(ctx.root, 'empty-home'),
       PATH: '',
     };
-    const missing = inspectEmbitDoctor(ctx.executable, ctx.project, bareEnv, { serialPorts: [] });
+    const missing = await inspectEmbitDoctor(ctx.executable, ctx.project, bareEnv, { serialPorts: [] });
     assert.equal(missing.ok, false);
     assert.equal(missing.model.apiKeyPresent, false);
     assert.equal(missing.toolchain.available, false);

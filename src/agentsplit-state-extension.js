@@ -3,6 +3,14 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+/** True when an executable/script path is the OMP CLI itself (not merely a path containing "omp"). */
+export function isOmpEntryPath(value) {
+  const normalized = String(value || '').replace(/\\/g, '/').toLowerCase();
+  if (normalized.includes('/@oh-my-pi/')) return true;
+  const base = normalized.slice(normalized.lastIndexOf('/') + 1).replace(/\.(?:exe|cmd|bat|ps1|js|mjs|cjs|ts)$/, '');
+  return base === 'omp' || base === 'oh-my-pi';
+}
+
 /**
  * AgentSplit-owned state extension for Pi / Oh My Pi.
  *
@@ -25,10 +33,8 @@ export default function agentsplitStateExtension(pi) {
     if (env.AGENTSPLIT_AGENT_ID === 'omp' || env.AGENTSPLIT_AGENT_ID === 'pi') return env.AGENTSPLIT_AGENT_ID;
     if (selfPath.includes('/.omp/')) return 'omp';
     if (selfPath.includes('/.pi/')) return 'pi';
-    const executable = path.basename(process.execPath || '').toLowerCase();
-    if (executable.startsWith('omp')) return 'omp';
-    const argv = (process.argv || []).join(' ').toLowerCase();
-    if (argv.includes('omp')) return 'omp';
+    if (isOmpEntryPath(process.execPath)) return 'omp';
+    if ((process.argv || []).slice(0, 2).some(isOmpEntryPath)) return 'omp';
     return 'pi';
   };
   const agent = detectAgent();

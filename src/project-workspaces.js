@@ -95,22 +95,39 @@ function sanitizeWorkspace(projectPath, raw, platform = process.platform) {
   };
 }
 
-export async function readProjectWorkspaces(filePath, { platform = process.platform } = {}) {
+/**
+ * `strict` is for read-modify-write paths: only a missing file counts as
+ * empty, so a locked or corrupt file is never overwritten.
+ */
+export async function readProjectWorkspaces(filePath, { platform = process.platform, strict = false } = {}) {
+  let text;
   try {
-    const parsed = JSON.parse(await fsp.readFile(filePath, 'utf8'));
-    const map = parsed && typeof parsed === 'object' && parsed.workspaces && typeof parsed.workspaces === 'object'
-      ? parsed.workspaces
-      : {};
-    const workspaces = {};
-    for (const [key, item] of Object.entries(map)) {
+    text = await fsp.readFile(filePath, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT' || !strict) return {};
+    throw httpError(503, `无法读取工程工作区文件，已停止写入以免覆盖：${err?.message || err}`, 'WORKSPACES_UNREADABLE');
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    if (!strict) return {};
+    throw httpError(500, `工程工作区文件已损坏，请修复或移走后重试：${filePath}`, 'WORKSPACES_CORRUPT');
+  }
+  const map = parsed && typeof parsed === 'object' && parsed.workspaces && typeof parsed.workspaces === 'object'
+    ? parsed.workspaces
+    : {};
+  const workspaces = {};
+  for (const [key, item] of Object.entries(map)) {
+    try {
       const clean = sanitizeWorkspace(item?.path, item, platform);
       if (!clean.key || clean.key !== key) continue;
       workspaces[key] = clean;
+    } catch {
+      // Skip a malformed entry without discarding the rest.
     }
-    return workspaces;
-  } catch {
-    return {};
   }
+  return workspaces;
 }
 
 async function writeProjectWorkspaces(filePath, workspaces) {
@@ -128,7 +145,7 @@ export async function saveProjectWorkspace(filePath, projectPath, payload, optio
   const pathText = cleanString(projectPath, 1024);
   if (!pathText) throw httpError(400, '工程路径不能为空', 'INVALID_PROJECT_PATH');
   return serializeFileMutation(filePath, async () => {
-    const workspaces = await readProjectWorkspaces(filePath, options);
+    const workspaces = await readProjectWorkspaces(filePath, { ...options, strict: true });
     const workspace = sanitizeWorkspace(pathText, { ...(payload || {}), updatedAt: Date.now() }, options.platform);
     workspaces[workspace.key] = workspace;
     const entries = Object.entries(workspaces)
@@ -143,7 +160,7 @@ export async function deleteProjectWorkspace(filePath, projectPath, options = {}
   const key = workspaceKey(projectPath, options.platform);
   if (!key) throw httpError(400, '工程路径不能为空', 'INVALID_PROJECT_PATH');
   return serializeFileMutation(filePath, async () => {
-    const workspaces = await readProjectWorkspaces(filePath, options);
+    const workspaces = await readProjectWorkspaces(filePath, { ...options, strict: true });
     if (!workspaces[key]) throw httpError(404, '工程工作区不存在', 'WORKSPACE_NOT_FOUND');
     delete workspaces[key];
     await writeProjectWorkspaces(filePath, workspaces);

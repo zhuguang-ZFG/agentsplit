@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runCommandCapture } from './command-launch.js';
+import { findExecutable } from './catalog.js';
 
-const SESSION_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
+const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/;
 const MAX_META_BYTES = 512 * 1024;
 const MAX_CLAUDE_HEAD_BYTES = 256 * 1024;
 const MAX_SESSION_FILES = 500;
@@ -411,7 +412,11 @@ export async function readOpenCodeSessions(
     if (typeof run === 'function') {
       result = await run(command, args, { env, cwd: rawCwd, timeout });
     } else {
-      result = await runCommandCapture(command, args, {
+      // Bare names would also match the project directory on Windows; only run
+      // a binary resolved through PATH (or an explicit path).
+      const resolved = findExecutable(command, { env });
+      if (!resolved || !path.isAbsolute(resolved)) return [];
+      result = await runCommandCapture(resolved, args, {
         env,
         cwd: rawCwd,
         timeoutMs: timeout,

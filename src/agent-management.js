@@ -660,14 +660,23 @@ export function createAgentManagementService(options = {}) {
     }
   };
 
-  const readSources = () => {
+  // `strict` returns null instead of an empty registry when the file exists but
+  // cannot be read or parsed, so callers never overwrite it.
+  const readSources = ({ strict = false } = {}) => {
+    let text;
     try {
-      const parsed = JSON.parse(fs.readFileSync(sourcesFile, 'utf8'));
+      text = fs.readFileSync(sourcesFile, 'utf8');
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && strict) return null;
+      return { version: 1, sources: {} };
+    }
+    try {
+      const parsed = JSON.parse(text);
       if (isPlainObject(parsed) && isPlainObject(parsed.sources)) return parsed;
     } catch {
-      // Missing or corrupt registry starts empty.
+      // handled below
     }
-    return { version: 1, sources: {} };
+    return strict ? null : { version: 1, sources: {} };
   };
 
   const writeSources = (registry) => {
@@ -685,7 +694,11 @@ export function createAgentManagementService(options = {}) {
   };
 
   const setSourceFor = (agentId, kind, name, source) => {
-    const registry = readSources();
+    const registry = readSources({ strict: true });
+    if (!registry) {
+      logger?.warn?.(`[agentsplit] resource source registry is unreadable; not overwriting ${sourcesFile}`);
+      return;
+    }
     if (!isPlainObject(registry.sources)) registry.sources = {};
     if (!isPlainObject(registry.sources[agentId])) registry.sources[agentId] = {};
     if (!isPlainObject(registry.sources[agentId][kind])) registry.sources[agentId][kind] = {};

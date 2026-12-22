@@ -14,7 +14,8 @@ import {
 } from '../src/worktrees.js';
 
 function makeTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-worktrees-'));
+  // Git reports on-disk casing, which can differ from %TEMP% on Windows (D:\Temp vs D:\temp).
+  return fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-worktrees-')));
 }
 
 function git(cwd, args, env = process.env) {

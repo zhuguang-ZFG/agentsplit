@@ -25,6 +25,7 @@ import {
 import {
   joinDroppedPaths,
   findWrappedFileLinks,
+  osc8LinkNeedsConfirm,
   parseTerminalLinkUri,
   resolveFileLink,
   isMultilinePasteText,
@@ -3213,9 +3214,9 @@ function openTerminalForView(view) {
     windowsPty: state.platform === 'win32' ? { backend: 'conpty', buildNumber: 22000 } : undefined,
     theme: themeConfig.theme,
     linkHandler: {
-      activate(event, uri) {
+      activate(event, uri, range) {
         event?.preventDefault?.();
-        handleOsc8Link(view, uri);
+        handleOsc8Link(view, uri, readTerminalRangeText(view.term, range));
       },
     },
   });
@@ -4016,11 +4017,39 @@ function registerFileLinkProvider(term, view) {
   }
 }
 
-function handleOsc8Link(view, uri) {
+function readTerminalRangeText(term, range) {
+  try {
+    const buffer = term?.buffer?.active;
+    if (!buffer || !range?.start || !range?.end) return '';
+    const parts = [];
+    for (let y = range.start.y; y <= range.end.y; y += 1) {
+      const line = buffer.getLine(y - 1);
+      if (!line) continue;
+      const startCol = y === range.start.y ? Math.max(0, range.start.x - 1) : 0;
+      const endCol = y === range.end.y ? range.end.x : undefined;
+      parts.push(line.translateToString(true, startCol, endCol));
+    }
+    return parts.join('');
+  } catch {
+    return '';
+  }
+}
+
+function handleOsc8Link(view, uri, displayText = '') {
   const raw = String(uri || '').trim();
   const parsed = parseTerminalLinkUri(raw);
   if (parsed?.kind === 'url') {
-    openExternal(parsed.url);
+    if (!osc8LinkNeedsConfirm(displayText, parsed.url)) {
+      openExternal(parsed.url);
+      return;
+    }
+    const shown = String(displayText || '').trim();
+    openConfirmModal({
+      title: '打开外部链接？',
+      message: `${shown ? `链接显示为「${shown.slice(0, 200)}」，` : ''}实际地址是：${parsed.url.slice(0, 2000)}`,
+      confirmLabel: '在浏览器中打开',
+      onConfirm: () => openExternal(parsed.url),
+    });
     return;
   }
   if (parsed?.kind === 'file') {

@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -107,6 +108,7 @@ export function readDaemonInfo(file) {
     };
     if (typeof raw.appPath === 'string' && raw.appPath) result.appPath = raw.appPath;
     if (typeof raw.buildId === 'string' && raw.buildId) result.buildId = raw.buildId;
+    if (typeof raw.serverId === 'string' && raw.serverId) result.serverId = raw.serverId;
     return result;
   } catch {
     return null;
@@ -140,18 +142,99 @@ export function isProcessAlive(pid) {
   }
 }
 
+/** Check that a /api/state payload was produced by the daemon described in daemon.json. */
+export function daemonStateMatchesInfo(info, payload) {
+  if (!info || !payload || typeof payload !== 'object') return false;
+  if (typeof payload.serverId !== 'string' || !payload.serverId) return false;
+  if (info.serverId && payload.serverId !== info.serverId) return false;
+  if (info.version && payload.version !== info.version) return false;
+  return true;
+}
+
+/**
+ * Health check that also authenticates the daemon: /healthz is unauthenticated,
+ * so any process that grabbed the port after a crash would pass it.
+ */
 export async function checkDaemonHealth(info, { fetchImpl = globalThis.fetch, timeoutMs = 1500 } = {}) {
-  if (!info?.baseUrl || typeof fetchImpl !== 'function') return false;
+  if (!info?.baseUrl || !info?.token || typeof fetchImpl !== 'function') return false;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(100, timeoutMs));
   try {
-    const response = await fetchImpl(`${info.baseUrl}/healthz`, { signal: controller.signal });
-    return Boolean(response?.ok);
+    const response = await fetchImpl(`${info.baseUrl}/api/state`, {
+      headers: { Authorization: `Bearer ${info.token}` },
+      signal: controller.signal,
+    });
+    if (!response?.ok || typeof response.json !== 'function') return false;
+    return daemonStateMatchesInfo(info, await response.json());
   } catch {
     return false;
   } finally {
     clearTimeout(timer);
   }
+}
+
+function runQuiet(command, args, timeoutMs) {
+  return new Promise((resolve) => {
+    try {
+      execFile(command, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 256 * 1024 }, (err, stdout) => {
+        resolve(err ? null : String(stdout || ''));
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/** Return the executable path (or image name on Windows) of a running PID, or '' when unknown. */
+export async function readProcessExecutable(
+  pid,
+  { platform = process.platform, run = runQuiet, timeoutMs = 3000, readlink = fs.promises.readlink } = {},
+) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return '';
+  if (platform === 'win32') {
+    const out = await run('tasklist', ['/FI', `PID eq ${n}`, '/FO', 'CSV', '/NH'], timeoutMs);
+    for (const line of String(out || '').split(/\r?\n/)) {
+      const fields = [...line.matchAll(/"([^"]*)"/g)].map((match) => match[1]);
+      if (fields.length >= 2 && Number(fields[1]) === n) return fields[0];
+    }
+    return '';
+  }
+  if (platform === 'linux') {
+    try {
+      return await readlink(`/proc/${n}/exe`);
+    } catch {
+      // fall back to ps
+    }
+  }
+  const out = await run('ps', ['-p', String(n), '-o', 'comm='], timeoutMs);
+  return String(out || '').trim();
+}
+
+function executableNamesMatch(actual, expected, platform) {
+  const fold = (value) => (platform === 'win32' ? value.toLowerCase() : value);
+  const a = fold(path.basename(String(actual || '').trim()));
+  const b = fold(path.basename(String(expected || '').trim()));
+  if (!a || !b) return false;
+  if (a === b) return true;
+  // Linux `ps -o comm=` truncates names to 15 characters.
+  return platform === 'linux' && a.length === 15 && b.startsWith(a);
+}
+
+/**
+ * Best-effort guard against PID reuse before signalling a daemon PID that no
+ * longer answers authenticated requests: the daemon runs from the same
+ * executable as the desktop app, so a PID running anything else is not ours.
+ */
+export async function isLikelyDaemonProcess(
+  pid,
+  { execPath = process.execPath, excludePids = [], platform = process.platform, ...options } = {},
+) {
+  const n = Number(pid);
+  if (!isProcessAlive(n) || n === process.pid) return false;
+  if (excludePids.some((value) => Number(value) === n)) return false;
+  const actual = await readProcessExecutable(n, { platform, ...options });
+  return executableNamesMatch(actual, execPath, platform);
 }
 
 export async function removeDaemonDirectory(dir) {

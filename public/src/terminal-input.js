@@ -111,13 +111,34 @@ export function parseFileUri(uri) {
   if (/^[A-Za-z]:$/.test(host)) {
     decoded = `${host}${decoded}`;
   } else if (host && host.toLowerCase() !== 'localhost') {
-    decoded = `//${host}${decoded}`;
+    // Remote hosts would become UNC paths; touching them leaks NTLM credentials.
+    return null;
   }
   if (!decoded) return null;
   if (/^\/[A-Za-z]:[\\/]/.test(decoded)) decoded = decoded.slice(1);
+  if (/^[\\/]{2}/.test(decoded)) return null;
   const { path: pathText, line, column } = splitTarget(decoded);
   if (!pathText) return null;
   return { path: pathText, line, column };
+}
+
+function comparableLinkText(value) {
+  return String(value ?? '')
+    .trim()
+    .replace(/^<|>$/g, '')
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+/**
+ * True when an OSC 8 link's visible text does not show its real target, so
+ * the user must see the actual URL before it is opened.
+ */
+export function osc8LinkNeedsConfirm(displayText, url) {
+  const shown = comparableLinkText(displayText);
+  if (!shown) return true;
+  return shown !== comparableLinkText(url);
 }
 
 /** Classify an OSC 8 hyperlink URI into an allowed external or file target. */

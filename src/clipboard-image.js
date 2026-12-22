@@ -14,8 +14,29 @@ function httpError(status, message, code) {
   return err;
 }
 
-export function clipboardImageDir(env = process.env) {
-  return env.AGENTSPLIT_PASTE_DIR ? path.resolve(env.AGENTSPLIT_PASTE_DIR) : path.join(os.tmpdir(), 'agentsplit-paste');
+export function clipboardImageDir(env = process.env, { platform = process.platform, uid = currentUid() } = {}) {
+  if (env.AGENTSPLIT_PASTE_DIR) return path.resolve(env.AGENTSPLIT_PASTE_DIR);
+  // POSIX tmpdir is usually shared (/tmp); a per-user name avoids pre-created directories.
+  const name = platform !== 'win32' && uid !== null ? `agentsplit-paste-${uid}` : 'agentsplit-paste';
+  return path.join(os.tmpdir(), name);
+}
+
+function currentUid() {
+  return typeof process.getuid === 'function' ? process.getuid() : null;
+}
+
+/** Create the paste directory and make sure no other user can read or swap it. */
+export async function ensurePrivateDir(targetDir, { platform = process.platform, uid = currentUid() } = {}) {
+  await fsp.mkdir(targetDir, { recursive: true, mode: 0o700 });
+  if (platform === 'win32' || uid === null) return;
+  const stat = await fsp.lstat(targetDir);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) {
+    throw httpError(500, `图片目录不是普通目录：${targetDir}`, 'PASTE_DIR_UNSAFE');
+  }
+  if (stat.uid !== uid) {
+    throw httpError(500, `图片目录属于其他用户，拒绝写入：${targetDir}`, 'PASTE_DIR_UNSAFE');
+  }
+  if ((stat.mode & 0o077) !== 0) await fsp.chmod(targetDir, 0o700);
 }
 
 /**
@@ -52,15 +73,16 @@ export async function saveClipboardImage(
 
   const targetDir = dir ? path.resolve(dir) : clipboardImageDir(env);
   try {
-    await fsp.mkdir(targetDir, { recursive: true });
+    await ensurePrivateDir(targetDir);
   } catch (err) {
+    if (err?.code === 'PASTE_DIR_UNSAFE') throw err;
     throw httpError(500, `无法创建图片目录：${err?.code || err?.message}`, 'PASTE_DIR_FAILED');
   }
   const stamp = new Date(now).toISOString().replace(/[-:TZ.]/g, '').slice(0, 17);
   const name = `paste-${stamp}-${crypto.randomBytes(3).toString('hex')}.png`;
   const target = path.join(targetDir, name);
   try {
-    await fsp.writeFile(target, buffer);
+    await fsp.writeFile(target, buffer, { mode: 0o600, flag: 'wx' });
   } catch (err) {
     throw httpError(500, `无法保存图片：${err?.code || err?.message}`, 'PASTE_WRITE_FAILED');
   }

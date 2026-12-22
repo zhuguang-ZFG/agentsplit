@@ -3,7 +3,7 @@ import path from 'node:path';
 
 const MAX_CONFIG_BYTES = 512 * 1024;
 const MAX_SCRIPTS = 100;
-const SCRIPT_NAME_RE = /^[A-Za-z0-9:_./-]{1,100}$/;
+const SCRIPT_NAME_RE = /^[A-Za-z0-9:_./][A-Za-z0-9:_./-]{0,99}$/;
 const KNOWN_PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 
 function httpError(status, message, code) {

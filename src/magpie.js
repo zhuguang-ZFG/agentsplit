@@ -316,7 +316,7 @@ export async function selectMagpieModel({
   if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(cleanAgent)) {
     throw httpError(400, '智能体标识不合法', 'INVALID_AGENT');
   }
-  if (!/^[A-Za-z0-9_.@+:/[\]-]{1,200}$/.test(cleanModel)) {
+  if (!/^[A-Za-z0-9_.@+:/[\]][A-Za-z0-9_.@+:/[\]-]{0,199}$/.test(cleanModel)) {
     throw httpError(400, '模型 ID 不合法', 'INVALID_MODEL');
   }
   const exe = resolveCliExecutable(env, executable);
@@ -972,13 +972,25 @@ function normalizeProjectProfileKey(projectPath, platform = process.platform) {
   return text;
 }
 
-function readProjectProfileStore(file) {
+/**
+ * `strict` is for read-modify-write paths: only a missing file counts as
+ * empty, so a locked or corrupt file is never overwritten.
+ */
+function readProjectProfileStore(file, { strict = false } = {}) {
+  let text;
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT' || !strict) return { bindings: {} };
+    throw httpError(503, `无法读取工程 Profile 绑定文件，已停止写入以免覆盖：${err?.message || err}`, 'PROFILE_BINDINGS_UNREADABLE');
+  }
+  try {
+    const parsed = JSON.parse(text);
     const bindings = parsed?.bindings && typeof parsed.bindings === 'object' && !Array.isArray(parsed.bindings) ? parsed.bindings : {};
     return { bindings };
   } catch {
-    return { bindings: {} };
+    if (!strict) return { bindings: {} };
+    throw httpError(500, `工程 Profile 绑定文件已损坏，请修复或移走后重试：${file}`, 'PROFILE_BINDINGS_CORRUPT');
   }
 }
 
@@ -990,7 +1002,7 @@ function writeProjectProfileStore(file, bindings) {
 export function renameProjectProfileBindings(file, oldName, newName) {
   const cleanOld = cleanProfileName(oldName);
   const cleanNew = cleanProfileName(newName);
-  const { bindings } = readProjectProfileStore(file);
+  const { bindings } = readProjectProfileStore(file, { strict: true });
   let changed = 0;
   const now = Date.now();
   for (const entry of Object.values(bindings)) {
@@ -1015,7 +1027,7 @@ export function getProjectProfileBinding(file, projectPath, { platform = process
 /** Bind/unbind a Magpie profile to a project path (stored in AgentSplit config). */
 export function setProjectProfileBinding(file, projectPath, profile, { platform = process.platform } = {}) {
   const key = normalizeProjectProfileKey(projectPath, platform);
-  const { bindings } = readProjectProfileStore(file);
+  const { bindings } = readProjectProfileStore(file, { strict: true });
   if (!profile) {
     delete bindings[key];
     writeProjectProfileStore(file, bindings);
@@ -1138,6 +1150,14 @@ export function createMagpieManager({
   probeCacheMs = 800,
 } = {}) {
   const url = resolveMagpieUrl(env);
+  // Injected spawns return stubs whose pid may belong to an unrelated real process.
+  const killManagedChild = (proc, signal = 'SIGTERM') => {
+    if (spawn === nodeSpawn) {
+      terminateProcessTree(proc, { platform, env, signal });
+    } else {
+      proc.kill(signal);
+    }
+  };
   let child = null;
   let exitCode = null;
   let lastError = null;
@@ -1393,7 +1413,7 @@ export function createMagpieManager({
     throwIfCancelled();
     if (child) {
       try {
-        child.kill();
+        killManagedChild(child);
       } catch {
         // ignore
       }
@@ -1494,7 +1514,7 @@ export function createMagpieManager({
       };
       const timer = setTimeout(() => {
         try {
-          proc.kill('SIGKILL');
+          killManagedChild(proc, 'SIGKILL');
         } catch {
           // ignore
         }
@@ -1502,7 +1522,7 @@ export function createMagpieManager({
       }, 3000);
       proc.once?.('exit', finish);
       try {
-        proc.kill();
+        killManagedChild(proc);
       } catch {
         finish();
       }
@@ -1574,7 +1594,7 @@ export function createMagpieManager({
     managedHealthy = false;
     if (child) {
       try {
-        child.kill();
+        killManagedChild(child);
       } catch {
         // ignore
       }

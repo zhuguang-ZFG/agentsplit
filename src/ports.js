@@ -41,11 +41,13 @@ function parseHostPort(addressText) {
 export function parseNetstatOutput(stdout) {
   const entries = [];
   for (const rawLine of String(stdout || '').split(/\r?\n/)) {
-    const match = /^\s*TCP\s+(\S+)\s+\S+\s+LISTENING\s+(\d+)\s*$/i.exec(rawLine);
+    // The state column is localized (e.g. "ABHÖREN"); listening sockets are the ones with remote port 0.
+    const match = /^\s*TCP\s+(\S+)\s+(?:0\.0\.0\.0|\[::\]|\*):0\s+(\S+)\s+(\d+)\s*$/i.exec(rawLine);
     if (!match) continue;
+    if (/^(?:ESTABLISHED|TIME_WAIT|CLOSE_WAIT|SYN_SENT|SYN_RECEIVED|FIN_WAIT_[12]|LAST_ACK|CLOSING|CLOSED)$/i.test(match[2])) continue;
     const parsed = parseHostPort(match[1]);
     if (!parsed) continue;
-    entries.push({ ...parsed, pid: Number(match[2]) || 0, address: match[1] });
+    entries.push({ ...parsed, pid: Number(match[3]) || 0, address: match[1] });
   }
   return entries;
 }

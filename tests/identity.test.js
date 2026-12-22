@@ -64,7 +64,7 @@ test('embitNeedsInit mirrors Embit project config hashing and EMBIT_HOME', () =>
   }
 });
 
-test('describeEmbit reports install, project initialization and env readiness', () => {
+test('describeEmbit reports install, project initialization and env readiness', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-embit-status-'));
   try {
     const agentRoot = path.join(dir, 'embedded-agent');
@@ -77,10 +77,10 @@ test('describeEmbit reports install, project initialization and env readiness', 
     fs.writeFileSync(path.join(agentRoot, 'runtime', 'kimi-code', 'dist', 'main.mjs'), '');
     const executable = path.join(agentRoot, 'embit-agent.cmd');
     fs.writeFileSync(executable, '');
-    const missing = describeEmbit(null, project, {});
+    const missing = await describeEmbit(null, project, {});
     assert.equal(missing.installed, false);
 
-    const fresh = describeEmbit(executable, project, { EMBIT_HOME: home, PATH: process.env.PATH });
+    const fresh = await describeEmbit(executable, project, { EMBIT_HOME: home, PATH: process.env.PATH });
     assert.equal(fresh.installed, true);
     assert.equal(fresh.version, '0.5.0');
     assert.equal(fresh.engineVersion, '2.10.1');
@@ -94,7 +94,7 @@ test('describeEmbit reports install, project initialization and env readiness', 
     const projectHome = embitProjectHome(executable, project, { EMBIT_HOME: home });
     fs.mkdirSync(projectHome, { recursive: true });
     fs.writeFileSync(path.join(projectHome, 'config.toml'), 'default_model = "embit-default"\n');
-    const ready = describeEmbit(executable, project, {
+    const ready = await describeEmbit(executable, project, {
       EMBIT_HOME: home,
       EMBIT_API_KEY: 'test-key',
       EMBIT_MODEL: 'model-x',
@@ -106,7 +106,7 @@ test('describeEmbit reports install, project initialization and env readiness', 
     assert.equal(ready.modelEnvConfigured, true);
     assert.equal(ready.modelEnvMismatch, false);
 
-    const mismatch = describeEmbit(executable, project, { EMBIT_HOME: home, EMBIT_MODEL: 'only-model' });
+    const mismatch = await describeEmbit(executable, project, { EMBIT_HOME: home, EMBIT_MODEL: 'only-model' });
     assert.equal(mismatch.modelEnvMismatch, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
