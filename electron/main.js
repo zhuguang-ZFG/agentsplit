@@ -60,12 +60,13 @@ const STARTUP_SPLASH_URL = `data:text/html;charset=utf-8,${encodeURIComponent(`<
 <title>AgentSplit</title>
 <style>
 html,body{margin:0;height:100%;}
-body{display:flex;align-items:center;justify-content:center;background:#eef0f5;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
-.card{display:flex;flex-direction:column;align-items:center;gap:10px;padding:28px 30px;border-radius:16px;background:#fff;border:1px solid #d9e0ec;box-shadow:0 24px 80px -30px rgba(16,24,40,.35);}
-.spinner{width:28px;height:28px;border-radius:50%;border:2.5px solid rgba(56,189,248,.18);border-top-color:#0284c7;animation:spin .8s linear infinite;}
-.title{font-size:15px;font-weight:650;}
-.message{font-size:12px;color:#64748b;}
+body{display:flex;align-items:center;justify-content:center;background:#f3f2ee;color:#201f1c;font-family:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;}
+.card{display:flex;flex-direction:column;align-items:center;gap:8px;padding:0;}
+.spinner{width:22px;height:22px;border-radius:50%;border:2px solid rgba(32,31,28,.16);border-top-color:#2457a7;animation:spin .9s linear infinite;}
+.title{font-size:13px;font-weight:600;}
+.message{font-size:11px;color:#645f56;}
 @keyframes spin{to{transform:rotate(360deg);}}
+@media (prefers-color-scheme:dark){body{background:#141413;color:#ece9e2;}.spinner{border-color:rgba(236,233,226,.16);border-top-color:#7ea5de;}.message{color:#9c968a;}}
 @media (prefers-reduced-motion:reduce){.spinner{animation:none;}}
 </style>
 </head>
@@ -1241,7 +1242,7 @@ function registerIpc() {
     } catch {
       // ignore nativeTheme failures on unsupported platforms
     }
-    const backgroundColor = resolved === 'dark' ? '#0b0d12' : '#eef0f5';
+    const backgroundColor = resolved === 'dark' ? '#141413' : '#f3f2ee';
     if (mainWindow && !mainWindow.isDestroyed()) {
       try {
         mainWindow.setBackgroundColor(backgroundColor);
@@ -1355,7 +1356,7 @@ function registerIpc() {
       minWidth: 900,
       minHeight: 600,
       parent: mainWindow || undefined,
-      backgroundColor: '#0b0f16',
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#141413' : '#f3f2ee',
       title: 'Magpie 管理',
       autoHideMenuBar: true,
       webPreferences: {
@@ -1420,7 +1421,7 @@ function createWindow(url, origin) {
     minHeight: 640,
     show: false,
     alwaysOnTop: windowState.alwaysOnTop,
-    backgroundColor: '#eef0f5',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#141413' : '#f3f2ee',
     title: 'AgentSplit',
     icon,
     autoHideMenuBar: true,

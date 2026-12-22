@@ -7858,28 +7858,28 @@ function maybeShowOnboarding() {
 function showOnboardingModal({ force = false } = {}) {
   if (!force && hasSeenOnboarding()) return;
   const html = `
-    ${modalHeader('快速上手', '常用流程只有三步：选择工程 → 启动 Agent → 管理窗格。')}
+    ${modalHeader('快速上手', '选择工程，启动 Agent，按需分屏。')}
     <div class="modal-body onboarding-body">
       <div class="onboarding-steps">
         <button class="onboarding-step" type="button" data-onboarding-action="pick-project">
           <span class="onboarding-step-num">1</span>
-          <span class="onboarding-step-main"><strong>选择工程</strong><span>点击顶栏工程名切换目录，或从 GitHub 克隆仓库；工程决定侧栏文件、Git 与 GitHub 上下文。</span></span>
-          <span class="onboarding-step-go">选择 →</span>
+          <span class="onboarding-step-main"><strong>选择工程</strong><span>点击顶栏工程名切换目录，或从 GitHub 克隆仓库。</span></span>
+          <span class="onboarding-step-go">选择…</span>
         </button>
         <button class="onboarding-step" type="button" data-onboarding-action="launch">
           <span class="onboarding-step-num">2</span>
-          <span class="onboarding-step-main"><strong>启动 Agent</strong><span>点击顶栏「启动 Agent」，搜索或从收藏 / 最近使用中选择工具，直接在当前工程分屏启动。</span></span>
-          <span class="onboarding-step-go">启动 →</span>
+          <span class="onboarding-step-main"><strong>启动 Agent</strong><span>点击顶栏「启动 Agent」，选择工具后在当前工程打开窗格。</span></span>
+          <span class="onboarding-step-go">启动…</span>
         </button>
         <div class="onboarding-step is-static">
           <span class="onboarding-step-num">3</span>
-          <span class="onboarding-step-main"><strong>管理窗格</strong><span>在窗格标题栏分屏或最大化；拖动把手到其他窗格边缘可重排，拖到中央则交换；拖动分隔条调整大小，双击分隔条等分；顶栏「窗格」菜单可等分布局、打开模板或配置广播范围。</span></span>
+          <span class="onboarding-step-main"><strong>管理窗格</strong><span>拖动窗格把手调整位置，拖动分隔条调整大小，双击分隔条等分；「窗格」菜单提供布局模板与广播。</span></span>
         </div>
       </div>
-      <div class="onboarding-tip">按 ${shortcutKbd('commandPalette')} 打开命令面板。随时可在「帮助」中重新查看本引导。</div>
+      <div class="onboarding-tip">按 ${shortcutKbd('commandPalette')} 打开命令面板。</div>
     </div>
     <div class="modal-foot">
-      <span class="window-hint">之后可在「更多 → 新手引导」再次打开</span>
+      <span class="window-hint">可在「更多 → 新手引导」再次打开</span>
       <span class="foot-spacer"></span>
       <button class="btn btn-ghost" type="button" data-modal-close>先看看界面</button>
       <button class="btn btn-primary" type="button" data-modal-close>开始使用</button>
@@ -7902,7 +7902,7 @@ function showOnboardingModal({ force = false } = {}) {
 
 function openHelpModal() {
   const html = `
-    ${modalHeader('帮助与上手', '三步开始并行工作：选择工程 → 启动 Agent → 管理窗格。详细功能与快捷键折叠在下方，需要时再展开。')}
+    ${modalHeader('帮助与上手', '选择工程、启动 Agent 与管理窗格；详细说明与快捷键如下。')}
     <div class="modal-body">
       <div class="help-section help-quickstart">
         <h3>快速上手</h3>
@@ -13334,7 +13334,7 @@ function openSettingsModal(options = {}) {
   };
   const uiThemeLabel = uiThemeValue === 'light' ? '浅色' : uiThemeValue === 'dark' ? '深色' : '跟随系统';
   const html = `
-    ${modalHeader('设置', '外观、通知、更新、快捷键、终端、Agent / Embit / CCS 与后台守护')}
+    ${modalHeader('设置', '外观、终端、通知与集成')}
     <nav class="settings-nav" aria-label="设置分区">
       ${settingsNavHtml}
     </nav>
