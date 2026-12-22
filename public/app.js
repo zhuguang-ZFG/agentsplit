@@ -11,6 +11,7 @@ import {
   swapPaneIds,
   movePane,
   buildDefaultLayout,
+  appendLayout,
 } from '/src/layout.js';
 import {
   initToken,
@@ -47,6 +48,7 @@ import {
   uniqueStrings,
 } from '/src/format-utils.js';
 import {
+  clampCommandNotifyThresholdMs,
   clampTerminalScrollback,
   normalizeEmbitDefaultClient,
   normalizeTerminalCursorStyle,
@@ -59,6 +61,7 @@ import {
 } from '/src/agent-insight.js';
 import { filterCommandPalette } from '/src/command-palette.js';
 import {
+  commandCompletionDecision,
   commandMarkCurrentDuration,
   commandMarkEndLine,
   commandMarkLine,
@@ -396,6 +399,8 @@ const state = {
     notificationsEnabled: true,
     notifyOnlyWhenUnfocused: true,
     notificationSound: true,
+    commandNotifyEnabled: true,
+    commandNotifyThresholdMs: 10000,
     terminalFontSize: 13,
     terminalFontFamily: '',
     terminalLineHeight: 1.2,
@@ -1078,6 +1083,8 @@ function applySettings(raw) {
     notificationsEnabled: raw.notificationsEnabled !== false,
     notifyOnlyWhenUnfocused: raw.notifyOnlyWhenUnfocused !== false,
     notificationSound: raw.notificationSound !== false,
+    commandNotifyEnabled: raw.commandNotifyEnabled !== false,
+    commandNotifyThresholdMs: clampCommandNotifyThresholdMs(raw.commandNotifyThresholdMs),
     terminalFontSize: Number.isFinite(size) ? Math.max(10, Math.min(22, Math.round(size))) : 13,
     terminalFontFamily: normalizeTerminalFontFamily(raw.terminalFontFamily),
     terminalLineHeight: clampTerminalLineHeight(raw.terminalLineHeight),
@@ -1178,6 +1185,26 @@ function notifySystem(title, body, { force = false, paneId = null, sound = undef
   } catch {
     // ignore
   }
+}
+
+function notifyCommandCompletion(view, entry) {
+  const decision = commandCompletionDecision(entry, state.settings || {});
+  if (!decision) return;
+  const meta = state.panes.get(view?.paneId);
+  const paneTitle = meta?.title || `窗格 ${view?.paneId || ''}`.trim();
+  const command = String(entry.command || '').trim().replace(/\s+/g, ' ').slice(0, 100);
+  const statusText = decision.failed
+    ? `失败（退出码 ${decision.exitCode}）`
+    : '已完成';
+  const parts = [
+    paneTitle,
+    decision.durationMs != null ? formatCommandDuration(decision.durationMs) : '',
+    statusText,
+    command ? `命令：${command}` : '',
+  ].filter(Boolean);
+  notifySystem(decision.failed ? '命令执行失败' : '长命令已完成', parts.join(' · '), {
+    paneId: view?.paneId || null,
+  });
 }
 
 function rememberCwd(cwd) {
@@ -2797,6 +2824,11 @@ function handleCommandMarkOsc(view, rawData) {
         modalCommandMarksSync?.();
       } catch {
         // ignore modal refresh errors
+      }
+      try {
+        notifyCommandCompletion(view, entry);
+      } catch {
+        // notifications are best-effort
       }
     }
   } catch {
@@ -7782,13 +7814,13 @@ function openHelpModal() {
       <div class="help-section">
         <h3>工程与分屏</h3>
         <ul>
-          <li><strong>系统通知</strong>：等待输入 / 任务完成时发送系统通知；点击通知会显示窗口并聚焦对应窗格；可在设置中心关闭通知、仅在窗口不在前台时通知或关闭系统提示音（浏览器模式需授予通知权限）。</li>
+          <li><strong>系统通知</strong>：等待输入 / 任务完成 / Shell 命令完成或失败时发送系统通知；失败命令不受耗时阈值限制，成功命令达到设置的长命令阈值（默认 10 秒）才通知；点击通知会显示窗口并聚焦对应窗格；可在设置中心关闭通知、仅在窗口不在前台时通知、关闭系统提示音或调整阈值（浏览器模式需授予通知权限）。</li>
           <li>点击顶栏的工程名（如 <code>cmd</code>）可切换工程：支持输入路径、浏览本机目录、最近工程、自动扫描主目录中的 Git 工程；桌面版还提供系统文件夹选择器。</li>
           <li>工程选择窗口的「GitHub 仓库」页：输入 <code>https://github.com/owner/repo</code>、<code>git@github.com:owner/repo.git</code> 或 <code>owner/repo</code>，克隆到指定目录（默认 <code>~/projects</code>）并切换为当前工程；已登录 GitHub CLI（<code>gh</code>）时可直接从「我的 GitHub 仓库」选择并克隆私有仓库，未登录时走 <code>git clone</code> 克隆公开仓库。</li>
           <li><strong>「更多」菜单 → GitHub → 工程信息</strong>：查看当前工程的 GitHub 概览——仓库信息、当前分支与领先/落后、未提交变更、最近提交（点击查看提交详情与 Diff，「全部历史」可查看文件级历史）、打开的 Pull Request、打开的 Issue 与最近 Actions 运行记录；Actions 详情支持重新运行全部或失败任务；PR 详情支持切换草稿状态、添加/移除标签与请求审查人。聚焦到其他工程目录的窗格时，顶部工程上下文会自动跟随。</li>
           <li><strong>工作区变更与 Diff</strong>：概览弹窗顶部列出当前工程未提交变更（修改 / 新增 / 删除 / 未跟踪 / 重命名 / 冲突）；点击文件行查看 unified diff（新增/删除行着色），可按 Hunk 暂存/取消暂存（未跟踪文件需整文件暂存），同时存在暂存与未暂存变更时可切换查看；支持全部暂存、填写提交信息提交、Amend 上次提交、Stash 全部变更并在列表查看 Diff / 弹出 / 应用 / 删除、推送当前分支（没有上游时自动执行 <code>git push -u origin &lt;branch&gt;</code>），Diff 面板可查看该文件的提交历史。</li>
           <li><strong>文件拖放 / 截图粘贴 / 文件链接</strong>：把文件拖进窗格会插入按当前 Shell 转义的本地路径（桌面版；浏览器模式无法读取本地路径）；剪贴板里的截图在 Ctrl+V / 粘贴时保存为临时 PNG 并插入路径；终端里的 <code>file:line:col</code> 可点击（支持带空格的引号路径、<code>file://</code> URI 与软换行长路径），优先用 VS Code/Cursor 定位行打开（<code>AGENTSPLIT_EDITOR</code> 可覆盖），否则用系统默认程序打开；支持 OSC 8 超链接且仅允许 <code>http(s)</code> / <code>file://</code> 协议。</li>
-          <li><strong>布局模板</strong>：顶栏「窗格」菜单或命令面板 → 布局模板，把当前分屏布局、各窗格智能体与目录保存为模板（存储在 <code>&lt;AGENTSPLIT_HOME&gt;/templates.json</code>）；应用模板会确认后关闭当前窗格，并按保存的布局与智能体一键重建多 Agent 工作区。</li>
+          <li><strong>布局模板</strong>：顶栏「窗格」菜单或命令面板 → 布局模板，把当前分屏布局、各窗格智能体、目录与 Shell 启动命令保存为模板（存储在 <code>&lt;AGENTSPLIT_HOME&gt;/templates.json</code>）；应用时可选「替换」（确认后关闭当前窗格重建，失败时尽量恢复原布局）或「追加」（保留现有窗格，按叶数比例合并到当前布局）。</li>
           <li><strong>Agent 管理</strong>：「更多」菜单 → 本机 Agent → Agent 管理（或命令面板搜索「Agent 管理」）可安装 / 升级 / 卸载本机 Agent（npm 或工具自带更新命令），并按 Agent 管理 Skills、MCP 服务器（stdio / HTTP，环境变量与请求头只显示键名）和 Plugins；卸载前会二次确认，命令输出截断显示。</li>
           <li><strong>窗口与缩放 / 内置 Magpie 网关</strong>：「更多」菜单 → 窗口与缩放 / Magpie 打开窗口面板——界面/终端原生缩放（50%–200%）、全屏、始终置顶、移动到下一显示器、回到主屏居中、可选全局快捷键（Ctrl+Alt+↑/↓ 缩放、Ctrl+Alt+0 重置、Ctrl+Alt+F 全屏、Ctrl+Alt+T 置顶）；窗口状态保存到 <code>&lt;AGENTSPLIT_HOME&gt;/window-state.json</code>。面板同时管理内置 yetone/magpie 网关：自动/手动启动与停止、查看网关地址与模型列表、打开 Magpie 管理界面；检测到已有外部 Magpie 网关时直接复用，不重复启动。</li>
           <li><strong>命令面板与系统托盘</strong>：顶栏命令图标或 ${shortcutKbd('commandPalette')} 打开命令面板（↑↓ 选择、Enter 执行、Esc 关闭），可快速切换最近工程、启动智能体、打开模板 / GitHub / Magpie 管理 / 设置等。桌面版关闭主窗口会隐藏到系统托盘（不结束守护与窗格）；托盘菜单可显示主窗口、新建窗格、打开命令面板、选择工程、快速切换最近工程、打开设置 / Magpie 管理，并支持「仅退出界面（保留后台终端）」或「彻底退出（关闭所有终端与守护）」。</li>
@@ -7823,7 +7855,7 @@ function openHelpModal() {
         <ul>
           <li>支持 OSC 52 读写系统剪贴板（默认每次询问）与 Sixel / iTerm2 内联图像；Kitty 常用静态子集经桥接转换为 IIP（Windows ConPTY 可能过滤 APC/DCS 与 OSC 52 查询）。</li>
           <li>支持 OSC 8 超链接：仅允许 <code>http(s)</code> 与 <code>file://</code>，<code>file://</code> 可带行号列号并复用本地文件打开逻辑，其它协议会提示不支持。</li>
-          <li>支持 OSC 133 / 633 命令标记：Shell 集成发出 A/B/C/D 序列后，窗格标题显示最近命令成功/失败与耗时，终端右侧概览标尺显示命令成功 / 失败 / 运行中标记，右键 / 快捷键 / 命令面板可跳转命令并打开命令记录（支持复制命令、复制命令输出与重新执行，运行中实时显示耗时；断线重连使用服务端快照时保留命令摘要与起止行）。集成脚本位于 <code>&lt;AGENTSPLIT_HOME&gt;/shell-integration/</code>（PowerShell、Bash/Zsh、Clink），不会修改用户 profile；设置中心「终端」可开启自动加载，对新开的 PowerShell（<code>-NoExit -Command</code>）、Bash（临时 <code>--rcfile</code>）、Zsh（临时 <code>ZDOTDIR</code>）、Fish（<code>-C</code>）与 Clink 生效。</li>
+          <li>支持 OSC 133 / 633 命令标记：Shell 集成发出 A/B/C/D 序列后，窗格标题显示最近命令成功/失败与耗时，终端右侧概览标尺显示命令成功 / 失败 / 运行中标记，右键 / 快捷键 / 命令面板可跳转命令并打开命令记录（支持复制命令、复制命令输出与重新执行，运行中实时显示耗时；断线重连使用服务端快照时保留命令摘要与起止行）；设置中心「通知」可在命令失败或超过长命令阈值时发送系统通知。集成脚本位于 <code>&lt;AGENTSPLIT_HOME&gt;/shell-integration/</code>（PowerShell、Bash/Zsh、Clink），不会修改用户 profile；设置中心「终端」可开启自动加载，对新开的 PowerShell（<code>-NoExit -Command</code>）、Bash（临时 <code>--rcfile</code>）、Zsh（临时 <code>ZDOTDIR</code>）、Fish（<code>-C</code>）与 Clink 生效。</li>
           <li><strong>当前目录跟踪（OSC 7）</strong>：Shell 集成在每个提示符报告当前工作目录（也兼容其他工具自带的 OSC 7）；在窗格内 <code>cd</code> 后窗格 <code>cwd</code> 自动更新，用于相对文件链接解析、新分屏工作目录与页面/工程工作区持久化，窗格所属工程保持不变。</li>
         </ul>
         <label class="form-label" for="osc52-mode"><span>OSC 52 剪贴板访问</span></label>
@@ -12592,10 +12624,17 @@ function openSettingsModal(options = {}) {
       </section>
       <section class="settings-section" id="settings-section-notify">
         <h3 class="settings-title">系统通知</h3>
-        <label class="settings-check"><input type="checkbox" id="settings-notifications" ${state.settings.notificationsEnabled ? 'checked' : ''} /><span>启用系统通知（等待输入 / 任务完成）</span></label>
+        <label class="settings-check"><input type="checkbox" id="settings-notifications" ${state.settings.notificationsEnabled ? 'checked' : ''} /><span>启用系统通知（等待输入 / 任务完成 / 长命令）</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-notify-bg" ${state.settings.notifyOnlyWhenUnfocused ? 'checked' : ''} /><span>仅在窗口不在前台时通知</span></label>
         <label class="settings-check"><input type="checkbox" id="settings-notification-sound" ${state.settings.notificationSound ? 'checked' : ''} /><span>通知播放系统提示音</span></label>
-        <div class="window-hint">点击系统通知会显示窗口并聚焦对应窗格；系统免打扰 / 专注助手可能抑制通知或提示音。</div>
+        <label class="settings-check"><input type="checkbox" id="settings-command-notify" ${state.settings.commandNotifyEnabled !== false ? 'checked' : ''} /><span>Shell 命令完成 / 失败时发送系统通知（失败命令不受耗时阈值限制）</span></label>
+        <div class="settings-grid settings-grid-two">
+          <div>
+            <label class="form-label" for="settings-command-notify-threshold"><span>长命令通知阈值</span><span class="hint">1–3600 秒；耗时达到该值才通知成功命令</span></label>
+            <input class="text-input settings-input-narrow" id="settings-command-notify-threshold" type="number" min="1" max="3600" step="1" value="${esc(Math.round(clampCommandNotifyThresholdMs(state.settings.commandNotifyThresholdMs) / 1000))}" />
+          </div>
+        </div>
+        <div class="window-hint">点击系统通知会显示窗口并聚焦对应窗格；需要 Shell 启用 OSC 133 集成才能记录命令状态；系统免打扰 / 专注助手可能抑制通知或提示音。</div>
         <div class="config-actions">
           <button class="btn btn-mini" type="button" id="settings-test-notify">发送测试通知</button>
           <span class="window-hint" id="settings-notify-hint"></span>
@@ -12832,6 +12871,8 @@ function openSettingsModal(options = {}) {
       const updateInstallBtn = modal.querySelector('#settings-update-install');
       const notifyBgEl = modal.querySelector('#settings-notify-bg');
       const notifySoundEl = modal.querySelector('#settings-notification-sound');
+      const commandNotifyEl = modal.querySelector('#settings-command-notify');
+      const commandNotifyThresholdEl = modal.querySelector('#settings-command-notify-threshold');
       const notifyHint = modal.querySelector('#settings-notify-hint');
       const testNotifyBtn = modal.querySelector('#settings-test-notify');
       const uiThemeEl = modal.querySelector('#settings-ui-theme');
@@ -12982,6 +13023,14 @@ function openSettingsModal(options = {}) {
       });
       notifyBgEl.addEventListener('change', () => persist({ notifyOnlyWhenUnfocused: notifyBgEl.checked }));
       notifySoundEl.addEventListener('change', () => persist({ notificationSound: notifySoundEl.checked }));
+      commandNotifyEl?.addEventListener('change', () =>
+        persist({ commandNotifyEnabled: commandNotifyEl.checked }, '命令通知设置已更新'),
+      );
+      commandNotifyThresholdEl?.addEventListener('change', () => {
+        const ms = clampCommandNotifyThresholdMs((Number(commandNotifyThresholdEl.value) || 10) * 1000);
+        commandNotifyThresholdEl.value = String(Math.round(ms / 1000));
+        persist({ commandNotifyThresholdMs: ms }, '长命令通知阈值已更新');
+      });
       testNotifyBtn.addEventListener('click', () => {
         notifySystem('AgentSplit 测试通知', '系统通知已启用：等待输入或任务完成时会提醒你。', { force: true });
         notifyHint.textContent = '已发送（点击通知可聚焦窗格；若未显示请检查系统通知权限）';
@@ -14589,6 +14638,8 @@ function captureTemplateLayout() {
       if (adapterId === 'shell') {
         const profileId = meta.shellProfileId || meta.shell?.profileId || '';
         if (profileId && profileId !== 'default') leafNode.shellProfileId = profileId;
+        const initialCommand = typeof meta.scriptCommand === 'string' ? meta.scriptCommand.trim() : '';
+        if (initialCommand) leafNode.initialCommand = initialCommand.slice(0, 2000);
       }
       return leafNode;
     }
@@ -14639,11 +14690,17 @@ function summarizeTemplate(template) {
     text: leaves
       .map((item) => {
         const base = templateAdapterName(item.adapterId);
-        if ((item.adapterId || 'shell') === 'shell' && item.shellProfileId) {
+        const isShell = (item.adapterId || 'shell') === 'shell';
+        let text = base;
+        if (isShell && item.shellProfileId) {
           const label = shellProfileLabel(item.shellProfileId);
-          return label ? `${base} · ${label}` : base;
+          if (label) text = `${base} · ${label}`;
         }
-        return base;
+        const command = isShell && typeof item.initialCommand === 'string'
+          ? item.initialCommand.replace(/\s+/g, ' ').trim()
+          : '';
+        if (command) text += ` · ${command.length > 24 ? `${command.slice(0, 23)}…` : command}`;
+        return text;
       })
       .join(' + '),
   };
@@ -14707,6 +14764,10 @@ async function spawnTemplatePanes(specs) {
           if ((spec.adapterId || 'shell') === 'shell' && spec.shellProfileId) {
             body.shellProfileId = spec.shellProfileId;
           }
+          if ((spec.adapterId || 'shell') === 'shell' && spec.initialCommand) {
+            const command = String(spec.initialCommand || '').trim();
+            if (command) body.initialCommand = command.slice(0, 2000);
+          }
           const res = await apiFetch('/api/panes', {
             method: 'POST',
             body,
@@ -14752,13 +14813,34 @@ function finishTemplateLayout(layoutTree, createdIds) {
   scheduleSessionsRefresh(300);
 }
 
-async function applyLayoutTemplate(template) {
+function finishAppendedTemplateLayout(layoutTree, createdIds, existingLayout) {
+  const templateTree = buildClientLayoutFromTemplate(layoutTree, createdIds);
+  state.layout = reconcileLayout(appendLayout(existingLayout, templateTree, 'row'), activePaneIds());
+  state.focusedPaneId =
+    firstLeaf(templateTree)?.paneId || state.focusedPaneId || firstLeaf(state.layout)?.paneId || null;
+  state.maximizedPaneId = null;
+  renderWorkspace();
+  if (state.focusedPaneId) focusTerminal(state.focusedPaneId);
+  scheduleSessionsRefresh(300);
+}
+
+async function applyLayoutTemplate(template, { append = false } = {}) {
   const specs = collectTemplateLeaves(template?.layout);
   if (!specs.length) throw new Error('模板没有窗格');
   if (specs.length > state.maxPanes) {
     throw new Error(`模板包含 ${specs.length} 个窗格，超过上限 ${state.maxPanes}`);
   }
+  const existingCount = activePanes().length;
+  if (append && existingCount + specs.length > state.maxPanes) {
+    throw new Error(`追加后共 ${existingCount + specs.length} 个窗格，超过上限 ${state.maxPanes}`);
+  }
   validateTemplateAdapters(specs);
+  if (append) {
+    const existingLayout = state.layout;
+    const createdIds = await spawnTemplatePanes(specs);
+    finishAppendedTemplateLayout(template.layout, createdIds, existingLayout);
+    return;
+  }
   const previousLayout = captureTemplateLayout();
   await closeAllPanesForTemplate();
   try {
@@ -14788,7 +14870,7 @@ function openTemplatesModal() {
   const currentLayout = captureTemplateLayout();
   const currentSummary = currentLayout ? summarizeTemplate({ layout: currentLayout }) : null;
   const html = `
-    ${modalHeader('布局模板', '保存当前分屏布局与每个窗格的智能体、目录，一键启动多 Agent 工作区。')}
+    ${modalHeader('布局模板', '保存当前分屏布局与每个窗格的智能体、目录、Shell 启动命令，可替换当前窗格或追加到现有布局。')}
     <div class="modal-body">
       <div class="template-save-row">
         <div class="template-save-main">
@@ -14847,7 +14929,7 @@ function openTemplatesModal() {
                   ${
                     isConfirm
                       ? `<span class="template-confirm-text">将关闭当前 ${activePanes().length} 个窗格</span><button class="btn btn-danger btn-mini" type="button" data-template-confirm="${esc(template.id)}">确认应用</button><button class="btn btn-ghost btn-mini" type="button" data-template-cancel>取消</button>`
-                      : `<button class="btn btn-primary btn-mini" type="button" data-template-apply="${esc(template.id)}" ${applying ? 'disabled' : ''}>应用</button><button class="btn btn-ghost btn-mini" type="button" data-template-delete="${esc(template.id)}" ${applying ? 'disabled' : ''}>删除</button>`
+                      : `${activePanes().length > 0 ? `<button class="btn btn-primary btn-mini" type="button" data-template-append="${esc(template.id)}" ${applying ? 'disabled' : ''}>追加</button>` : ''}<button class="btn ${activePanes().length > 0 ? 'btn-ghost' : 'btn-primary'} btn-mini" type="button" data-template-apply="${esc(template.id)}" ${applying ? 'disabled' : ''}>${activePanes().length > 0 ? '替换' : '应用'}</button><button class="btn btn-ghost btn-mini" type="button" data-template-delete="${esc(template.id)}" ${applying ? 'disabled' : ''}>删除</button>`
                   }
                 </div>
               </div>`;
@@ -14909,29 +14991,35 @@ function openTemplatesModal() {
           saveBtn.textContent = '保存为模板';
         }
       };
-      const applyTemplate = async (template) => {
+      const applyTemplate = async (template, options = {}) => {
         if (applying) return;
         applying = true;
         pendingConfirm = null;
         setError('');
         renderList();
         try {
-          await applyLayoutTemplate(template);
+          await applyLayoutTemplate(template, options);
           if (!modal.isConnected) return;
           closeModal({ restoreFocus: true });
           showToast({
             tone: 'success',
-            title: '模板已应用',
-            text: `${template.name} · ${summarizeTemplate(template).count} 个窗格`,
+            title: options.append ? '模板已追加' : '模板已应用',
+            text: `${template.name} · ${options.append ? '新增' : ''}${summarizeTemplate(template).count} 个窗格`,
             timeout: 3600,
           });
         } catch (err) {
           applying = false;
-          setError(err?.message || '应用模板失败');
+          setError(err?.message || (options.append ? '追加模板失败' : '应用模板失败'));
           if (modal.isConnected) renderList();
         }
       };
       listEl.addEventListener('click', (event) => {
+        const appendBtn = event.target.closest('[data-template-append]');
+        if (appendBtn) {
+          const template = templates.find((item) => item.id === appendBtn.dataset.templateAppend);
+          if (template) applyTemplate(template, { append: true });
+          return;
+        }
         const applyBtn = event.target.closest('[data-template-apply]');
         if (applyBtn) {
           const template = templates.find((item) => item.id === applyBtn.dataset.templateApply);

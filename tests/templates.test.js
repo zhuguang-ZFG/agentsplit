@@ -36,6 +36,34 @@ test('normalizeTemplateLayout validates nodes, clamps ratios and enforces pane a
     title: '',
     shellProfileId: 'git-bash',
   });
+  const withCommand = normalizeTemplateLayout(
+    {
+      type: 'leaf',
+      adapterId: 'shell',
+      shellProfileId: 'git-bash',
+      initialCommand: '  npm run dev\x07  ',
+    },
+    { allowedShellProfiles: new Set(['default', 'git-bash']) },
+  );
+  assert.deepEqual(withCommand, {
+    type: 'leaf',
+    adapterId: 'shell',
+    cwd: '',
+    title: '',
+    shellProfileId: 'git-bash',
+    initialCommand: 'npm run dev',
+  });
+  const agentCommand = normalizeTemplateLayout(
+    { type: 'leaf', adapterId: 'claude', initialCommand: 'ignored' },
+    { allowedAdapters: new Set(['claude', 'shell']) },
+  );
+  assert.equal(agentCommand.initialCommand, undefined);
+  const longCommand = normalizeTemplateLayout({
+    type: 'leaf',
+    adapterId: 'shell',
+    initialCommand: 'x'.repeat(3000),
+  });
+  assert.equal(longCommand.initialCommand.length, 2000);
   assert.throws(
     () =>
       normalizeTemplateLayout(
@@ -110,10 +138,14 @@ test('saveTemplate, listTemplates, update by name and deleteTemplate persist to 
 
     const second = await saveTemplate(
       file,
-      { name: 'Shell', layout: { type: 'leaf', adapterId: 'shell' } },
+      {
+        name: 'Shell',
+        layout: { type: 'leaf', adapterId: 'shell', cwd: '/p', initialCommand: 'npm run dev' },
+      },
       { now: 2000, idFactory: () => 'id-2' },
     );
     assert.equal(second.id, 'id-2');
+    assert.equal(second.layout.initialCommand, 'npm run dev');
     assert.deepEqual(
       (await listTemplates(file)).map((item) => item.id),
       ['id-2', 'id-1'],
@@ -141,6 +173,7 @@ test('saveTemplate, listTemplates, update by name and deleteTemplate persist to 
     assert.equal(listed.length, 2);
     assert.equal(listed[0].id, 'id-1');
     assert.equal(listed[0].layout.a.adapterId, 'claude');
+    assert.equal(listed.find((item) => item.id === 'id-2').layout.initialCommand, 'npm run dev');
 
     assert.equal(await deleteTemplate(file, 'nope'), false);
     assert.equal(await deleteTemplate(file, 'id-1'), true);

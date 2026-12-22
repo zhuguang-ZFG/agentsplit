@@ -9,6 +9,7 @@ import {
   parseThemeColorRgb,
   themeConfigToJson,
 } from '../public/src/terminal-preferences.js';
+import { clampCommandNotifyThresholdMs } from '../public/src/settings-client.js';
 
 test('normalizeCustomTerminalThemeClient filters colors and labels', () => {
   assert.equal(normalizeCustomTerminalThemeClient(null), null);
@@ -46,6 +47,10 @@ test('theme color and preference helpers normalize safely', () => {
   assert.equal(clampTerminalLineHeight(9), 2);
   assert.equal(clampTerminalLineHeight('bad'), 1.2);
   assert.equal(clampTerminalLineHeight(1.45), 1.45);
+  assert.equal(clampCommandNotifyThresholdMs(500), 1000);
+  assert.equal(clampCommandNotifyThresholdMs(99999999), 3600000);
+  assert.equal(clampCommandNotifyThresholdMs('bad'), 10000);
+  assert.equal(clampCommandNotifyThresholdMs(12345.6), 12346);
 });
 
 test('themeConfigToJson round-trips search and color keys', () => {

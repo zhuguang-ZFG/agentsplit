@@ -71,3 +71,28 @@ export function commandMarkCurrentDuration(entry) {
   if (entry.running && entry.startedAt > 0) return Math.max(0, Date.now() - entry.startedAt);
   return entry.durationMs;
 }
+
+/**
+ * Decide whether a completed shell command deserves a system notification.
+ * Failed commands notify regardless of duration; successful commands only when
+ * they ran at least the configured threshold.
+ */
+export function commandCompletionDecision(entry, settings = {}) {
+  if (!entry || entry.running || entry.done !== true) return null;
+  if (settings.commandNotifyEnabled === false) return null;
+  const startedAt = Number(entry.startedAt);
+  if (!Number.isFinite(startedAt) || startedAt <= 0) return null;
+  const exitCode = Number.isInteger(entry.exitCode) ? entry.exitCode : null;
+  const failed = exitCode !== null && exitCode !== 0;
+  const rawThreshold = Number(settings.commandNotifyThresholdMs);
+  const threshold = Number.isFinite(rawThreshold) ? Math.max(0, rawThreshold) : 10000;
+  const durationMs = Number.isFinite(Number(entry.durationMs)) ? Math.max(0, Number(entry.durationMs)) : null;
+  const long = durationMs !== null && durationMs >= threshold;
+  if (!failed && !long) return null;
+  return {
+    reason: failed ? 'failed' : 'long',
+    failed,
+    exitCode,
+    durationMs,
+  };
+}

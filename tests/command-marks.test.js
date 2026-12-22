@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import headless from '@xterm/headless';
 import { CommandMarkScanner, parseCommandMarkPayload } from '../src/command-marks.js';
+import { commandCompletionDecision } from '../public/src/terminal-command-marks.js';
 import { PaneManager } from '../src/pane-manager.js';
 
 const { Terminal: HeadlessTerminal } = headless;
@@ -37,6 +38,41 @@ function createManager(options = {}) {
     ...options,
   });
 }
+
+test('commandCompletionDecision distinguishes long commands and failures', () => {
+  const settings = { commandNotifyEnabled: true, commandNotifyThresholdMs: 10000 };
+  const base = {
+    done: true,
+    running: false,
+    startedAt: 1000,
+    exitCode: 0,
+    durationMs: 15000,
+    command: 'npm test',
+  };
+  assert.deepEqual(commandCompletionDecision(base, settings), {
+    reason: 'long',
+    failed: false,
+    exitCode: 0,
+    durationMs: 15000,
+  });
+  assert.equal(commandCompletionDecision({ ...base, durationMs: 9999 }, settings), null);
+  assert.equal(commandCompletionDecision({ ...base, durationMs: 10000 }, settings).reason, 'long');
+  assert.deepEqual(commandCompletionDecision({ ...base, exitCode: 2, durationMs: 500 }, settings), {
+    reason: 'failed',
+    failed: true,
+    exitCode: 2,
+    durationMs: 500,
+  });
+  assert.equal(commandCompletionDecision({ ...base, exitCode: null, durationMs: 15000 }, settings).failed, false);
+  assert.equal(commandCompletionDecision({ ...base, exitCode: null, durationMs: 500 }, settings), null);
+  assert.equal(commandCompletionDecision({ ...base, exitCode: 2, durationMs: null }, settings).reason, 'failed');
+  assert.equal(commandCompletionDecision(base, { ...settings, commandNotifyEnabled: false }), null);
+  assert.equal(commandCompletionDecision({ ...base, startedAt: 0 }, settings), null);
+  assert.equal(commandCompletionDecision({ ...base, done: false }, settings), null);
+  assert.equal(commandCompletionDecision({ ...base, running: true }, settings), null);
+  assert.equal(commandCompletionDecision({ ...base, durationMs: 12000 }, {}).reason, 'long');
+  assert.equal(commandCompletionDecision({ ...base, durationMs: 5000 }, {}), null);
+});
 
 test('CommandMarkScanner splits OSC 133/633 marks across chunks and preserves output', () => {
   assert.deepEqual(parseCommandMarkPayload('133;D;2'), { kind: 'D', exitCode: 2 });

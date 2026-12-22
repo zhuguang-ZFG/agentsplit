@@ -59,9 +59,14 @@ export function normalizeTemplateLayout(
         throw httpError(400, `模板包含未知的 Shell 类型：${shellProfileId}`, 'INVALID_TEMPLATE');
       }
     }
-    return shellProfileId
-      ? { type: 'leaf', adapterId, cwd, title, shellProfileId }
-      : { type: 'leaf', adapterId, cwd, title };
+    const initialCommand =
+      adapterId === 'shell' && typeof node.initialCommand === 'string'
+        ? node.initialCommand.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim().slice(0, 2000)
+        : '';
+    const leaf = { type: 'leaf', adapterId, cwd, title };
+    if (shellProfileId) leaf.shellProfileId = shellProfileId;
+    if (initialCommand) leaf.initialCommand = initialCommand;
+    return leaf;
   }
   if (node.type === 'split') {
     if (node.dir !== 'row' && node.dir !== 'col') {

@@ -104,6 +104,16 @@ export function movePane(root, sourceId, targetId, position = 'right') {
   return replaceLeafRebalanced(withoutSource, targetId, replacement);
 }
 
+/** Combine two layouts side by side, weighting each side by live leaf count. */
+export function appendLayout(existing, addition, dir = 'row') {
+  if (!existing) return addition || null;
+  if (!addition) return existing;
+  const leftCount = countLeaves(existing);
+  const rightCount = countLeaves(addition);
+  const total = leftCount + rightCount;
+  return split(dir, existing, addition, total > 0 ? clampRatio(leftCount / total) : 0.5);
+}
+
 export function rightmostLeaf(node) {
   if (!node) return null;
   if (node.type === 'leaf') return node;

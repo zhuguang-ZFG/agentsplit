@@ -7,6 +7,11 @@ export function clampTerminalScrollback(value) {
   return Number.isFinite(n) ? Math.max(1000, Math.min(50000, Math.round(n))) : 8000;
 }
 
+export function clampCommandNotifyThresholdMs(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(1000, Math.min(3600000, Math.round(n))) : 10000;
+}
+
 export function normalizeEmbitDefaultClient(raw) {
   const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const rawModel = typeof input.model === 'string' ? input.model.trim() : '';

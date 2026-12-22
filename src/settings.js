@@ -202,11 +202,18 @@ function normalizeTerminalLineHeight(value) {
   return Number.isFinite(n) ? Math.max(1, Math.min(2, Math.round(n * 100) / 100)) : 1.2;
 }
 
+function normalizeCommandNotifyThresholdMs(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(1000, Math.min(3600000, Math.round(n))) : 10000;
+}
+
 export const DEFAULT_SETTINGS = Object.freeze({
   uiTheme: 'light',
   notificationsEnabled: true,
   notifyOnlyWhenUnfocused: true,
   notificationSound: true,
+  commandNotifyEnabled: true,
+  commandNotifyThresholdMs: 10000,
   terminalFontSize: 13,
   terminalFontFamily: '',
   terminalLineHeight: 1.2,
@@ -247,6 +254,11 @@ export function normalizeSettings(raw) {
       input.notificationSound === undefined
         ? DEFAULT_SETTINGS.notificationSound
         : Boolean(input.notificationSound),
+    commandNotifyEnabled:
+      input.commandNotifyEnabled === undefined
+        ? DEFAULT_SETTINGS.commandNotifyEnabled
+        : Boolean(input.commandNotifyEnabled),
+    commandNotifyThresholdMs: normalizeCommandNotifyThresholdMs(input.commandNotifyThresholdMs),
     terminalFontSize: Number.isFinite(fontSize)
       ? Math.max(10, Math.min(22, Math.round(fontSize)))
       : DEFAULT_SETTINGS.terminalFontSize,

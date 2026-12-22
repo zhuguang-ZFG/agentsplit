@@ -8,6 +8,7 @@ import {
   findLeaf,
   splitPane,
   movePane,
+  appendLayout,
   removePane,
   pruneLayout,
   buildDefaultLayout,
@@ -53,6 +54,17 @@ test('splitPane widens ancestors so a third pane keeps equal area', () => {
   const customNext = splitPane(custom, 'b', 'c', 'row');
   assert.equal(customNext.ratio, 0.3);
   assert.deepEqual(leafAreas(customNext), { a: 0.3, b: 0.35, c: 0.35 });
+});
+
+test('appendLayout combines existing and added layouts with fair leaf weights', () => {
+  const existing = buildDefaultLayout(['a']);
+  const addition = buildDefaultLayout(['b', 'c']);
+  const merged = appendLayout(existing, addition);
+  assert.equal(merged.dir, 'row');
+  const areas = leafAreas(merged);
+  for (const id of ['a', 'b', 'c']) assert.ok(Math.abs(areas[id] - 1 / 3) < 1e-9);
+  assert.equal(appendLayout(null, addition), addition);
+  assert.equal(appendLayout(existing, null), existing);
 });
 
 test('movePane rebalances ancestor splits when moving a pane to an edge', () => {
