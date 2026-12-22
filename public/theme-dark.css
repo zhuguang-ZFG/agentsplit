@@ -1,27 +1,31 @@
-/* Dark theme overrides for the light Geist/Linear workspace.
+/* Dark workbench theme.
    Loaded after styles.css; activated by <html data-ui-theme="dark">. */
 
 html[data-ui-theme='dark'] {
   color-scheme: dark;
-  --bg: #0b0d12;
-  --bg-elevated: #10131a;
-  --surface: #151922;
-  --surface-2: #1b202b;
-  --surface-3: #252c39;
-  --border: rgba(226, 232, 244, 0.085);
-  --border-strong: rgba(226, 232, 244, 0.16);
-  --text: #edf0f6;
-  --text-dim: #a1a9b8;
-  --text-faint: #7c8698;
-  --accent: #8294ff;
-  --accent-strong: #9aa8ff;
-  --accent-soft: rgba(130, 148, 255, 0.14);
-  --indigo: #929aff;
-  --terminal-bg: #0b0d12;
+  --bg: #141413;
+  --bg-elevated: #1f1e1b;
+  --surface: #1c1b19;
+  --surface-2: #22211e;
+  --surface-3: #2c2a26;
+  --border: rgba(236, 233, 226, 0.11);
+  --border-strong: rgba(236, 233, 226, 0.22);
+  --text: #ece9e2;
+  --text-dim: #b3aea3;
+  --text-faint: #9c968a;
+  --accent: #7ea5de;
+  --accent-strong: #a5c3ee;
+  --accent-soft: rgba(126, 165, 222, 0.14);
+  --indigo: #9db6da;
+  --terminal-bg: #141413;
+  --primary-bg: #e9e5dc;
+  --primary-bg-hover: #f4f1e9;
+  --primary-fg: #191816;
+  --field-bg: #171614;
   --working: #74a0ef;
   --blocked: #d8a258;
   --idle: #49be94;
-  --unknown: #8b95a7;
+  --unknown: #9a958c;
   --exited: #e27788;
   --danger: #f08d9a;
   --warning: #e3b06a;
@@ -32,35 +36,35 @@ html[data-ui-theme='dark'] {
   --info: #7dd3fc;
   --info-rgb: 56, 189, 248;
   --violet: #c4b5fd;
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 30px -22px rgba(0, 0, 0, 0.8);
-  --shadow-float: 0 24px 64px -24px rgba(0, 0, 0, 0.9);
-  --focus-ring: 0 0 0 3px rgba(130, 148, 255, 0.28);
+  --radius: 6px;
+  --radius-control: 5px;
+  --radius-card: 6px;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-float: 0 16px 40px -12px rgba(0, 0, 0, 0.65), 0 2px 6px rgba(0, 0, 0, 0.35);
+  --focus-ring: 0 0 0 2px rgba(126, 165, 222, 0.3);
 }
 
 html[data-ui-theme='dark'] body {
-  background: #0b0d12;
+  background: var(--bg);
   color: var(--text);
 }
 
 html[data-ui-theme='dark'] ::selection {
-  background: rgba(130, 148, 255, 0.32);
-  color: #f4f6ff;
+  background: rgba(126, 165, 222, 0.28);
+  color: #f4f1ea;
 }
 
 html[data-ui-theme='dark'] ::-webkit-scrollbar-thumb {
-  background: rgba(180, 190, 214, 0.24);
+  background: rgba(236, 233, 226, 0.2);
 }
 
 html[data-ui-theme='dark'] ::-webkit-scrollbar-thumb:hover {
-  background: rgba(180, 190, 214, 0.38);
+  background: rgba(236, 233, 226, 0.32);
 }
 
 html[data-ui-theme='dark'] #app {
-  background-color: #0b0d12;
-  background-image:
-    radial-gradient(circle at 1px 1px, rgba(160, 175, 220, 0.05) 1px, transparent 1.2px),
-    radial-gradient(880px 460px at 10% -16%, rgba(111, 127, 232, 0.14), transparent 62%),
-    linear-gradient(180deg, #0d1018 0%, #080a10 100%);
+  background: var(--bg);
+  background-image: none;
 }
 
 /* Activity rail */
@@ -143,8 +147,8 @@ html[data-ui-theme='dark'] .tool-row:hover {
 }
 
 html[data-ui-theme='dark'] .agent-row.is-active {
-  border-color: rgba(130, 148, 255, 0.32);
-  background: rgba(130, 148, 255, 0.12);
+  border-color: rgba(126, 165, 222, 0.32);
+  background: rgba(126, 165, 222, 0.12);
 }
 
 html[data-ui-theme='dark'] .row-glyph,
@@ -189,7 +193,7 @@ html[data-ui-theme='dark'] .sidebar-resizer::after {
 
 html[data-ui-theme='dark'] .sidebar-resizer:hover::after,
 html[data-ui-theme='dark'] body.is-resizing-sidebar .sidebar-resizer::after {
-  background: rgba(130, 148, 255, 0.42);
+  background: rgba(126, 165, 222, 0.42);
 }
 
 /* Topbar and workspace */
@@ -262,8 +266,8 @@ html[data-ui-theme='dark'] .pane {
 }
 
 html[data-ui-theme='dark'] .pane.is-focused {
-  border-color: rgba(130, 148, 255, 0.62);
-  box-shadow: 0 0 0 2px rgba(130, 148, 255, 0.16);
+  border-color: rgba(126, 165, 222, 0.62);
+  box-shadow: 0 0 0 2px rgba(126, 165, 222, 0.16);
 }
 
 html[data-ui-theme='dark'] .pane.st-blocked {
@@ -315,7 +319,7 @@ html[data-ui-theme='dark'] .status-pill {
 html[data-ui-theme='dark'] .sash:hover::after,
 html[data-ui-theme='dark'] .sash.is-dragging::after,
 html[data-ui-theme='dark'] .sash:focus-visible::after {
-  background: rgba(130, 148, 255, 0.42);
+  background: rgba(126, 165, 222, 0.42);
 }
 
 html[data-ui-theme='dark'] .pane-exit {
@@ -406,7 +410,7 @@ html[data-ui-theme='dark'] .text-input:focus,
 html[data-ui-theme='dark'] .command-input:focus {
   border-color: var(--accent);
   background: #10131c;
-  box-shadow: 0 0 0 3px rgba(130, 148, 255, 0.22);
+  box-shadow: 0 0 0 3px rgba(126, 165, 222, 0.22);
 }
 
 html[data-ui-theme='dark'] select.text-input option {
@@ -461,14 +465,14 @@ html[data-ui-theme='dark'] .agent-manage-row:hover {
 }
 
 html[data-ui-theme='dark'] .tool-card.is-selected {
-  border-color: rgba(130, 148, 255, 0.45);
-  background: rgba(130, 148, 255, 0.12);
-  box-shadow: 0 0 0 1px rgba(130, 148, 255, 0.12);
+  border-color: rgba(126, 165, 222, 0.45);
+  background: rgba(126, 165, 222, 0.12);
+  box-shadow: 0 0 0 1px rgba(126, 165, 222, 0.12);
 }
 
 html[data-ui-theme='dark'] .manual-note {
-  border-color: rgba(130, 148, 255, 0.24);
-  background: rgba(130, 148, 255, 0.12);
+  border-color: rgba(126, 165, 222, 0.24);
+  background: rgba(126, 165, 222, 0.12);
 }
 
 html[data-ui-theme='dark'] .cmd-block,
@@ -489,8 +493,8 @@ html[data-ui-theme='dark'] .choose-item:hover {
 }
 
 html[data-ui-theme='dark'] .choose-item.is-selected {
-  border-color: rgba(130, 148, 255, 0.45);
-  background: rgba(130, 148, 255, 0.12);
+  border-color: rgba(126, 165, 222, 0.45);
+  background: rgba(126, 165, 222, 0.12);
 }
 
 html[data-ui-theme='dark'] .picker-tabs {
@@ -505,8 +509,8 @@ html[data-ui-theme='dark'] .picker-tab.is-active {
 }
 
 html[data-ui-theme='dark'] .project-item.is-selected {
-  border-color: rgba(130, 148, 255, 0.34);
-  background: rgba(130, 148, 255, 0.12);
+  border-color: rgba(126, 165, 222, 0.34);
+  background: rgba(126, 165, 222, 0.12);
 }
 
 html[data-ui-theme='dark'] .magpie-badge {
@@ -571,7 +575,7 @@ html[data-ui-theme='dark'] .modal:has(> .settings-nav) .settings-nav-btn:hover {
 }
 
 html[data-ui-theme='dark'] .modal:has(> .settings-nav) .settings-nav-btn.is-active {
-  border-color: rgba(130, 148, 255, 0.24);
+  border-color: rgba(126, 165, 222, 0.24);
   background: var(--accent-soft);
   color: var(--accent-strong);
 }
@@ -619,7 +623,7 @@ html[data-ui-theme='dark'] .empty-step {
 }
 
 html[data-ui-theme='dark'] .empty-step:hover {
-  border-color: rgba(130, 148, 255, 0.32);
+  border-color: rgba(126, 165, 222, 0.32);
   background: #1a1f2c;
   box-shadow: 0 4px 14px -10px rgba(0, 0, 0, 0.6);
 }
@@ -681,5 +685,433 @@ html[data-ui-theme='dark'] .boot-card {
 
   html[data-ui-theme='dark'] .pane-exit {
     background: #0b0d13;
+  }
+}
+
+/* Workbench surfaces for dark theme */
+
+html[data-ui-theme='dark'] .app-rail {
+  background: var(--surface-2);
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+html[data-ui-theme='dark'] .app-rail .icon-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+html[data-ui-theme='dark'] .app-rail .conn-pill {
+  background: var(--surface);
+}
+
+html[data-ui-theme='dark'] .app-rail .collab-pill {
+  border-color: rgba(var(--warning-rgb), 0.32);
+  background: rgba(var(--warning-rgb), 0.12);
+}
+
+html[data-ui-theme='dark'] .sidebar {
+  background: var(--surface);
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+html[data-ui-theme='dark'] .sidebar-brand {
+  background: transparent;
+}
+
+html[data-ui-theme='dark'] .sidebar > .status-summary,
+html[data-ui-theme='dark'] .side-head-actions,
+html[data-ui-theme='dark'] .sidebar-empty {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .side-section + .side-section {
+  border-top-color: var(--border);
+}
+
+html[data-ui-theme='dark'] .side-icon-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+html[data-ui-theme='dark'] .agent-row:hover,
+html[data-ui-theme='dark'] .session-row:hover,
+html[data-ui-theme='dark'] .tool-row:hover {
+  border-color: var(--border);
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .agent-row.is-active {
+  border-color: transparent;
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+html[data-ui-theme='dark'] .session-row.is-external,
+html[data-ui-theme='dark'] .sidebar-foot {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .session-row.is-external .session-loc {
+  background: var(--surface-3);
+}
+
+html[data-ui-theme='dark'] .row-glyph,
+html[data-ui-theme='dark'] .tool-glyph,
+html[data-ui-theme='dark'] .pane-glyph {
+  border-color: color-mix(in srgb, var(--agent-color, #94a3b8) 24%, #3a3732);
+  background: color-mix(in srgb, var(--agent-color, #94a3b8) 12%, #22211e);
+  color: color-mix(in srgb, var(--agent-color, #94a3b8) 62%, #f0ede6);
+}
+
+html[data-ui-theme='dark'] .agent-badge {
+  border-color: color-mix(in srgb, var(--badge-color, #94a3b8) 28%, #3a3732);
+  background: color-mix(in srgb, var(--badge-color, #94a3b8) 12%, #22211e);
+  color: color-mix(in srgb, var(--badge-color, #94a3b8) 62%, #f0ede6);
+}
+
+html[data-ui-theme='dark'] .sidebar-resizer:hover::after,
+html[data-ui-theme='dark'] body.is-resizing-sidebar .sidebar-resizer::after {
+  background: var(--accent);
+}
+
+html[data-ui-theme='dark'] .topbar {
+  background: var(--surface);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+html[data-ui-theme='dark'] .workspace-area {
+  background: var(--bg);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+html[data-ui-theme='dark'] .project-chip.project-chip-primary,
+html[data-ui-theme='dark'] .topbar #command-btn,
+html[data-ui-theme='dark'] .topbar-pane-btn {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .project-chip.project-chip-primary:hover,
+html[data-ui-theme='dark'] .topbar #command-btn:hover,
+html[data-ui-theme='dark'] .topbar-pane-btn:hover {
+  background: var(--surface-3);
+}
+
+html[data-ui-theme='dark'] .topbar-command-key {
+  background: var(--surface);
+}
+
+html[data-ui-theme='dark'] .pane {
+  border-color: var(--border-strong);
+  box-shadow: none;
+}
+
+html[data-ui-theme='dark'] .pane.is-focused {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+html[data-ui-theme='dark'] .pane.st-blocked {
+  border-color: var(--blocked);
+}
+
+html[data-ui-theme='dark'] .pane.st-blocked.is-focused {
+  border-color: var(--blocked);
+  box-shadow: inset 0 0 0 1px var(--blocked);
+}
+
+html[data-ui-theme='dark'] .pane-header,
+html[data-ui-theme='dark'] .pane:not([data-terminal-theme-tone='light']) .pane-header {
+  background: var(--surface-2);
+  border-bottom-color: var(--border);
+}
+
+html[data-ui-theme='dark'] .pane-btn:hover,
+html[data-ui-theme='dark'] .pane:not([data-terminal-theme-tone='light']) .pane-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+html[data-ui-theme='dark'] .agent-badge.is-shell,
+html[data-ui-theme='dark'] .pane-cmd-badge,
+html[data-ui-theme='dark'] .status-pill {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .pane-exit {
+  background: rgba(20, 20, 19, 0.9);
+}
+
+html[data-ui-theme='dark'] .pane-exit-card {
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+html[data-ui-theme='dark'] .pane-exit-meta {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .btn {
+  background: var(--surface-2);
+  box-shadow: none;
+}
+
+html[data-ui-theme='dark'] .btn:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+
+html[data-ui-theme='dark'] .btn-ghost {
+  background: transparent;
+}
+
+html[data-ui-theme='dark'] .btn-ghost:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .btn-danger {
+  border-color: rgba(var(--danger-rgb), 0.34);
+  background: rgba(var(--danger-rgb), 0.12);
+  color: #f4a5af;
+}
+
+html[data-ui-theme='dark'] .btn-danger:hover:not(:disabled) {
+  border-color: rgba(var(--danger-rgb), 0.5);
+  background: rgba(var(--danger-rgb), 0.18);
+  color: #ffc0c8;
+}
+
+html[data-ui-theme='dark'] .icon-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+html[data-ui-theme='dark'] .icon-btn.modal-close {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .icon-btn.modal-close:hover {
+  background: var(--surface-3);
+}
+
+html[data-ui-theme='dark'] .text-input,
+html[data-ui-theme='dark'] .command-input {
+  border-color: var(--border-strong);
+  background: var(--field-bg);
+  box-shadow: none;
+}
+
+html[data-ui-theme='dark'] .text-input:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--field-bg);
+  box-shadow: none;
+}
+
+html[data-ui-theme='dark'] .text-input:focus,
+html[data-ui-theme='dark'] .command-input:focus {
+  border-color: var(--accent);
+  background: var(--field-bg);
+  box-shadow: var(--focus-ring);
+}
+
+html[data-ui-theme='dark'] select.text-input option {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+html[data-ui-theme='dark'] kbd {
+  background: var(--surface-2);
+  box-shadow: none;
+}
+
+html[data-ui-theme='dark'] .modal-backdrop,
+html[data-ui-theme='dark'] .boot-overlay {
+  background: rgba(0, 0, 0, 0.55);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html[data-ui-theme='dark'] .modal {
+  border-color: var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+html[data-ui-theme='dark'] .modal-head,
+html[data-ui-theme='dark'] .modal-foot {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .window-card,
+html[data-ui-theme='dark'] .settings-section,
+html[data-ui-theme='dark'] .template-card,
+html[data-ui-theme='dark'] .tool-card,
+html[data-ui-theme='dark'] .agent-manage-row,
+html[data-ui-theme='dark'] .agent-resource-section,
+html[data-ui-theme='dark'] .agent-resource-item,
+html[data-ui-theme='dark'] .gh-empty-card,
+html[data-ui-theme='dark'] .gh-repo-card,
+html[data-ui-theme='dark'] .snippet-item {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .tool-card:hover:not(:disabled),
+html[data-ui-theme='dark'] .agent-manage-row:hover {
+  background: var(--surface-3);
+}
+
+html[data-ui-theme='dark'] .tool-card.is-selected,
+html[data-ui-theme='dark'] .choose-item.is-selected,
+html[data-ui-theme='dark'] .project-item.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: none;
+}
+
+html[data-ui-theme='dark'] .manual-note,
+html[data-ui-theme='dark'] .cmd-block,
+html[data-ui-theme='dark'] .agent-action-output {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .command-item:hover,
+html[data-ui-theme='dark'] .command-item.is-selected,
+html[data-ui-theme='dark'] .choose-item:hover {
+  background: var(--surface-3);
+}
+
+html[data-ui-theme='dark'] .picker-tabs {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .picker-tab.is-active {
+  background: var(--surface-3);
+  box-shadow: none;
+}
+
+html[data-ui-theme='dark'] .magpie-badge {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .context-menu,
+html[data-ui-theme='dark'] .app-menu,
+html[data-ui-theme='dark'] .toast {
+  border-color: var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+html[data-ui-theme='dark'] .toast-action {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .toast-action:hover,
+html[data-ui-theme='dark'] .toast-close:hover {
+  background: var(--surface-3);
+}
+
+html[data-ui-theme='dark'] .modal:has(.command-input) {
+  box-shadow: var(--shadow-float);
+}
+
+html[data-ui-theme='dark'] .modal:has(> .settings-nav) {
+  background: var(--surface);
+}
+
+html[data-ui-theme='dark'] .modal:has(> .settings-nav) .modal-head,
+html[data-ui-theme='dark'] .modal:has(> .settings-nav) .modal-foot {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .modal:has(> .settings-nav) > .settings-nav {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .modal:has(> .settings-nav) .settings-nav-btn:hover {
+  background: var(--surface-3);
+}
+
+html[data-ui-theme='dark'] .modal:has(> .settings-nav) .settings-nav-btn.is-active {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+html[data-ui-theme='dark'] .modal:has(> .settings-nav) > .modal-body {
+  background: var(--surface);
+}
+
+html[data-ui-theme='dark'] .modal:has(> .settings-nav) > .modal-body > .settings-section {
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+html[data-ui-theme='dark'] .modal:has(> .settings-nav) > .modal-body > .settings-section:first-child {
+  border-top: 0;
+}
+
+html[data-ui-theme='dark'] .modal:has(> .settings-nav) .font-preview,
+html[data-ui-theme='dark'] .modal:has(> .settings-nav) .agent-settings-row,
+html[data-ui-theme='dark'] .modal:has(> .settings-nav) .magpie-badge {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .modal:has(> .settings-nav) .settings-check:hover,
+html[data-ui-theme='dark'] .modal:has(> .settings-nav) .agent-settings-row:hover {
+  background: var(--surface-3);
+}
+
+html[data-ui-theme='dark'] .settings-theme-card {
+  background: var(--surface);
+}
+
+html[data-ui-theme='dark'] .settings-theme-check {
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .settings-theme-card.is-active .settings-theme-check {
+  background: var(--accent);
+  color: #191816;
+}
+
+html[data-ui-theme='dark'] .empty-step {
+  background: var(--surface);
+  box-shadow: none;
+}
+
+html[data-ui-theme='dark'] .empty-step:hover {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: none;
+}
+
+html[data-ui-theme='dark'] .boot-card {
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+@media (max-width: 860px) {
+  html[data-ui-theme='dark'] .sidebar {
+    border: 0;
+    border-left: 1px solid var(--border);
+    box-shadow: 8px 0 24px -16px rgba(0, 0, 0, 0.5);
+  }
+
+  html[data-ui-theme='dark'] #app.sidebar-hidden .sidebar {
+    border: 0;
+    border-left: 1px solid var(--border);
   }
 }
