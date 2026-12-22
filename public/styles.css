@@ -5082,6 +5082,40 @@ kbd {
   height: 30px;
   font-size: 11px;
 }
+.pr-commits {
+  margin: 8px 0;
+  color: var(--text-dim);
+  font-size: 11.5px;
+}
+.pr-commits > summary {
+  cursor: pointer;
+}
+.pr-commits .gh-list {
+  margin-top: 6px;
+  max-height: 180px;
+  overflow: auto;
+}
+.issue-edit-panel {
+  margin: 10px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+.issue-edit-panel > summary {
+  cursor: pointer;
+  color: var(--text-dim);
+  font-size: 11.5px;
+}
+.issue-edit-panel[open] > summary {
+  margin-bottom: 8px;
+}
+.issue-edit-panel .pr-meta-line {
+  margin-bottom: 4px;
+}
+.issue-edit-panel .pr-meta-add-row {
+  margin-bottom: 8px;
+}
 
 .file-preview-meta {
   margin-bottom: 6px;

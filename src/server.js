@@ -30,10 +30,12 @@ import {
   createIssue,
   addIssueComment,
   setIssueState,
+  editIssue,
   markGithubNotificationsRead,
   rerunWorkflowRun,
   cancelWorkflowRun,
   setPullRequestDraft,
+  setPullRequestState,
   editPullRequest,
   addPullRequestLineComment,
 } from './github.js';
@@ -1492,6 +1494,34 @@ export async function startServer(options = {}) {
           }
           return;
         }
+        if (pathname === '/api/github/issue/edit') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await editIssue(
+              target,
+              body.number,
+              {
+                title: body.title,
+                body: body.body,
+                addLabels: body.addLabels,
+                removeLabels: body.removeLabels,
+                addAssignees: body.addAssignees,
+                removeAssignees: body.removeAssignees,
+              },
+              { env, run: options.githubRun },
+            );
+            githubProjectCache.clear();
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '更新 Issue 失败', code: err?.code });
+          }
+          return;
+        }
         if (pathname === '/api/github/pr/merge') {
           if (method !== 'POST') {
             sendJson(res, 405, { error: '不支持的请求方法' });
@@ -1615,6 +1645,27 @@ export async function startServer(options = {}) {
             sendJson(res, 200, data);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || '切换 PR 草稿状态失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/github/pr/state') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await setPullRequestState(
+              target,
+              body.number,
+              { state: body.state, deleteBranch: body.deleteBranch },
+              { env, run: options.githubRun },
+            );
+            githubProjectCache.clear();
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '更新 PR 状态失败', code: err?.code });
           }
           return;
         }

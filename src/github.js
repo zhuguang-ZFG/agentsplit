@@ -839,6 +839,32 @@ function normalizePrCheck(item) {
   };
 }
 
+function normalizePrCommit(item, fullName) {
+  if (!item || typeof item !== 'object') return null;
+  const sha = String(item.oid || item.sha || '').trim();
+  if (!/^[0-9a-fA-F]{7,64}$/.test(sha)) return null;
+  const authors = Array.isArray(item.authors)
+    ? item.authors
+        .map((author) => String(author?.login || author?.name || author?.email || '').trim())
+        .filter(Boolean)
+    : [];
+  const headline =
+    String(item.messageHeadline || '').trim() ||
+    String(item.messageBody || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean) ||
+    '';
+  return {
+    sha,
+    shortSha: sha.slice(0, 7),
+    title: (headline || sha.slice(0, 7)).slice(0, 500),
+    author: authors[0] || '',
+    date: item.authoredDate || item.committedDate || null,
+    url: fullName ? `https://github.com/${fullName}/commit/${sha}` : null,
+  };
+}
+
 /** Read one Pull Request with metadata, comments/reviews, files and unified diff. */
 export async function getPullRequestDetails(rawPath, number, { env = process.env, run = defaultRun, maxDiffBytes = 512 * 1024 } = {}) {
   const prNumber = validatePrNumber(number);
@@ -853,7 +879,7 @@ export async function getPullRequestDetails(rawPath, number, { env = process.env
         'view',
         String(prNumber),
         '--json',
-        'number,title,body,url,state,isDraft,author,baseRefName,headRefName,headRefOid,additions,deletions,changedFiles,mergeable,mergeStateStatus,reviewDecision,createdAt,updatedAt,comments,reviews,files,labels,reviewRequests,statusCheckRollup',
+        'number,title,body,url,state,isDraft,author,baseRefName,headRefName,headRefOid,additions,deletions,changedFiles,mergeable,mergeStateStatus,reviewDecision,createdAt,updatedAt,comments,reviews,files,commits,labels,reviewRequests,statusCheckRollup',
       ],
       { env, cwd: gitRoot, timeout: 30000 },
     );
@@ -985,6 +1011,10 @@ export async function getPullRequestDetails(rawPath, number, { env = process.env
       }))
       .filter((file) => file.path)
       .slice(0, 100),
+    commits: (Array.isArray(info.commits) ? info.commits : [])
+      .map((commit) => normalizePrCommit(commit, repo.fullName))
+      .filter(Boolean)
+      .slice(0, 50),
   };
   return { repo, gitRoot, number: prNumber, pr, diff, truncated, diffError, inlineComments, repoLabels };
 }
@@ -1080,14 +1110,13 @@ export async function addPullRequestLineComment(
   };
 }
 
-/** Read one Issue with body and comments (read-only). */
+/** Read one Issue with body, assignees, labels and comments (read-only). */
 export async function getIssueDetails(rawPath, number, { env = process.env, run = defaultRun } = {}) {
   const issueNumber = validateIssueNumber(number);
   const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
   const gh = ghCommand(env);
-  let info;
-  try {
-    const res = await run(
+  const [issueResult, labelsResult] = await Promise.allSettled([
+    run(
       gh,
       [
         'issue',
@@ -1096,20 +1125,38 @@ export async function getIssueDetails(rawPath, number, { env = process.env, run 
         '-R',
         repo.fullName,
         '--json',
-        'number,title,state,stateReason,author,labels,body,createdAt,updatedAt,url,comments',
+        'number,title,state,stateReason,author,labels,assignees,body,createdAt,updatedAt,url,comments',
       ],
       ghOptions(env, gitRoot, 30000),
-    );
-    info = JSON.parse(res.stdout || '{}');
-  } catch (err) {
-    throw httpError(502, `读取 Issue 失败：${commandFailure(err)}`, 'ISSUE_VIEW_FAILED');
+    ),
+    run(
+      gh,
+      ['api', `repos/${repo.fullName}/labels?per_page=100`],
+      ghOptions(env, gitRoot, 20000),
+    ),
+  ]);
+  if (issueResult.status === 'rejected') {
+    throw httpError(502, `读取 Issue 失败：${commandFailure(issueResult.reason)}`, 'ISSUE_VIEW_FAILED');
   }
-  const labels = Array.isArray(info.labels)
-    ? info.labels
-        .map((label) => (typeof label === 'string' ? label : label?.name))
-        .filter(Boolean)
-        .slice(0, 12)
-    : [];
+  let info;
+  try {
+    info = JSON.parse(issueResult.value.stdout || '{}');
+  } catch {
+    throw httpError(502, '读取 Issue 失败：无法解析 gh 输出', 'ISSUE_VIEW_FAILED');
+  }
+  const pickNames = (value, limit) =>
+    (Array.isArray(value) ? value : [])
+      .map((item) => (typeof item === 'string' ? item : item?.login || item?.name))
+      .filter(Boolean)
+      .slice(0, limit);
+  let repoLabels = [];
+  if (labelsResult.status === 'fulfilled') {
+    try {
+      repoLabels = pickNames(JSON.parse(labelsResult.value.stdout || '[]'), 200);
+    } catch {
+      repoLabels = [];
+    }
+  }
   const issue = {
     number: Number(info.number) || issueNumber,
     title: String(info.title || ''),
@@ -1117,14 +1164,15 @@ export async function getIssueDetails(rawPath, number, { env = process.env, run 
     stateReason: info.stateReason || null,
     author: info.author?.login || '',
     authorName: info.author?.name || '',
-    labels,
+    labels: pickNames(info.labels, 30),
+    assignees: pickNames(info.assignees, 20),
     body: String(info.body || '').slice(0, 30000),
     createdAt: info.createdAt || null,
     updatedAt: info.updatedAt || null,
     url: String(info.url || ''),
     comments: (Array.isArray(info.comments) ? info.comments : []).map(normalizeComment).filter(Boolean).slice(0, 50),
   };
-  return { repo, gitRoot, number: issueNumber, issue };
+  return { repo, gitRoot, number: issueNumber, issue, repoLabels };
 }
 
 function validateIssueNumber(value) {
@@ -1513,6 +1561,43 @@ export async function setPullRequestDraft(
   return { ok: true, number: prNumber, draft, repo: repo.fullName, output: stdout.trim().slice(0, 2000) };
 }
 
+/** Close or reopen a Pull Request with gh pr close / gh pr reopen. */
+export async function setPullRequestState(
+  rawPath,
+  number,
+  { state, deleteBranch = false } = {},
+  { env = process.env, run = defaultRun, timeoutMs = 30000 } = {},
+) {
+  const prNumber = validatePrNumber(number);
+  const action = state === 'close' || state === 'closed' ? 'close' : state === 'reopen' || state === 'open' ? 'reopen' : '';
+  if (!action) throw httpError(400, '不支持的 Pull Request 状态操作', 'INVALID_STATE');
+  if (action === 'reopen' && deleteBranch) {
+    throw httpError(400, '重新打开 Pull Request 时不能删除分支', 'INVALID_DELETE_BRANCH');
+  }
+  const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
+  const args = ['pr', action, String(prNumber), '-R', repo.fullName];
+  if (action === 'close' && deleteBranch === true) args.push('--delete-branch');
+  let stdout = '';
+  try {
+    const res = await run(ghCommand(env), args, ghOptions(env, gitRoot, timeoutMs));
+    stdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(
+      502,
+      `${action === 'close' ? '关闭' : '重新打开'} Pull Request 失败：${commandFailure(err)}`,
+      'PR_STATE_FAILED',
+    );
+  }
+  return {
+    ok: true,
+    number: prNumber,
+    state: action === 'close' ? 'closed' : 'open',
+    deleteBranch: action === 'close' && deleteBranch === true,
+    repo: repo.fullName,
+    output: stdout.trim().slice(0, 2000),
+  };
+}
+
 function cleanLabelList(value, label) {
   const raw = Array.isArray(value) ? value : String(value ?? '').split(',');
   const result = [];
@@ -1728,6 +1813,82 @@ export async function setIssueState(
     number: issueNumber,
     state: action === 'close' ? 'closed' : 'open',
     repo: repo.fullName,
+    output: stdout.trim().slice(0, 2000),
+  };
+}
+
+function cleanAssigneeList(value, label = '指派人') {
+  const raw = Array.isArray(value) ? value : String(value ?? '').split(',');
+  const result = [];
+  for (const item of raw) {
+    const text = String(item ?? '').trim();
+    if (!text) continue;
+    if (
+      !/^(?:@me|[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))$/.test(text) ||
+      text.includes('--') ||
+      (text !== '@me' && text.endsWith('-'))
+    ) {
+      throw httpError(400, `指派人 GitHub 登录名不合法：${text}`, 'INVALID_ASSIGNEE');
+    }
+    if (!result.includes(text)) result.push(text);
+    if (result.length > 10) throw httpError(400, '指派人最多 10 个', 'INVALID_ASSIGNEE');
+  }
+  return result;
+}
+
+/** Edit an Issue's title/body and add or remove labels/assignees with gh issue edit. */
+export async function editIssue(
+  rawPath,
+  number,
+  { title, body, addLabels, removeLabels, addAssignees, removeAssignees } = {},
+  { env = process.env, run = defaultRun, timeoutMs = 30000 } = {},
+) {
+  const issueNumber = validateIssueNumber(number);
+  const hasTitle = title !== undefined;
+  const cleanTitle = hasTitle ? cleanIssueTitle(title) : '';
+  const hasBody = body !== undefined;
+  const cleanBody = hasBody ? cleanIssueBody(body) : '';
+  const cleanAddLabels = cleanLabelList(addLabels, '标签');
+  const cleanRemoveLabels = cleanLabelList(removeLabels, '标签');
+  const cleanAddAssignees = cleanAssigneeList(addAssignees, '指派人');
+  const cleanRemoveAssignees = cleanAssigneeList(removeAssignees, '指派人');
+  if (
+    !hasTitle &&
+    !hasBody &&
+    !cleanAddLabels.length &&
+    !cleanRemoveLabels.length &&
+    !cleanAddAssignees.length &&
+    !cleanRemoveAssignees.length
+  ) {
+    throw httpError(400, '没有指定要修改的 Issue 内容', 'INVALID_EDIT');
+  }
+  const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
+  const args = ['issue', 'edit', String(issueNumber), '-R', repo.fullName];
+  if (hasTitle) args.push('--title', cleanTitle);
+  if (hasBody) args.push('--body', cleanBody);
+  for (const label of cleanAddLabels) args.push('--add-label', label);
+  for (const label of cleanRemoveLabels) args.push('--remove-label', label);
+  for (const assignee of cleanAddAssignees) args.push('--add-assignee', assignee);
+  for (const assignee of cleanRemoveAssignees) args.push('--remove-assignee', assignee);
+  let stdout = '';
+  try {
+    const res = await run(ghCommand(env), args, ghOptions(env, gitRoot, timeoutMs));
+    stdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(502, `更新 Issue 失败：${commandFailure(err)}`, 'ISSUE_EDIT_FAILED');
+  }
+  return {
+    ok: true,
+    number: issueNumber,
+    repo: repo.fullName,
+    operations: {
+      title: hasTitle ? cleanTitle : null,
+      body: hasBody ? cleanBody : null,
+      addLabels: cleanAddLabels,
+      removeLabels: cleanRemoveLabels,
+      addAssignees: cleanAddAssignees,
+      removeAssignees: cleanRemoveAssignees,
+    },
     output: stdout.trim().slice(0, 2000),
   };
 }

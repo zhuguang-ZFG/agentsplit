@@ -11158,6 +11158,12 @@ function openPullRequestModal(projectPath, number) {
       bodyEl.addEventListener('click', async (event) => {
         const pr = data?.pr;
         if (!pr) return;
+        const externalRow = event.target.closest('[data-open-url]');
+        if (externalRow) {
+          const target = externalRow.dataset.openUrl;
+          if (target && /^https:\/\//i.test(target)) openExternal(target);
+          return;
+        }
         const metaHint = bodyEl.querySelector('#pr-meta-hint');
         const metaError = bodyEl.querySelector('#pr-meta-error');
         const setMetaError = (message = '') => {
@@ -11165,6 +11171,41 @@ function openPullRequestModal(projectPath, number) {
           metaError.textContent = message;
           metaError.hidden = !message;
         };
+        const stateBtn = event.target.closest('#pr-state-toggle');
+        if (stateBtn) {
+          const action = stateBtn.dataset.nextState === 'close' ? 'close' : 'reopen';
+          if (action === 'close' && stateBtn.dataset.armed !== '1') {
+            stateBtn.dataset.armed = '1';
+            stateBtn.textContent = '确认关闭 PR';
+            stateBtn.classList.add('is-danger');
+            if (metaHint) metaHint.textContent = '再次点击确认关闭 Pull Request';
+            return;
+          }
+          stateBtn.disabled = true;
+          if (metaHint) metaHint.textContent = action === 'close' ? '正在关闭 PR…' : '正在重新打开 PR…';
+          setMetaError('');
+          try {
+            await apiFetch('/api/github/pr/state', {
+              method: 'POST',
+              body: { path: projectPath, number, state: action },
+            });
+            showToast({
+              tone: 'success',
+              title: action === 'close' ? 'Pull Request 已关闭' : 'Pull Request 已重新打开',
+              text: `#${number}`,
+              timeout: 2800,
+            });
+            await load();
+          } catch (err) {
+            stateBtn.disabled = false;
+            stateBtn.dataset.armed = '';
+            stateBtn.textContent = action === 'close' ? '关闭 PR' : '重新打开 PR';
+            stateBtn.classList.remove('is-danger');
+            if (metaHint) metaHint.textContent = '';
+            setMetaError(err?.message || '更新 PR 状态失败');
+          }
+          return;
+        }
         const draftBtn = event.target.closest('#pr-draft-toggle');
         if (draftBtn) {
           const nextDraft = draftBtn.dataset.nextDraft === '1';
@@ -11244,6 +11285,8 @@ function openPullRequestModal(projectPath, number) {
         const inlineComments = Array.isArray(data.inlineComments) ? data.inlineComments : [];
         const repoLabels = Array.isArray(data.repoLabels) ? data.repoLabels : [];
         const checks = Array.isArray(pr.checks) ? pr.checks : [];
+        const commits = Array.isArray(pr.commits) ? pr.commits : [];
+        const isOpen = String(pr.state || '').toUpperCase() === 'OPEN';
         const diffFiles = [
           ...new Set([
             ...(Array.isArray(pr.files) ? pr.files.map((file) => file.path) : []),
@@ -11260,6 +11303,23 @@ function openPullRequestModal(projectPath, number) {
           Array.isArray(pr.files) && pr.files.length
             ? `<details class="pr-files"><summary>变更文件（${pr.files.length}）</summary><ul>${pr.files.map((file) => `<li><code>${esc(file.path)}</code> <span class="gh-meta-sub">+${file.additions} -${file.deletions}</span></li>`).join('')}</ul></details>`
             : '';
+        const commitsHtml = commits.length
+          ? `<details class="pr-commits" open><summary>提交（${commits.length}）</summary><div class="gh-list">${commits
+              .map((commit) => {
+                const url = /^https:\/\//i.test(String(commit.url || '')) ? String(commit.url) : '';
+                const tag = url ? 'button' : 'div';
+                const attrs = url ? ` type="button" data-open-url="${esc(url)}" title="${esc(url)}"` : '';
+                return `<${tag} class="gh-row"${attrs}>
+                  <span class="gh-row-dot is-commit">●</span>
+                  <span class="gh-row-main">
+                    <span class="gh-row-title">${esc(commit.title || commit.shortSha || '')}</span>
+                    <span class="gh-row-sub">${esc(commit.shortSha || '')}${commit.author ? ` · ${esc(commit.author)}` : ''}${commit.date ? ` · ${esc(formatRelativeTime(commit.date))}` : ''}</span>
+                  </span>
+                  ${url ? '<span class="gh-row-arrow">↗</span>' : ''}
+                </${tag}>`;
+              })
+              .join('')}</div></details>`
+          : '';
         const checksHtml = checks.length
           ? `<div class="gh-section">
               <div class="gh-section-head"><span>Checks</span><span class="gh-count">${checks.length}</span></div>
@@ -11267,13 +11327,17 @@ function openPullRequestModal(projectPath, number) {
                 .map((check) => {
                   const tone = githubCheckTone(check);
                   const mark = tone === 'running' ? '…' : tone === 'failure' ? '✗' : '●';
-                  return `<div class="gh-row">
+                  const url = /^https:\/\//i.test(String(check.url || '')) ? String(check.url) : '';
+                  const tag = url ? 'button' : 'div';
+                  const attrs = url ? ` type="button" data-open-url="${esc(url)}" title="${esc(url)}"` : '';
+                  return `<${tag} class="gh-row"${attrs}>
                     <span class="gh-row-dot is-${tone}">${mark}</span>
                     <span class="gh-row-main">
                       <span class="gh-row-title">${esc(check.name)}${check.workflow ? `<span class="gh-label">${esc(check.workflow)}</span>` : ''}</span>
                       <span class="gh-row-sub">${esc(githubCheckLabel(check))}</span>
                     </span>
-                  </div>`;
+                    ${url ? '<span class="gh-row-arrow">↗</span>' : ''}
+                  </${tag}>`;
                 })
                 .join('')}</div>
             </div>`
@@ -11285,12 +11349,16 @@ function openPullRequestModal(projectPath, number) {
             <div class="gh-meta-sub">${esc(pr.baseBranch || '?')} ← ${esc(pr.headBranch || '?')} · +${pr.additions || 0} -${pr.deletions || 0} · ${pr.changedFiles || 0} 个文件${pr.mergeable ? ` · 可合并：${esc(pr.mergeable)}` : ''}${pr.mergeStateStatus ? ` · 合并状态：${esc(pr.mergeStateStatus)}` : ''}</div>
           </div>
           ${pr.body ? `<pre class="pr-body">${esc(pr.body)}</pre>` : ''}
+          ${commitsHtml}
           ${checksHtml}
           ${filesHtml}
           <div class="gh-section pr-manage-section">
             <div class="gh-section-head">
-              <span>标签、审查人与草稿状态</span>
-              <button class="link-btn" type="button" id="pr-draft-toggle" data-next-draft="${pr.draft ? '0' : '1'}" ${String(pr.state || '').toUpperCase() !== 'OPEN' ? 'disabled' : ''}>${pr.draft ? '标记为可审查' : '转为草稿'}</button>
+              <span>标签、审查人与状态</span>
+              <span class="gh-section-actions">
+                <button class="link-btn" type="button" id="pr-draft-toggle" data-next-draft="${pr.draft ? '0' : '1'}" ${isOpen ? '' : 'disabled'}>${pr.draft ? '标记为可审查' : '转为草稿'}</button>
+                <button class="link-btn" type="button" id="pr-state-toggle" data-next-state="${isOpen ? 'close' : 'reopen'}">${isOpen ? '关闭 PR' : '重新打开 PR'}</button>
+              </span>
             </div>
             <div class="pr-meta-line">
               <span class="pr-meta-label">标签</span>
@@ -11692,6 +11760,7 @@ function openIssueModal(projectPath, number) {
       const bodyEl = modal.querySelector('#issue-detail-body');
       const openExternalBtn = modal.querySelector('#issue-open-external');
       let data = null;
+      let keepEditOpen = false;
       openExternalBtn.addEventListener('click', () => {
         if (data?.issue?.url && /^https:\/\//i.test(data.issue.url)) openExternal(data.issue.url);
       });
@@ -11702,17 +11771,64 @@ function openIssueModal(projectPath, number) {
           if (!modal.isConnected) return;
           const issue = data.issue || {};
           openExternalBtn.hidden = !issue.url;
+          const repoLabels = Array.isArray(data.repoLabels) ? data.repoLabels : [];
+          const labels = Array.isArray(issue.labels) ? issue.labels : [];
+          const assignees = Array.isArray(issue.assignees) ? issue.assignees : [];
           const badges = [issue.state, issue.stateReason].filter(Boolean);
           const comments = Array.isArray(issue.comments) ? issue.comments : [];
-          const labelsHtml = Array.isArray(issue.labels) && issue.labels.length
-            ? issue.labels.map((label) => `<span class="gh-label">${esc(label)}</span>`).join('')
-            : '';
+          const labelsHtml = labels.map((label) => `<span class="gh-label">${esc(label)}</span>`).join('');
+          const assigneesHtml = assignees.map((name) => `<span class="gh-label">@${esc(name)}</span>`).join('');
+          const labelChips = labels.length
+            ? labels
+                .map(
+                  (label) =>
+                    `<span class="gh-label pr-meta-chip">${esc(label)}<button class="pr-chip-remove" type="button" data-issue-remove-label="${esc(label)}" title="移除标签" aria-label="移除标签 ${esc(label)}">×</button></span>`,
+                )
+                .join('')
+            : '<span class="gh-meta-sub">暂无标签</span>';
+          const assigneeChips = assignees.length
+            ? assignees
+                .map(
+                  (name) =>
+                    `<span class="gh-label pr-meta-chip">@${esc(name)}<button class="pr-chip-remove" type="button" data-issue-remove-assignee="${esc(name)}" title="取消指派" aria-label="取消指派 ${esc(name)}">×</button></span>`,
+                )
+                .join('')
+            : '<span class="gh-meta-sub">暂无指派人</span>';
           bodyEl.innerHTML = `
             <div class="pr-detail-head">
               <div class="pr-detail-title">${esc(issue.title || `Issue #${number}`)}</div>
-              <div class="pr-badges">${badges.map((badge) => `<span class="magpie-badge">${esc(badge)}</span>`).join('')}${labelsHtml}<span class="gh-meta-sub">${esc(issue.author || '未知')}${issue.createdAt ? ` · ${esc(formatRelativeTime(issue.createdAt))}` : ''}</span></div>
+              <div class="pr-badges">${badges.map((badge) => `<span class="magpie-badge">${esc(badge)}</span>`).join('')}${labelsHtml}${assigneesHtml}<span class="gh-meta-sub">${esc(issue.author || '未知')}${issue.createdAt ? ` · ${esc(formatRelativeTime(issue.createdAt))}` : ''}</span></div>
             </div>
             ${issue.body ? `<pre class="pr-body">${esc(issue.body)}</pre>` : '<div class="project-empty">（无正文）</div>'}
+            <details class="issue-edit-panel"${keepEditOpen ? ' open' : ''}>
+              <summary>编辑 Issue（标题、正文、标签、指派人）</summary>
+              <label class="form-label" for="issue-edit-title"><span>标题</span></label>
+              <input class="text-input" id="issue-edit-title" type="text" maxlength="256" value="${esc(issue.title || '')}" autocomplete="off" />
+              <label class="form-label" for="issue-edit-body"><span>正文</span><span class="hint">最多 20000 字符</span></label>
+              <textarea class="text-input pr-textarea" id="issue-edit-body" rows="5">${esc(issue.body || '')}</textarea>
+              <div class="config-actions">
+                <button class="btn btn-primary btn-mini" type="button" id="issue-edit-save">保存标题与正文</button>
+                <span class="window-hint" id="issue-edit-hint"></span>
+              </div>
+              <div class="pr-meta-line">
+                <span class="pr-meta-label">标签</span>
+                <span class="pr-meta-chips">${labelChips}</span>
+              </div>
+              <div class="cwd-row pr-meta-add-row">
+                <input class="text-input" id="issue-edit-label" type="text" list="issue-label-options" placeholder="添加标签（逗号分隔）" autocomplete="off" />
+                <datalist id="issue-label-options">${repoLabels.map((name) => `<option value="${esc(name)}"></option>`).join('')}</datalist>
+                <button class="btn btn-mini" type="button" id="issue-edit-add-label">添加标签</button>
+              </div>
+              <div class="pr-meta-line">
+                <span class="pr-meta-label">指派人</span>
+                <span class="pr-meta-chips">${assigneeChips}</span>
+              </div>
+              <div class="cwd-row pr-meta-add-row">
+                <input class="text-input" id="issue-edit-assignee" type="text" placeholder="指派人 GitHub 登录名（逗号分隔，@me 表示自己）" autocomplete="off" />
+                <button class="btn btn-mini" type="button" id="issue-edit-add-assignee">指派</button>
+              </div>
+              <div class="form-error" id="issue-edit-error" hidden></div>
+            </details>
             <div class="gh-section">
               <div class="gh-section-head"><span>评论</span><span class="gh-count">${comments.length}</span></div>
               ${
@@ -11739,6 +11855,103 @@ function openIssueModal(projectPath, number) {
               </div>
               <div class="form-error" id="issue-action-error" hidden></div>
             </div>`;
+          bodyEl.querySelector('.issue-edit-panel')?.addEventListener('toggle', (event) => {
+            keepEditOpen = Boolean(event.currentTarget.open);
+          });
+          const editTitleEl = bodyEl.querySelector('#issue-edit-title');
+          const editBodyEl = bodyEl.querySelector('#issue-edit-body');
+          const editSaveBtn = bodyEl.querySelector('#issue-edit-save');
+          const editLabelEl = bodyEl.querySelector('#issue-edit-label');
+          const editAddLabelBtn = bodyEl.querySelector('#issue-edit-add-label');
+          const editAssigneeEl = bodyEl.querySelector('#issue-edit-assignee');
+          const editAddAssigneeBtn = bodyEl.querySelector('#issue-edit-add-assignee');
+          const editErrorEl = bodyEl.querySelector('#issue-edit-error');
+          const editHintEl = bodyEl.querySelector('#issue-edit-hint');
+          const setEditError = (message = '') => {
+            editErrorEl.textContent = message;
+            editErrorEl.hidden = !message;
+          };
+          const requestIssueEdit = async (payload, button, successTitle, successText) => {
+            setEditError('');
+            if (editHintEl) editHintEl.textContent = '正在更新 Issue…';
+            if (button) button.disabled = true;
+            try {
+              await apiFetch('/api/github/issue/edit', {
+                method: 'POST',
+                body: { path: projectPath, number, ...payload },
+              });
+              showToast({
+                tone: 'success',
+                title: successTitle,
+                text: successText || `Issue #${number}`,
+                timeout: 2800,
+              });
+              await load();
+            } catch (err) {
+              if (button) button.disabled = false;
+              if (editHintEl) editHintEl.textContent = '';
+              setEditError(err?.message || '更新 Issue 失败');
+            }
+          };
+          const submitLabelAdd = () => {
+            const text = editLabelEl.value.trim();
+            if (!text) {
+              setEditError('请输入标签名称');
+              editLabelEl.focus();
+              return;
+            }
+            requestIssueEdit({ addLabels: text }, editAddLabelBtn, '已添加标签', text);
+          };
+          const submitAssigneeAdd = () => {
+            const text = editAssigneeEl.value.trim();
+            if (!text) {
+              setEditError('请输入指派人 GitHub 登录名');
+              editAssigneeEl.focus();
+              return;
+            }
+            requestIssueEdit({ addAssignees: text }, editAddAssigneeBtn, '已指派 Issue', text);
+          };
+          editSaveBtn.addEventListener('click', () => {
+            const title = editTitleEl.value.trim();
+            if (!title) {
+              setEditError('Issue 标题不能为空');
+              editTitleEl.focus();
+              return;
+            }
+            requestIssueEdit({ title, body: editBodyEl.value }, editSaveBtn, 'Issue 已更新', `#${number}`);
+          });
+          editAddLabelBtn.addEventListener('click', submitLabelAdd);
+          editAddAssigneeBtn.addEventListener('click', submitAssigneeAdd);
+          editLabelEl.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            submitLabelAdd();
+          });
+          editAssigneeEl.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            submitAssigneeAdd();
+          });
+          bodyEl.querySelectorAll('[data-issue-remove-label]').forEach((button) => {
+            button.addEventListener('click', () =>
+              requestIssueEdit(
+                { removeLabels: [button.dataset.issueRemoveLabel] },
+                button,
+                '已移除标签',
+                button.dataset.issueRemoveLabel,
+              ),
+            );
+          });
+          bodyEl.querySelectorAll('[data-issue-remove-assignee]').forEach((button) => {
+            button.addEventListener('click', () =>
+              requestIssueEdit(
+                { removeAssignees: [button.dataset.issueRemoveAssignee] },
+                button,
+                '已取消指派',
+                button.dataset.issueRemoveAssignee,
+              ),
+            );
+          });
           const commentEl = bodyEl.querySelector('#issue-comment-body');
           const commentBtn = bodyEl.querySelector('#issue-comment-submit');
           const stateBtn = bodyEl.querySelector('#issue-state-toggle');

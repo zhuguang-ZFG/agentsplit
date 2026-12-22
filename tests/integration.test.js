@@ -492,7 +492,9 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
       ['POST', '/api/github/run/rerun'],
       ['POST', '/api/github/pr/draft'],
       ['POST', '/api/github/pr/edit'],
+      ['POST', '/api/github/pr/state'],
       ['POST', '/api/github/pr/comment'],
+      ['POST', '/api/github/issue/edit'],
       ['GET', '/api/project/tree'],
       ['GET', '/api/project/search'],
       ['GET', '/api/project/file'],
@@ -1282,6 +1284,14 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
           deletions: 0,
           changedFiles: 1,
           files: [{ path: 'app.js', additions: 1, deletions: 0 }],
+          commits: [
+            {
+              oid: 'abc1234',
+              messageHeadline: 'Commit title',
+              authors: [{ login: 'alice' }],
+              authoredDate: '2026-01-01T00:00:00Z',
+            },
+          ],
           comments: [],
           reviews: [],
         }),
@@ -1303,8 +1313,11 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     if (command === 'gh' && args[0] === 'pr' && args[1] === 'checkout') {
       return { stdout: 'Switched to branch fix\n', stderr: '' };
     }
-    if (command === 'gh' && args[0] === 'pr' && ['ready', 'edit'].includes(args[1])) {
+    if (command === 'gh' && args[0] === 'pr' && ['ready', 'edit', 'close', 'reopen'].includes(args[1])) {
       return { stdout: 'pr updated\n', stderr: '' };
+    }
+    if (command === 'gh' && args[0] === 'api' && String(args[1] || '').startsWith('repos/octocat/hello/labels?')) {
+      return { stdout: JSON.stringify([{ name: 'bug' }, { name: 'ui' }, { name: 'help wanted' }]), stderr: '' };
     }
     if (command === 'gh' && args[0] === 'run' && args[1] === 'rerun') {
       return { stdout: 'rerun requested\n', stderr: '' };
@@ -1321,7 +1334,7 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     if (command === 'gh' && args[0] === 'issue' && args[1] === 'create') {
       return { stdout: 'https://github.com/octocat/hello/issues/21\n', stderr: '' };
     }
-    if (command === 'gh' && args[0] === 'issue' && ['comment', 'close', 'reopen'].includes(args[1])) {
+    if (command === 'gh' && args[0] === 'issue' && ['comment', 'close', 'reopen', 'edit'].includes(args[1])) {
       return { stdout: 'issue updated\n', stderr: '' };
     }
     if (command === 'gh' && args[0] === 'api' && String(args[1] || '').startsWith('notifications?')) {
@@ -1347,6 +1360,7 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
           state: 'OPEN',
           author: { login: 'alice' },
           labels: [{ name: 'bug' }],
+          assignees: [{ login: 'alice', name: 'Alice' }],
           body: 'Issue body',
           url: 'https://github.com/octocat/hello/issues/5',
           comments: [{ author: { login: 'bob' }, body: 'Comment' }],
@@ -1546,6 +1560,7 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     assert.equal(prRes.status, 200);
     const prBody = await prRes.json();
     assert.equal(prBody.pr.title, 'Fix tests');
+    assert.equal(prBody.pr.commits[0].shortSha, 'abc1234');
     assert.match(prBody.diff, /\+new/);
     const createPrRes = await fetch(`${handle.baseUrl}/api/github/pr/create`, {
       method: 'POST',
@@ -1612,6 +1627,23 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     });
     assert.equal(issueStateRes.status, 200);
     assert.equal((await issueStateRes.json()).state, 'closed');
+    const issueEditRes = await fetch(`${handle.baseUrl}/api/github/issue/edit`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        path: repoDir,
+        number: 5,
+        title: 'Updated issue title',
+        addLabels: ['ui'],
+        addAssignees: ['alice'],
+      }),
+    });
+    assert.equal(issueEditRes.status, 200);
+    const issueEdited = await issueEditRes.json();
+    assert.equal(issueEdited.ok, true);
+    assert.equal(issueEdited.operations.title, 'Updated issue title');
+    assert.deepEqual(issueEdited.operations.addLabels, ['ui']);
+    assert.deepEqual(issueEdited.operations.addAssignees, ['alice']);
     const treeRes = await fetch(`${handle.baseUrl}/api/project/tree?path=${encodeURIComponent(repoDir)}`);
     assert.equal(treeRes.status, 200);
     const treeBody = await treeRes.json();
@@ -1718,6 +1750,8 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     assert.equal(issueRes.status, 200);
     const issueBody = await issueRes.json();
     assert.equal(issueBody.issue.title, 'Issue title');
+    assert.deepEqual(issueBody.issue.assignees, ['alice']);
+    assert.ok(issueBody.repoLabels.includes('ui'));
     assert.equal(issueBody.issue.comments[0].author, 'bob');
     const runRes = await fetch(`${handle.baseUrl}/api/github/run?path=${encodeURIComponent(repoDir)}&id=5001`);
     assert.equal(runRes.status, 200);
@@ -1747,6 +1781,15 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     });
     assert.equal(editPrRes.status, 200);
     assert.equal((await editPrRes.json()).ok, true);
+    const prStateRes = await fetch(`${handle.baseUrl}/api/github/pr/state`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, number: 7, state: 'close' }),
+    });
+    assert.equal(prStateRes.status, 200);
+    const prStateBody = await prStateRes.json();
+    assert.equal(prStateBody.ok, true);
+    assert.equal(prStateBody.state, 'closed');
 
     const quotaRes = await fetch(`${handle.baseUrl}/api/magpie/quota`);
     assert.equal(quotaRes.status, 200);

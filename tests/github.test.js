@@ -22,8 +22,10 @@ import {
   markGithubNotificationsRead,
   rerunWorkflowRun,
   setPullRequestDraft,
+  setPullRequestState,
   editPullRequest,
   addPullRequestLineComment,
+  editIssue,
 } from '../src/github.js';
 
 function makeTempDir() {
@@ -682,6 +684,14 @@ test('getPullRequestDetails normalizes PR metadata, comments, reviews and diff',
           comments: [{ author: { login: 'bob' }, body: 'comment', createdAt: '2026-01-03T00:00:00Z' }],
           reviews: [{ author: { login: 'carol' }, state: 'APPROVED', body: 'lgtm', submittedAt: '2026-01-04T00:00:00Z' }],
           files: [{ path: 'a.js', additions: 8, deletions: 1 }],
+          commits: [
+            {
+              oid: 'abcdef1234567890abcdef1234567890abcdef12',
+              messageHeadline: 'Add feature',
+              authors: [{ login: 'alice', name: 'Alice' }],
+              authoredDate: '2026-01-01T12:00:00Z',
+            },
+          ],
           labels: [{ name: 'bug' }, { name: 'ui' }],
           reviewRequests: [{ login: 'dave' }, { name: 'core', slug: 'core', organization: { login: 'acme' } }],
         }),
@@ -723,6 +733,18 @@ test('getPullRequestDetails normalizes PR metadata, comments, reviews and diff',
     assert.equal(result.pr.comments[0].author, 'bob');
     assert.equal(result.pr.reviews[0].state, 'APPROVED');
     assert.equal(result.pr.files[0].path, 'a.js');
+    assert.deepEqual(result.pr.commits, [
+      {
+        sha: 'abcdef1234567890abcdef1234567890abcdef12',
+        shortSha: 'abcdef1',
+        title: 'Add feature',
+        author: 'alice',
+        date: '2026-01-01T12:00:00Z',
+        url: 'https://github.com/octocat/hello/commit/abcdef1234567890abcdef1234567890abcdef12',
+      },
+    ]);
+    const prViewCall = calls.find((item) => item.command === 'gh' && item.args[0] === 'pr' && item.args[1] === 'view');
+    assert.match(prViewCall.args[prViewCall.args.indexOf('--json') + 1], /(?:^|,)commits(?:,|$)/);
     assert.deepEqual(result.pr.labels, ['bug', 'ui']);
     assert.deepEqual(result.pr.reviewRequests, ['dave', 'acme/core']);
     assert.equal(result.pr.headSha, 'abcdef1234567890abcdef1234567890abcdef12');
@@ -978,6 +1000,7 @@ test('getIssueDetails normalizes Issue body, labels and comments', async () => {
           stateReason: null,
           author: { login: 'alice', name: 'Alice' },
           labels: [{ name: 'bug' }, 'help wanted'],
+          assignees: [{ login: 'alice', name: 'Alice' }, { login: 'bob' }],
           body: 'Issue body',
           createdAt: '2026-01-01T00:00:00Z',
           updatedAt: '2026-01-02T00:00:00Z',
@@ -986,6 +1009,9 @@ test('getIssueDetails normalizes Issue body, labels and comments', async () => {
         }),
         stderr: '',
       };
+    }
+    if (command === 'gh' && args[0] === 'api' && args[1] === 'repos/octocat/hello/labels?per_page=100') {
+      return { stdout: JSON.stringify([{ name: 'bug' }, { name: 'ui' }, { name: 'help wanted' }]), stderr: '' };
     }
     throw new Error(`unexpected ${command} ${args.join(' ')}`);
   };
@@ -996,9 +1022,12 @@ test('getIssueDetails normalizes Issue body, labels and comments', async () => {
     assert.equal(result.issue.author, 'alice');
     assert.equal(result.issue.authorName, 'Alice');
     assert.deepEqual(result.issue.labels, ['bug', 'help wanted']);
+    assert.deepEqual(result.issue.assignees, ['alice', 'bob']);
+    assert.deepEqual(result.repoLabels, ['bug', 'ui', 'help wanted']);
     assert.equal(result.issue.comments[0].author, 'bob');
-    const call = calls.find((item) => item.command === 'gh');
+    const call = calls.find((item) => item.command === 'gh' && item.args[0] === 'issue');
     assert.deepEqual(call.args.slice(0, 5), ['issue', 'view', '15374', '-R', 'octocat/hello']);
+    assert.match(call.args[call.args.indexOf('--json') + 1], /(?:^|,)assignees(?:,|$)/);
     assert.equal(call.options.env.GH_PROMPT_DISABLED, '1');
     await assert.rejects(
       getIssueDetails(repoDir, 'bad', { env: {}, run }),
@@ -1011,6 +1040,153 @@ test('getIssueDetails normalizes Issue body, labels and comments', async () => {
     await assert.rejects(
       getIssueDetails(repoDir, 5, { env: {}, run: failingRun }),
       (err) => err.status === 502 && err.code === 'ISSUE_VIEW_FAILED' && /not found/.test(err.message),
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('setPullRequestState closes or reopens a PR and validates inputs', async () => {
+  const { root, repoDir } = makeGithubRepo();
+  const calls = [];
+  const run = async (command, args) => {
+    calls.push({ command, args });
+    if (command === 'git' && args[0] === 'remote') {
+      return { stdout: 'https://github.com/octocat/hello.git\n', stderr: '' };
+    }
+    if (command === 'gh' && args[0] === 'pr' && ['close', 'reopen'].includes(args[1])) {
+      return { stdout: `${args[1]} done\n`, stderr: '' };
+    }
+    throw new Error(`unexpected ${command} ${args.join(' ')}`);
+  };
+  try {
+    const closed = await setPullRequestState(repoDir, 7, { state: 'close', deleteBranch: true }, { env: {}, run });
+    assert.equal(closed.ok, true);
+    assert.equal(closed.state, 'closed');
+    assert.equal(closed.deleteBranch, true);
+    assert.deepEqual(
+      calls.find((item) => item.command === 'gh' && item.args[1] === 'close').args,
+      ['pr', 'close', '7', '-R', 'octocat/hello', '--delete-branch'],
+    );
+
+    const reopened = await setPullRequestState(repoDir, 7, { state: 'reopen' }, { env: {}, run });
+    assert.equal(reopened.state, 'open');
+    assert.equal(reopened.deleteBranch, false);
+    assert.deepEqual(
+      calls.find((item) => item.command === 'gh' && item.args[1] === 'reopen').args,
+      ['pr', 'reopen', '7', '-R', 'octocat/hello'],
+    );
+
+    await assert.rejects(
+      setPullRequestState(repoDir, 7, { state: 'merge' }, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_STATE',
+    );
+    await assert.rejects(
+      setPullRequestState(repoDir, 'bad', { state: 'close' }, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_PR',
+    );
+    await assert.rejects(
+      setPullRequestState(repoDir, 7, { state: 'reopen', deleteBranch: true }, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_DELETE_BRANCH',
+    );
+
+    const failingRun = async (command, args) => {
+      if (command === 'git' && args[0] === 'remote') return { stdout: 'https://github.com/octocat/hello.git\n', stderr: '' };
+      throw Object.assign(new Error('gh failed'), { stderr: 'permission denied' });
+    };
+    await assert.rejects(
+      setPullRequestState(repoDir, 7, { state: 'close' }, { env: {}, run: failingRun }),
+      (err) => err.status === 502 && err.code === 'PR_STATE_FAILED' && /permission denied/.test(err.message),
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('editIssue validates fields and invokes gh issue edit', async () => {
+  const { root, repoDir } = makeGithubRepo();
+  const calls = [];
+  const run = async (command, args) => {
+    calls.push({ command, args });
+    if (command === 'git' && args[0] === 'remote') {
+      return { stdout: 'https://github.com/octocat/hello.git\n', stderr: '' };
+    }
+    if (command === 'gh' && args[0] === 'issue' && args[1] === 'edit') {
+      return { stdout: 'https://github.com/octocat/hello/issues/5\n', stderr: '' };
+    }
+    throw new Error(`unexpected ${command} ${args.join(' ')}`);
+  };
+  try {
+    const result = await editIssue(
+      repoDir,
+      5,
+      {
+        title: 'Updated title',
+        body: 'Updated body',
+        addLabels: 'bug, ui',
+        removeLabels: ['old'],
+        addAssignees: 'alice, @me',
+        removeAssignees: ['bob'],
+      },
+      { env: {}, run },
+    );
+    assert.equal(result.ok, true);
+    assert.equal(result.number, 5);
+    assert.deepEqual(result.operations, {
+      title: 'Updated title',
+      body: 'Updated body',
+      addLabels: ['bug', 'ui'],
+      removeLabels: ['old'],
+      addAssignees: ['alice', '@me'],
+      removeAssignees: ['bob'],
+    });
+    const editCall = calls.find((item) => item.command === 'gh' && item.args[0] === 'issue' && item.args[1] === 'edit');
+    const args = editCall.args;
+    assert.deepEqual(args.slice(0, 5), ['issue', 'edit', '5', '-R', 'octocat/hello']);
+    const pair = (flag) => args[args.indexOf(flag) + 1];
+    assert.equal(pair('--title'), 'Updated title');
+    assert.equal(pair('--body'), 'Updated body');
+    assert.equal(pair('--add-label'), 'bug');
+    assert.equal(args.filter((arg) => arg === '--add-label').length, 2);
+    assert.equal(pair('--remove-label'), 'old');
+    assert.equal(pair('--add-assignee'), 'alice');
+    assert.ok(args.includes('@me'));
+    assert.equal(pair('--remove-assignee'), 'bob');
+
+    const cleared = await editIssue(repoDir, 5, { body: '' }, { env: {}, run });
+    assert.equal(cleared.operations.body, '');
+    assert.equal(cleared.operations.title, null);
+    const clearCall = calls.filter((item) => item.command === 'gh' && item.args[0] === 'issue' && item.args[1] === 'edit').at(-1);
+    assert.equal(clearCall.args[clearCall.args.indexOf('--body') + 1], '');
+
+    await assert.rejects(
+      editIssue(repoDir, 5, {}, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_EDIT',
+    );
+    await assert.rejects(
+      editIssue(repoDir, 5, { title: '   ' }, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_TITLE',
+    );
+    await assert.rejects(
+      editIssue(repoDir, 5, { addAssignees: 'bad login' }, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_ASSIGNEE',
+    );
+    await assert.rejects(
+      editIssue(repoDir, 5, { addLabels: Array.from({ length: 21 }, (_, index) => `label${index}`) }, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_LABEL',
+    );
+    await assert.rejects(
+      editIssue(repoDir, 'bad', { title: 'x' }, { env: {}, run }),
+      (err) => err.status === 400 && err.code === 'INVALID_ISSUE',
+    );
+
+    const failingRun = async (command, args) => {
+      if (command === 'git' && args[0] === 'remote') return { stdout: 'https://github.com/octocat/hello.git\n', stderr: '' };
+      throw Object.assign(new Error('gh failed'), { stderr: 'not found' });
+    };
+    await assert.rejects(
+      editIssue(repoDir, 5, { title: 'x' }, { env: {}, run: failingRun }),
+      (err) => err.status === 502 && err.code === 'ISSUE_EDIT_FAILED' && /not found/.test(err.message),
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
