@@ -134,7 +134,7 @@ npm run release -- --build --publish # 一步构建、校验并发布
 ### 工程与 GitHub 工作流
 
 - **工程选择与 GitHub 仓库**：顶栏切换器支持路径、目录浏览、最近工程（最多 8 个）、自动扫描 Git 工程，以及 GitHub 仓库（`owner/repo` / HTTPS / SSH；已登录 `gh` 可列私有仓库并克隆，否则回退 `git clone` 公开仓库）；GitHub 页支持搜索排序（最佳匹配 / 星标最多 / 最近更新）与高星推荐（AI 工作流 / Coding Agent / Claude Code / MCP 服务 / Starter 模板），点击结果自动填入克隆地址。详见 [选择工程](#选择工程)。
-- **GitHub 工程概览与写操作**：仓库信息与可见性、当前分支领先 / 落后、未提交变更、最近提交与全部历史（按分支 / 作者 / 日期筛选）、PR / Issue / Actions 详情；支持应用内新建 / 编辑 Issue（标题、正文、标签、指派人）、发表评论、关闭 / 重新打开 Issue；PR 支持查看提交列表与可点击 Checks、Merge / Squash / Rebase（可选删除分支）、关闭 / 重新打开、Checkout 到本地、草稿切换、标签与审查人管理、按文件过滤 Diff、点击 Diff 行发表行内评论；Actions 支持重新运行全部 / 失败任务与取消运行。
+- **GitHub 工程概览与写操作**：仓库信息与可见性、当前分支领先 / 落后、未提交变更、最近提交与全部历史（按分支 / 作者 / 日期筛选）、PR / Issue / Actions 详情；支持应用内新建 / 编辑 Issue（标题、正文、标签、指派人）、发表评论、关闭 / 重新打开 Issue；PR 支持查看提交列表与可点击 Checks、Merge / Squash / Rebase（可选删除分支）、关闭 / 重新打开、Checkout 到本地、草稿切换、标签与审查人管理、按文件过滤 Diff、点击 Diff 行发表单行 / 多行行内评论（Shift+点击选范围）、生成代码修改建议（suggestion）、将行内评论加入待提交审查队列后原子批量提交审查、回复行内评论线程、解决 / 重新打开审查线程、文件已审阅勾选（可折叠已审 Diff）；审查线程支持按已修复 / 未解决 / 全部过滤；Actions 支持重新运行全部 / 失败任务与取消运行。
 - **GitHub 通知**：未读徽标（每 90 秒及窗口回到前台刷新，30 秒缓存可手动刷新）、最近未读列表（仓库 / 类型 / 原因 / 相对时间）、单条与全部标为已读、过滤，以及本地静音规则（仓库 / 类型 / 原因，从徽标未读数扣除）；点击通知用系统浏览器打开对应页面。
 - **工作区变更与 Diff**：列出修改 / 新增 / 删除 / 未跟踪 / 重命名 / 复制 / 冲突 / 类型变更；点击文件查看 unified diff（暂存 / 未暂存切换、未跟踪文本合成新增 Diff、二进制或过长提示），并可打开该文件的提交历史与提交详情。
 - **Git 工作流**：暂存 / 全部暂存 / 取消暂存 / 丢弃（两步确认，仅暂存文件时不显示无效的丢弃按钮）、按 Hunk 暂存 / 取消暂存、提交已暂存变更、Amend 上次提交、Stash 全部变更并在列表查看 Diff / 弹出 / 应用 / 删除、推送当前分支（无上游自动 `git push -u origin <branch>`）、分支列表 / 新建 / 切换（脏工作区保护）、从当前分支创建 PR、PR 详情内嵌审查与提交历史 / 详情。
@@ -476,9 +476,11 @@ flowchart LR
 | `POST` | `/api/git/worktrees` | `{ path, branch, base?, targetPath? }`：创建 worktree（分支已存在则检出，否则从 `base` 或 HEAD 新建；默认同级 `<仓库名>-worktrees/<分支名>`），返回 `201 { projectPath, branch, createdBranch, worktree, worktrees }`；非法分支 / 基准 / 目标目录返回 `400`，目标已存在或分支已被检出返回 `409` |
 | `DELETE` | `/api/git/worktrees` | `{ path, worktreePath, force? }`：移除非主、非当前工程的 worktree（分支保留；脏 worktree 返回 `409 WORKTREE_DIRTY`，`force: true` 强制移除） |
 | `POST` | `/api/github/pr/create` | `{ path, title, body?, base?, draft? }`：为当前分支创建 PR |
-| `GET` | `/api/github/pr?path=&number=` | PR 详情：正文、评论、审查、行内评论（`inlineComments`）、提交列表（`commits`）、仓库标签（`repoLabels`）、`headSha`、文件与统一 Diff |
-| `POST` | `/api/github/pr/review` | `{ path, number, action, body? }`：提交 comment / approve / request-changes 审查 |
-| `POST` | `/api/github/pr/comment` | `{ path, number, file, line, side?, body, commitId? }`：通过 `gh api` 在 Diff 行发表行内审查评论 |
+| `GET` | `/api/github/pr?path=&number=` | PR 详情：正文、评论、审查、行内评论（`inlineComments`，含 `startLine`/`startSide`/`outdated`/`diffHunk`）、审查线程（`reviewThreads`，含 GraphQL `threadId`/`isResolved`）、提交列表（`commits`）、仓库标签（`repoLabels`）、`headSha`、文件与统一 Diff |
+| `POST` | `/api/github/pr/review` | `{ path, number, action, body?, comments?, commitId? }`：提交 comment / approve / request-changes 审查；提供 `comments` 时通过 `gh api --input -` 以单次 reviews 请求原子提交总评和多条行内评论 |
+| `POST` | `/api/github/pr/comment` | `{ path, number, file, line, side?, startLine?, startSide?, body, commitId? }`：通过 `gh api` 在 Diff 行或行范围发表行内审查评论 |
+| `POST` | `/api/github/pr/comment/reply` | `{ path, number, commentId, body }`：回复指定行内审查评论线程 |
+| `POST` | `/api/github/pr/thread/resolve` | `{ path, threadId, resolved }`：通过 GraphQL `resolveReviewThread` / `unresolveReviewThread` 标记审查线程已解决 / 重新打开 |
 | `POST` | `/api/github/pr/merge` | `{ path, number, method: "merge"|"squash"|"rebase", deleteBranch? }`：合并 PR |
 | `POST` | `/api/github/pr/checkout` | `{ path, number }`：Checkout PR 分支到本地 |
 | `POST` | `/api/github/pr/draft` | `{ path, number, draft }`：`gh pr ready [--undo]` 转换为草稿或标记为可审查 |

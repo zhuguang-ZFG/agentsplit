@@ -92,12 +92,13 @@ function expandHome(raw, home) {
 
 const DEFAULT_MAX_BUFFER = 4 * 1024 * 1024;
 
-function defaultRun(command, args, { env, cwd, timeout = 30000, maxBuffer = DEFAULT_MAX_BUFFER } = {}) {
+function defaultRun(command, args, { env, cwd, timeout = 30000, maxBuffer = DEFAULT_MAX_BUFFER, input } = {}) {
   return runCommandCapture(command, args, {
     env: env || process.env,
     cwd,
     timeoutMs: timeout,
     maxBuffer,
+    ...(input !== undefined ? { input } : {}),
   });
 }
 
@@ -890,26 +891,48 @@ export async function getPullRequestDetails(rawPath, number, { env = process.env
   let diff = '';
   let truncated = false;
   let diffError = null;
-  const [diffResult, inlineResult, labelsResult] = await Promise.all([
-    runForTruncatedOutput(run, gh, ['pr', 'diff', String(prNumber)], ghOptions(env, gitRoot), maxDiffBytes).then(
-      (res) => ({ ok: true, res }),
-      (err) => ({ ok: false, err }),
+  const threadsQuery =
+    'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine diffSide startLine startDiffSide comments(first:1){nodes{databaseId}}}}}}}';
+  const safeCall = (fn) =>
+    Promise.resolve()
+      .then(fn)
+      .then(
+        (res) => ({ ok: true, res }),
+        (err) => ({ ok: false, err }),
+      );
+  const [diffResult, inlineResult, labelsResult, threadsResult] = await Promise.all([
+    safeCall(() => runForTruncatedOutput(run, gh, ['pr', 'diff', String(prNumber)], ghOptions(env, gitRoot), maxDiffBytes)),
+    safeCall(() =>
+      run(
+        gh,
+        ['api', `repos/${repo.fullName}/pulls/${prNumber}/comments?per_page=100`],
+        { env: { ...env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }, timeout: 20000 },
+      ),
     ),
-    run(
-      gh,
-      ['api', `repos/${repo.fullName}/pulls/${prNumber}/comments?per_page=100`],
-      { env: { ...env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }, timeout: 20000 },
-    ).then(
-      (res) => ({ ok: true, res }),
-      (err) => ({ ok: false, err }),
+    safeCall(() =>
+      run(
+        gh,
+        ['api', `repos/${repo.fullName}/labels?per_page=100`],
+        { env: { ...env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }, timeout: 20000 },
+      ),
     ),
-    run(
-      gh,
-      ['api', `repos/${repo.fullName}/labels?per_page=100`],
-      { env: { ...env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }, timeout: 20000 },
-    ).then(
-      (res) => ({ ok: true, res }),
-      (err) => ({ ok: false, err }),
+    safeCall(() =>
+      run(
+        gh,
+        [
+          'api',
+          'graphql',
+          '-f',
+          `owner=${repo.owner}`,
+          '-f',
+          `name=${repo.name}`,
+          '-F',
+          `number=${prNumber}`,
+          '-f',
+          `query=${threadsQuery}`,
+        ],
+        ghOptions(env, gitRoot, 20000),
+      ),
     ),
   ]);
   if (diffResult.ok) {
@@ -926,17 +949,30 @@ export async function getPullRequestDetails(rawPath, number, { env = process.env
       inlineComments = (Array.isArray(list) ? list : [])
         .map((item) => {
           if (!item || typeof item !== 'object') return null;
-          const line = Number(item.line ?? item.original_line);
+          const activeLine = item.line !== null && item.line !== undefined ? Number(item.line) : NaN;
+          const origLine = item.original_line !== null && item.original_line !== undefined ? Number(item.original_line) : NaN;
+          const line = Number.isFinite(activeLine) ? activeLine : origLine;
           const body = String(item.body || '').trim();
           const filePath = String(item.path || '').trim();
           if (!body || !filePath || !Number.isFinite(line)) return null;
+          const rawStart = item.start_line ?? item.original_start_line;
+          const startLine = rawStart !== null && rawStart !== undefined && Number.isFinite(Number(rawStart)) ? Number(rawStart) : null;
+          const rawStartSide = item.start_side;
+          const side = String(item.side || 'RIGHT').toUpperCase() === 'LEFT' ? 'LEFT' : 'RIGHT';
+          const startSide = rawStartSide ? (String(rawStartSide).toUpperCase() === 'LEFT' ? 'LEFT' : 'RIGHT') : null;
           return {
             id: item.id || null,
+            inReplyToId: item.in_reply_to_id || null,
             author: item.user?.login || '',
             body: body.slice(0, 4000),
             path: filePath.slice(0, 500),
             line,
-            side: String(item.side || 'RIGHT').toUpperCase() === 'LEFT' ? 'LEFT' : 'RIGHT',
+            originalLine: Number.isFinite(origLine) ? origLine : null,
+            outdated: !Number.isFinite(activeLine) && Number.isFinite(origLine),
+            startLine,
+            startSide,
+            side,
+            diffHunk: typeof item.diff_hunk === 'string' ? item.diff_hunk.slice(-1200) : '',
             createdAt: item.created_at || null,
             url: item.html_url || null,
           };
@@ -947,6 +983,17 @@ export async function getPullRequestDetails(rawPath, number, { env = process.env
       inlineComments = [];
     }
   }
+  let graphqlThreads = [];
+  if (threadsResult.ok) {
+    try {
+      const parsed = JSON.parse(threadsResult.res.stdout || '{}');
+      const nodes = parsed?.data?.repository?.pullRequest?.reviewThreads?.nodes;
+      if (Array.isArray(nodes)) graphqlThreads = nodes.filter(Boolean);
+    } catch {
+      graphqlThreads = [];
+    }
+  }
+  const reviewThreads = buildPullRequestReviewThreads(inlineComments, graphqlThreads);
   let repoLabels = [];
   if (labelsResult.ok) {
     try {
@@ -1016,33 +1063,135 @@ export async function getPullRequestDetails(rawPath, number, { env = process.env
       .filter(Boolean)
       .slice(0, 50),
   };
-  return { repo, gitRoot, number: prNumber, pr, diff, truncated, diffError, inlineComments, repoLabels };
+  return { repo, gitRoot, number: prNumber, pr, diff, truncated, diffError, inlineComments, reviewThreads, repoLabels };
 }
 
-/** Add one inline review comment on a Pull Request file line. */
-export async function addPullRequestLineComment(
-  rawPath,
-  number,
-  { body, path: filePath, line, side = 'RIGHT', commitId = '' } = {},
-  { env = process.env, run = defaultRun, timeoutMs = 30000 } = {},
-) {
-  const prNumber = validatePrNumber(number);
-  const cleanBody = String(body ?? '').trim();
+/** Group REST inline PR comments into review threads and enrich with GraphQL thread state. */
+export function buildPullRequestReviewThreads(inlineComments = [], graphqlThreads = []) {
+  const comments = Array.isArray(inlineComments) ? inlineComments : [];
+  const metaByRootId = new Map();
+  const unmatchedMeta = [];
+  for (const node of Array.isArray(graphqlThreads) ? graphqlThreads : []) {
+    if (!node || typeof node !== 'object') continue;
+    const rootDbId = node?.comments?.nodes?.[0]?.databaseId;
+    if (rootDbId !== null && rootDbId !== undefined) {
+      metaByRootId.set(String(rootDbId), node);
+    } else {
+      unmatchedMeta.push(node);
+    }
+  }
+  const groups = new Map();
+  const order = [];
+  for (let idx = 0; idx < comments.length; idx += 1) {
+    const comment = comments[idx];
+    if (!comment || typeof comment !== 'object') continue;
+    const rootKey =
+      comment.inReplyToId !== null && comment.inReplyToId !== undefined
+        ? `id:${comment.inReplyToId}`
+        : comment.id !== null && comment.id !== undefined
+          ? `id:${comment.id}`
+          : `idx:${idx}`;
+    if (!groups.has(rootKey)) {
+      groups.set(rootKey, []);
+      order.push(rootKey);
+    }
+    groups.get(rootKey).push(comment);
+  }
+  return order.map((key, idx) => {
+    const threadComments = groups
+      .get(key)
+      .slice()
+      .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+    const root = threadComments[0];
+    const rootId = root.inReplyToId ?? root.id ?? null;
+    let meta = rootId !== null ? metaByRootId.get(String(rootId)) || null : null;
+    if (!meta && unmatchedMeta.length) {
+      const matchIdx = unmatchedMeta.findIndex(
+        (node) =>
+          String(node.path || '') === root.path &&
+          Number(node.line ?? node.originalLine) === Number(root.line) &&
+          String(node.diffSide || 'RIGHT').toUpperCase() === root.side,
+      );
+      if (matchIdx !== -1) meta = unmatchedMeta.splice(matchIdx, 1)[0];
+    }
+    const threadId = typeof meta?.id === 'string' && meta.id ? meta.id : null;
+    const outdated = meta && typeof meta.isOutdated === 'boolean' ? meta.isOutdated : Boolean(root.outdated);
+    const resolved = Boolean(meta?.isResolved);
+    return {
+      key: threadId || (rootId !== null ? `comment-${rootId}` : `thread-${idx}`),
+      threadId,
+      rootCommentId: rootId !== null && Number.isInteger(Number(rootId)) ? Number(rootId) : null,
+      path: root.path,
+      line: root.line,
+      originalLine: root.originalLine ?? null,
+      side: root.side || 'RIGHT',
+      startLine: root.startLine ?? (Number.isFinite(Number(meta?.startLine)) ? Number(meta.startLine) : null),
+      startSide:
+        root.startSide ||
+        (meta?.startDiffSide ? (String(meta.startDiffSide).toUpperCase() === 'LEFT' ? 'LEFT' : 'RIGHT') : null),
+      outdated,
+      resolved,
+      canResolve: Boolean(threadId),
+      diffHunk: root.diffHunk || '',
+      comments: threadComments,
+    };
+  });
+}
+
+function validateReviewCommentDraft(item = {}) {
+  const cleanBody = String(item.body ?? '').trim();
   if (!cleanBody || cleanBody.length > 10000) {
     throw httpError(400, '行内评论不能为空且最多 10000 个字符', 'INVALID_BODY');
   }
-  const cleanFile = String(filePath ?? '').trim();
+  const cleanFile = String(item.path ?? item.file ?? '').trim();
   if (!cleanFile || cleanFile.length > 500 || /[\u0000-\u001f\u007f]/.test(cleanFile)) {
     throw httpError(400, '评论文件路径不合法', 'INVALID_FILE');
   }
-  const lineNo = Number(line);
+  const lineNo = Number(item.line);
   if (!Number.isInteger(lineNo) || lineNo < 1 || lineNo > 1000000) {
     throw httpError(400, '评论行号不合法', 'INVALID_LINE');
   }
-  const cleanSide = String(side || 'RIGHT').trim().toUpperCase();
+  const cleanSide = String(item.side || 'RIGHT').trim().toUpperCase();
   if (cleanSide !== 'LEFT' && cleanSide !== 'RIGHT') {
     throw httpError(400, '评论 side 必须为 LEFT 或 RIGHT', 'INVALID_SIDE');
   }
+  let startLineNo = null;
+  let cleanStartSide = null;
+  if (item.startLine !== undefined && item.startLine !== null && item.startLine !== '') {
+    const parsedStart = Number(item.startLine);
+    if (!Number.isInteger(parsedStart) || parsedStart < 1 || parsedStart > 1000000) {
+      throw httpError(400, '起始行号不合法', 'INVALID_LINE');
+    }
+    if (parsedStart > lineNo) {
+      throw httpError(400, '起始行号不能大于结束行号', 'INVALID_LINE');
+    }
+    if (parsedStart < lineNo) {
+      startLineNo = parsedStart;
+      cleanStartSide = String(item.startSide || cleanSide).trim().toUpperCase();
+      if (cleanStartSide !== 'LEFT' && cleanStartSide !== 'RIGHT') {
+        throw httpError(400, '起始行 side 必须为 LEFT 或 RIGHT', 'INVALID_SIDE');
+      }
+    }
+  }
+  return {
+    body: cleanBody,
+    path: cleanFile,
+    line: lineNo,
+    side: cleanSide,
+    startLine: startLineNo,
+    startSide: cleanStartSide,
+  };
+}
+
+/** Add one single-line or multi-line inline review comment on a Pull Request. */
+export async function addPullRequestLineComment(
+  rawPath,
+  number,
+  { body, path: filePath, line, side = 'RIGHT', startLine, startSide, commitId = '' } = {},
+  { env = process.env, run = defaultRun, timeoutMs = 30000 } = {},
+) {
+  const prNumber = validatePrNumber(number);
+  const draft = validateReviewCommentDraft({ body, path: filePath, line, side, startLine, startSide });
   let commit = String(commitId || '').trim();
   if (commit && !/^[0-9a-fA-F]{7,40}$/.test(commit)) {
     throw httpError(400, 'commitId 不合法', 'INVALID_COMMIT');
@@ -1063,28 +1212,28 @@ export async function addPullRequestLineComment(
   }
   if (!commit) throw httpError(502, '无法获取 Pull Request 的头提交 SHA', 'PR_HEAD_FAILED');
   const endpoint = `repos/${repo.fullName}/pulls/${prNumber}/comments`;
+  const args = [
+    'api',
+    '--method',
+    'POST',
+    endpoint,
+    '-f',
+    `body=${draft.body}`,
+    '-f',
+    `path=${draft.path}`,
+    '-F',
+    `line=${draft.line}`,
+    '-f',
+    `side=${draft.side}`,
+    '-f',
+    `commit_id=${commit}`,
+  ];
+  if (draft.startLine !== null) {
+    args.push('-F', `start_line=${draft.startLine}`, '-f', `start_side=${draft.startSide}`);
+  }
   let stdout = '';
   try {
-    const res = await run(
-      gh,
-      [
-        'api',
-        '--method',
-        'POST',
-        endpoint,
-        '-f',
-        `body=${cleanBody}`,
-        '-f',
-        `path=${cleanFile}`,
-        '-F',
-        `line=${lineNo}`,
-        '-f',
-        `side=${cleanSide}`,
-        '-f',
-        `commit_id=${commit}`,
-      ],
-      ghOptions(env, gitRoot, timeoutMs),
-    );
+    const res = await run(gh, args, ghOptions(env, gitRoot, timeoutMs));
     stdout = res.stdout || '';
   } catch (err) {
     throw httpError(502, `添加行内评论失败：${commandFailure(err)}`, 'PR_COMMENT_FAILED');
@@ -1102,11 +1251,110 @@ export async function addPullRequestLineComment(
     ok: true,
     number: prNumber,
     repo: repo.fullName,
-    path: cleanFile,
-    line: lineNo,
-    side: cleanSide,
+    path: draft.path,
+    line: draft.line,
+    side: draft.side,
+    ...(draft.startLine !== null ? { startLine: draft.startLine, startSide: draft.startSide } : {}),
     id,
     url,
+  };
+}
+
+/** Reply to an existing inline review comment thread on a Pull Request. */
+export async function replyPullRequestComment(
+  rawPath,
+  number,
+  { commentId, body } = {},
+  { env = process.env, run = defaultRun, timeoutMs = 30000 } = {},
+) {
+  const prNumber = validatePrNumber(number);
+  const cleanCommentId = Number(commentId);
+  if (!Number.isInteger(cleanCommentId) || cleanCommentId <= 0 || cleanCommentId > 1e15) {
+    throw httpError(400, '行内评论 ID 不合法', 'INVALID_COMMENT');
+  }
+  const cleanBody = String(body ?? '').trim();
+  if (!cleanBody || cleanBody.length > 10000) {
+    throw httpError(400, '回复内容不能为空且最多 10000 个字符', 'INVALID_BODY');
+  }
+  const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
+  const endpoint = `repos/${repo.fullName}/pulls/${prNumber}/comments/${cleanCommentId}/replies`;
+  let stdout = '';
+  try {
+    const res = await run(
+      ghCommand(env),
+      ['api', '--method', 'POST', endpoint, '-f', `body=${cleanBody}`],
+      ghOptions(env, gitRoot, timeoutMs),
+    );
+    stdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(502, `回复行内评论失败：${commandFailure(err)}`, 'PR_COMMENT_REPLY_FAILED');
+  }
+  let url = null;
+  let id = null;
+  try {
+    const parsed = JSON.parse(stdout || '{}');
+    url = parsed.html_url || null;
+    id = parsed.id || null;
+  } catch {
+    // ignore non-JSON output
+  }
+  return {
+    ok: true,
+    number: prNumber,
+    repo: repo.fullName,
+    commentId: cleanCommentId,
+    id,
+    url,
+  };
+}
+
+/** Resolve or unresolve a Pull Request review thread using GitHub GraphQL API. */
+export async function setPullRequestThreadResolved(
+  rawPath,
+  { threadId, resolved } = {},
+  { env = process.env, run = defaultRun, timeoutMs = 30000 } = {},
+) {
+  const cleanThreadId = String(threadId ?? '').trim();
+  if (!/^[A-Za-z0-9_=-]{4,128}$/.test(cleanThreadId)) {
+    throw httpError(400, '审查线程 ID 不合法', 'INVALID_THREAD');
+  }
+  if (typeof resolved !== 'boolean') {
+    throw httpError(400, 'resolved 必须为布尔值', 'INVALID_RESOLVED');
+  }
+  const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
+  const mutation = resolved ? 'resolveReviewThread' : 'unresolveReviewThread';
+  const query = `mutation($threadId:ID!){${mutation}(input:{threadId:$threadId}){thread{id isResolved}}}`;
+  let stdout = '';
+  try {
+    const res = await run(
+      ghCommand(env),
+      ['api', 'graphql', '-f', `threadId=${cleanThreadId}`, '-f', `query=${query}`],
+      ghOptions(env, gitRoot, timeoutMs),
+    );
+    stdout = res.stdout || '';
+  } catch (err) {
+    throw httpError(
+      502,
+      `${resolved ? '解决' : '重新打开'}审查线程失败：${commandFailure(err)}`,
+      'PR_THREAD_RESOLVE_FAILED',
+    );
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(stdout || '{}');
+  } catch {
+    parsed = null;
+  }
+  if (Array.isArray(parsed?.errors) && parsed.errors.length) {
+    const msg = parsed.errors.map((item) => item?.message).filter(Boolean).join(' | ') || 'GraphQL 错误';
+    throw httpError(502, `${resolved ? '解决' : '重新打开'}审查线程失败：${msg.slice(0, 600)}`, 'PR_THREAD_RESOLVE_FAILED');
+  }
+  const threadNode = parsed?.data?.[mutation]?.thread;
+  return {
+    ok: true,
+    repo: repo.fullName,
+    threadId: cleanThreadId,
+    resolved: typeof threadNode?.isResolved === 'boolean' ? threadNode.isResolved : resolved,
   };
 }
 
@@ -1504,11 +1752,14 @@ export async function createPullRequest(
   };
 }
 
-/** Submit a Pull Request review (`comment`, `approve` or `request-changes`). */
+/**
+ * Submit a Pull Request review (`comment`, `approve` or `request-changes`),
+ * optionally bundling queued inline review comments into one atomic review.
+ */
 export async function submitPullRequestReview(
   rawPath,
   number,
-  { action, body } = {},
+  { action, body, comments, commitId = '' } = {},
   { env = process.env, run = defaultRun, timeoutMs = 30000 } = {},
 ) {
   const prNumber = validatePrNumber(number);
@@ -1516,10 +1767,73 @@ export async function submitPullRequestReview(
   if (!flag) throw httpError(400, '不支持的审查操作', 'INVALID_ACTION');
   const cleanBody = String(body ?? '').trim();
   if (cleanBody.length > 20000) throw httpError(400, '审查内容最多 20000 个字符', 'INVALID_BODY');
-  if ((action === 'comment' || action === 'request-changes') && !cleanBody) {
+  if (comments !== undefined && !Array.isArray(comments)) {
+    throw httpError(400, '待提交行内评论列表格式不正确', 'INVALID_COMMENTS');
+  }
+  const rawComments = Array.isArray(comments) ? comments : [];
+  if (rawComments.length > 50) {
+    throw httpError(400, '单次审查最多包含 50 条行内评论', 'INVALID_COMMENTS');
+  }
+  const cleanComments = rawComments.map((item) => {
+    if (!item || typeof item !== 'object') {
+      throw httpError(400, '待提交行内评论格式不正确', 'INVALID_COMMENTS');
+    }
+    const draft = validateReviewCommentDraft(item);
+    return {
+      path: draft.path,
+      line: draft.line,
+      side: draft.side,
+      ...(draft.startLine !== null ? { start_line: draft.startLine, start_side: draft.startSide } : {}),
+      body: draft.body,
+    };
+  });
+  const cleanCommit = String(commitId || '').trim();
+  if (cleanCommit && !/^[0-9a-fA-F]{7,40}$/.test(cleanCommit)) {
+    throw httpError(400, 'commitId 不合法', 'INVALID_COMMIT');
+  }
+  if (!cleanComments.length && (action === 'comment' || action === 'request-changes') && !cleanBody) {
     throw httpError(400, '评论或请求修改时必须填写审查内容', 'INVALID_BODY');
   }
   const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
+  if (cleanComments.length) {
+    const event = { comment: 'COMMENT', approve: 'APPROVE', 'request-changes': 'REQUEST_CHANGES' }[action];
+    const payload = {
+      event,
+      body: cleanBody,
+      ...(cleanCommit ? { commit_id: cleanCommit } : {}),
+      comments: cleanComments,
+    };
+    let stdout = '';
+    try {
+      const res = await run(
+        ghCommand(env),
+        ['api', '--method', 'POST', `repos/${repo.fullName}/pulls/${prNumber}/reviews`, '--input', '-'],
+        { ...ghOptions(env, gitRoot, timeoutMs), input: JSON.stringify(payload) },
+      );
+      stdout = res.stdout || '';
+    } catch (err) {
+      throw httpError(502, `提交 Pull Request 审查失败：${commandFailure(err)}`, 'PR_REVIEW_FAILED');
+    }
+    let id = null;
+    let url = null;
+    try {
+      const parsed = JSON.parse(stdout || '{}');
+      id = parsed.id || null;
+      url = parsed.html_url || null;
+    } catch {
+      // ignore non-JSON output
+    }
+    return {
+      ok: true,
+      number: prNumber,
+      action,
+      commentCount: cleanComments.length,
+      repo: repo.fullName,
+      id,
+      url,
+      output: stdout.trim().slice(0, 2000),
+    };
+  }
   const args = ['pr', 'review', String(prNumber), flag];
   if (cleanBody) args.push('--body', cleanBody);
   let stdout;
@@ -1533,6 +1847,7 @@ export async function submitPullRequestReview(
     ok: true,
     number: prNumber,
     action,
+    commentCount: 0,
     repo: repo.fullName,
     output: stdout.trim().slice(0, 2000),
   };

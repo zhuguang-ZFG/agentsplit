@@ -38,6 +38,8 @@ import {
   setPullRequestState,
   editPullRequest,
   addPullRequestLineComment,
+  replyPullRequestComment,
+  setPullRequestThreadResolved,
 } from './github.js';
 import { handleGitApiRoute } from './routes-git.js';
 import { saveClipboardImage } from './clipboard-image.js';
@@ -1590,7 +1592,12 @@ export async function startServer(options = {}) {
             const data = await submitPullRequestReview(
               target,
               body.number,
-              { action: body.action, body: body.body },
+              {
+                action: body.action,
+                body: body.body,
+                comments: body.comments,
+                commitId: body.commitId,
+              },
               { env, run: options.githubRun },
             );
             githubProjectCache.clear();
@@ -1616,6 +1623,8 @@ export async function startServer(options = {}) {
                 path: body.file,
                 line: body.line,
                 side: body.side,
+                startLine: body.startLine,
+                startSide: body.startSide,
                 commitId: body.commitId,
               },
               { env, run: options.githubRun },
@@ -1624,6 +1633,47 @@ export async function startServer(options = {}) {
             sendJson(res, 201, data);
           } catch (err) {
             sendJson(res, Number(err?.status) || 400, { error: err?.message || '添加行内评论失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/github/pr/comment/reply') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await replyPullRequestComment(
+              target,
+              body.number,
+              { commentId: body.commentId, body: body.body },
+              { env, run: options.githubRun },
+            );
+            githubProjectCache.clear();
+            sendJson(res, 201, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '回复行内评论失败', code: err?.code });
+          }
+          return;
+        }
+        if (pathname === '/api/github/pr/thread/resolve') {
+          if (method !== 'POST') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
+            const data = await setPullRequestThreadResolved(
+              target,
+              { threadId: body.threadId, resolved: body.resolved },
+              { env, run: options.githubRun },
+            );
+            githubProjectCache.clear();
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { error: err?.message || '更新审查线程状态失败', code: err?.code });
           }
           return;
         }

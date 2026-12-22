@@ -12377,3 +12377,232 @@ kbd {
     grid-column: 2;
   }
 }
+
+/* ------------------------------------------------------------ PR code review workbench */
+
+@media (forced-colors: none) {
+  .pr-body,
+  .run-log,
+  .run-job,
+  .pr-comment,
+  .pr-inline-composer {
+    border-color: var(--border);
+    background: var(--surface-2);
+  }
+
+  .pr-diff,
+  .gh-diff-panel {
+    border-color: var(--border);
+    background: var(--surface);
+  }
+
+  .pr-diff-block {
+    border-color: var(--border);
+    border-radius: 5px;
+    background: var(--surface);
+  }
+
+  .pr-diff-block .pr-diff {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .pr-diff-file-head {
+    gap: 6px;
+    padding: 5px 8px;
+    background: var(--surface-2);
+  }
+
+  .pr-diff-file-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .pr-diff-file-title code {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pr-diff-file-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+  }
+
+  .pr-file-viewed {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text-dim);
+    font-size: 10.5px;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .pr-file-viewed input {
+    accent-color: var(--accent);
+  }
+
+  .pr-diff-block.is-viewed .pr-diff-file-head {
+    background: var(--surface-3);
+  }
+
+  .pr-diff-line {
+    gap: 6px;
+  }
+
+  .pr-diff-gutter,
+  .pr-diff-gutter.is-old,
+  .pr-diff-gutter.is-new {
+    flex: 0 0 auto;
+    width: 30px;
+    padding-right: 6px;
+    color: var(--text-faint);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    user-select: none;
+  }
+
+  .pr-diff-line.is-commentable:hover {
+    background: var(--accent-soft);
+  }
+
+  .pr-inline-marker {
+    margin-left: 6px;
+    color: var(--warning);
+    font-size: 10px;
+  }
+
+  .pr-inline-marker.is-pending {
+    color: var(--accent-strong);
+  }
+
+  .pr-comment {
+    border-radius: 5px;
+  }
+
+  .pr-threads-section .gh-section-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .pr-threads-section .link-btn.is-active {
+    background: var(--surface-3);
+    color: var(--text);
+  }
+
+  .pr-thread-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 6px;
+    padding: 7px 9px;
+  }
+
+  .pr-thread-card.is-resolved {
+    background: var(--surface-2);
+  }
+
+  .pr-thread-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .pr-thread-loc {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .pr-thread-loc .gh-label {
+    margin-left: 0;
+  }
+
+  .pr-thread-actions {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .pr-thread-jump {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--accent-strong);
+    font-size: 11px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .pr-thread-jump:hover {
+    background: transparent;
+    text-decoration: underline;
+  }
+
+  .pr-thread-comments {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .pr-thread-comment {
+    padding-left: 8px;
+    border-left: 2px solid var(--border);
+  }
+
+  .gh-label.is-resolved,
+  .gh-label.is-unresolved {
+    border: 1px solid var(--border);
+    background: var(--surface-3);
+  }
+
+  .gh-label.is-resolved {
+    color: var(--success);
+  }
+
+  .gh-label.is-unresolved {
+    color: var(--warning);
+  }
+
+  .pr-reply-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 6px;
+    padding: 7px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--surface);
+  }
+
+  .pr-reply-box[hidden] {
+    display: none;
+  }
+
+  .pr-pending-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+
+  .pr-pending-item code {
+    color: var(--text-dim);
+    font-size: 10.5px;
+  }
+}

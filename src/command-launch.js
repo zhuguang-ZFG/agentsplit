@@ -110,6 +110,7 @@ export function runCommandCapture(
     timeoutMs = 0,
     maxBuffer = 512 * 1024,
     windowsVerbatimArguments = false,
+    input,
   } = {},
 ) {
   const list = (Array.isArray(args) ? args : []).map((value) => String(value));
@@ -176,6 +177,9 @@ export function runCommandCapture(
     child.stdout?.on('data', (chunk) => append('stdout', chunk));
     child.stderr?.on('data', (chunk) => append('stderr', chunk));
     child.stdin?.on('error', () => {});
+    if (input !== undefined && input !== null) {
+      child.stdin?.end(Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8'));
+    }
     child.on('error', (err) => finish(err));
     child.on('close', (code, signal) => {
       if (code === 0) {

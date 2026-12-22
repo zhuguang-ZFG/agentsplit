@@ -494,6 +494,8 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
       ['POST', '/api/github/pr/edit'],
       ['POST', '/api/github/pr/state'],
       ['POST', '/api/github/pr/comment'],
+      ['POST', '/api/github/pr/comment/reply'],
+      ['POST', '/api/github/pr/thread/resolve'],
       ['POST', '/api/github/issue/edit'],
       ['GET', '/api/project/tree'],
       ['GET', '/api/project/search'],
@@ -1319,6 +1321,19 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     if (command === 'gh' && args[0] === 'api' && String(args[1] || '').startsWith('repos/octocat/hello/labels?')) {
       return { stdout: JSON.stringify([{ name: 'bug' }, { name: 'ui' }, { name: 'help wanted' }]), stderr: '' };
     }
+    if (command === 'gh' && args[0] === 'api' && args[1] === 'graphql') {
+      const joined = args.join(' ');
+      if (joined.includes('resolveReviewThread')) {
+        return {
+          stdout: JSON.stringify({ data: { resolveReviewThread: { thread: { id: 'PRRT_1', isResolved: true } } } }),
+          stderr: '',
+        };
+      }
+      return {
+        stdout: JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } }),
+        stderr: '',
+      };
+    }
     if (command === 'gh' && args[0] === 'run' && args[1] === 'rerun') {
       return { stdout: 'rerun requested\n', stderr: '' };
     }
@@ -1605,6 +1620,51 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     });
     assert.equal(prCommentRes.status, 201);
     assert.equal((await prCommentRes.json()).id, 55);
+    const multilineCommentRes = await fetch(`${handle.baseUrl}/api/github/pr/comment`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        path: repoDir,
+        number: 7,
+        file: 'app.js',
+        line: 4,
+        side: 'RIGHT',
+        startLine: 2,
+        startSide: 'RIGHT',
+        body: 'Range note',
+        commitId: 'abcdef123456',
+      }),
+    });
+    assert.equal(multilineCommentRes.status, 201);
+    const multilineComment = await multilineCommentRes.json();
+    assert.equal(multilineComment.startLine, 2);
+    const replyRes = await fetch(`${handle.baseUrl}/api/github/pr/comment/reply`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, number: 7, commentId: 10, body: 'Reply note' }),
+    });
+    assert.equal(replyRes.status, 201);
+    assert.equal((await replyRes.json()).ok, true);
+    const threadResolveRes = await fetch(`${handle.baseUrl}/api/github/pr/thread/resolve`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ path: repoDir, threadId: 'PRRT_1', resolved: true }),
+    });
+    assert.equal(threadResolveRes.status, 200);
+    assert.equal((await threadResolveRes.json()).resolved, true);
+    const batchReviewRes = await fetch(`${handle.baseUrl}/api/github/pr/review`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        path: repoDir,
+        number: 7,
+        action: 'request-changes',
+        body: 'Please fix',
+        comments: [{ path: 'app.js', line: 2, side: 'RIGHT', body: 'nit' }],
+      }),
+    });
+    assert.equal(batchReviewRes.status, 200);
+    assert.equal((await batchReviewRes.json()).commentCount, 1);
     const createIssueRes = await fetch(`${handle.baseUrl}/api/github/issue/create`, {
       method: 'POST',
       headers,
