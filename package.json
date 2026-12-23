@@ -23,6 +23,7 @@
     "app": "electron .",
     "web": "node bin/agentsplit.js",
     "test": "node --test --test-concurrency=1 tests/*.test.js",
+    "lint": "eslint .",
     "check": "node scripts/check.mjs",
     "postinstall": "node scripts/fix-node-pty.mjs",
     "fetch:magpie": "node scripts/fetch-magpie.mjs",
@@ -37,7 +38,7 @@
     "dist:linux": "electron-builder --linux AppImage deb --publish never"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13.0"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",
@@ -51,12 +52,28 @@
     "electron-updater": "^6.8.11",
     "node-pty": "^1.1.0",
     "smol-toml": "^1.9.1",
-    "ws": "^8.23.3"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "axe-core": "^4.14.1",
-    "electron": "^45.8.0",
-    "electron-builder": "^26.18.0"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "eslint": "^10.17.0"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    },
+    "app-builder-lib": {
+      "minimatch": "^11.0.22",
+      "semver": "^7.8.6"
+    },
+    "@electron/universal": "3.0.6",
+    "@electron/asar": "4.3.4",
+    "glob@7.2.3": {
+      "minimatch": "^3.1.5"
+    },
+    "tar": "^8.1.12"
   },
   "build": {
     "appId": "com.agentsplit.app",

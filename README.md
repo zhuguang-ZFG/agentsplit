@@ -49,7 +49,7 @@
 
 ## 快速开始
 
-环境：Node.js ≥ 22（开发与运行）；Windows 10 1809+ / macOS / Linux。GitHub Release 发布 Windows NSIS 安装包，并在 `windows-release` 成功后由 `macos-release` / `linux-release` 构建并上传 macOS（dmg / zip）与 Linux（AppImage / deb）未签名安装包及 `latest-mac.yml` / `latest-linux.yml`；本地也可用 `npm run dist:mac` / `npm run dist:linux` 构建。macOS 公证与跨平台代码签名需要配置对应证书，当前流水线以未签名方式构建。
+环境：Node.js ≥ 22.13（开发与运行）；Windows 10 1809+ / macOS / Linux。GitHub Release 采用分阶段 draft 发布：`windows-release` 创建 draft Release 并上传 Windows NSIS 安装包，`macos-release` / `linux-release` 构建并上传 macOS（dmg / zip）与 Linux（AppImage / deb）未签名安装包及 `latest-mac.yml` / `latest-linux.yml`，最后由 `publish-release` 校验全部平台资产齐全后才把 draft 正式发布；本地也可用 `npm run dist:mac` / `npm run dist:linux` 构建。macOS 公证与跨平台代码签名需要配置对应证书，当前流水线以未签名方式构建。
 
 Linux 包设置 `desktopName: "AgentSplit"` 与 `linux.syncDesktopName: true`，使 `.desktop` 文件名、`StartupWMClass` 与 Electron `app_id` 一致，桌面环境可正确关联运行窗口。Windows 本机 Desktop / Start Menu 快捷方式可指向 `npm run pack` 默认生成的 `release/win-unpacked/AgentSplit.exe`。
 
@@ -67,7 +67,7 @@ release/win-unpacked/AgentSplit.exe
 npm run web -- --port 4310 --cwd D:/projects/my-app
 ```
 
-快速质量检查（语法检查 + 非集成单元测试；完整 `npm test` 仍包含集成测试）：
+快速质量检查（ESLint + 语法检查 + 非集成单元测试；完整 `npm test` 仍包含集成测试）：
 
 ```bash
 npm run check
@@ -87,15 +87,16 @@ npm run dist              # 生成 Windows NSIS 安装包 release/AgentSplit-Set
 自动更新发布流程（推荐用脚本校验与发布）：
 
 ```bash
-npm run release -- --version 0.1.2   # 可选：更新 package.json / package-lock.json 版本
-npm run release -- --build           # 运行 npm run dist 并校验 latest.yml / sha512 / 安装包
-npm run release -- --publish         # 创建或更新 GitHub Release v<version> 并上传安装包、blockmap、latest.yml
-npm run release -- --build --publish # 一步构建、校验并发布
+npm run release -- --version 0.1.2                # 可选：更新 package.json / package-lock.json 版本
+npm run release -- --build                      # 运行 npm run dist 并校验 latest.yml / sha512 / 安装包
+npm run release -- --publish --draft            # 创建或更新 draft GitHub Release 并上传 Windows 资产
+npm run release -- --build --publish --draft    # 一步构建、校验并上传到 draft
+npm run release -- --build --publish            # 本地直接创建正式 Release（不分阶段）
 ```
 
-也可以手工执行：更新 `package.json` 版本号 → `npm run dist` → 创建 GitHub Release `v<version>` 并上传 `release/AgentSplit-Setup-<version>.exe`、`.blockmap` 与 `latest.yml`。仓库已配置 `.github/workflows/release.yml`，推送与 `package.json` 版本一致的 `v*` 标签即可在 Windows runner 上测试、构建并发布（需要仓库 `contents: write` 权限）。
+也可以手工执行：更新 `package.json` 版本号 → `npm run dist` → 创建 GitHub Release `v<version>` 并上传 `release/AgentSplit-Setup-<version>.exe`、`.blockmap` 与 `latest.yml`。仓库已配置 `.github/workflows/release.yml`，推送与 `package.json` 版本一致的 `v*` 标签后，各平台 job 会先把资产上传到 draft Release，`publish-release` 校验 Windows/macOS/Linux 资产齐全后再正式发布（需要仓库 `contents: write` 权限）；`--draft` 模式拒绝向已发布 Release 追加分阶段资产。
 
-代码签名：electron-builder 支持通过环境变量 `CSC_LINK`（Base64 PFX 或证书路径）+ `CSC_KEY_PASSWORD`，或 Windows 证书库证书名 `CSC_NAME` 自动签名；GitHub Actions 使用可选 secrets `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` / `WIN_CSC_NAME`。未配置证书时 `npm run release` 会明确提示安装包未签名；发布流水线可加 `--require-signing` 让未签名构建直接失败。要消除系统“未知发布者”提示必须配置受信任的代码签名证书（或自签名后手动导入受信任根，仅适合内部部署）。
+代码签名：electron-builder 支持通过环境变量 `CSC_LINK`（Base64 PFX 或证书路径）+ `CSC_KEY_PASSWORD`，或 Windows 证书库证书名 `CSC_NAME` 自动签名；GitHub Actions 使用可选 secrets `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` / `WIN_CSC_NAME`。未配置证书时 `npm run release` 会明确提示安装包未签名；本地可加 `--require-signing`，或在仓库 Variables 中设置 `REQUIRE_SIGNING=true`，让未配置签名的发布直接失败。要消除系统“未知发布者”提示必须配置受信任的代码签名证书（或自签名后手动导入受信任根，仅适合内部部署）。
 
 ## 功能总览
 
@@ -641,7 +642,7 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 - 状态规则随 agent 版本演进；若屏幕改版导致规则未命中，会显示「空闲（兜底）」而不是乱猜；可更新 `~/.agentsplit/manifests/` 下的清单。
 - 应用退出会结束由应用直接启动的窗格进程；桌面版关闭主窗口默认隐藏到系统托盘，需从托盘菜单或设置中心的「停止后台守护并退出应用」真正退出；启用后台守护进程后，守护与其窗格在窗口关闭后继续运行，重新打开应用会自动连接；显式「彻底退出（关闭所有终端与守护）」会清空 `panes.json`/`.bak`，下次启动不再重建旧窗格；守护状态保存在 `<AGENTSPLIT_HOME>/daemon.json`。
 - 自动更新依赖 GitHub Release 中的 `latest.yml` / `latest-mac.yml` / `latest-linux.yml`、安装包与 `.blockmap` 资产；Windows NSIS 安装包默认未签名（配置 `CSC_LINK` / `CSC_KEY_PASSWORD` 可启用签名），macOS 公证/签名与 Linux 签名需另行配置证书；未签名时更新安装可能出现系统未知发布者/安全提示。Windows 自动更新已验证，macOS/Linux 更新链路随跨平台构建产物发布但尚未在真实已安装的 macOS/Linux 桌面上完成升级验证。
-- 跨平台 CI 在 Ubuntu 24.04 / macOS 上运行完整 `npm test`、Electron UI smoke（Linux 使用 xvfb）并构建 AppImage / deb / dmg / zip；Windows 专属行为（ConPTY、PEB、Clink AutoRun、Win 安装包静默安装等）仍主要在 Windows 上验证，zsh/fish 运行时脚本测试在缺少对应可执行文件时跳过。
+- 跨平台 CI 在 Ubuntu 24.04 / macOS / Windows 上运行依赖审计、ESLint、完整 `npm test` 与 Electron UI smoke（Linux 使用 xvfb），Linux/macOS 构建 AppImage / deb / dmg / zip，Windows 构建免安装目录；独立的 accessibility job 运行 axe 检查（视觉基线按平台维护，当前提供 linux / win32）。Windows 专属行为（ConPTY、PEB、Clink AutoRun 等）由 Windows runner 的测试与 smoke 覆盖，NSIS 静默安装/卸载仍主要由发布流程与本地验证；zsh/fish 运行时脚本测试在缺少对应可执行文件时跳过。
 - 跨平台安装包通过 `npm run fetch:magpie` 下载并校验对应平台的 Magpie CLI（win32/darwin/linux 的 x64 与 arm64）；离线环境或下载失败时仍可设置 `AGENTSPLIT_MAGPIE` 指向外部可执行文件。Magpie 自动重启仅在托管进程曾经健康启动后触发，外部已有网关仍只复用、不接管停止。
 - 每个工程最多 6 个窗格，应用全局最多同时保留 24 个后台/前台窗格；不同工程窗格切换时保持存活，但服务端进程重启后仅按 `panes.json` 重建窗格（Shell 进程重启，Pi/OMP/Embit/Claude Code/Codex 通过会话引用恢复），不保留旧进程内存。开启「重启 / 自动更新后恢复窗格最近输出」后会额外恢复各窗格最近最多 1000 行的主屏幕输出快照（默认关闭；只保存服务端镜像能表示的内容，不保存隐藏的 Alt 屏幕历史与图像像素，也不保存命令历史以外的客户端本地状态）；未开启时或异常崩溃未触发关闭保存时不保留滚动历史。按快照「恢复工程窗格」属于重建缺失窗格，不会恢复已退出进程的实时状态（Pi/OMP/Embit/Claude Code/Codex 仍通过会话参数继续会话）。
 - 外部会话发现依赖进程工作目录：以其他用户 / 管理员身份运行、无法读取 PEB 或 `/proc` 的进程会被跳过（不猜测归属）；Windows 上已区分原生 x64 与 WOW64 / 32 位目标（PEB64 / PEB32 偏移），但未来系统结构变化仍可能影响读取（失败时仅退化为 `cwd` 为空，可在「诊断」中查看缺 cwd 候选数量）。
@@ -650,7 +651,7 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 - 回放缓冲溢出后的屏幕快照取自服务端 `@xterm/headless` 镜像（保留 1000 行回滚 + 当前屏幕，快照最多输出 1000 行），因此客户端更早的完整回滚历史（默认 8000 行）在该场景下无法完全恢复；快照恢复后继续接收实时输出。
 - OSC 7501 当前仅建模 root record（无 `id` 或空 `id`）；带子记录 `id` 的上报会被忽略，`done / error` 映射为空闲并在提示/通知中保留原始状态文字，不新增独立状态筛选。Windows ConPTY 若过滤 OSC 7501 序列，则程序无法通过该协议上报，仍回退到进程/标题/屏幕/扩展识别。
 - 不做 SSH / 远程主机、agent 间编排。Git Worktree 仅管理本机仓库的 worktree（不支持远程仓库）；不能移除主工作区或当前工程所在的 worktree，移除 worktree 不会删除对应分支；创建的目标目录必须位于所有现有工作区之外且不能已存在。
-- OSC 52 读写默认每次询问，可在帮助中设为始终允许/拒绝，单次数据上限 96 KiB base64（约 72 KiB 文本）。Kitty 图形协议仅支持常用静态图像子集：直接传输 `t=d`、PNG/RGB/RGBA、`o=z`、分块 `m=1/0`、动作 `a=t/T/p/d/q`、`c/r` 单元尺寸与 `C=1` 光标保持；不支持文件/共享内存传输、动画、源裁剪/偏移、placement id、z-index 与 Unicode 占位符，删除或覆盖操作不会擦除已渲染像素。图像由 `@xterm/addon-image` 渲染（Sixel 为 beta、iTerm2 IIP 为 alpha），限制单图 4M 像素、每窗格图像存储 24 MB、单序列 8 MB。Windows ConPTY 实测会过滤 DCS（Sixel）、APC（Kitty）与 OSC 52 查询序列，因此这些协议在 Windows 上能否到达应用取决于 ConPTY（OSC 52 写入与 iTerm2 IIP 可正常穿过）；WebGL 渲染在驱动/GPU 不可用或 WebGL 上下文丢失时会回退到 xterm 默认渲染器（性能较低但功能不受影响）。
+- OSC 52 读写默认每次询问，可在帮助中设为始终允许/拒绝，单次数据上限 96 KiB base64（约 72 KiB 文本）。Kitty 图形协议仅支持常用静态图像子集：直接传输 `t=d`、PNG/RGB/RGBA、`o=z`、分块 `m=1/0`、动作 `a=t/T/p/d/q`、`c/r` 单元尺寸与 `C=1` 光标保持；不支持文件/共享内存传输、动画、源裁剪/偏移、placement id、z-index 与 Unicode 占位符，删除或覆盖操作不会擦除已渲染像素。图像由 `@xterm/addon-image` 渲染（Sixel 为 beta、iTerm2 IIP 为 alpha），限制单图 4M 像素、单张 PNG 8 MB（base64 载荷上限 12 MB）、每窗格图像存储 32 MB。Windows ConPTY 实测会过滤 DCS（Sixel）、APC（Kitty）与 OSC 52 查询序列，因此这些协议在 Windows 上能否到达应用取决于 ConPTY（OSC 52 写入与 iTerm2 IIP 可正常穿过）；WebGL 渲染在驱动/GPU 不可用或 WebGL 上下文丢失时会回退到 xterm 默认渲染器（性能较低但功能不受影响）。
 - 极窄窗格中若用户 PowerShell 开启了 PSReadLine 预测式 IntelliSense，PowerShell 会打印窗口过小的提示（原生终端在同样尺寸下行为一致）。
 - Web 模式受浏览器安全策略限制（剪贴板权限、部分快捷键可能被浏览器占用、无原生文件夹对话框）；桌面版不受这些限制。
 

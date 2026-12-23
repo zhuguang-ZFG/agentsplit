@@ -11,6 +11,7 @@ const GH = process.platform === 'win32' ? 'gh.exe' : 'gh';
 
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((item) => item.startsWith('--')));
+const draftRelease = flags.has('--draft');
 const versionIndex = args.indexOf('--version');
 const requestedVersion = versionIndex >= 0 ? args[versionIndex + 1] : '';
 const notesIndex = args.indexOf('--notes');
@@ -125,11 +126,14 @@ function main() {
   const signingPassword = process.env.CSC_KEY_PASSWORD || process.env.WIN_CSC_KEY_PASSWORD || '';
   const signingName = process.env.CSC_NAME || process.env.WIN_CSC_NAME || '';
   const signed = Boolean((signingLink && signingPassword) || signingName);
+  const requireSigning =
+    flags.has('--require-signing') ||
+    /^(?:1|true)$/i.test(String(process.env.AGENTSPLIT_REQUIRE_SIGNING || '').trim());
   if (!signed) {
     const message =
       '未检测到代码签名证书（CSC_LINK / CSC_KEY_PASSWORD 或 CSC_NAME）。安装包将以未签名方式构建，Windows 可能提示未知发布者；' +
       '如需签名，请配置 Base64 PFX 或证书路径与密码后重新构建。';
-    if (flags.has('--require-signing')) {
+    if (requireSigning) {
       throw new Error(message);
     }
     console.warn(`警告：${message}`);
@@ -151,18 +155,39 @@ function main() {
     const tag = `v${artifacts.version}`;
     const notes = requestedNotes || `AgentSplit ${tag}`;
     const assets = [artifacts.installer, artifacts.blockmap, artifacts.latest];
-    const existing = run(GH, ['release', 'view', tag, '--json', 'url', '--jq', '.url'], {
+    const existing = run(GH, ['release', 'view', tag, '--json', 'url,isDraft'], {
       capture: true,
       allowFail: true,
     });
     if (existing.status === 0) {
-      console.log(`Release ${tag} 已存在，更新资产…`);
+      let release;
+      try {
+        release = JSON.parse(existing.stdout);
+      } catch {
+        throw new Error(`无法解析 GitHub Release 信息：${existing.stdout.trim()}`);
+      }
+      if (draftRelease && !release.isDraft) {
+        throw new Error(
+          `Release ${tag} 已发布，拒绝向已发布版本上传分阶段资产；请删除该 Release 后重新运行工作流`,
+        );
+      }
+      console.log(`Release ${tag} 已存在（${release.isDraft ? 'draft' : 'published'}），更新资产…`);
       run(GH, ['release', 'upload', tag, ...assets, '--clobber']);
     } else {
-      console.log(`创建 GitHub Release ${tag}…`);
-      run(GH, ['release', 'create', tag, ...assets, '--title', `AgentSplit ${tag}`, '--notes', notes]);
+      console.log(`创建 GitHub Release ${tag}${draftRelease ? '（draft）' : ''}…`);
+      run(GH, [
+        'release',
+        'create',
+        tag,
+        ...assets,
+        '--title',
+        `AgentSplit ${tag}`,
+        '--notes',
+        notes,
+        ...(draftRelease ? ['--draft'] : []),
+      ]);
     }
-    const view = run(GH, ['release', 'view', tag, '--json', 'url', '--jq', '.url'], { capture: true });
+    const view = run(GH, ['release', 'view', tag, '--json', 'url,isDraft', '--jq', '.url'], { capture: true });
     console.log(`Release 地址：${view.stdout.trim()}`);
   } else if (!flags.has('--verify-only')) {
     console.log('未指定 --publish，仅完成校验。');

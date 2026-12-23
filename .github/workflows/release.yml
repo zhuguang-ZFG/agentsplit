@@ -36,6 +36,11 @@ jobs:
       - name: Fetch bundled Magpie CLI
         run: npm run fetch:magpie
 
+      - name: Run lint
+        run: npm run lint
+        env:
+          NODE_OPTIONS: ''
+
       - name: Run tests
         run: npm test
         env:
@@ -46,13 +51,14 @@ jobs:
         env:
           NODE_OPTIONS: ''
 
-      - name: Build, verify and publish GitHub Release
-        run: node scripts/release.mjs --build --publish
+      - name: Build, verify and upload Windows assets to draft release
+        run: node scripts/release.mjs --build --publish --draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
           CSC_NAME: ${{ secrets.WIN_CSC_NAME }}
+          AGENTSPLIT_REQUIRE_SIGNING: ${{ vars.REQUIRE_SIGNING }}
 
   macos-release:
     needs: windows-release
@@ -117,3 +123,52 @@ jobs:
         run: gh release upload "${GITHUB_REF_NAME}" release/*.AppImage release/*.deb release/latest-linux.yml --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-release:
+    needs:
+      - windows-release
+      - macos-release
+      - linux-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Verify complete release asset set
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          names="$(gh release view "${GITHUB_REF_NAME}" --json assets --jq '.assets[].name')"
+          require_asset() {
+            printf '%s\n' "$names" | grep -Fxq "$1" || {
+              echo "Missing release asset: $1" >&2
+              exit 1
+            }
+          }
+          require_asset "AgentSplit-Setup-${version}.exe"
+          require_asset "AgentSplit-Setup-${version}.exe.blockmap"
+          require_asset "latest.yml"
+          require_asset "latest-mac.yml"
+          require_asset "latest-linux.yml"
+          printf '%s\n' "$names" | grep -Eq '\.dmg$' || { echo "Missing macOS dmg asset" >&2; exit 1; }
+          printf '%s\n' "$names" | grep -Eq '\.zip$' || { echo "Missing macOS zip asset" >&2; exit 1; }
+          printf '%s\n' "$names" | grep -Eq '\.AppImage$' || { echo "Missing Linux AppImage asset" >&2; exit 1; }
+          printf '%s\n' "$names" | grep -Eq '\.deb$' || { echo "Missing Linux deb asset" >&2; exit 1; }
+          draft="$(gh release view "${GITHUB_REF_NAME}" --json isDraft --jq '.isDraft')"
+          if [ "$draft" != "true" ]; then
+            echo "Release ${GITHUB_REF_NAME} is not a draft; refusing to republish" >&2
+            exit 1
+          fi
+          echo "All expected assets are present in draft release ${GITHUB_REF_NAME}."
+
+      - name: Publish staged release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "${GITHUB_REF_NAME}" --draft=false --latest

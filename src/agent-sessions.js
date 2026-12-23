@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { runCommandCapture } from './command-launch.js';
@@ -143,6 +144,75 @@ function readJsonlHead(file, size) {
   return readHead(file, maxBytes);
 }
 
+async function readHeadAsync(file, maxBytes) {
+  let handle = null;
+  try {
+    handle = await fsp.open(file, 'r');
+    const buffer = Buffer.alloc(maxBytes);
+    const { bytesRead } = await handle.read(buffer, 0, maxBytes, 0);
+    return bytesRead ? buffer.subarray(0, bytesRead).toString('utf8') : '';
+  } catch {
+    return '';
+  } finally {
+    if (handle) {
+      try {
+        await handle.close();
+      } catch {
+        // ignore close failures
+      }
+    }
+  }
+}
+
+async function readFirstJsonLineAsync(file, size) {
+  const maxBytes = Math.max(1, Math.min(MAX_META_BYTES, Number(size) || MAX_META_BYTES));
+  const text = await readHeadAsync(file, maxBytes);
+  if (!text) return null;
+  let end = text.indexOf('\n');
+  if (end < 0) end = text.length;
+  const line = text.slice(0, end).replace(/\r$/, '');
+  if (!line) return null;
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+}
+
+function codexSessionFromMeta(cwdResolved, targetKey, file, stat, meta, minCreatedAtMs) {
+  if (!meta || meta.type !== 'session_meta' || !meta.payload || typeof meta.payload !== 'object') return null;
+  const payload = meta.payload;
+  const rawId =
+    typeof payload.session_id === 'string'
+      ? payload.session_id
+      : typeof payload.id === 'string'
+        ? payload.id
+        : '';
+  const sessionId = rawId.trim();
+  if (!SESSION_ID_RE.test(sessionId)) return null;
+  const sessionCwd = typeof payload.cwd === 'string' ? payload.cwd : '';
+  if (!sessionCwd || comparablePathKey(sessionCwd) !== targetKey) return null;
+  const createdText =
+    typeof payload.timestamp === 'string'
+      ? payload.timestamp
+      : typeof meta.timestamp === 'string'
+        ? meta.timestamp
+        : '';
+  const parsedCreated = Date.parse(createdText);
+  const createdAt =
+    Number.isFinite(parsedCreated) && parsedCreated > 0
+      ? parsedCreated
+      : Number(stat.birthtimeMs) || Number(stat.mtimeMs) || 0;
+  if (minCreatedAtMs > 0 && createdAt && createdAt < minCreatedAtMs - 5000) return null;
+  return {
+    sessionId,
+    path: file,
+    cwd: cwdResolved,
+    createdAt,
+    updatedAt: Number(stat.mtimeMs) || createdAt,
+  };
+}
+
 function sortRecentFirst(a, b) {
   return (
     (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0) ||
@@ -283,40 +353,78 @@ function collectCodexSessions(
   }
   const sessions = [];
   const seenIds = new Set();
+  const cwdResolved = path.resolve(cwd || '.');
   for (const { file, stat } of files) {
     const meta = readFirstJsonLine(file, stat.size);
-    if (!meta || meta.type !== 'session_meta' || !meta.payload || typeof meta.payload !== 'object') continue;
-    const payload = meta.payload;
-    const rawId =
-      typeof payload.session_id === 'string'
-        ? payload.session_id
-        : typeof payload.id === 'string'
-          ? payload.id
-          : '';
-    const sessionId = rawId.trim();
-    if (!SESSION_ID_RE.test(sessionId) || seenIds.has(sessionId)) continue;
-    const sessionCwd = typeof payload.cwd === 'string' ? payload.cwd : '';
-    if (!sessionCwd || comparablePathKey(sessionCwd) !== targetKey) continue;
-    const createdText =
-      typeof payload.timestamp === 'string'
-        ? payload.timestamp
-        : typeof meta.timestamp === 'string'
-          ? meta.timestamp
-          : '';
-    const parsedCreated = Date.parse(createdText);
-    const createdAt =
-      Number.isFinite(parsedCreated) && parsedCreated > 0
-        ? parsedCreated
-        : Number(stat.birthtimeMs) || Number(stat.mtimeMs) || 0;
-    if (minCreatedAtMs > 0 && createdAt && createdAt < minCreatedAtMs - 5000) continue;
-    seenIds.add(sessionId);
-    sessions.push({
-      sessionId,
-      path: file,
-      cwd: path.resolve(cwd || '.'),
-      createdAt,
-      updatedAt: Number(stat.mtimeMs) || createdAt,
-    });
+    const session = codexSessionFromMeta(cwdResolved, targetKey, file, stat, meta, minCreatedAtMs);
+    if (!session || seenIds.has(session.sessionId)) continue;
+    seenIds.add(session.sessionId);
+    sessions.push(session);
+  }
+  if (sortBy === 'updated') sessions.sort(sortRecentFirst);
+  else sessions.sort((a, b) => b.createdAt - a.createdAt || b.updatedAt - a.updatedAt);
+  return sessions.slice(0, clampLimit(limit));
+}
+
+async function collectCodexSessionsAsync(
+  cwd,
+  env,
+  {
+    limit = 20,
+    now = Date.now(),
+    minMtimeMs = 0,
+    minCreatedAtMs = 0,
+    dateKeys = null,
+    dirs = null,
+    sortBy = 'created',
+  } = {},
+) {
+  const targetKey = comparablePathKey(cwd);
+  if (!targetKey) return [];
+  const root = path.join(codexHomeDir(env), 'sessions');
+  const scanDirs = Array.isArray(dirs)
+    ? dirs
+    : (Array.isArray(dateKeys) ? dateKeys : dateKeysAround(now, minMtimeMs || minCreatedAtMs)).map((key) =>
+        path.join(root, ...key.split('/')),
+      );
+  const seenFiles = new Set();
+  const files = [];
+  for (const dir of scanDirs) {
+    let entries;
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    let count = 0;
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
+      const file = path.join(dir, entry.name);
+      if (seenFiles.has(file)) continue;
+      seenFiles.add(file);
+      let stat;
+      try {
+        stat = await fsp.stat(file);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      if (minMtimeMs > 0 && stat.mtimeMs && stat.mtimeMs < minMtimeMs - 5000) continue;
+      files.push({ file, stat });
+      count += 1;
+      if (count >= MAX_DAY_DIR || files.length >= MAX_SESSION_FILES) break;
+    }
+    if (files.length >= MAX_SESSION_FILES) break;
+  }
+  const sessions = [];
+  const seenIds = new Set();
+  const cwdResolved = path.resolve(cwd || '.');
+  for (const { file, stat } of files) {
+    const meta = await readFirstJsonLineAsync(file, stat.size);
+    const session = codexSessionFromMeta(cwdResolved, targetKey, file, stat, meta, minCreatedAtMs);
+    if (!session || seenIds.has(session.sessionId)) continue;
+    seenIds.add(session.sessionId);
+    sessions.push(session);
   }
   if (sortBy === 'updated') sessions.sort(sortRecentFirst);
   else sessions.sort((a, b) => b.createdAt - a.createdAt || b.updatedAt - a.updatedAt);
@@ -335,6 +443,22 @@ export function readCodexSessions(
   { limit = 20, sinceMs = 0, now = Date.now() } = {},
 ) {
   return collectCodexSessions(cwd, env, {
+    limit,
+    now,
+    minMtimeMs: sinceMs,
+    minCreatedAtMs: sinceMs,
+    dateKeys: dateKeysAround(now, sinceMs),
+    sortBy: 'created',
+  });
+}
+
+/** Async counterpart of `readCodexSessions` for periodic pane tracking. */
+export function readCodexSessionsAsync(
+  cwd,
+  env = process.env,
+  { limit = 20, sinceMs = 0, now = Date.now() } = {},
+) {
+  return collectCodexSessionsAsync(cwd, env, {
     limit,
     now,
     minMtimeMs: sinceMs,

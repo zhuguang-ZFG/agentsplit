@@ -257,7 +257,7 @@ test('clipboard images go to a per-user private directory on POSIX', { skip: pro
   try {
     const target = path.join(dir, 'paste');
     const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
-    const result = await saveClipboardImage({ pngBase64: png.toString('base64') }, { dir: target });
+    const result = await saveClipboardImage(png.toString('base64'), { dir: target });
     assert.equal(fs.statSync(target).mode & 0o777, 0o700);
     assert.equal(fs.statSync(result.path).mode & 0o777, 0o600);
   } finally {

@@ -28,6 +28,17 @@ function collectFiles(dir, out = []) {
   return out;
 }
 
+const lintResult = spawnSync(
+  process.execPath,
+  [path.join(root, 'node_modules', 'eslint', 'bin', 'eslint.js'), '.'],
+  { cwd: root, stdio: 'inherit' },
+);
+if (lintResult.status !== 0) {
+  console.error('\nESLint check failed.');
+  process.exit(1);
+}
+console.log('ESLint check passed.');
+
 const files = [];
 for (const rel of sourceRoots) collectFiles(path.join(root, rel), files);
 files.sort();

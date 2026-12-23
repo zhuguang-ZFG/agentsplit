@@ -27,8 +27,12 @@ import {
 } from './shell-integration.js';
 import { ProcessSampler } from './processes.js';
 import { discoverProjectSessions, isPathInsideProject } from './sessions.js';
-import { findExternalSessionResume, findOpenCodeSessionResume, readCodexSessions } from './agent-sessions.js';
-import { embitNeedsInit, embitMagpieRuntimeEnv, readEmbitSessions } from './embit.js';
+import {
+  findExternalSessionResume,
+  findOpenCodeSessionResume,
+  readCodexSessionsAsync,
+} from './agent-sessions.js';
+import { embitNeedsInit, embitMagpieRuntimeEnv, readEmbitSessions, readEmbitSessionsAsync } from './embit.js';
 import { KittyGraphicsBridge } from './kitty.js';
 import { HerdrChannel } from './herdr-channel.js';
 import { ensureAgentSplitExtension, hasAgentSplitExtension } from './omp-pi.js';
@@ -86,6 +90,17 @@ const PANE_HISTORY_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const PANE_HISTORY_MARKER = '\x1b[0;2m── [AgentSplit] 上次会话输出已恢复 ──\x1b[0m\r\n';
 const PANE_STATE_LOCK_REFRESH_MS = 30000;
 const PANE_STATE_LOCK_STALE_MS = 120000;
+const SESSION_TRACK_BASE_DELAY_MS = 1200;
+const SESSION_TRACK_MAX_DELAY_MS = 15000;
+const SESSION_TRACK_MAX_ATTEMPTS = 80;
+
+function sessionTrackDelay(attempts) {
+  const count = Math.max(0, Math.trunc(Number(attempts) || 0));
+  return Math.min(
+    SESSION_TRACK_MAX_DELAY_MS,
+    Math.round(SESSION_TRACK_BASE_DELAY_MS * 1.35 ** Math.min(count, 20)),
+  );
+}
 
 function processAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -1317,6 +1332,11 @@ export class PaneManager extends EventEmitter {
       envOverrides,
       embitSessionBaseline: null,
       lastEmbitSessionCheck: 0,
+      embitSessionAttempts: 0,
+      embitSessionCheckInFlight: false,
+      lastCodexSessionCheck: 0,
+      codexSessionAttempts: 0,
+      codexSessionCheckInFlight: false,
       reportProcessSeen: false,
       autoRestartTimer: null,
       autoRestartAttempts: 0,
@@ -1503,6 +1523,8 @@ export class PaneManager extends EventEmitter {
         };
       }
       pane.lastCodexSessionCheck = 0;
+      pane.codexSessionAttempts = 0;
+      pane.codexSessionCheckInFlight = false;
     } else if (adapter?.id === 'opencode') {
       const resume = pane.resumeSession?.agent === 'opencode' ? pane.resumeSession : null;
       const resumeId = cleanResumeId(resume);
@@ -1583,61 +1605,60 @@ export class PaneManager extends EventEmitter {
     if (!pane || pane.deleted || !pane.running) return;
     if (pane.requestedAdapterId !== 'codex') return;
     if (pane.agentSession?.agent === 'codex' && cleanResumeId(pane.agentSession)) return;
-    const now = Date.now();
-    if (now - (Number(pane.lastCodexSessionCheck) || 0) < 1200) return;
-    pane.lastCodexSessionCheck = now;
+    if (pane.codexSessionCheckInFlight) return;
     const startedAt = Number(pane.startedAt) || 0;
     if (!startedAt) return;
-    const claimed = new Set();
-    for (const other of this.panes.values()) {
-      if (other === pane || other.deleted) continue;
-      const id = cleanResumeId(other.agentSession);
-      if (id) claimed.add(id);
-    }
-    let sessions;
-    try {
-      sessions = readCodexSessions(pane.cwd, this.env, {
-        limit: 20,
-        sinceMs: startedAt - 5000,
-        now,
+    const now = Date.now();
+    const attempts = Number(pane.codexSessionAttempts) || 0;
+    if (attempts >= SESSION_TRACK_MAX_ATTEMPTS) return;
+    if (now - (Number(pane.lastCodexSessionCheck) || 0) < sessionTrackDelay(attempts)) return;
+    const token = {};
+    pane.lastCodexSessionCheck = now;
+    pane.codexSessionAttempts = attempts + 1;
+    pane.codexSessionCheckInFlight = token;
+    return readCodexSessionsAsync(pane.cwd, this.env, {
+      limit: 20,
+      sinceMs: startedAt - 5000,
+      now,
+    })
+      .then((sessions) => {
+        if (this.closed || pane.deleted || !pane.running) return;
+        if (Number(pane.startedAt) !== startedAt) return;
+        if (pane.agentSession?.agent === 'codex' && cleanResumeId(pane.agentSession)) return;
+        const claimed = new Set();
+        for (const other of this.panes.values()) {
+          if (other === pane || other.deleted) continue;
+          const id = cleanResumeId(other.agentSession);
+          if (id) claimed.add(id);
+        }
+        const candidates = sessions.filter((session) => !claimed.has(session.sessionId));
+        if (!candidates.length) return;
+        candidates.sort((a, b) => {
+          const da = Math.abs((Number(a.createdAt) || Number(a.updatedAt) || 0) - startedAt);
+          const db = Math.abs((Number(b.createdAt) || Number(b.updatedAt) || 0) - startedAt);
+          return da - db;
+        });
+        const candidate = candidates[0];
+        const id = cleanResumeId({ id: candidate.sessionId });
+        if (!id) return;
+        pane.agentSession = {
+          agent: 'codex',
+          id,
+          path: candidate.path || null,
+          source: 'codex:rollout',
+          updatedAt: now,
+        };
+        pane.resumeSession = null;
+        this._schedulePersist();
+        this._emitPane(pane);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (pane.codexSessionCheckInFlight === token) pane.codexSessionCheckInFlight = false;
       });
-    } catch {
-      return;
-    }
-    const candidates = sessions.filter((session) => !claimed.has(session.sessionId));
-    if (!candidates.length) return;
-    candidates.sort((a, b) => {
-      const da = Math.abs((Number(a.createdAt) || Number(a.updatedAt) || 0) - startedAt);
-      const db = Math.abs((Number(b.createdAt) || Number(b.updatedAt) || 0) - startedAt);
-      return da - db;
-    });
-    const candidate = candidates[0];
-    const id = cleanResumeId({ id: candidate.sessionId });
-    if (!id) return;
-    pane.agentSession = {
-      agent: 'codex',
-      id,
-      path: candidate.path || null,
-      source: 'codex:rollout',
-      updatedAt: now,
-    };
-    pane.resumeSession = null;
-    this._schedulePersist();
-    this._emitPane(pane);
   }
 
-  _maybeTrackEmbitSession(pane) {
-    if (!pane || pane.deleted || !pane.running) return;
-    const embitAdapter = this.runtime.catalog?.byId?.get?.('embit');
-    if (!embitAdapter?.executablePath) return;
-    const isEmbit =
-      pane.identity?.agentId === 'embit' ||
-      pane.requestedAdapterId === 'embit' ||
-      pane.agentSession?.agent === 'embit';
-    if (!isEmbit) return;
-    const now = Date.now();
-    if (now - (Number(pane.lastEmbitSessionCheck) || 0) < 1200) return;
-    pane.lastEmbitSessionCheck = now;
+  _hasOtherEmbitPaneInDirectory(pane) {
     // With multiple Embit panes in the same directory, assigning new session
     // index entries to panes would be ambiguous; leave the previous session
     // untouched instead of resuming the wrong conversation.
@@ -1649,36 +1670,64 @@ export class PaneManager extends EventEmitter {
         other.requestedAdapterId === 'embit' ||
         other.agentSession?.agent === 'embit'
       ) {
-        return;
+        return true;
       }
     }
-    let sessions;
-    try {
-      sessions = readEmbitSessions(embitAdapter.executablePath, pane.cwd, this.env, { limit: 30 });
-    } catch {
-      return;
-    }
-    if (!sessions.length) return;
-    const baseline = pane.embitSessionBaseline instanceof Set ? pane.embitSessionBaseline : new Set();
-    const currentId = pane.agentSession?.agent === 'embit' ? pane.agentSession.id : null;
+    return false;
+  }
+
+  _maybeTrackEmbitSession(pane) {
+    if (!pane || pane.deleted || !pane.running) return;
+    const embitAdapter = this.runtime.catalog?.byId?.get?.('embit');
+    if (!embitAdapter?.executablePath) return;
+    const isEmbit =
+      pane.identity?.agentId === 'embit' ||
+      pane.requestedAdapterId === 'embit' ||
+      pane.agentSession?.agent === 'embit';
+    if (!isEmbit) return;
+    if (pane.agentSession?.agent === 'embit' && cleanResumeId(pane.agentSession)) return;
+    if (pane.embitSessionCheckInFlight) return;
+    const now = Date.now();
+    const attempts = Number(pane.embitSessionAttempts) || 0;
+    if (attempts >= SESSION_TRACK_MAX_ATTEMPTS) return;
+    if (now - (Number(pane.lastEmbitSessionCheck) || 0) < sessionTrackDelay(attempts)) return;
+    if (this._hasOtherEmbitPaneInDirectory(pane)) return;
     const startedAt = Number(pane.startedAt) || 0;
-    const candidate = sessions.find(
-      (session) =>
-        !baseline.has(session.sessionId) &&
-        session.sessionId !== currentId &&
-        (!session.updatedAt || !startedAt || session.updatedAt >= startedAt - 5000),
-    );
-    if (!candidate) return;
-    pane.agentSession = {
-      agent: 'embit',
-      id: candidate.sessionId,
-      path: candidate.sessionDir || null,
-      source: 'embit:session-index',
-      updatedAt: now,
-    };
-    pane.resumeSession = null;
-    this._schedulePersist();
-    this._emitPane(pane);
+    const token = {};
+    pane.lastEmbitSessionCheck = now;
+    pane.embitSessionAttempts = attempts + 1;
+    pane.embitSessionCheckInFlight = token;
+    return readEmbitSessionsAsync(embitAdapter.executablePath, pane.cwd, this.env, { limit: 30 })
+      .then((sessions) => {
+        if (this.closed || pane.deleted || !pane.running) return;
+        if (Number(pane.startedAt) !== startedAt) return;
+        if (pane.agentSession?.agent === 'embit' && cleanResumeId(pane.agentSession)) return;
+        if (this._hasOtherEmbitPaneInDirectory(pane)) return;
+        if (!sessions.length) return;
+        const baseline = pane.embitSessionBaseline instanceof Set ? pane.embitSessionBaseline : new Set();
+        const currentId = pane.agentSession?.agent === 'embit' ? pane.agentSession.id : null;
+        const candidate = sessions.find(
+          (session) =>
+            !baseline.has(session.sessionId) &&
+            session.sessionId !== currentId &&
+            (!session.updatedAt || !startedAt || session.updatedAt >= startedAt - 5000),
+        );
+        if (!candidate) return;
+        pane.agentSession = {
+          agent: 'embit',
+          id: candidate.sessionId,
+          path: candidate.sessionDir || null,
+          source: 'embit:session-index',
+          updatedAt: now,
+        };
+        pane.resumeSession = null;
+        this._schedulePersist();
+        this._emitPane(pane);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (pane.embitSessionCheckInFlight === token) pane.embitSessionCheckInFlight = false;
+      });
   }
 
   _startPaneProcess(pane, adapter) {
@@ -1696,6 +1745,8 @@ export class PaneManager extends EventEmitter {
       }
       pane.embitSessionBaseline = this._captureEmbitSessionIds(adapter, pane.cwd);
       pane.lastEmbitSessionCheck = 0;
+      pane.embitSessionAttempts = 0;
+      pane.embitSessionCheckInFlight = false;
     }
     let launchCommand = this._launchCommandFor(adapter, pane.cwd, pane);
     if (!launchCommand && !adapter && pane.initialCommand) launchCommand = pane.initialCommand;
@@ -2003,6 +2054,7 @@ export class PaneManager extends EventEmitter {
     let kittyResponses = EMPTY_LIST;
     if (
       pane.kitty.pending ||
+      pane.kitty.apcActive ||
       pane.kitty.transfer ||
       pane.kitty.discardApc ||
       (hasEsc && (data.includes('\x1b_') || data.endsWith('\x1b')))

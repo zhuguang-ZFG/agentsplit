@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
@@ -345,6 +346,87 @@ export function readEmbitSessions(agentExecutable, cwd, env = process.env, { lim
     if (sessionDir) {
       try {
         updatedAt = fs.statSync(sessionDir).mtimeMs || 0;
+      } catch {
+        // session directory may have been pruned
+      }
+    }
+    seen.add(sessionId);
+    sessions.push({
+      sessionId,
+      sessionDir,
+      workDir,
+      clientKind: typeof entry.clientKind === 'string' ? entry.clientKind : null,
+      updatedAt,
+    });
+  }
+  return sessions;
+}
+
+/**
+ * Async counterpart of `readEmbitSessions` used by periodic pane tracking so
+ * flushing the session index never blocks the server event loop.
+ */
+export async function readEmbitSessionsAsync(agentExecutable, cwd, env = process.env, { limit = 20 } = {}) {
+  if (!agentExecutable) return [];
+  const projectPath = path.resolve(cwd || '.');
+  const projectHome = embitProjectHome(path.resolve(agentExecutable), projectPath, env);
+  const file = path.join(projectHome, 'session_index.jsonl');
+  let stat;
+  try {
+    stat = await fsp.lstat(file);
+  } catch {
+    return [];
+  }
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 4 * 1024 * 1024) return [];
+  const maxRead = 512 * 1024;
+  let text = '';
+  let partialFirstLine = false;
+  try {
+    if (stat.size <= maxRead) {
+      text = await fsp.readFile(file, 'utf8');
+    } else {
+      const start = stat.size - maxRead;
+      const handle = await fsp.open(file, 'r');
+      try {
+        const previous = Buffer.alloc(1);
+        await handle.read(previous, 0, 1, start - 1);
+        partialFirstLine = previous[0] !== 0x0a;
+        const buffer = Buffer.alloc(maxRead);
+        const { bytesRead } = await handle.read(buffer, 0, maxRead, start);
+        text = buffer.subarray(0, bytesRead).toString('utf8');
+      } finally {
+        await handle.close().catch(() => {});
+      }
+    }
+  } catch {
+    return [];
+  }
+  const lines = text.split(/\r?\n/);
+  if (partialFirstLine) lines.shift();
+  const projectKey = comparablePathKey(projectPath);
+  const seen = new Set();
+  const sessions = [];
+  const max = Math.max(1, Math.min(200, Math.trunc(Number(limit) || 20)));
+  for (let i = lines.length - 1; i >= 0 && sessions.length < max; i -= 1) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!entry || typeof entry !== 'object' || typeof entry.sessionId !== 'string') continue;
+    const sessionId = entry.sessionId.trim();
+    if (!/^[A-Za-z0-9_.:-]{1,200}$/.test(sessionId) || seen.has(sessionId)) continue;
+    const workDir = typeof entry.workDir === 'string' ? entry.workDir : '';
+    if (!workDir || comparablePathKey(workDir) !== projectKey) continue;
+    const sessionDir =
+      typeof entry.sessionDir === 'string' && path.isAbsolute(entry.sessionDir) ? entry.sessionDir : null;
+    let updatedAt = 0;
+    if (sessionDir) {
+      try {
+        updatedAt = (await fsp.stat(sessionDir)).mtimeMs || 0;
       } catch {
         // session directory may have been pruned
       }

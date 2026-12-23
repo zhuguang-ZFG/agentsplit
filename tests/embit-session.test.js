@@ -49,7 +49,7 @@ function appendSession(home, entry) {
   fs.appendFileSync(file, `${JSON.stringify(entry)}\n`);
 }
 
-test('PaneManager tracks new Embit session index entries and resumes with --session', () => {
+test('PaneManager tracks new Embit session index entries and resumes with --session', async () => {
   const fixture = setupSessionFixture();
   const manager = createManager(fixture.executable, fixture.env);
   try {
@@ -85,7 +85,7 @@ test('PaneManager tracks new Embit session index entries and resumes with --sess
       clientKind: 'cli',
       visibility: ['cli'],
     });
-    manager._maybeTrackEmbitSession(pane);
+    await manager._maybeTrackEmbitSession(pane);
     assert.equal(pane.agentSession.agent, 'embit');
     assert.equal(pane.agentSession.id, 'session_new');
     assert.equal(pane.agentSession.path, newDir);
@@ -150,7 +150,7 @@ test('PaneManager tracks new Embit session index entries and resumes with --sess
       sessionDir: thirdDir,
       workDir: fixture.project,
     });
-    manager._maybeTrackEmbitSession(pane);
+    await manager._maybeTrackEmbitSession(pane);
     assert.equal(pane.agentSession, null);
   } finally {
     manager.close();

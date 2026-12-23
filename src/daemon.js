@@ -228,9 +228,10 @@ export async function readProcessCommandLine(
 }
 
 function executableNamesMatch(actual, expected, platform) {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
   const fold = (value) => (platform === 'win32' ? value.toLowerCase() : value);
-  const a = fold(path.basename(String(actual || '').trim()));
-  const b = fold(path.basename(String(expected || '').trim()));
+  const a = fold(pathApi.basename(String(actual || '').trim()));
+  const b = fold(pathApi.basename(String(expected || '').trim()));
   if (!a || !b) return false;
   if (a === b) return true;
   // Linux `ps -o comm=` truncates names to 15 characters.

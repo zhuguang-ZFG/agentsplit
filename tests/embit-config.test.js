@@ -15,6 +15,7 @@ import {
   inspectEmbitProject,
   readEmbitConfig,
   readEmbitSessions,
+  readEmbitSessionsAsync,
   resolveEmbitRoot,
   saveEmbitProjectCredential,
   secureEmbitProjectCredential,
@@ -730,6 +731,29 @@ test('readEmbitSessions parses project session index newest-first', () => {
     // index is independent and an entry with a foreign workDir is filtered out.
     assert.deepEqual(readEmbitSessions(ctx.executable, otherProject, ctx.env), []);
     assert.deepEqual(readEmbitSessions(ctx.executable, path.join(ctx.root, 'missing'), ctx.env), []);
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test('readEmbitSessionsAsync matches synchronous project session parsing', async () => {
+  const ctx = setupProject(BASE_CONFIG);
+  try {
+    const sessionDir = path.join(ctx.home, 'sessions', 'wd_async', 'session_async');
+    fs.mkdirSync(sessionDir, { recursive: true });
+    const line = JSON.stringify({
+      sessionId: 'session_async',
+      sessionDir,
+      workDir: ctx.project,
+      clientKind: 'cli',
+    });
+    fs.writeFileSync(path.join(ctx.home, 'session_index.jsonl'), `${line}\nnot-json\n`);
+    const syncSessions = readEmbitSessions(ctx.executable, ctx.project, ctx.env);
+    const asyncSessions = await readEmbitSessionsAsync(ctx.executable, ctx.project, ctx.env);
+    assert.deepEqual(asyncSessions, syncSessions);
+    assert.equal(asyncSessions.length, 1);
+    assert.equal(asyncSessions[0].sessionId, 'session_async');
+    assert.ok(asyncSessions[0].updatedAt > 0);
   } finally {
     fs.rmSync(ctx.root, { recursive: true, force: true });
   }

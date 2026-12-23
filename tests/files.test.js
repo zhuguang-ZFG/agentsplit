@@ -28,7 +28,9 @@ test('saveClipboardImage writes PNG files from base64 and data URLs and cleans o
     assert.equal(fs.existsSync(old), false);
 
     assert.equal(clipboardImageDir({ AGENTSPLIT_PASTE_DIR: dir }), path.resolve(dir));
-    assert.match(clipboardImageDir({}), /agentsplit-paste$/);
+    const defaultDir = clipboardImageDir({});
+    if (process.platform === 'win32') assert.match(defaultDir, /agentsplit-paste$/);
+    else assert.match(defaultDir, new RegExp(`agentsplit-paste-${process.getuid()}$`));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

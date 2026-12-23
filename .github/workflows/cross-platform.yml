@@ -19,6 +19,7 @@ jobs:
         os:
           - ubuntu-latest
           - macos-latest
+          - windows-latest
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -32,6 +33,14 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Audit dependencies
+        run: npm audit --audit-level=moderate
+
+      - name: Run lint
+        run: npm run lint
+        env:
+          NODE_OPTIONS: ''
 
       - name: Install Linux test dependencies
         if: runner.os == 'Linux'
@@ -48,8 +57,8 @@ jobs:
         env:
           NODE_OPTIONS: ''
 
-      - name: Run UI smoke (macOS)
-        if: runner.os == 'macOS'
+      - name: Run UI smoke (macOS / Windows)
+        if: runner.os != 'Linux'
         run: npm run test:ui
         env:
           NODE_OPTIONS: ''
@@ -60,9 +69,7 @@ jobs:
           NODE_OPTIONS: ''
 
       - name: Build unpacked application
-        run: |
-          mkdir -p assets/magpie
-          npm run pack
+        run: npm run pack
         env:
           NODE_OPTIONS: ''
 
@@ -101,3 +108,27 @@ jobs:
             release/*.dmg
             release/*.zip
             release/latest-mac.yml
+
+  accessibility:
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Linux UI dependencies
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+
+      - name: Run axe accessibility checks
+        run: xvfb-run -a npm run test:a11y -- --skip-screens
+        env:
+          NODE_OPTIONS: ''

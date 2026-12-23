@@ -67,6 +67,28 @@ test('Kitty bridge handles chunked APC payloads and split escape sequences', () 
   assert.deepEqual(final.responses, ['\x1b_Gi=7;OK\x1b\\']);
 });
 
+test('Kitty bridge streams a large APC payload across many chunks without rescanning state drift', () => {
+  const width = 80;
+  const height = 80;
+  const raw = Buffer.alloc(width * height * 3);
+  for (let i = 0; i < raw.length; i += 1) raw[i] = (i * 37 + 11) & 0xff;
+  const sequence = `\x1b_Gf=24,s=${width},v=${height},a=T,i=23;${raw.toString('base64')}\x1b\\`;
+  const reference = new KittyGraphicsBridge();
+  const expected = reference.push(sequence);
+  const bridge = new KittyGraphicsBridge();
+  let data = '';
+  const responses = [];
+  for (let offset = 0; offset < sequence.length; offset += 97) {
+    const result = bridge.push(sequence.slice(offset, offset + 97));
+    data += result.data;
+    responses.push(...result.responses);
+  }
+  assert.equal(data, expected.data);
+  assert.deepEqual(responses, expected.responses);
+  assert.equal(bridge.apcActive, false);
+  assert.equal(bridge.pending, '');
+});
+
 test('Kitty bridge supports stored images, placement, query and deletes', () => {
   const bridge = new KittyGraphicsBridge();
   const png = encodePng(1, 1, Buffer.from([1, 2, 3, 255]), 4);

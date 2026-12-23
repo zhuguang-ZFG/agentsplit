@@ -124,14 +124,16 @@ test('middle stash removal preserves remaining entries and Git reflog integrity'
 
 test('a failed reference write rolls back the stash log and releases all locks', async (t) => {
   const root = repo(t);
+  const realRoot = fs.realpathSync(root);
   const first = makeStash(root, 'first');
   makeStash(root, 'latest');
   const before = (await listStashes(root)).stashes;
   const log = fs.readFileSync(path.join(root, '.git', 'logs', 'refs', 'stash'));
   const rename = fsp.rename;
   let failed = false;
+  const expectedRef = path.resolve(realRoot, '.git', 'refs', 'stash').toLowerCase();
   const fault = t.mock.method(fsp, 'rename', async (from, to) => {
-    if (!failed && path.resolve(to).toLowerCase() === path.resolve(root, '.git', 'refs', 'stash').toLowerCase()) {
+    if (!failed && path.resolve(to).toLowerCase() === expectedRef) {
       failed = true; throw Object.assign(new Error('simulated disk failure'), { code: 'EIO' });
     }
     return rename(from, to);

@@ -105,6 +105,21 @@ export function normalizeShortcut(value, fallback = '') {
   return [...ordered, normalizedKey].join('+');
 }
 
+/**
+ * Resolve the logical key without depending on the keyboard layout. `event.key`
+ * changes with Shift/Alt (Shift+1 => "!", Option+P => "π"), which made those
+ * shortcuts impossible to trigger on common layouts; `event.code` is stable.
+ */
+function normalizeEventKey(event) {
+  const code = String(event?.code || '');
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  const digit = /^(?:Digit|Numpad)([0-9])$/.exec(code);
+  if (digit) return digit[1];
+  if (/^F(?:[1-9]|1[0-2])$/.test(code)) return code;
+  if (ALLOWED_SHORTCUT_KEY_RE.test(code)) return code;
+  return normalizeKey(event?.key);
+}
+
 /** Convert a KeyboardEvent-like object to a normalized shortcut (empty when only modifier or unmodified). */
 export function eventToShortcut(event) {
   if (!event || event.isComposing || event.keyCode === 229) return '';
@@ -116,7 +131,7 @@ export function eventToShortcut(event) {
   if (event.shiftKey) modifiers.push('Shift');
   if (event.metaKey) modifiers.push('Meta');
   if (!modifiers.length) return '';
-  const normalizedKey = normalizeKey(key);
+  const normalizedKey = normalizeEventKey(event);
   if (!normalizedKey) return '';
   return [...modifiers, normalizedKey].join('+');
 }

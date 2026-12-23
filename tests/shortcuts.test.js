@@ -68,3 +68,34 @@ test('default shortcuts cover quick shell and pane navigation', () => {
     true,
   );
 });
+
+test('eventToShortcut uses physical key codes so shifted digits and Alt characters still match', () => {
+  assert.equal(
+    matchesShortcut(
+      { key: '!', code: 'Digit1', ctrlKey: true, shiftKey: true },
+      'Ctrl+Shift+1',
+    ),
+    true,
+  );
+  assert.equal(
+    matchesShortcut(
+      { key: 'π', code: 'KeyP', altKey: true, metaKey: true },
+      'Alt+Meta+P',
+    ),
+    true,
+  );
+  assert.equal(
+    matchesShortcut(
+      { key: '1', code: 'Numpad1', ctrlKey: true, shiftKey: true },
+      'Ctrl+Shift+1',
+    ),
+    true,
+  );
+  assert.equal(
+    matchesShortcut(
+      { key: 'P', ctrlKey: true, shiftKey: true },
+      'Ctrl+Shift+P',
+    ),
+    true,
+  );
+});

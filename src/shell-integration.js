@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { findExecutable } from './catalog.js';
+import { writeFileAtomicSync } from './file-store.js';
 
 const POWERSHELL_SCRIPT = `# AgentSplit OSC 133 shell integration for PowerShell.
 if ($global:__AgentSplitOsc133Installed) { return }
@@ -229,7 +230,7 @@ export function ensureShellIntegrationScripts(configDir) {
     const writeIfChanged = (target, content) => {
       let current = '';
       try { current = fs.readFileSync(target, 'utf8'); } catch {}
-      if (current !== content) fs.writeFileSync(target, content, 'utf8');
+      if (current !== content) writeFileAtomicSync(target, content, { encoding: 'utf8' });
       return target;
     };
     for (const script of SCRIPTS) files.push(writeIfChanged(path.join(dir, script.name), script.content));
@@ -317,7 +318,7 @@ export function syncClinkUserScript({ enabled = true, env = process.env, home = 
   try {
     if (!fs.existsSync(dir)) return '';
     const current = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '';
-    if (current !== CLINK_SCRIPT) fs.writeFileSync(target, CLINK_SCRIPT, 'utf8');
+    if (current !== CLINK_SCRIPT) writeFileAtomicSync(target, CLINK_SCRIPT, { encoding: 'utf8' });
     return target;
   } catch { return ''; }
 }

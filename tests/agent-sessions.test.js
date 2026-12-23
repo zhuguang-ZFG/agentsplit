@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PaneManager } from '../src/pane-manager.js';
-import { readCodexSessions } from '../src/agent-sessions.js';
+import { readCodexSessions, readCodexSessionsAsync } from '../src/agent-sessions.js';
+import { embitProjectHome } from '../src/embit.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -182,7 +183,7 @@ test('PaneManager prepares Claude session IDs and resumes Claude/Codex commands'
   }
 });
 
-test('PaneManager tracks a new Codex rollout and claims it for only one pane', () => {
+test('PaneManager tracks a new Codex rollout and claims it for only one pane', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-codex-track-'));
   const codexHome = path.join(root, 'codex');
   const project = path.join(root, 'project');
@@ -218,7 +219,7 @@ test('PaneManager tracks a new Codex rollout and claims it for only one pane', (
     manager.panes.set(pane2.id, pane2);
 
     const firstPath = writeCodexSession(codexHome, now - 500, firstId, project);
-    manager._maybeTrackCodexSession(pane1);
+    await manager._maybeTrackCodexSession(pane1);
     assert.equal(pane1.agentSession.agent, 'codex');
     assert.equal(pane1.agentSession.id, firstId);
     assert.equal(pane1.agentSession.path, firstPath);
@@ -226,15 +227,136 @@ test('PaneManager tracks a new Codex rollout and claims it for only one pane', (
     assert.equal(manager._launchCommandFor(codex, project, { ...pane1, resumeSession: { ...pane1.agentSession } }).includes(`resume ${manager._quoteArg(firstId)}`), true);
     assert.equal(manager._persistedPaneEntries().find((entry) => entry.id === 'p1').resumeSession.id, firstId);
 
-    manager._maybeTrackCodexSession(pane2);
+    await manager._maybeTrackCodexSession(pane2);
     assert.equal(pane2.agentSession, null);
     const secondPath = writeCodexSession(codexHome, now, secondId, project);
     pane2.lastCodexSessionCheck = 0;
-    manager._maybeTrackCodexSession(pane2);
+    await manager._maybeTrackCodexSession(pane2);
     assert.equal(pane2.agentSession.id, secondId);
     assert.equal(pane2.agentSession.path, secondPath);
+
+    // Attempts are capped so an unmatched pane stops scanning.
+    const pane3 = manager._newPaneRecord({
+      id: 'p3',
+      title: 'Codex 3',
+      cwd: project,
+      cols: 80,
+      rows: 24,
+      requestedAdapterId: 'codex',
+    });
+    pane3.running = true;
+    pane3.startedAt = now - 1000;
+    pane3.identity = { agentId: 'codex', source: 'process', via: null, process: null };
+    pane3.codexSessionAttempts = 80;
+    manager.panes.set(pane3.id, pane3);
+    writeCodexSession(codexHome, now + 1000, 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', project);
+    await manager._maybeTrackCodexSession(pane3);
+    assert.equal(pane3.agentSession, null);
   } finally {
     manager.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('PaneManager tracks Embit sessions asynchronously and honors the attempt cap', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-embit-track-'));
+  const executable = path.join(root, 'embit-agent.cmd');
+  fs.writeFileSync(executable, '');
+  const project = path.join(root, 'project');
+  fs.mkdirSync(project, { recursive: true });
+  const env = { ...process.env, EMBIT_HOME: path.join(root, 'embit-home') };
+  const embit = {
+    id: 'embit',
+    name: 'Embit',
+    command: 'embit',
+    executablePath: executable,
+    builtin: true,
+  };
+  const runtime = { catalog: { byId: new Map([['embit', embit]]), index: [] } };
+  const manager = new PaneManager({
+    runtime,
+    env,
+    platform: process.platform,
+    processScan: false,
+    herdrBridge: false,
+    logger: { warn() {} },
+  });
+  try {
+    const home = embitProjectHome(executable, project, env);
+    fs.mkdirSync(home, { recursive: true });
+    const sessionDir = path.join(home, 'sessions', 'session_one');
+    fs.mkdirSync(sessionDir, { recursive: true });
+    const indexLine = JSON.stringify({
+      sessionId: 'session_one',
+      sessionDir,
+      workDir: project,
+      clientKind: 'cli',
+    });
+    fs.writeFileSync(path.join(home, 'session_index.jsonl'), `${indexLine}\n`);
+
+    const pane = manager._newPaneRecord({
+      id: 'p1',
+      title: 'Embit',
+      cwd: project,
+      cols: 80,
+      rows: 24,
+      requestedAdapterId: 'embit',
+    });
+    pane.running = true;
+    pane.startedAt = Date.now() - 1000;
+    pane.identity = { agentId: 'embit', source: 'process', via: null, process: null };
+    pane.embitSessionBaseline = new Set();
+    manager.panes.set(pane.id, pane);
+    await manager._maybeTrackEmbitSession(pane);
+    assert.equal(pane.agentSession.agent, 'embit');
+    assert.equal(pane.agentSession.id, 'session_one');
+    assert.equal(pane.agentSession.path, sessionDir);
+
+    pane.running = false;
+    const capped = manager._newPaneRecord({
+      id: 'p2',
+      title: 'Embit capped',
+      cwd: project,
+      cols: 80,
+      rows: 24,
+      requestedAdapterId: 'embit',
+    });
+    capped.running = true;
+    capped.startedAt = Date.now() - 1000;
+    capped.identity = { agentId: 'embit', source: 'process', via: null, process: null };
+    capped.embitSessionBaseline = new Set();
+    capped.embitSessionAttempts = 80;
+    manager.panes.set(capped.id, capped);
+    await manager._maybeTrackEmbitSession(capped);
+    assert.equal(capped.agentSession, null);
+  } finally {
+    manager.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('readCodexSessionsAsync matches synchronous filtering', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-codex-async-'));
+  const codexHome = path.join(root, 'codex');
+  const project = path.join(root, 'project');
+  const otherProject = path.join(root, 'other');
+  fs.mkdirSync(project, { recursive: true });
+  fs.mkdirSync(otherProject, { recursive: true });
+  const env = { CODEX_HOME: codexHome };
+  const now = Date.now();
+  try {
+    const firstId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const secondId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    writeCodexSession(codexHome, now - 1000, firstId, project);
+    writeCodexSession(codexHome, now - 500, secondId, project);
+    writeCodexSession(codexHome, now - 500, 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', otherProject);
+    const sync = readCodexSessions(project, env, { sinceMs: now - 5000, now });
+    const asyncResult = await readCodexSessionsAsync(project, env, { sinceMs: now - 5000, now });
+    assert.deepEqual(
+      asyncResult.map((session) => session.sessionId).sort(),
+      sync.map((session) => session.sessionId).sort(),
+    );
+  } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

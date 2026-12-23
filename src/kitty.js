@@ -159,6 +159,10 @@ export class KittyGraphicsBridge {
     this.nextId = 1;
     this.transfer = null;
     this.pending = '';
+    this.apcActive = false;
+    this.apcChunks = [];
+    this.apcLength = 0;
+    this.apcTailEsc = false;
     this.discardApc = false;
     this.discardTail = '';
   }
@@ -170,8 +174,49 @@ export class KittyGraphicsBridge {
     this.nextId = 1;
     this.transfer = null;
     this.pending = '';
+    this._clearApc();
     this.discardApc = false;
     this.discardTail = '';
+  }
+
+  _beginApc() {
+    this.apcActive = true;
+    this.apcChunks = [];
+    // Count the 3-byte ESC _ G prefix so the pending limit keeps matching the
+    // previous whole-sequence size check.
+    this.apcLength = 3;
+    this.apcTailEsc = false;
+  }
+
+  _appendApc(data) {
+    if (!data) return;
+    this.apcChunks.push(data);
+    this.apcLength += data.length;
+  }
+
+  _clearApc() {
+    this.apcActive = false;
+    this.apcChunks = [];
+    this.apcLength = 0;
+    this.apcTailEsc = false;
+  }
+
+  _takeApcPayload() {
+    const payload = this.apcChunks.length === 1 ? this.apcChunks[0] : this.apcChunks.join('');
+    this._clearApc();
+    return payload;
+  }
+
+  _abandonOversizedApc(responses, discardTail = '') {
+    const payload = this.apcChunks.length === 1 ? this.apcChunks[0] : this.apcChunks.join('');
+    this._clearApc();
+    this.discardApc = true;
+    this.discardTail = discardTail;
+    const semi = payload.indexOf(';');
+    if (semi !== -1) {
+      const control = parseControl(payload.slice(0, semi));
+      if (control.i) this._reply(control, false, 'EFBIG:Image data too large', responses);
+    }
   }
 
   /**
@@ -183,7 +228,14 @@ export class KittyGraphicsBridge {
     const responses = [];
     let text = chunk == null ? '' : String(chunk);
     if (!text) return { data: '', responses };
-    if (!this.discardApc && !this.pending && !this.transfer && !text.includes(APC_START) && !text.endsWith('\x1b')) {
+    if (
+      !this.discardApc &&
+      !this.pending &&
+      !this.apcActive &&
+      !this.transfer &&
+      !text.includes(APC_START) &&
+      !text.endsWith('\x1b')
+    ) {
       return { data: text, responses };
     }
     const out = [];
@@ -199,9 +251,51 @@ export class KittyGraphicsBridge {
       this.discardTail = '';
       if (!text) return { data: '', responses };
     }
-    text = this.pending + text;
-    this.pending = '';
+    if (this.pending) {
+      text = this.pending + text;
+      this.pending = '';
+    }
     let cursor = 0;
+
+    // Consume the remainder of an APC that began in an earlier chunk. Only the
+    // new chunk is scanned and appended; the accumulated payload is joined once
+    // when the terminator arrives.
+    if (this.apcActive) {
+      if (this.apcTailEsc) {
+        if (text[cursor] === '\\') {
+          this.apcTailEsc = false;
+          const payload = this._takeApcPayload();
+          this._handleApc(payload, out, responses);
+          cursor += 1;
+        } else {
+          this._appendApc('\x1b');
+          this.apcTailEsc = false;
+        }
+      }
+      if (this.apcActive) {
+        const end = text.indexOf(APC_END, cursor);
+        if (end === -1) {
+          let cut = text.length;
+          let trailingEsc = false;
+          if (cut > cursor && text.charCodeAt(cut - 1) === 0x1b) {
+            cut -= 1;
+            trailingEsc = true;
+            this.apcTailEsc = true;
+          }
+          if (cut > cursor) this._appendApc(text.slice(cursor, cut));
+          if (this.apcLength > this.maxApcPending) {
+            // Drop the oversized/incomplete APC instead of leaking its payload
+            // into the visible terminal as raw text.
+            this._abandonOversizedApc(responses, trailingEsc ? '\x1b' : '');
+          }
+          return { data: out.join(''), responses };
+        }
+        if (end > cursor) this._appendApc(text.slice(cursor, end));
+        const payload = this._takeApcPayload();
+        this._handleApc(payload, out, responses);
+        cursor = end + APC_END.length;
+      }
+    }
 
     while (cursor < text.length) {
       const start = text.indexOf(APC_START, cursor);
@@ -225,27 +319,40 @@ export class KittyGraphicsBridge {
         cursor = start + 3;
         continue;
       }
-      const end = text.indexOf(APC_END, start + 3);
-      if (end === -1) {
-        out.push(text.slice(cursor, start));
-        const rest = text.slice(start);
-        if (rest.length <= this.maxApcPending) {
-          this.pending = rest;
-        } else {
-          // Drop the oversized/incomplete APC instead of leaking its payload
-          // into the visible terminal as raw text.
-          this.discardApc = true;
-          const semi = rest.indexOf(';', 3);
-          if (semi !== -1) {
-            const control = parseControl(rest.slice(3, semi));
-            if (control.i) this._reply(control, false, 'EFBIG:Image data too large', responses);
-          }
-        }
-        break;
-      }
       out.push(text.slice(cursor, start));
-      this._handleApc(text.slice(start + 3, end), out, responses);
-      cursor = end + 2;
+      this._beginApc();
+      cursor = start + 3;
+      if (cursor >= text.length) return { data: out.join(''), responses };
+
+      if (text.charCodeAt(cursor) === 0x1b && text[cursor + 1] === '\\') {
+        const payload = this._takeApcPayload();
+        this._handleApc(payload, out, responses);
+        cursor += APC_END.length;
+        continue;
+      }
+      if (text.charCodeAt(cursor) === 0x1b && cursor + 1 >= text.length) {
+        this.apcTailEsc = true;
+        return { data: out.join(''), responses };
+      }
+      const end = text.indexOf(APC_END, cursor);
+      if (end === -1) {
+        let cut = text.length;
+        let trailingEsc = false;
+        if (text.charCodeAt(cut - 1) === 0x1b) {
+          cut -= 1;
+          trailingEsc = true;
+          this.apcTailEsc = true;
+        }
+        if (cut > cursor) this._appendApc(text.slice(cursor, cut));
+        if (this.apcLength > this.maxApcPending) {
+          this._abandonOversizedApc(responses, trailingEsc ? '\x1b' : '');
+        }
+        return { data: out.join(''), responses };
+      }
+      if (end > cursor) this._appendApc(text.slice(cursor, end));
+      const payload = this._takeApcPayload();
+      this._handleApc(payload, out, responses);
+      cursor = end + APC_END.length;
     }
     return { data: out.join(''), responses };
   }
