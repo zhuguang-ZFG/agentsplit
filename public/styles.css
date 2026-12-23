@@ -5737,26 +5737,30 @@ kbd {
 .onboarding-steps {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
+  border-top: 1px solid var(--border);
 }
 
 .onboarding-step {
   width: 100%;
-  display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  padding: 12px 13px;
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  background: rgba(255, 255, 255, 0.022);
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 2px;
+  padding: 10px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
   color: var(--text);
   text-align: left;
-  transition: border-color 0.12s ease, background 0.12s ease;
+  transition: background-color 0.12s ease;
 }
 
 button.onboarding-step:hover {
-  border-color: rgba(56, 189, 248, 0.45);
-  background: rgba(56, 189, 248, 0.07);
+  border-color: var(--border);
+  background: var(--surface-2);
 }
 
 .onboarding-step.is-static {
@@ -5764,25 +5768,28 @@ button.onboarding-step:hover {
 }
 
 .onboarding-step-num {
-  flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
+  grid-column: 1;
+  grid-row: 1;
+  width: 20px;
+  height: 20px;
   display: grid;
   place-items: center;
-  border-radius: 8px;
-  background: var(--accent-soft);
-  color: #7dd3fc;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 700;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 600;
 }
 
 .onboarding-step-main {
-  flex: 1 1 auto;
+  grid-column: 2;
+  grid-row: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .onboarding-step-main strong {
@@ -5796,9 +5803,9 @@ button.onboarding-step:hover {
 }
 
 .onboarding-step-go {
-  flex: 0 0 auto;
-  align-self: center;
-  color: #7dd3fc;
+  grid-column: 3;
+  grid-row: 1;
+  color: var(--accent-strong);
   font-size: 11px;
   white-space: nowrap;
 }
@@ -5849,10 +5856,10 @@ button.help-quick-step:hover {
   place-items: center;
   border-radius: 6px;
   background: var(--accent-soft);
-  color: #7dd3fc;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 700;
+  color: var(--text-dim);
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 600;
 }
 
 .help-quick-step strong {
@@ -10913,9 +10920,6 @@ kbd {
 .gh-label,
 .diff-line.is-hunk,
 .tool-card-tag.is-manifest,
-.onboarding-step-num,
-.onboarding-step-go,
-.help-quick-step > span,
 .diag-session-go,
 .gh-diff-actions .link-btn.is-active,
 .window-card .btn.is-active,

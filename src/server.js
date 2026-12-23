@@ -399,6 +399,7 @@ function readJsonBody(req, limit = 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
     let settled = false;
+    let bodyTooLargeError = null;
     const chunks = [];
     const fail = (err) => {
       if (settled) return;
@@ -407,18 +408,14 @@ function readJsonBody(req, limit = 1024 * 1024) {
       reject(err);
     };
     const onData = (chunk) => {
-      if (settled) return;
+      if (settled || bodyTooLargeError) return;
       size += chunk.length;
       if (size > limit) {
-        const err = new Error('请求体过大');
-        err.status = 413;
-        err.code = 'BODY_TOO_LARGE';
-        // Discard the rest of the request without buffering it; pausing leaves
-        // unread bytes that can reset the socket before the 413 response arrives.
-        req.off('data', onData);
+        bodyTooLargeError = new Error('请求体过大');
+        bodyTooLargeError.status = 413;
+        bodyTooLargeError.code = 'BODY_TOO_LARGE';
         req.bodyTooLarge = true;
-        fail(err);
-        req.resume();
+        chunks.length = 0;
         return;
       }
       chunks.push(chunk);
@@ -427,6 +424,10 @@ function readJsonBody(req, limit = 1024 * 1024) {
     req.on('end', () => {
       if (settled) return;
       settled = true;
+      if (bodyTooLargeError) {
+        reject(bodyTooLargeError);
+        return;
+      }
       if (!chunks.length) {
         resolve({});
         return;
