@@ -587,13 +587,18 @@ export async function cloneGithubRepo(
 function sanitizeRemoteUrl(raw) {
   const value = String(raw || '').trim();
   if (!value) return '';
+  if (!value.includes('://')) {
+    const scp = /^([^@\s]+@[^:\s]+:)(.*)$/.exec(value);
+    return scp ? `${scp[1]}${scp[2].split(/[?#]/)[0]}` : value;
+  }
   try {
     const url = new URL(value);
-    if (url.username || url.password) return `${url.protocol}//${url.host}${url.pathname}`;
+    // Strip embedded credentials plus query/fragment tokens from displayed
+    // remotes.
+    return `${url.protocol}//${url.host}${url.pathname}`;
   } catch {
-    // SCP-like remotes (git@github.com:owner/repo.git) cannot contain credentials.
+    return value.split(/[?#]/)[0];
   }
-  return value;
 }
 
 function parseGitStatus(stdout) {

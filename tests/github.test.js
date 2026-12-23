@@ -561,6 +561,35 @@ test('describeProjectGithub keeps local info when gh is unavailable and redacts 
   }
 });
 
+test('describeProjectGithub strips query and fragment secrets from remoteUrl', async () => {
+  const root = makeTempDir();
+  const repoDir = path.join(root, 'proj');
+  fs.mkdirSync(path.join(repoDir, '.git'), { recursive: true });
+  const run = async (command, args) => {
+    if (command === 'git' && args[0] === 'remote') {
+      return { stdout: 'https://github.com/octocat/hello.git?access_token=query-secret#fragment-secret\n', stderr: '' };
+    }
+    if (command === 'git' && args[0] === 'status') {
+      return { stdout: '## No commits yet on main\n', stderr: '' };
+    }
+    if (command === 'git' && args[0] === 'log') {
+      throw commandError('no commits', { stderr: 'fatal: does not have any commits yet' });
+    }
+    if (command === 'gh' && args[0] === 'auth') {
+      throw commandError('spawn gh ENOENT', { code: 'ENOENT' });
+    }
+    throw new Error(`unexpected command: ${command} ${args.join(' ')}`);
+  };
+  try {
+    const result = await describeProjectGithub(repoDir, { env: {}, run });
+    assert.equal(result.remoteUrl, 'https://github.com/octocat/hello.git');
+    assert.equal(JSON.stringify(result).includes('query-secret'), false);
+    assert.equal(JSON.stringify(result).includes('fragment-secret'), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('describeProjectGithub reports gh failures without discarding local info', async () => {
   const root = makeTempDir();
   const repoDir = path.join(root, 'proj');

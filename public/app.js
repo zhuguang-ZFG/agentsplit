@@ -3655,6 +3655,24 @@ function renderSearchHighlightHtml(text, query, options, matcher = null) {
   return html;
 }
 
+function findTerminalBufferLine(buffer, wantedIndex, expectedText) {
+  if (!buffer || typeof buffer.getLine !== 'function') return -1;
+  const length = Math.max(0, Number(buffer.length) || 0);
+  const textAt = (index) => {
+    const line = buffer.getLine(index);
+    return line ? line.translateToString(true) : '';
+  };
+  const target = Math.max(0, Math.trunc(Number(wantedIndex) || 0));
+  if (target < length && textAt(target) === expectedText) return target;
+  for (let delta = 1; delta < length; delta += 1) {
+    const before = target - delta;
+    if (before >= 0 && textAt(before) === expectedText) return before;
+    const after = target + delta;
+    if (after < length && textAt(after) === expectedText) return after;
+  }
+  return -1;
+}
+
 function openAllPanesSearchModal(initialQuery = '') {
   const html = `
     ${modalHeader('所有窗格搜索', `在 ${activePanes().length} 个窗格的回滚缓冲区中搜索`)}
@@ -3681,6 +3699,7 @@ function openAllPanesSearchModal(initialQuery = '') {
   let lastQuery = initialQuery;
   let timer = null;
   let scanSeq = 0;
+  let renderedItems = [];
   const SCAN_CHUNK_LINES = 2000;
   openModal({
     html,
@@ -3712,6 +3731,7 @@ function openAllPanesSearchModal(initialQuery = '') {
         const seq = ++scanSeq;
         const query = String(inputEl.value || '');
         lastQuery = query;
+        renderedItems = [];
         resultsEl.setAttribute('aria-busy', 'false');
         if (!query.trim()) {
           summaryEl.textContent = '输入关键词开始搜索所有窗格。';
@@ -3747,14 +3767,19 @@ function openAllPanesSearchModal(initialQuery = '') {
           if (!buffer) continue;
           const paneTitle = meta.title || paneId;
           const paneLabel = meta.agent?.name || meta.shell?.label || 'Shell';
-          for (let start = 0; start < buffer.length; start += SCAN_CHUNK_LINES) {
+          // Snapshot the buffer synchronously so a yield cannot mix line
+          // numbers from a buffer that shifted while live output arrived.
+          const lines = [];
+          const totalLines = buffer.length;
+          for (let i = 0; i < totalLines; i += 1) {
+            const line = buffer.getLine(i);
+            lines.push(line ? line.translateToString(true) : '');
+          }
+          for (let start = 0; start < lines.length; start += SCAN_CHUNK_LINES) {
             if (shouldStop()) return;
-            if (view.disposed || !view.term) break;
-            const end = Math.min(buffer.length, start + SCAN_CHUNK_LINES);
+            const end = Math.min(lines.length, start + SCAN_CHUNK_LINES);
             for (let i = start; i < end; i++) {
-              const line = buffer.getLine(i);
-              if (!line) continue;
-              const text = line.translateToString(true);
+              const text = lines[i];
               if (!matcher.matches(text)) continue;
               total += 1;
               if (items.length >= ALL_PANES_SEARCH_LIMIT) {
@@ -3773,7 +3798,7 @@ function openAllPanesSearchModal(initialQuery = '') {
               truncated = true;
               break;
             }
-            if (start + SCAN_CHUNK_LINES < buffer.length) {
+            if (start + SCAN_CHUNK_LINES < lines.length) {
               await new Promise((resolve) => setTimeout(resolve, 0));
               if (shouldStop()) return;
             }
@@ -3790,10 +3815,11 @@ function openAllPanesSearchModal(initialQuery = '') {
         summaryEl.textContent = truncated
           ? `已找到至少 ${total} 行匹配，仅显示前 ${items.length} 条。`
           : `共找到 ${total} 行匹配。`;
+        renderedItems = items;
         resultsEl.innerHTML = items
           .map(
-            (item) => `
-          <button class="all-search-result" type="button" data-all-search-pane="${esc(item.paneId)}" data-all-search-line="${item.lineNumber}">
+            (item, index) => `
+          <button class="all-search-result" type="button" data-all-search-pane="${esc(item.paneId)}" data-all-search-line="${item.lineNumber}" data-all-search-index="${index}">
             <span class="all-search-result-meta">
               <span class="all-search-pane">${esc(item.paneTitle)}</span>
               <span class="all-search-agent">${esc(item.paneLabel)}</span>
@@ -3855,12 +3881,29 @@ function openAllPanesSearchModal(initialQuery = '') {
       resultsEl.addEventListener('click', (event) => {
         const button = event.target.closest('[data-all-search-pane]');
         if (!button) return;
-        const paneId = button.dataset.allSearchPane;
+        const item = renderedItems[Number(button.dataset.allSearchIndex)];
+        if (!item) return;
+        const paneId = item.paneId;
         const view = state.terminal.get(paneId);
         if (!view?.term) return;
-        const lineNumber = Math.max(0, Number(button.dataset.allSearchLine || 1) - 1);
+        let lineNumber = Math.max(0, Number(item.lineNumber || 1) - 1);
+        const buffer = view.term.buffer?.active;
+        if (buffer) {
+          const resolved = findTerminalBufferLine(buffer, lineNumber, String(item.lineText ?? ''));
+          if (resolved < 0) {
+            showToast({
+              tone: 'info',
+              title: '终端输出已变化',
+              text: '该条搜索结果所在行已不可见，请重新搜索。',
+              timeout: 3000,
+            });
+            return;
+          }
+          lineNumber = resolved;
+        }
         if (inputEl.value) rememberSearchQuery(inputEl.value);
         clearTimeout(timer);
+        timer = null;
         close({ restoreFocus: false });
         focusPaneById(paneId, { focusTerminal: false });
         try {
@@ -6325,6 +6368,8 @@ function openFilePreviewModal(relPath, line = 1) {
         }
       };
       openBtn.addEventListener('click', () => {
+        clearTimeout(discardTimer);
+        discardTimer = null;
         close({ restoreFocus: false, silent: true });
         openProjectFile(relPath, targetLine);
       });
@@ -6431,6 +6476,8 @@ function openQuickOpenModal() {
       const choose = (index) => {
         const item = results[index];
         if (!item?.path) return;
+        clearTimeout(timer);
+        timer = null;
         close({ restoreFocus: false, silent: true });
         openFilePreviewModal(item.path, item.line || 1);
       };
@@ -14231,8 +14278,18 @@ function openSettingsModal(options = {}) {
       let embitBusy = false;
       let embitTestResult = null;
       let embitDoctorResult = null;
-      const renderEmbitSettings = () => {
+      const renderEmbitSettings = ({ preserveDraft = false, clearApiKey = false } = {}) => {
         if (!modal.isConnected) return;
+        const draft = preserveDraft
+          ? {
+              model: embitBody.querySelector('#settings-embit-model')?.value,
+              baseUrl: embitBody.querySelector('#settings-embit-base-url')?.value,
+              providerType: embitBody.querySelector('#settings-embit-provider')?.value,
+              apiKeyEnv: embitBody.querySelector('#settings-embit-key-env')?.value,
+              apiKey: embitBody.querySelector('#settings-embit-api-key')?.value,
+            }
+          : null;
+        if (draft && clearApiKey) draft.apiKey = '';
         const info = embitStatus;
         if (!info?.installed) {
           embitBody.innerHTML =
@@ -14249,6 +14306,19 @@ function openSettingsModal(options = {}) {
               baseUrl: preset.baseUrl || '',
               providerType: preset.providerType || 'openai',
               apiKeyEnv: preset.apiKeyEnv || 'EMBIT_API_KEY',
+            };
+        const formValues = draft
+          ? {
+              model: draft.model ?? '',
+              baseUrl: draft.baseUrl ?? '',
+              providerType: draft.providerType ?? 'openai',
+              apiKeyEnv: draft.apiKeyEnv ?? 'EMBIT_API_KEY',
+            }
+          : {
+              model: formSource.model || '',
+              baseUrl: formSource.baseUrl || '',
+              providerType: formSource.providerType || 'openai',
+              apiKeyEnv: formSource.apiKeyEnv || 'EMBIT_API_KEY',
             };
         const models = Array.isArray(magpieStatus?.models?.ids) ? magpieStatus.models.ids.slice(0, 500) : [];
         const listId = `embit-models-${Math.random().toString(36).slice(2, 8)}`;
@@ -14320,12 +14390,12 @@ function openSettingsModal(options = {}) {
           <div class="settings-grid">
             <div>
               <label class="form-label" for="settings-embit-model"><span>模型 ID</span></label>
-              <input class="text-input" id="settings-embit-model" type="text" list="${esc(listId)}" value="${esc(formSource.model || '')}" placeholder="例如 deepseek/deepseek-chat 或 group/daily" spellcheck="false" autocomplete="off" />
+              <input class="text-input" id="settings-embit-model" type="text" list="${esc(listId)}" value="${esc(formValues.model)}" placeholder="例如 deepseek/deepseek-chat 或 group/daily" spellcheck="false" autocomplete="off" />
               <datalist id="${esc(listId)}">${models.map((id) => `<option value="${esc(id)}"></option>`).join('')}</datalist>
             </div>
             <div>
               <label class="form-label" for="settings-embit-base-url"><span>Base URL</span><span class="hint"><button class="link-btn" type="button" id="settings-embit-fill-magpie">填入 Magpie 网关</button></span></label>
-              <input class="text-input" id="settings-embit-base-url" type="text" value="${esc(formSource.baseUrl || '')}" placeholder="http://127.0.0.1:3425/v1" spellcheck="false" autocomplete="off" />
+              <input class="text-input" id="settings-embit-base-url" type="text" value="${esc(formValues.baseUrl)}" placeholder="http://127.0.0.1:3425/v1" spellcheck="false" autocomplete="off" />
             </div>
             <div>
               <label class="form-label" for="settings-embit-provider"><span>Provider 类型</span></label>
@@ -14333,18 +14403,18 @@ function openSettingsModal(options = {}) {
                 ${['openai', 'openai_responses', 'anthropic', 'kimi']
                   .map(
                     (type) =>
-                      `<option value="${type}" ${(formSource.providerType || 'openai') === type ? 'selected' : ''}>${type}</option>`,
+                      `<option value="${type}" ${formValues.providerType === type ? 'selected' : ''}>${type}</option>`,
                   )
                   .join('')}
               </select>
             </div>
             <div>
               <label class="form-label" for="settings-embit-key-env"><span>API Key 环境变量名</span></label>
-              <input class="text-input" id="settings-embit-key-env" type="text" value="${esc(formSource.apiKeyEnv || 'EMBIT_API_KEY')}" spellcheck="false" autocomplete="off" />
+              <input class="text-input" id="settings-embit-key-env" type="text" value="${esc(formValues.apiKeyEnv)}" spellcheck="false" autocomplete="off" />
             </div>
             <div>
               <label class="form-label" for="settings-embit-api-key"><span>API Key（保存到本地凭据）</span><span class="hint">${esc(keyStatusText)}</span></label>
-              <input class="text-input" id="settings-embit-api-key" type="password" value="" placeholder="输入 API Key（不回显，不写入 config.toml）" autocomplete="new-password" spellcheck="false" />
+              <input class="text-input" id="settings-embit-api-key" type="password" value="${esc(draft?.apiKey || '')}" placeholder="输入 API Key（不回显，不写入 config.toml）" autocomplete="new-password" spellcheck="false" />
             </div>
           </div>
           ${testResultLine}
@@ -14471,7 +14541,7 @@ function openSettingsModal(options = {}) {
           try {
             const result = await apiFetch('/api/embit/test', { method: 'POST', body: { path: projectPath } });
             embitTestResult = result;
-            renderEmbitSettings();
+            renderEmbitSettings({ preserveDraft: true });
           } catch (err) {
             setErr(err?.message || '测试模型连接失败');
           } finally {
@@ -14485,7 +14555,7 @@ function openSettingsModal(options = {}) {
           try {
             const result = await apiFetch('/api/embit/doctor', { method: 'POST', body: { path: projectPath } });
             embitDoctorResult = result;
-            renderEmbitSettings();
+            renderEmbitSettings({ preserveDraft: true });
           } catch (err) {
             setErr(err?.message || '读取 Embit 诊断失败');
           } finally {
@@ -14510,7 +14580,7 @@ function openSettingsModal(options = {}) {
                 title: result?.migrated ? '本地凭据已加密为 Windows DPAPI' : '本地凭据已是 DPAPI 或无需迁移',
                 timeout: 3000,
               });
-              renderEmbitSettings();
+              renderEmbitSettings({ preserveDraft: true });
             } catch (err) {
               setErr(err?.message || '加密凭据失败');
             } finally {
@@ -14543,7 +14613,7 @@ function openSettingsModal(options = {}) {
             embitTestResult = null;
             embitDoctorResult = null;
             showToast({ tone: 'success', title: 'Embit API Key 已保存到本地凭据', text: keyEnv, timeout: 2800 });
-            renderEmbitSettings();
+            renderEmbitSettings({ preserveDraft: true, clearApiKey: true });
             await offerEmbitPaneRestart(projectPath);
           } catch (err) {
             setErr(err?.message || '保存 API Key 失败');
@@ -14577,7 +14647,7 @@ function openSettingsModal(options = {}) {
               embitTestResult = null;
               embitDoctorResult = null;
               showToast({ tone: 'success', title: '已清除本地 Embit 凭据', timeout: 2600 });
-              renderEmbitSettings();
+              renderEmbitSettings({ preserveDraft: true });
               await offerEmbitPaneRestart(projectPath);
             } catch (err) {
               setErr(err?.message || '清除本地凭据失败');
@@ -14643,7 +14713,7 @@ function openSettingsModal(options = {}) {
               },
             });
             showToast({ tone: 'success', title: '已清除默认 Embit 模型配置', timeout: 2400 });
-            renderEmbitSettings();
+            renderEmbitSettings({ preserveDraft: true });
           } catch (err) {
             setErr(err?.message || '清除默认配置失败');
           } finally {

@@ -150,6 +150,21 @@ function editorContext() {
   return {ctx,elements,body,requests,finish:()=>finishSave(),guard:()=>modalOptions.onBeforeClose()};
 }
 
+test('terminal buffer line lookup finds shifted search result content', () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(section('function findTerminalBufferLine(', 'function openAllPanesSearchModal('), ctx);
+  const bufferOf = (texts) => ({
+    length: texts.length,
+    getLine(index) {
+      return texts[index] === undefined ? null : { translateToString: () => texts[index] };
+    },
+  });
+  assert.equal(ctx.findTerminalBufferLine(bufferOf(['a', 'needle', 'b']), 1, 'needle'), 1);
+  assert.equal(ctx.findTerminalBufferLine(bufferOf(['new', 'a', 'needle', 'b']), 1, 'needle'), 2);
+  assert.equal(ctx.findTerminalBufferLine(bufferOf(['needle', 'a', 'b']), 2, 'needle'), 0);
+  assert.equal(ctx.findTerminalBufferLine(bufferOf(['a', 'b']), 1, 'needle'), -1);
+});
+
 test('typing during save retains draft and undo history, and next save uses the new disk hash', async () => {
   const e=editorContext();e.ctx.openFilePreviewModal('file.txt');await new Promise(resolve=>setImmediate(resolve));
   e.elements.get('#file-preview-edit').listeners.click();

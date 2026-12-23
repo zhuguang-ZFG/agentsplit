@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile, execFileSync } from 'node:child_process';
+import { writeFileAtomicSync } from './file-store.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const OMP_PROFILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -332,7 +333,7 @@ export function installGlobalStateExtensions(env = process.env, logger = console
       } catch {
         // not installed yet
       }
-      if (current !== source) fs.writeFileSync(target, source);
+      if (current !== source) writeFileAtomicSync(target, source, { encoding: 'utf8' });
       installed.push(target);
     } catch (err) {
       logger?.warn?.(`[agentsplit] cannot install state extension in ${dir}: ${err.message}`);
@@ -358,7 +359,7 @@ export function ensureAgentSplitExtension(configDir) {
     } catch {
       // not written yet
     }
-    if (current !== source) fs.writeFileSync(target, source);
+    if (current !== source) writeFileAtomicSync(target, source, { encoding: 'utf8' });
     return target;
   } catch {
     return null;
