@@ -413,13 +413,12 @@ function readJsonBody(req, limit = 1024 * 1024) {
         const err = new Error('请求体过大');
         err.status = 413;
         err.code = 'BODY_TOO_LARGE';
-        // Stop buffering the rest of the upload; the handler still sends 413
-        // and `Connection: close` lets Node end the socket gracefully after
-        // the response is flushed (destroying it on finish can RST the reply).
+        // Discard the rest of the request without buffering it; pausing leaves
+        // unread bytes that can reset the socket before the 413 response arrives.
         req.off('data', onData);
-        req.pause();
         req.bodyTooLarge = true;
         fail(err);
+        req.resume();
         return;
       }
       chunks.push(chunk);

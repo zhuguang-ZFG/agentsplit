@@ -616,17 +616,6 @@ html[data-ui-theme='dark'] .modal:has(> .settings-nav) .magpie-badge {
   color: var(--text-dim);
 }
 
-html[data-ui-theme='dark'] .empty-step {
-  border-color: var(--border);
-  background: #161a26;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-}
-
-html[data-ui-theme='dark'] .empty-step:hover {
-  border-color: rgba(126, 165, 222, 0.32);
-  background: #1a1f2c;
-  box-shadow: 0 4px 14px -10px rgba(0, 0, 0, 0.6);
-}
 
 html[data-ui-theme='dark'] .boot-overlay {
   background: rgba(2, 4, 8, 0.56);
@@ -1019,6 +1008,11 @@ html[data-ui-theme='dark'] .toast-close:hover {
   background: var(--surface-3);
 }
 
+html[data-ui-theme='dark'] .toast {
+  border-radius: 8px;
+  box-shadow: 0 8px 20px -16px rgba(0, 0, 0, 0.7), 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+
 html[data-ui-theme='dark'] .modal:has(.command-input) {
   box-shadow: var(--shadow-float);
 }
@@ -1087,16 +1081,6 @@ html[data-ui-theme='dark'] .settings-theme-card.is-active .settings-theme-check 
   color: #191816;
 }
 
-html[data-ui-theme='dark'] .empty-step {
-  background: var(--surface);
-  box-shadow: none;
-}
-
-html[data-ui-theme='dark'] .empty-step:hover {
-  border-color: var(--accent);
-  background: var(--surface);
-  box-shadow: none;
-}
 
 html[data-ui-theme='dark'] .boot-card {
   background: var(--surface);
