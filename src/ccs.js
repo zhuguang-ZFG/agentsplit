@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { writeFileAtomicSync } from './file-store.js';
+import { serializeFileMutation, writeFileAtomicSync } from './file-store.js';
 import { resolveMagpieExecutable, runMagpieCli } from './magpie.js';
 
 const CCS_PROXY_PORT = 15721;
@@ -749,16 +749,18 @@ export async function importCcsProviders({
   let historyError = null;
   if (historyFile && imported.length) {
     try {
-      const batches = readCcsImportHistory(historyFile);
-      const nextId = `ccs-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
-      batches.push({
-        id: nextId,
-        createdAt: Date.now(),
-        imported: imported.map((item) => ({ providerId: item.providerId, name: item.name })),
-        rolledBackAt: null,
+      await serializeFileMutation(historyFile, () => {
+        const batches = readCcsImportHistory(historyFile);
+        const nextId = `ccs-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+        batches.push({
+          id: nextId,
+          createdAt: Date.now(),
+          imported: imported.map((item) => ({ providerId: item.providerId, name: item.name })),
+          rolledBackAt: null,
+        });
+        writeCcsImportHistory(historyFile, batches.slice(-20));
+        batchId = nextId;
       });
-      writeCcsImportHistory(historyFile, batches.slice(-20));
-      batchId = nextId;
     } catch (err) {
       // The providers are already imported; report the history problem instead of failing the import.
       historyError = `导入已完成，但未能记录回滚历史：${err?.message || err}`;
@@ -794,44 +796,50 @@ export async function rollbackCcsImport({
   if (!cleanBatchId || !historyFile) {
     throw httpError(400, '缺少要回滚的导入批次', 'INVALID_BATCH');
   }
-  const batches = readCcsImportHistory(historyFile);
-  const batch = batches.find((item) => item.id === cleanBatchId);
-  if (!batch) throw httpError(404, '导入批次不存在', 'BATCH_NOT_FOUND');
-  if (batch.rolledBackAt) throw httpError(409, '该批次已经回滚', 'BATCH_ALREADY_ROLLED_BACK');
-  const exeInfo = executable ? { path: executable } : resolveMagpieExecutable({ env });
-  if (!exeInfo?.path) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
-  const removed = [];
-  const skipped = [];
-  const failed = [];
-  for (const entry of Array.isArray(batch.imported) ? batch.imported : []) {
-    const providerId = String(entry?.providerId || '').trim();
-    if (!providerId) continue;
-    try {
-      await run(exeInfo.path, ['provider', 'rm', providerId], {
-        env: { ...env, NO_COLOR: '1' },
-        timeout: timeoutMs,
-      });
-      removed.push({ providerId, name: entry.name || providerId });
-    } catch (err) {
-      const message = scrubSecret(`${err?.stderr || ''}\n${err?.stdout || ''}`.trim(), '').slice(0, 300) || '移除失败';
-      if (/no provider|not found/i.test(message)) {
-        skipped.push({ providerId, name: entry.name || providerId, reason: 'Magpie 中已不存在' });
-      } else {
-        failed.push({ providerId, name: entry.name || providerId, error: message });
+  return serializeFileMutation(historyFile, async () => {
+    const batches = readCcsImportHistory(historyFile);
+    const batch = batches.find((item) => item.id === cleanBatchId);
+    if (!batch) throw httpError(404, '导入批次不存在', 'BATCH_NOT_FOUND');
+    if (batch.rolledBackAt) throw httpError(409, '该批次已经回滚', 'BATCH_ALREADY_ROLLED_BACK');
+    const exeInfo = executable ? { path: executable } : resolveMagpieExecutable({ env });
+    if (!exeInfo?.path) throw httpError(400, '未找到内置 Magpie 可执行文件', 'MAGPIE_UNAVAILABLE');
+    const removed = [];
+    const skipped = [];
+    const failed = [];
+    for (const entry of Array.isArray(batch.imported) ? batch.imported : []) {
+      const providerId = String(entry?.providerId || '').trim();
+      if (!providerId) continue;
+      try {
+        await run(exeInfo.path, ['provider', 'rm', providerId], {
+          env: { ...env, NO_COLOR: '1' },
+          timeout: timeoutMs,
+        });
+        removed.push({ providerId, name: entry.name || providerId });
+      } catch (err) {
+        const message = scrubSecret(`${err?.stderr || ''}\n${err?.stdout || ''}`.trim(), '').slice(0, 300) || '移除失败';
+        if (/no provider|not found/i.test(message)) {
+          skipped.push({ providerId, name: entry.name || providerId, reason: 'Magpie 中已不存在' });
+        } else {
+          failed.push({ providerId, name: entry.name || providerId, error: message });
+        }
       }
     }
-  }
-  batch.rolledBackAt = failed.length ? null : Date.now();
-  batch.imported = failed;
-  writeCcsImportHistory(historyFile, batches);
-  return {
-    ok: failed.length === 0,
-    batchId: cleanBatchId,
-    removed,
-    skipped,
-    failed,
-    counts: { removed: removed.length, skipped: skipped.length, failed: failed.length },
-  };
+    // Re-read after the CLI awaits to preserve externally appended batches too.
+    const latest = readCcsImportHistory(historyFile);
+    const current = latest.find((item) => item.id === cleanBatchId);
+    if (!current) throw httpError(409, '导入历史已改变，请刷新后重试', 'CCS_HISTORY_CHANGED');
+    current.rolledBackAt = failed.length ? null : Date.now();
+    current.imported = failed;
+    writeCcsImportHistory(historyFile, latest);
+    return {
+      ok: failed.length === 0,
+      batchId: cleanBatchId,
+      removed,
+      skipped,
+      failed,
+      counts: { removed: removed.length, skipped: skipped.length, failed: failed.length },
+    };
+  });
 }
 
 /** Copy the CC Switch data directory into AgentSplit's backup folder. */

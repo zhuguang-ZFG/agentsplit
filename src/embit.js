@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { resolveCommandInvocation, runCommandCapture } from './command-launch.js';
-import { renameSyncWithRetry } from './file-store.js';
+import { renameSyncWithRetry, serializeFileMutation } from './file-store.js';
 import { resolveMagpieApiKey, resolveMagpieUrl } from './magpie.js';
 
 const PROVIDER_TYPES = new Set(['openai', 'openai_responses', 'kimi', 'anthropic']);
@@ -662,11 +662,13 @@ export async function saveEmbitProjectCredential(
   const cleanKey = validateEmbitApiKey(apiKey);
   const options = { credentialCrypto };
   const home = embitProjectHome(path.resolve(agentExecutable), path.resolve(cwd || '.'), env);
-  const existing = await readCredentialStore(home, { strict: true, ...options });
-  const storage = resolveCredentialStore(existing.source, credentialStore, options);
-  const store = { ...(existing.data || {}), [cleanKeyEnv]: cleanKey };
-  await writeCredentialStore(home, store, storage, options);
-  return { ok: true, apiKeyEnv: cleanKeyEnv, apiKeyPresent: true, credentialStore: storage };
+  return serializeFileMutation(path.join(home, 'credentials.json'), async () => {
+    const existing = await readCredentialStore(home, { strict: true, ...options });
+    const storage = resolveCredentialStore(existing.source, credentialStore, options);
+    const store = { ...(existing.data || {}), [cleanKeyEnv]: cleanKey };
+    await writeCredentialStore(home, store, storage, options);
+    return { ok: true, apiKeyEnv: cleanKeyEnv, apiKeyPresent: true, credentialStore: storage };
+  });
 }
 
 export async function clearEmbitProjectCredential(
@@ -680,15 +682,17 @@ export async function clearEmbitProjectCredential(
   if (!API_KEY_ENV_RE.test(cleanKeyEnv)) throw httpError(400, 'API Key 环境变量名不合法', 'INVALID_KEY_ENV');
   const options = { credentialCrypto };
   const home = embitProjectHome(path.resolve(agentExecutable), path.resolve(cwd || '.'), env);
-  const existing = await readCredentialStore(home, { strict: true, ...options });
-  const store = { ...(existing.data || {}) };
-  const removed = Object.prototype.hasOwnProperty.call(store, cleanKeyEnv);
-  if (removed) {
-    delete store[cleanKeyEnv];
-    const storage = resolveCredentialStore(existing.source, undefined, options);
-    await writeCredentialStore(home, store, storage, options);
-  }
-  return { ok: true, removed, apiKeyEnv: cleanKeyEnv, apiKeyPresent: Boolean(env[cleanKeyEnv]) };
+  return serializeFileMutation(path.join(home, 'credentials.json'), async () => {
+    const existing = await readCredentialStore(home, { strict: true, ...options });
+    const store = { ...(existing.data || {}) };
+    const removed = Object.prototype.hasOwnProperty.call(store, cleanKeyEnv);
+    if (removed) {
+      delete store[cleanKeyEnv];
+      const storage = resolveCredentialStore(existing.source, undefined, options);
+      await writeCredentialStore(home, store, storage, options);
+    }
+    return { ok: true, removed, apiKeyEnv: cleanKeyEnv, apiKeyPresent: Boolean(env[cleanKeyEnv]) };
+  });
 }
 
 export async function secureEmbitProjectCredential(
@@ -703,15 +707,17 @@ export async function secureEmbitProjectCredential(
     throw httpError(400, 'Windows DPAPI 仅在 Windows 上可用', 'INVALID_CREDENTIAL_STORE');
   }
   const home = embitProjectHome(path.resolve(agentExecutable), path.resolve(cwd || '.'), env);
-  const existing = await readCredentialStore(home, { strict: true, ...options });
-  if (existing.source === 'missing') {
-    return { ok: true, migrated: false, credentialStore: 'missing' };
-  }
-  if (existing.source === 'windows-dpapi') {
-    return { ok: true, migrated: false, credentialStore: 'windows-dpapi' };
-  }
-  await writeCredentialStore(home, existing.data || {}, 'windows-dpapi', options);
-  return { ok: true, migrated: true, credentialStore: 'windows-dpapi' };
+  return serializeFileMutation(path.join(home, 'credentials.json'), async () => {
+    const existing = await readCredentialStore(home, { strict: true, ...options });
+    if (existing.source === 'missing') {
+      return { ok: true, migrated: false, credentialStore: 'missing' };
+    }
+    if (existing.source === 'windows-dpapi') {
+      return { ok: true, migrated: false, credentialStore: 'windows-dpapi' };
+    }
+    await writeCredentialStore(home, existing.data || {}, 'windows-dpapi', options);
+    return { ok: true, migrated: true, credentialStore: 'windows-dpapi' };
+  });
 }
 
 export async function copyEmbitProjectCredential({
@@ -733,15 +739,17 @@ export async function copyEmbitProjectCredential({
   const source = await readCredentialStore(fromHome, options);
   const value = source.data && typeof source.data[cleanKeyEnv] === 'string' ? source.data[cleanKeyEnv] : '';
   if (!value) return false;
-  const target = await readCredentialStore(toHome, { strict: true, ...options });
-  if (target.data && typeof target.data[cleanKeyEnv] === 'string' && target.data[cleanKeyEnv]) return false;
-  const storage = resolveCredentialStore(
-    target.source === 'missing' ? source.source : target.source,
-    credentialStore,
-    options,
-  );
-  await writeCredentialStore(toHome, { ...(target.data || {}), [cleanKeyEnv]: value }, storage, options);
-  return true;
+  return serializeFileMutation(path.join(toHome, 'credentials.json'), async () => {
+    const target = await readCredentialStore(toHome, { strict: true, ...options });
+    if (target.data && typeof target.data[cleanKeyEnv] === 'string' && target.data[cleanKeyEnv]) return false;
+    const storage = resolveCredentialStore(
+      target.source === 'missing' ? source.source : target.source,
+      credentialStore,
+      options,
+    );
+    await writeCredentialStore(toHome, { ...(target.data || {}), [cleanKeyEnv]: value }, storage, options);
+    return true;
+  });
 }
 
 /** Read-only Embit installation/project readiness for the launch UI. */

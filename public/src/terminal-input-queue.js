@@ -3,13 +3,28 @@
 export const DEFAULT_MAX_PENDING_INPUT_CHARS = 512 * 1024;
 export const DEFAULT_INPUT_CHUNK_CHARS = 128 * 1024;
 
+function inputChunkEnd(text, offset, size) {
+  let end = Math.min(text.length, offset + size);
+  const high = text.charCodeAt(end - 1);
+  const low = text.charCodeAt(end);
+  if (high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff) {
+    // A one-unit limit must still make progress through a two-unit code point.
+    end += end - offset === 1 ? 1 : -1;
+  }
+  return end;
+}
+
 export function splitTerminalInput(data, maxChunkChars = DEFAULT_INPUT_CHUNK_CHARS) {
   const text = typeof data === 'string' ? data : '';
   if (!text) return [];
   const size = Math.max(1, Math.trunc(Number(maxChunkChars) || DEFAULT_INPUT_CHUNK_CHARS));
   if (text.length <= size) return [text];
   const chunks = [];
-  for (let offset = 0; offset < text.length; offset += size) chunks.push(text.slice(offset, offset + size));
+  for (let offset = 0; offset < text.length;) {
+    const end = inputChunkEnd(text, offset, size);
+    chunks.push(text.slice(offset, end));
+    offset = end;
+  }
   return chunks;
 }
 
@@ -40,7 +55,10 @@ export class TerminalInputQueue {
     let dropped = 0;
     if (combined.length > this.maxChars) {
       dropped = combined.length - this.maxChars;
-      combined = combined.slice(-this.maxChars);
+      const low = combined.charCodeAt(dropped);
+      const high = combined.charCodeAt(dropped - 1);
+      if (high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff) dropped += 1;
+      combined = combined.slice(dropped);
     }
     this.chars += combined.length - current.length;
     this.panes.set(paneId, combined);
@@ -55,7 +73,7 @@ export class TerminalInputQueue {
     }
     let offset = 0;
     while (offset < pending.length) {
-      const chunk = pending.slice(offset, offset + this.maxChunkChars);
+      const chunk = pending.slice(offset, inputChunkEnd(pending, offset, this.maxChunkChars));
       let ok = true;
       try {
         ok = sendChunk(chunk) !== false;

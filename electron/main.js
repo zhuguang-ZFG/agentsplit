@@ -83,7 +83,8 @@ let quitting = false;
 let serverShutdownStarted = false;
 let usedDaemon = false;
 let daemonWatchdogTimer = null;
-let daemonRecoveryInFlight = false;
+let daemonRecoveryInFlight = null;
+let daemonMaintenance = null;
 let tray = null;
 let trayState = {
   projectPath: '',
@@ -638,6 +639,7 @@ async function initAutoUpdater() {
     }
   });
   autoUpdater.on('error', (err) => {
+    if (daemonMaintenance === 'installing') daemonMaintenance = null;
     setUpdateState({
       status: 'error',
       message: '自动更新失败',
@@ -703,6 +705,7 @@ async function downloadUpdate() {
 }
 
 async function installUpdate() {
+  if (daemonMaintenance) return updateSnapshot();
   if (!updateSupported()) {
     return setUpdateState({ status: 'disabled', message: '当前版本不支持自动更新', error: null });
   }
@@ -716,58 +719,75 @@ async function installUpdate() {
       error: null,
     });
   }
-  setUpdateState({ status: 'installing', message: '正在停止后台守护并重启安装更新…', error: null });
+  daemonMaintenance = 'stopping';
+  let installationScheduled = false;
   try {
-    const { infoFile } = daemonContext();
-    const info = readDaemonInfo(infoFile);
-    if (info) {
-      await requestDaemonShutdown(info);
-      const waitForExit = async (timeoutMs) => {
-        const deadline = Date.now() + timeoutMs;
-        while (isProcessAlive(info.pid) && Date.now() < deadline) {
-          await new Promise((resolve) => setTimeout(resolve, 100));
-        }
-        return !isProcessAlive(info.pid);
-      };
-      if (!(await waitForExit(3000)) && (await terminateDaemonPid(info.pid))) {
-        await waitForExit(2000);
-      }
-      if (await daemonPidIsOurs(info.pid)) {
-        return setUpdateState({
-          status: 'downloaded',
-          message: '\u540e\u53f0\u670d\u52a1\u6ca1\u6709\u5173\u95ed\uff0c\u5c1a\u672a\u542f\u52a8\u66f4\u65b0\u5b89\u88c5',
-          error: '\u540e\u53f0\u5b88\u62a4\u8fdb\u7a0b\u4ecd\u5728\u8fd0\u884c\uff0c\u8bf7\u5148\u9000\u51fa\u6216\u91cd\u542f AgentSplit \u540e\u91cd\u8bd5',
-        });
-      }
-      clearDaemonInfo(infoFile, info.pid);
-    }
-  } catch (err) {
-    return setUpdateState({
-      status: 'downloaded',
-      message: '\u66f4\u65b0\u5b89\u88c5\u672a\u542f\u52a8',
-      error: String(err?.message || err || '\u5173\u95ed\u540e\u53f0\u670d\u52a1\u5931\u8d25').slice(0, 400),
-    });
-  }
-  const updater = autoUpdater || (await loadAutoUpdater().catch(() => null));
-  if (!updater) {
-    return setUpdateState({
-      status: 'error',
-      message: '启动更新安装失败',
-      error: '更新组件未初始化',
-    });
-  }
-  setTimeout(() => {
+    setUpdateState({ status: 'installing', message: '正在停止后台守护并重启安装更新…', error: null });
     try {
-      updater.quitAndInstall(false, true);
+      // A recovery may already be spawning a replacement. Wait for its final PID
+      // before reading the info file and shutting the daemon down.
+      await daemonRecoveryInFlight;
+      const { infoFile } = daemonContext();
+      const info = readDaemonInfo(infoFile);
+      if (info) {
+        await requestDaemonShutdown(info);
+        const waitForExit = async (timeoutMs) => {
+          const deadline = Date.now() + timeoutMs;
+          while (isProcessAlive(info.pid) && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          return !isProcessAlive(info.pid);
+        };
+        if (!(await waitForExit(3000)) && (await terminateDaemonPid(info.pid))) {
+          await waitForExit(2000);
+        }
+        if (await daemonPidIsOurs(info.pid)) {
+          return setUpdateState({
+            status: 'downloaded',
+            message: '\u540e\u53f0\u670d\u52a1\u6ca1\u6709\u5173\u95ed\uff0c\u5c1a\u672a\u542f\u52a8\u66f4\u65b0\u5b89\u88c5',
+            error: '\u540e\u53f0\u5b88\u62a4\u8fdb\u7a0b\u4ecd\u5728\u8fd0\u884c\uff0c\u8bf7\u5148\u9000\u51fa\u6216\u91cd\u542f AgentSplit \u540e\u91cd\u8bd5',
+          });
+        }
+        clearDaemonInfo(infoFile, info.pid);
+      }
     } catch (err) {
-      setUpdateState({
-        status: 'error',
-        message: '启动更新安装失败',
-        error: String(err?.message || err || '未知错误').slice(0, 400),
+      return setUpdateState({
+        status: 'downloaded',
+        message: '\u66f4\u65b0\u5b89\u88c5\u672a\u542f\u52a8',
+        error: String(err?.message || err || '\u5173\u95ed\u540e\u53f0\u670d\u52a1\u5931\u8d25').slice(0, 400),
       });
     }
-  }, 500);
-  return updateSnapshot();
+    const updater = autoUpdater || (await loadAutoUpdater().catch(() => null));
+    if (!updater) {
+      return setUpdateState({
+        status: 'error',
+        message: '启动更新安装失败',
+        error: '更新组件未初始化',
+      });
+    }
+    daemonMaintenance = 'scheduled';
+    setTimeout(() => {
+      if (updateState.status !== 'installing') {
+        daemonMaintenance = null;
+        return;
+      }
+      daemonMaintenance = 'installing';
+      try {
+        updater.quitAndInstall(false, true);
+      } catch (err) {
+        daemonMaintenance = null;
+        setUpdateState({
+          status: 'error',
+          message: '启动更新安装失败',
+          error: String(err?.message || err || '未知错误').slice(0, 400),
+        });
+      }
+    }, 500);
+    installationScheduled = true;
+    return updateSnapshot();
+  } finally {
+    if (!installationScheduled) daemonMaintenance = null;
+  }
 }
 
 function broadcastWindowState() {
@@ -1011,46 +1031,51 @@ async function ensureDaemonServer() {
 function startDaemonWatchdog() {
   if (daemonWatchdogTimer || !usedDaemon) return;
   let consecutiveHealthFailures = 0;
-  daemonWatchdogTimer = setInterval(async () => {
-    if (quitting || daemonRecoveryInFlight) return;
-    const { infoFile } = daemonContext();
-    const info = readDaemonInfo(infoFile);
-    if (info && (await checkDaemonHealth(info, { timeoutMs: 4000 }))) {
-      consecutiveHealthFailures = 0;
-      return;
-    }
-    if (info && (await daemonPidIsOurs(info.pid))) {
-      consecutiveHealthFailures += 1;
-      // Never replace a live daemon solely because health probes timed out:
-      // a busy multi-pane daemon can miss probes while its PTYs keep
-      // running, and shutting it down would exit every terminal pane.
-      if (consecutiveHealthFailures === 3) {
-        console.warn('[agentsplit] daemon health probe timed out; keeping daemon and panes alive');
-      }
-      return;
-    }
-    consecutiveHealthFailures = 0;
-    daemonRecoveryInFlight = true;
-    try {
-      const recovered = await ensureDaemonServer();
-      if (!recovered) return;
-      usedDaemon = true;
-      rebuildTrayMenu();
-      const previousBase = appBaseUrl;
-      appUrl = recovered.url;
-      appBaseUrl = recovered.baseUrl;
-      if (mainWindow && !mainWindow.isDestroyed() && previousBase !== recovered.baseUrl) {
-        try {
-          await mainWindow.loadURL(recovered.url);
-        } catch {
-          // The renderer retry path will handle transient load failures.
+  daemonWatchdogTimer = setInterval(() => {
+    if (quitting || daemonMaintenance || daemonRecoveryInFlight) return;
+    const task = (async () => {
+      try {
+        const { infoFile } = daemonContext();
+        const info = readDaemonInfo(infoFile);
+        if (info && (await checkDaemonHealth(info, { timeoutMs: 4000 }))) {
+          consecutiveHealthFailures = 0;
+          return;
         }
+        if (info && (await daemonPidIsOurs(info.pid))) {
+          consecutiveHealthFailures += 1;
+          // Never replace a live daemon solely because health probes timed out:
+          // a busy multi-pane daemon can miss probes while its PTYs keep
+          // running, and shutting it down would exit every terminal pane.
+          if (consecutiveHealthFailures === 3) {
+            console.warn('[agentsplit] daemon health probe timed out; keeping daemon and panes alive');
+          }
+          return;
+        }
+        consecutiveHealthFailures = 0;
+        // Installation can begin while a health/PID probe is awaiting a result.
+        if (quitting || daemonMaintenance) return;
+        const recovered = await ensureDaemonServer();
+        if (!recovered) return;
+        usedDaemon = true;
+        rebuildTrayMenu();
+        const previousUrl = appUrl;
+        appUrl = recovered.url;
+        appBaseUrl = recovered.baseUrl;
+        if (mainWindow && !mainWindow.isDestroyed() && previousUrl !== recovered.url) {
+          try {
+            await mainWindow.loadURL(recovered.url);
+          } catch {
+            // The renderer retry path will handle transient load failures.
+          }
+        }
+      } catch {
+        // Retry on the next interval.
       }
-    } catch {
-      // Retry on the next interval.
-    } finally {
-      daemonRecoveryInFlight = false;
-    }
+    })();
+    daemonRecoveryInFlight = task;
+    return task.finally(() => {
+      if (daemonRecoveryInFlight === task) daemonRecoveryInFlight = null;
+    });
   }, 10000);
   daemonWatchdogTimer.unref?.();
 }

@@ -160,7 +160,22 @@ export function serializeTerminalSnapshotWithInfo(
     buffer.type === 'alternate' && !mainScreenOnly
       ? '\x1b[?1049h\x1b[2J\x1b[H'
       : '\x1b[2J\x1b[3J\x1b[H';
-  const tail = endWithNewline ? '\r\n' : `\x1b[${cursorY + 1};${cursorX + 1}H`;
+  let tail = endWithNewline ? '\r\n' : `\x1b[${cursorY + 1};${cursorX + 1}H`;
+  if (!endWithNewline && Number(buffer.cursorX) >= cols) {
+    // CUP clears pending wrap. Repaint the final character to recreate it,
+    // including a wide glyph whose trailing cell has width zero. SGR does not
+    // move the cursor, so styling can be reset after the repaint.
+    const line = buffer.getLine(buffer.baseY + cursorY);
+    let x = cols - 1;
+    while (x > 0 && line?.getCell(x)?.getWidth() === 0) x -= 1;
+    const cell = line?.getCell(x);
+    if (cell) {
+      const style = sgrForCell(cell);
+      tail = `${term.modes?.insertMode ? '\x1b[4l' : ''}\x1b[${cursorY + 1};${x + 1}H` +
+        `${style ? `\x1b[0;${style}m` : RESET}${cell.getChars() || ' '}${RESET}` +
+        `${term.modes?.insertMode ? '\x1b[4h' : ''}`;
+    }
+  }
   return {
     data: `${header}${RESET}${body.join('\r\n')}${RESET}${inputModes}${tail}`,
     startLine,

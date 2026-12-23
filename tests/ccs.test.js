@@ -16,6 +16,81 @@ function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-ccs-'));
 }
 
+test('CCS rollback preserves batches appended while its CLI is pending', async (t) => {
+  const root = makeTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const historyFile = path.join(root, 'history.json');
+  const original = { id: 'old', imported: [{ providerId: 'old-provider' }] };
+  fs.writeFileSync(historyFile, JSON.stringify({ batches: [original] }));
+  const entered = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  const rollback = rollbackCcsImport({ batchId: 'old', historyFile, executable: 'fixture', run: async () => {
+    entered.resolve(); await gate.promise; return { stdout: '', stderr: '' };
+  } });
+  await entered.promise;
+  const concurrent = { id: 'new', imported: [{ providerId: 'new-provider' }] };
+  fs.writeFileSync(historyFile, JSON.stringify({ batches: [original, concurrent] }));
+  gate.resolve();
+  assert.equal((await rollback).ok, true);
+  const stored = JSON.parse(fs.readFileSync(historyFile, 'utf8')).batches;
+  assert.deepEqual(stored.map(batch => batch.id), ['old', 'new']);
+  assert.ok(stored[0].rolledBackAt);
+  assert.deepEqual(stored[1], concurrent);
+});
+
+test('concurrent CCS rollbacks cannot remove the same batch twice or overwrite other rollback results', async (t) => {
+  const root = makeTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const historyFile = path.join(root, 'history.json');
+  fs.writeFileSync(historyFile, JSON.stringify({ batches: [
+    { id: 'a', imported: [{ providerId: 'provider-a' }] },
+    { id: 'b', imported: [{ providerId: 'provider-b' }] },
+  ] }));
+  const removed = [];
+  const run = async (_exe, args) => { removed.push(args[2]); await Promise.resolve(); return {}; };
+  const results = await Promise.allSettled(['a', 'a', 'b'].map(batchId =>
+    rollbackCcsImport({ batchId, historyFile, executable: 'fixture', run })));
+  assert.equal(results[0].status, 'fulfilled');
+  assert.equal(results[1].reason.code, 'BATCH_ALREADY_ROLLED_BACK');
+  assert.equal(results[2].status, 'fulfilled');
+  assert.deepEqual(removed, ['provider-a', 'provider-b']);
+  assert.ok(JSON.parse(fs.readFileSync(historyFile, 'utf8')).batches.every(batch => batch.rolledBackAt));
+});
+
+test('CCS import commits its new history after an overlapping rollback', async (t) => {
+  const root = makeTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const ccsHome = await makeCcsDatabase(root, [SAMPLE_CCS_ROWS[0]]);
+  const historyFile = path.join(root, 'history.json');
+  fs.writeFileSync(historyFile, JSON.stringify({ batches: [
+    { id: 'old', imported: [{ providerId: 'old-provider' }] },
+  ] }));
+  const entered = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  const rollback = rollbackCcsImport({ batchId: 'old', historyFile, executable: 'fixture', run: async () => {
+    entered.resolve(); await gate.promise; return {};
+  } });
+  await entered.promise;
+  const keySet = Promise.withResolvers();
+  const importing = importCcsProviders({ ids: ['1'], home: root, executable: 'fixture',
+    env: { AGENTSPLIT_CCS_HOME: ccsHome }, historyFile, run: async (_exe, args) => {
+      if (args[1] === 'show') return { stdout: 'no provider' };
+      if (args[1] === 'add') return { stdout: 'added (' + args[2] + ')' };
+      if (args[1] === 'key') keySet.resolve();
+      return {};
+    } });
+  await keySet.promise;
+  gate.resolve();
+  const [rolled, imported] = await Promise.all([rollback, importing]);
+  assert.equal(rolled.ok, true);
+  assert.equal(imported.ok, true);
+  assert.ok(imported.batchId);
+  const stored = JSON.parse(fs.readFileSync(historyFile, 'utf8')).batches;
+  assert.deepEqual(stored.map(batch => batch.id), ['old', imported.batchId]);
+  assert.ok(stored[0].rolledBackAt);
+  assert.equal(stored[1].imported.length, 1);
+});
+
 async function makeCcsDatabase(root, rows) {
   const ccsHome = path.join(root, '.cc-switch');
   fs.mkdirSync(ccsHome, { recursive: true });

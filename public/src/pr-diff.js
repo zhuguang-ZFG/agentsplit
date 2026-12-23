@@ -149,6 +149,7 @@ export function parsePullRequestDiff(diff) {
   let block = null;
   let oldLine = 0;
   let newLine = 0;
+  let inHunk = false;
 
   for (const line of lines) {
     if (line.startsWith('diff --git ')) {
@@ -164,6 +165,7 @@ export function parsePullRequestDiff(diff) {
       blocks.push(block);
       oldLine = 0;
       newLine = 0;
+      inHunk = false;
       block.lines.push({ type: 'meta', text: line });
       continue;
     }
@@ -171,7 +173,7 @@ export function parsePullRequestDiff(diff) {
       block = { file: '', oldFile: '', newFile: '', deleted: false, added: false, lines: [] };
       blocks.push(block);
     }
-    if (line.startsWith('--- ')) {
+    if (!inHunk && line.startsWith('--- ')) {
       const parsedOld = stripDiffPrefix(line.slice(4), 'a/');
       if (parsedOld === '/dev/null') {
         block.added = true;
@@ -182,7 +184,7 @@ export function parsePullRequestDiff(diff) {
       block.lines.push({ type: 'meta', text: line });
       continue;
     }
-    if (line.startsWith('+++ ')) {
+    if (!inHunk && line.startsWith('+++ ')) {
       const parsedNew = stripDiffPrefix(line.slice(4), 'b/');
       if (parsedNew === '/dev/null') {
         block.deleted = true;
@@ -228,11 +230,12 @@ export function parsePullRequestDiff(diff) {
       if (match) {
         oldLine = Number(match[1]);
         newLine = Number(match[2]);
+        inHunk = true;
       }
       block.lines.push({ type: 'hunk', text: line });
       continue;
     }
-    if (line.startsWith('+')) {
+    if (inHunk && line.startsWith('+')) {
       block.lines.push({
         type: 'add',
         text: line,
@@ -246,7 +249,7 @@ export function parsePullRequestDiff(diff) {
       newLine += 1;
       continue;
     }
-    if (line.startsWith('-')) {
+    if (inHunk && line.startsWith('-')) {
       block.lines.push({
         type: 'del',
         text: line,
@@ -260,7 +263,7 @@ export function parsePullRequestDiff(diff) {
       oldLine += 1;
       continue;
     }
-    if (line.startsWith(' ')) {
+    if (inHunk && line.startsWith(' ')) {
       block.lines.push({
         type: 'ctx',
         text: line,

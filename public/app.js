@@ -6934,6 +6934,7 @@ function upsertPane(meta) {
 }
 
 function resetForNewServer() {
+  paneRestartRequests.clear();
   for (const id of Array.from(state.terminal.keys())) disposeView(id);
   state.paneEls.clear();
   state.panes.clear();
@@ -7079,6 +7080,7 @@ async function closePaneNow(paneId) {
 }
 
 function removePaneLocally(paneId) {
+  paneRestartRequests.delete(paneId);
   if (!state.panes.has(paneId)) return;
   const wasFocused = state.focusedPaneId === paneId;
   if (state.lastFocusedPaneId === paneId) state.lastFocusedPaneId = null;
@@ -7102,28 +7104,38 @@ function removePaneLocally(paneId) {
   if (state.focusedPaneId) focusTerminal(state.focusedPaneId);
 }
 
+const paneRestartRequests = new Map();
+
 async function restartPane(paneId) {
   if (!state.panes.has(paneId)) return;
+  if (paneRestartRequests.has(paneId)) return;
+  const request = {};
+  paneRestartRequests.set(paneId, request);
   const view = state.terminal.get(paneId);
+  const projectKey = normalizeProjectKey(state.projectPath || state.defaultCwd || '');
   // Reset through the write queue so pending xterm writes cannot land after reset.
   queueTerminalReset(view);
   clearPendingForPane(paneId);
   try {
     const { pane } = await apiFetch(`/api/panes/${encodeURIComponent(paneId)}/restart`, { method: 'POST' });
-    if (!state.panes.has(paneId)) {
-      insertPane(pane, {});
-    } else {
-      state.panes.set(pane.id, pane);
-      state.prevStatus.set(pane.id, pane.status);
-      updatePaneUI(pane.id);
-      renderSidebar();
-      updateTopbar();
+    if (!state.panes.has(paneId) || state.terminal.get(paneId) !== view ||
+        paneRestartRequests.get(paneId) !== request) return;
+    state.panes.set(pane.id, pane);
+    state.prevStatus.set(pane.id, pane.status);
+    updatePaneUI(pane.id);
+    renderSidebar();
+    updateTopbar();
+    if (projectKey === normalizeProjectKey(state.projectPath || state.defaultCwd || '') &&
+        paneBelongsToProject(pane) && state.focusedPaneId === paneId) {
       setFocus(paneId, { focusTerminal: true });
     }
-    focusTerminal(paneId);
     scheduleFitAll();
   } catch (err) {
-    showToast({ tone: 'error', title: '重新启动失败', text: err.message });
+    if (state.panes.has(paneId) && state.terminal.get(paneId) === view) {
+      showToast({ tone: 'error', title: '重新启动失败', text: err.message });
+    }
+  } finally {
+    if (paneRestartRequests.get(paneId) === request) paneRestartRequests.delete(paneId);
   }
 }
 
