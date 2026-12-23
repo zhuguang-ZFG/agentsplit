@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
@@ -92,6 +93,52 @@ function isRealPathInside(rootReal, targetReal, platform = process.platform) {
   return targetCmp === rootCmp || targetCmp.startsWith(rootPrefix);
 }
 
+function noFollowFlags(flags) {
+  return flags | (fs.constants.O_NOFOLLOW || 0);
+}
+
+/**
+ * Open a path and verify the opened handle is still the regular file that the
+ * pathname resolves to, inside the project root. Callers must use the returned
+ * handle for I/O so a concurrent symlink swap cannot redirect the operation.
+ */
+async function openVerifiedRegularFile(
+  abs,
+  { flags = fs.constants.O_RDONLY, rootReal = '', expectedIdentity = null } = {},
+) {
+  let handle;
+  try {
+    handle = await fsp.open(abs, noFollowFlags(flags));
+  } catch (err) {
+    if (err?.code === 'ELOOP') throw httpError(400, '不支持符号链接', 'INVALID_FILE');
+    throw err;
+  }
+  try {
+    const handleStat = await handle.stat();
+    if (!handleStat.isFile()) throw httpError(400, '目标不是文件', 'INVALID_FILE');
+    const pathStat = await fsp.lstat(abs);
+    if (pathStat.isSymbolicLink() || !pathStat.isFile()) {
+      throw httpError(400, '不支持符号链接', 'INVALID_FILE');
+    }
+    if (handleStat.dev !== pathStat.dev || handleStat.ino !== pathStat.ino) {
+      throw httpError(400, '文件在校验期间发生变化，请重试', 'INVALID_FILE');
+    }
+    if (expectedIdentity && (handleStat.dev !== expectedIdentity.dev || handleStat.ino !== expectedIdentity.ino)) {
+      throw httpError(409, '文件已被外部修改，请重新加载或强制保存', 'FILE_CHANGED');
+    }
+    if (rootReal) {
+      const fileReal = await fsp.realpath(abs);
+      if (!isRealPathInside(rootReal, fileReal)) {
+        throw httpError(400, '文件路径超出工程范围', 'INVALID_FILE');
+      }
+    }
+    return { handle, stat: handleStat };
+  } catch (err) {
+    await handle.close().catch(() => {});
+    throw err;
+  }
+}
+
 async function resolveProjectTarget(projectPath, relativeDir = '') {
   const root = path.resolve(String(projectPath || '.'));
   let rootStat;
@@ -177,11 +224,22 @@ async function collectTextFiles(root) {
   const files = [];
   const stack = [''];
   let truncated = false;
+  const rootReal = await fsp.realpath(root).catch(() => path.resolve(root));
   while (stack.length) {
     const relDir = stack.pop();
+    const dirPath = relDir ? path.join(root, relDir) : root;
+    if (relDir) {
+      try {
+        const dirStat = await fsp.lstat(dirPath);
+        if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
+        if (!isRealPathInside(rootReal, await fsp.realpath(dirPath))) continue;
+      } catch {
+        continue;
+      }
+    }
     let dirents;
     try {
-      dirents = await fsp.readdir(path.join(root, relDir), { withFileTypes: true });
+      dirents = await fsp.readdir(dirPath, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -348,6 +406,7 @@ async function searchProjectFilesWithNode(
 ) {
   const needle = cleanQuery.toLowerCase();
   const pattern = regex ? new RegExp(cleanQuery, caseSensitive ? '' : 'i') : null;
+  const rootReal = await fsp.realpath(root).catch(() => path.resolve(root));
   const { files, truncated: filesTruncated } = await collectTextFiles(root);
   const results = [];
   let truncated = filesTruncated;
@@ -373,12 +432,18 @@ async function searchProjectFilesWithNode(
         break;
       }
     }
-    let buffer;
+    let buffer = null;
+    let readHandle = null;
     try {
-      buffer = await fsp.readFile(file.absolute);
+      const opened = await openVerifiedRegularFile(file.absolute, { rootReal });
+      readHandle = opened.handle;
+      if (opened.stat.size <= MAX_FILE_BYTES) buffer = await readHandle.readFile();
     } catch {
-      continue;
+      buffer = null;
+    } finally {
+      if (readHandle) await readHandle.close().catch(() => {});
     }
+    if (!buffer) continue;
     if (buffer.includes(0)) continue;
     const text = buffer.toString('utf8');
     const lines = text.split(/\r?\n/);
@@ -435,7 +500,15 @@ export async function readProjectFile(
     throw httpError(400, '文件路径超出工程范围', 'INVALID_FILE');
   }
   const limit = Math.max(1, Math.min(2 * 1024 * 1024, Number(maxBytes) || 2 * 1024 * 1024));
-  const handle = await fsp.open(abs, 'r');
+  let opened;
+  try {
+    opened = await openVerifiedRegularFile(abs, { rootReal });
+  } catch (err) {
+    if (err?.code === 'ENOENT') throw httpError(404, `文件不存在：${rel}`, 'FILE_NOT_FOUND');
+    throw err;
+  }
+  const handle = opened.handle;
+  stat = opened.stat;
   let buffer;
   try {
     const size = Math.min(stat.size, limit);
@@ -501,7 +574,20 @@ async function writeProjectFileUnlocked(
   if (stat.size > limit) throw httpError(413, '文件过大，无法在应用内编辑', 'FILE_TOO_LARGE');
   let nextBuffer = Buffer.from(String(content ?? ''), 'utf8');
   if (nextBuffer.length > limit) throw httpError(413, '保存内容过大', 'FILE_TOO_LARGE');
-  const currentBuffer = await fsp.readFile(abs);
+  let currentBuffer;
+  let readHandle = null;
+  try {
+    const opened = await openVerifiedRegularFile(abs, { rootReal });
+    readHandle = opened.handle;
+    stat = opened.stat;
+    if (stat.size > limit) throw httpError(413, '文件过大，无法在应用内编辑', 'FILE_TOO_LARGE');
+    currentBuffer = await readHandle.readFile();
+  } catch (err) {
+    if (err?.code === 'ENOENT') throw httpError(404, `文件不存在：${rel}`, 'FILE_NOT_FOUND');
+    throw err;
+  } finally {
+    if (readHandle) await readHandle.close().catch(() => {});
+  }
   if (looksBinary(currentBuffer)) throw httpError(400, '二进制文件不支持编辑', 'BINARY_FILE');
   if (!isValidUtf8(currentBuffer)) {
     throw httpError(400, '文件不是 UTF-8 编码，应用内保存会损坏内容', 'UNSUPPORTED_ENCODING');
@@ -522,10 +608,21 @@ async function writeProjectFileUnlocked(
   } catch (err) {
     await fsp.rm(tempFile, { force: true }).catch(() => {});
     if (['EPERM', 'EEXIST', 'EBUSY', 'EACCES'].includes(err?.code)) {
+      let writeHandle = null;
       try {
-        await fsp.writeFile(abs, nextBuffer);
+        const opened = await openVerifiedRegularFile(abs, {
+          flags: fs.constants.O_WRONLY,
+          rootReal,
+          expectedIdentity: stat,
+        });
+        writeHandle = opened.handle;
+        await writeHandle.truncate(0);
+        await writeHandle.writeFile(nextBuffer);
       } catch (writeErr) {
+        if (writeErr?.status === 409) throw writeErr;
         throw httpError(500, `保存文件失败：${writeErr?.message || writeErr}`, 'WRITE_FAILED');
+      } finally {
+        if (writeHandle) await writeHandle.close().catch(() => {});
       }
     } else {
       throw httpError(500, `保存文件失败：${err?.message || err}`, 'WRITE_FAILED');
@@ -734,7 +831,7 @@ export async function searchProjectFiles(
       '--max-filesize',
       '2M',
       '--max-count',
-      '20',
+      String(maxResults + 1),
       ...globs,
       '-e',
       cleanQuery,

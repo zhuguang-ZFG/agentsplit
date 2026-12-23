@@ -11165,6 +11165,7 @@ function openPullRequestModal(projectPath, number) {
       const bodyEl = modal.querySelector('#pr-detail-body');
       const openExternalBtn = modal.querySelector('#pr-open-external');
       let data = null;
+      let loadSeq = 0;
       let inlineTarget = null;
       let inlineAnchor = null;
       let pendingComments = [];
@@ -12109,16 +12110,18 @@ function openPullRequestModal(projectPath, number) {
         });
       };
       const load = async () => {
+        if (!modal.isConnected) return;
+        const seq = ++loadSeq;
         bodyEl.innerHTML = '<div class="project-empty">正在读取 Pull Request…</div>';
         openExternalBtn.hidden = true;
         try {
-          data = await apiFetch(`/api/github/pr?path=${encodeURIComponent(projectPath)}&number=${number}`);
-          if (!modal.isConnected) return;
+          const nextData = await apiFetch(`/api/github/pr?path=${encodeURIComponent(projectPath)}&number=${number}`);
+          if (!modal.isConnected || seq !== loadSeq) return;
+          data = nextData;
           render();
         } catch (err) {
-          if (modal.isConnected) {
-            bodyEl.innerHTML = `<div class="form-error">${esc(err?.message || '读取 Pull Request 失败')}</div>`;
-          }
+          if (!modal.isConnected || seq !== loadSeq) return;
+          bodyEl.innerHTML = `<div class="form-error">${esc(err?.message || '读取 Pull Request 失败')}</div>`;
         }
       };
       load();
@@ -12211,15 +12214,19 @@ function openIssueModal(projectPath, number) {
       const bodyEl = modal.querySelector('#issue-detail-body');
       const openExternalBtn = modal.querySelector('#issue-open-external');
       let data = null;
+      let loadSeq = 0;
       let keepEditOpen = false;
       openExternalBtn.addEventListener('click', () => {
         if (data?.issue?.url && /^https:\/\//i.test(data.issue.url)) openExternal(data.issue.url);
       });
       const load = async () => {
+        if (!modal.isConnected) return;
+        const seq = ++loadSeq;
         bodyEl.innerHTML = '<div class="project-empty">正在读取 Issue…</div>';
         try {
-          data = await apiFetch(`/api/github/issue?path=${encodeURIComponent(projectPath)}&number=${number}`);
-          if (!modal.isConnected) return;
+          const nextData = await apiFetch(`/api/github/issue?path=${encodeURIComponent(projectPath)}&number=${number}`);
+          if (!modal.isConnected || seq !== loadSeq) return;
+          data = nextData;
           const issue = data.issue || {};
           openExternalBtn.hidden = !issue.url;
           const repoLabels = Array.isArray(data.repoLabels) ? data.repoLabels : [];
@@ -12459,9 +12466,8 @@ function openIssueModal(projectPath, number) {
             }
           });
         } catch (err) {
-          if (modal.isConnected) {
-            bodyEl.innerHTML = `<div class="form-error">${esc(err?.message || '读取 Issue 失败')}</div>`;
-          }
+          if (!modal.isConnected || seq !== loadSeq) return;
+          bodyEl.innerHTML = `<div class="form-error">${esc(err?.message || '读取 Issue 失败')}</div>`;
         }
       };
       load();
@@ -12484,14 +12490,18 @@ function openWorkflowRunModal(projectPath, runId) {
       const bodyEl = modal.querySelector('#run-detail-body');
       const openExternalBtn = modal.querySelector('#run-open-external');
       let data = null;
+      let loadSeq = 0;
       openExternalBtn.addEventListener('click', () => {
         if (data?.run?.url && /^https:\/\//i.test(data.run.url)) openExternal(data.run.url);
       });
       const load = async () => {
+        if (!modal.isConnected) return;
+        const seq = ++loadSeq;
         bodyEl.innerHTML = '<div class="project-empty">正在读取 Actions 运行…</div>';
         try {
-          data = await apiFetch(`/api/github/run?path=${encodeURIComponent(projectPath)}&id=${encodeURIComponent(runId)}`);
-          if (!modal.isConnected) return;
+          const nextData = await apiFetch(`/api/github/run?path=${encodeURIComponent(projectPath)}&id=${encodeURIComponent(runId)}`);
+          if (!modal.isConnected || seq !== loadSeq) return;
+          data = nextData;
           const run = data.run || {};
           openExternalBtn.hidden = !run.url;
           const jobs = Array.isArray(run.jobs) ? run.jobs : [];
@@ -12633,9 +12643,8 @@ function openWorkflowRunModal(projectPath, runId) {
             });
           }
         } catch (err) {
-          if (modal.isConnected) {
-            bodyEl.innerHTML = `<div class="form-error">${esc(err?.message || '读取 Actions 运行失败')}</div>`;
-          }
+          if (!modal.isConnected || seq !== loadSeq) return;
+          bodyEl.innerHTML = `<div class="form-error">${esc(err?.message || '读取 Actions 运行失败')}</div>`;
         }
       };
       load();
@@ -17037,7 +17046,7 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
     onClose: () => {
       onCancel?.();
     },
-    onMount(modal) {
+    onMount(modal, closeSelf) {
       const input = modal.querySelector('#project-path');
       const nativeBtn = modal.querySelector('#project-native');
       const shortcutsEl = modal.querySelector('#project-shortcuts');
@@ -17084,6 +17093,8 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
       let ghSearchResults = [];
       let ghSearchLoading = false;
       let ghSearchError = '';
+      let ghSearchSeq = 0;
+      let ghSearchAbort = null;
       let ghPresetLabel = '';
 
       const setError = (message = '') => {
@@ -17169,7 +17180,6 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
         }
       };
       const searchGithubRepos = async (preset = null) => {
-        if (ghSearchLoading) return;
         if (preset && typeof preset === 'object') {
           ghSearchInput.value = preset.query || '';
           if (ghSortEl) ghSortEl.value = normalizeGithubRepoSort(preset.sort || 'stars');
@@ -17179,10 +17189,20 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
         }
         const query = ghSearchInput.value.trim();
         if (!query) {
+          ghSearchSeq += 1;
+          if (ghSearchAbort) {
+            ghSearchAbort.abort();
+            ghSearchAbort = null;
+          }
+          ghSearchLoading = false;
           setGhSearchError('请输入要搜索的仓库关键词或 GitHub 搜索限定符');
           ghSearchInput.focus();
           return;
         }
+        const seq = ++ghSearchSeq;
+        if (ghSearchAbort) ghSearchAbort.abort();
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        ghSearchAbort = controller;
         setGhError('');
         setGhSearchError('');
         ghMode = 'search';
@@ -17193,15 +17213,23 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
           const sort = normalizeGithubRepoSort(ghSortEl?.value);
           const params = new URLSearchParams({ q: query, limit: '30' });
           if (sort) params.set('sort', sort);
-          const data = await apiFetch(`/api/github/repos?${params.toString()}`);
+          const data = await apiFetch(
+            `/api/github/repos?${params.toString()}`,
+            controller ? { signal: controller.signal } : undefined,
+          );
+          if (seq !== ghSearchSeq) return;
           ghSearchResults = Array.isArray(data.repos) ? data.repos : [];
           if (!data.authenticated && data.reason) ghSearchError = data.reason;
           else if (data.error) ghSearchError = data.error;
         } catch (err) {
+          if (seq !== ghSearchSeq || err?.code === 'ABORTED') return;
           ghSearchError = err?.message || '搜索 GitHub 仓库失败';
         } finally {
-          ghSearchLoading = false;
-          if (modal.isConnected) renderGithubRepos();
+          if (ghSearchAbort === controller) ghSearchAbort = null;
+          if (seq === ghSearchSeq) {
+            ghSearchLoading = false;
+            if (modal.isConnected) renderGithubRepos();
+          }
         }
       };
       const switchTab = (tab, { focusTab = false } = {}) => {
@@ -17397,9 +17425,11 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
         setBusy(true);
         try {
           const data = await apiFetch(`/api/fs/list?path=${encodeURIComponent(target)}`);
-          closeModal({ restoreFocus: false, silent: true });
+          if (!modal.isConnected) return;
+          closeSelf({ restoreFocus: false, silent: true });
           onSelect?.(data.path);
         } catch (err) {
+          if (!modal.isConnected) return;
           setBusy(false);
           setError(err.message);
         }
@@ -17413,11 +17443,11 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
               defaultPath: input.value.trim() || selectedPath || state.projectPath || state.home,
               title: '选择工程文件夹',
             });
-            if (!picked) return;
-            closeModal({ restoreFocus: false, silent: true });
+            if (!picked || !modal.isConnected) return;
+            closeSelf({ restoreFocus: false, silent: true });
             onSelect?.(picked);
           } catch (err) {
-            setError(`系统文件夹选择器不可用：${err?.message || err}`);
+            if (modal.isConnected) setError(`系统文件夹选择器不可用：${err?.message || err}`);
           }
         });
       }
@@ -17512,6 +17542,12 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
         if (preset) searchGithubRepos(preset);
       });
       ghShowMineBtn.addEventListener('click', () => {
+        ghSearchSeq += 1;
+        if (ghSearchAbort) {
+          ghSearchAbort.abort();
+          ghSearchAbort = null;
+        }
+        ghSearchLoading = false;
         ghMode = 'mine';
         ghPresetLabel = '';
         ghSearchError = '';

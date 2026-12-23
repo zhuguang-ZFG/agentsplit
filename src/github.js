@@ -1533,11 +1533,7 @@ export async function getIssueDetails(rawPath, number, { env = process.env, run 
       ],
       ghOptions(env, gitRoot, 30000),
     ),
-    run(
-      gh,
-      ['api', `repos/${repo.fullName}/labels?per_page=100`],
-      ghOptions(env, gitRoot, 20000),
-    ),
+    fetchGithubRestList(run, gh, `repos/${repo.fullName}/labels`, ghOptions(env, gitRoot, 20000)),
   ]);
   if (issueResult.status === 'rejected') {
     throw httpError(502, `读取 Issue 失败：${commandFailure(issueResult.reason)}`, 'ISSUE_VIEW_FAILED');
@@ -1554,12 +1550,10 @@ export async function getIssueDetails(rawPath, number, { env = process.env, run 
       .filter(Boolean)
       .slice(0, limit);
   let repoLabels = [];
+  let repoLabelsTruncated = false;
   if (labelsResult.status === 'fulfilled') {
-    try {
-      repoLabels = pickNames(JSON.parse(labelsResult.value.stdout || '[]'), 200);
-    } catch {
-      repoLabels = [];
-    }
+    repoLabels = pickNames(Array.isArray(labelsResult.value.items) ? labelsResult.value.items : [], Infinity);
+    repoLabelsTruncated = Boolean(labelsResult.value.truncated);
   }
   const issue = {
     number: Number(info.number) || issueNumber,
@@ -1576,7 +1570,7 @@ export async function getIssueDetails(rawPath, number, { env = process.env, run 
     url: String(info.url || ''),
     comments: (Array.isArray(info.comments) ? info.comments : []).map(normalizeComment).filter(Boolean).slice(0, 50),
   };
-  return { repo, gitRoot, number: issueNumber, issue, repoLabels };
+  return { repo, gitRoot, number: issueNumber, issue, repoLabels, repoLabelsTruncated };
 }
 
 function validateIssueNumber(value) {

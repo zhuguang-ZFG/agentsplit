@@ -1010,7 +1010,7 @@ test('getIssueDetails normalizes Issue body, labels and comments', async () => {
         stderr: '',
       };
     }
-    if (command === 'gh' && args[0] === 'api' && args[1] === 'repos/octocat/hello/labels?per_page=100') {
+    if (command === 'gh' && args[0] === 'api' && args[1] === 'repos/octocat/hello/labels?per_page=100&page=1') {
       return { stdout: JSON.stringify([{ name: 'bug' }, { name: 'ui' }, { name: 'help wanted' }]), stderr: '' };
     }
     throw new Error(`unexpected ${command} ${args.join(' ')}`);

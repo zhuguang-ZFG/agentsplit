@@ -402,12 +402,28 @@ async function readFilePrefix(abs, maxBytes) {
   }
 }
 
+function trimIncompleteUtf8Tail(buffer) {
+  let end = buffer.length;
+  if (!end) return buffer;
+  let start = end - 1;
+  while (start >= 0 && end - start <= 3 && (buffer[start] & 0xc0) === 0x80) start -= 1;
+  if (start < 0) return buffer.subarray(0, 0);
+  const lead = buffer[start];
+  let expected = 1;
+  if ((lead & 0x80) === 0) expected = 1;
+  else if ((lead & 0xe0) === 0xc0) expected = 2;
+  else if ((lead & 0xf0) === 0xe0) expected = 3;
+  else if ((lead & 0xf8) === 0xf0) expected = 4;
+  return end - start < expected ? buffer.subarray(0, start) : buffer;
+}
+
 function truncateUtf8(text, maxBytes) {
   const buf = Buffer.from(text, 'utf8');
-  if (buf.length <= maxBytes) return { text, truncated: false };
-  let sliced = buf.subarray(0, maxBytes).toString('utf8');
+  const limit = Math.max(0, Math.floor(Number(maxBytes) || 0));
+  if (buf.length <= limit) return { text, truncated: false };
+  let sliced = trimIncompleteUtf8Tail(buf.subarray(0, Math.min(buf.length, limit))).toString('utf8');
   const lastNewline = sliced.lastIndexOf('\n');
-  if (lastNewline > maxBytes * 0.5) sliced = sliced.slice(0, lastNewline + 1);
+  if (lastNewline > limit * 0.5) sliced = sliced.slice(0, lastNewline + 1);
   return { text: sliced, truncated: true };
 }
 
@@ -415,7 +431,7 @@ function synthesizeUntrackedDiff(rel, buffer, totalSize) {
   if (buffer.subarray(0, Math.min(buffer.length, 8192)).includes(0)) {
     return { diff: `Binary file ${rel} (${totalSize} bytes)`, binary: true, truncated: false };
   }
-  const text = buffer.toString('utf8');
+  const text = trimIncompleteUtf8Tail(buffer).toString('utf8');
   const lines = text.split(/\r?\n/);
   if (lines.length && lines[lines.length - 1] === '') lines.pop();
   const header = [
