@@ -1203,6 +1203,7 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
 
   const gitRun = async (command, args) => {
     assert.equal(command, 'git');
+    if (args[0] === 'rev-parse' && args[2] === 'stash@{0}') return { stdout: 'a'.repeat(40) + '\n', stderr: '' };
     if (args[0] === 'status') return { stdout: ' M app.js\0', stderr: '' };
     if (args[0] === 'remote' && args[1] === 'get-url') {
       return { stdout: 'https://github.com/octocat/hello.git\n', stderr: '' };
@@ -1254,7 +1255,7 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     if (args[0] === 'show') return { stdout: 'diff --git a/app.js b/app.js\n+new\n', stderr: '' };
     if (args[0] === 'stash' && args[1] === 'list') {
       return {
-        stdout: ['stash@{0}', 'abc1234', '2026-01-02T00:00:00Z', 'On main: wip'].join('\x00') + '\x1e',
+        stdout: ['stash@{0}', 'a'.repeat(40), '2026-01-02T00:00:00Z', 'On main: wip'].join('\x00') + '\x1e',
         stderr: '',
       };
     }
@@ -1566,10 +1567,10 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
     const stashPopRes = await fetch(`${handle.baseUrl}/api/git/stash`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ path: repoDir, action: 'pop', index: 0 }),
+      body: JSON.stringify({ path: repoDir, action: 'apply', index: 0, expectedHash: 'a'.repeat(40) }),
     });
     assert.equal(stashPopRes.status, 200);
-    assert.equal((await stashPopRes.json()).action, 'pop');
+    assert.equal((await stashPopRes.json()).action, 'apply');
 
     const prRes = await fetch(`${handle.baseUrl}/api/github/pr?path=${encodeURIComponent(repoDir)}&number=7`);
     assert.equal(prRes.status, 200);

@@ -5,6 +5,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { resolveCommandInvocation, runCommandCapture, terminateProcessTree } from './command-launch.js';
 import { findGitRootUp, hasLiteralBackslashPath } from './workspace.js';
+import { removeStashEntry } from './git-stash-store.js';
 
 const MAX_CHANGES = 500;
 const MAX_DIFF_BYTES = 512 * 1024;
@@ -522,7 +523,7 @@ export async function getProjectFileDiff(
     gitRoot,
     file: rel,
     staged: wantStaged,
-    diffHash,
+    diffHash: truncated ? null : diffHash,
     diff,
     binary,
     truncated,
@@ -1059,7 +1060,7 @@ export async function stashAction(
   rawPath,
   action,
   index = 0,
-  { env = process.env, run = defaultRun } = {},
+  { expectedHash, env = process.env, run = defaultRun } = {},
 ) {
   const cleanAction = String(action || '').trim();
   if (!['pop', 'apply', 'drop'].includes(cleanAction)) {
@@ -1067,15 +1068,38 @@ export async function stashAction(
   }
   const stashIndex = normalizeStashIndex(index);
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
+  if (typeof expectedHash !== 'string' || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(expectedHash)) {
+    throw httpError(409, 'Stash 列表已更新，请刷新后重新选择', 'STASH_CHANGED');
+  }
+  let currentHash;
+  try {
+    const resolved = await run(gitCommand(env), ['rev-parse', '--verify', `stash@{${stashIndex}}`], {
+      env, cwd: gitRoot, timeout: 10000,
+    });
+    currentHash = String(resolved.stdout || '').trim();
+  } catch (err) {
+    if (err?.code !== 128 && err?.code !== 1) {
+      throw httpError(502, `读取 Stash 失败：${commandFailure(err)}`, 'STASH_FAILED');
+    }
+  }
+  if (currentHash !== expectedHash) {
+    throw httpError(409, 'Stash 列表已更新，请刷新后重新选择', 'STASH_CHANGED');
+  }
   let stdout = '';
   try {
-    const res = await run(gitCommand(env), ['stash', cleanAction, `stash@{${stashIndex}}`], {
-      env: nonInteractiveEnv(env),
-      cwd: gitRoot,
-      timeout: 30000,
-    });
-    stdout = `${res.stdout || ''}${res.stderr || ''}`;
+    const apply = async (hash) => {
+      const res = await run(gitCommand(env), ['stash', 'apply', hash], {
+        env: nonInteractiveEnv(env), cwd: gitRoot, timeout: 30000,
+      });
+      return `${res.stdout || ''}${res.stderr || ''}`;
+    };
+    stdout = cleanAction === 'apply'
+      ? await apply(expectedHash)
+      : await removeStashEntry(gitRoot, stashIndex, expectedHash, {
+          command: gitCommand(env), env, run, apply: cleanAction === 'pop' ? apply : null,
+        });
   } catch (err) {
+    if (err?.status) throw err;
     const detail = commandFailure(err);
     if (cleanAction !== 'drop' && /conflict|would be overwritten|needs merge/i.test(detail)) {
       throw httpError(409, `Stash 应用冲突：${detail}`, 'STASH_CONFLICT');
@@ -1115,17 +1139,21 @@ function splitUnifiedDiff(diff) {
 export async function getStashDiff(
   rawPath,
   index = 0,
-  { env = process.env, run = defaultRun, maxBytes = MAX_DIFF_BYTES } = {},
+  { expectedHash, env = process.env, run = defaultRun, maxBytes = MAX_DIFF_BYTES } = {},
 ) {
   const stashIndex = normalizeStashIndex(index);
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
   const ref = `stash@{${stashIndex}}`;
+  if (expectedHash !== undefined && (typeof expectedHash !== 'string' || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(expectedHash))) {
+    throw httpError(400, 'Stash 哈希不合法', 'INVALID_STASH');
+  }
+  const target = expectedHash || ref;
   let stdout = '';
   let thrown = null;
   try {
     const res = await run(
       gitCommand(env),
-      ['stash', 'show', '--no-color', '--no-ext-diff', '--no-textconv', '-p', '--include-untracked', ref],
+      ['stash', 'show', '--no-color', '--no-ext-diff', '--no-textconv', '-p', '--include-untracked', target],
       { env, cwd: gitRoot, timeout: 20000 },
     );
     stdout = res.stdout || '';
@@ -1134,7 +1162,7 @@ export async function getStashDiff(
     try {
       const res = await run(
         gitCommand(env),
-        ['stash', 'show', '--no-color', '--no-ext-diff', '--no-textconv', '-p', ref],
+        ['stash', 'show', '--no-color', '--no-ext-diff', '--no-textconv', '-p', target],
         { env, cwd: gitRoot, timeout: 20000 },
       );
       stdout = res.stdout || '';
@@ -1146,7 +1174,7 @@ export async function getStashDiff(
   if (thrown) {
     throw httpError(502, `读取 Stash Diff 失败：${commandFailure(thrown)}`, 'STASH_DIFF_FAILED');
   }
-  const stash = (await listStashes(projectPath, { env, run })).stashes.find((item) => item.index === stashIndex) || null;
+  const stash = (await listStashes(projectPath, { env, run })).stashes.find((item) => expectedHash ? item.hash === expectedHash : item.index === stashIndex) || null;
   const cut = truncateUtf8(stdout, Math.max(64, maxBytes));
   return { projectPath, gitRoot, index: stashIndex, ref, stash, diff: cut.text, truncated: cut.truncated };
 }
@@ -1182,6 +1210,9 @@ export async function applyFileHunk(
   }
   if (crypto.createHash('sha256').update(diffStdout).digest('hex') !== expectedDiffHash) {
     throw httpError(409, '文件变更已更新，请查看最新 Diff 后重新选择变更块', 'DIFF_CHANGED');
+  }
+  if (Buffer.byteLength(diffStdout, 'utf8') > MAX_DIFF_BYTES) {
+    throw httpError(409, 'Diff 已截断，无法按变更块操作，请在编辑器中查看完整差异', 'DIFF_TRUNCATED');
   }
   const { header, hunks } = splitUnifiedDiff(diffStdout);
   if (!hunks.length) throw httpError(409, '当前文件没有可应用的 Change Hunk', 'NO_HUNKS');

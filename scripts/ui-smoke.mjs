@@ -705,6 +705,39 @@ async function main() {
     await evaluate(cdp, `document.querySelector('.modal-foot [data-modal-close]')?.click()`);
     await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'file editor modal closed after guard');
 
+    // Mock Git reads and Stash actions so review regressions cannot mutate this repository.
+    await evaluate(cdp, `(() => {
+      window.__gitReviewFetch = window.fetch;
+      window.__gitReviewTruncated = true;
+      window.fetch = (url, options) => {
+        const route = String(url).split('?')[0];
+        let data;
+        if (route === '/api/github/project') data = { github: false, isGit: true };
+        else if (route === '/api/git/changes') data = { isGit: true, changes: [{ path: 'review.txt', unstaged: true, status: 'modified' }] };
+        else if (route === '/api/git/commits') data = { commits: [] };
+        else if (route === '/api/git/stashes') data = { stashes: [{ index: 0, hash: 'a'.repeat(40), message: 'review fixture' }] };
+        else if (route === '/api/git/diff') data = { diff: 'diff --git a/review.txt b/review.txt\\n--- a/review.txt\\n+++ b/review.txt\\n@@ -1 +1 @@\\n-old\\n+new\\n', truncated: window.__gitReviewTruncated, diffHash: 'b'.repeat(64) };
+        else if (route === '/api/git/stash' && options?.method === 'POST') {
+          window.__gitReviewStashBody = JSON.parse(options.body);
+          return Promise.resolve(new Response(JSON.stringify({ code: 'STASH_CHANGED', error: 'review fixture changed' }), { status: 409 }));
+        } else return window.__gitReviewFetch(url, options);
+        return Promise.resolve(new Response(JSON.stringify(data), { status: 200 }));
+      };
+      document.getElementById('app-menu-btn').click();
+    })()`);
+    await evaluate(cdp, `document.querySelector('[data-app-action="github-project"]')?.click()`);
+    await waitForEval(cdp, `Boolean(document.querySelector('[data-change-path="review.txt"]'))`, Boolean, 5000, 'Git review fixture');
+    await evaluate(cdp, `document.querySelector('[data-change-path="review.txt"]').click()`);
+    await waitForEval(cdp, `document.querySelector('.gh-diff-body')?.textContent.includes('已截断')`, Boolean, 4000, 'truncated diff loaded');
+    if (await evaluate(cdp, `Boolean(document.querySelector('[data-hunk-action]'))`)) throw new Error('truncated diff exposes hunk actions');
+    await evaluate(cdp, `window.__gitReviewTruncated = false; document.querySelector('[data-change-path="review.txt"]').click()`);
+    await waitForEval(cdp, `Boolean(document.querySelector('[data-hunk-action]'))`, Boolean, 4000, 'complete diff permits hunk actions');
+    await evaluate(cdp, `document.querySelector('[data-stash-action="apply"]').click()`);
+    await waitForEval(cdp, `window.__gitReviewStashBody?.expectedHash`, (hash) => hash === 'a'.repeat(40), 4000, 'Stash request carries selected hash');
+    await waitForEval(cdp, `!document.getElementById('gh-project-refresh')?.disabled`, Boolean, 4000, 'stale Stash list refreshed');
+    await evaluate(cdp, `window.fetch = window.__gitReviewFetch; document.querySelector('.modal-foot [data-modal-close]').click()`);
+    await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'Git review modal closed');
+
     // Multiline clipboard paste must open the confirmation modal, then cancel safely.
     await evaluate(cdp, `window.agentsplitDesktop?.writeClipboard('echo ui-smoke-1\\necho ui-smoke-2')`);
     await wait(120);

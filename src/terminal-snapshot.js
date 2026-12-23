@@ -7,6 +7,24 @@
 
 const RESET = '\x1b[0m';
 
+function serializeInputModes(term) {
+  const modes = term?.modes;
+  if (!modes) return '';
+  let data = '';
+  for (const [name, code] of [
+    ['applicationCursorKeysMode', 1], ['applicationKeypadMode', 66],
+    ['bracketedPasteMode', 2004], ['originMode', 6],
+    ['reverseWraparoundMode', 45], ['sendFocusMode', 1004],
+  ]) {
+    if (modes[name]) data += `\x1b[?${code}h`;
+  }
+  if (modes.insertMode) data += '\x1b[4h';
+  if (modes.wraparoundMode === false) data += '\x1b[?7l';
+  const mouseCode = { x10: 9, vt200: 1000, drag: 1002, any: 1003 }[modes.mouseTrackingMode];
+  if (mouseCode) data += `\x1b[?${mouseCode}h`;
+  return data;
+}
+
 function colorCode(cell) {
   if (cell.isFgRGB()) {
     const n = Number(cell.getFgColor()) >>> 0;
@@ -86,6 +104,7 @@ export function serializeTerminalSnapshotWithInfo(
   const rows = Math.max(1, Math.trunc(Number(term.rows) || 24));
   const lineLimit = Math.max(1, Math.min(100000, Math.trunc(Number(maxLines) || 1000)));
   const charLimit = Math.max(256, Math.min(4 * 1024 * 1024, Math.trunc(Number(maxChars) || 256 * 1024)));
+  const inputModes = serializeInputModes(term);
 
   const lineText = (y) => {
     const line = buffer.getLine(y);
@@ -103,7 +122,17 @@ export function serializeTerminalSnapshotWithInfo(
       break;
     }
   }
-  if (lastLine < 0) return { data: '', startLine: 0, lineCount: 0, omitted: false };
+  if (lastLine < 0 && buffer.type !== 'alternate' && !inputModes && !buffer.cursorX && !buffer.cursorY) {
+    return { data: '', startLine: 0, lineCount: 0, omitted: false };
+  }
+  // A scrolled viewport includes blank rows below the last output. Dropping
+  // them moves the viewport and makes subsequent writes overwrite old text.
+  const requiredLast = buffer.baseY > 0 ? buffer.baseY + rows - 1 : Number(buffer.cursorY) || 0;
+  const preservedLast = Math.max(lastLine, Math.min(buffer.length - 1, requiredLast));
+  if (preservedLast !== lastLine) {
+    lastLine = preservedLast;
+    lastText = lineText(lastLine);
+  }
 
   const totalLines = lastLine + 1;
   let omitted = totalLines > lineLimit;
@@ -133,7 +162,7 @@ export function serializeTerminalSnapshotWithInfo(
       : '\x1b[2J\x1b[3J\x1b[H';
   const tail = endWithNewline ? '\r\n' : `\x1b[${cursorY + 1};${cursorX + 1}H`;
   return {
-    data: `${header}${RESET}${body.join('\r\n')}${RESET}${tail}`,
+    data: `${header}${RESET}${body.join('\r\n')}${RESET}${inputModes}${tail}`,
     startLine,
     lineCount: kept.length,
     omitted,

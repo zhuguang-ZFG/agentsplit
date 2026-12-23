@@ -694,9 +694,11 @@ test('listStashes, stashChanges and stashAction parse and run stash operations',
   const repo = path.join(root, 'repo');
   fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
   const calls = [];
-  const stashLine = ['stash@{0}', 'abc1234', '2026-01-02T00:00:00Z', 'On main: wip'].join('\x00') + '\x1e';
+  const stashHash = 'a'.repeat(40);
+  const stashLine = ['stash@{0}', stashHash, '2026-01-02T00:00:00Z', 'On main: wip'].join('\x00') + '\x1e';
   const run = async (command, args, opts = {}) => {
     calls.push({ args, opts });
+    if (args[0] === 'rev-parse') return { stdout: stashHash + '\n', stderr: '' };
     if (args[0] === 'status') return { stdout: ' M a.txt\0', stderr: '' };
     if (args[0] === 'stash' && args[1] === 'list') return { stdout: stashLine, stderr: '' };
     if (args[0] === 'stash' && args[1] === 'push') return { stdout: 'Saved working directory and index state\n', stderr: '' };
@@ -724,9 +726,9 @@ test('listStashes, stashChanges and stashAction parse and run stash operations',
     assert.equal(pushCall.args[pushCall.args.length - 1], 'wip');
     assert.equal(pushed.stashes.length, 1);
 
-    const popped = await stashAction(repo, 'pop', 0, { env: {}, run });
-    assert.equal(popped.action, 'pop');
-    assert.ok(calls.some((call) => call.args.join(' ') === 'stash pop stash@{0}'));
+    const applied = await stashAction(repo, 'apply', 0, { expectedHash: stashHash, env: {}, run });
+    assert.equal(applied.action, 'apply');
+    assert.ok(calls.some((call) => call.args.join(' ') === `stash apply ${stashHash}`));
 
     await assert.rejects(
       stashAction(repo, 'bad', 0, { env: {}, run }),
@@ -738,13 +740,14 @@ test('listStashes, stashChanges and stashAction parse and run stash operations',
     );
 
     const conflictRun = async (command, args) => {
+      if (args[0] === 'rev-parse') return { stdout: stashHash + '\n', stderr: '' };
       if (args[0] === 'stash' && args[1] === 'apply') {
         throw Object.assign(new Error('conflict'), { stderr: 'CONFLICT (content): Merge conflict in a.txt' });
       }
       throw new Error('unexpected');
     };
     await assert.rejects(
-      stashAction(repo, 'apply', 0, { env: {}, run: conflictRun }),
+      stashAction(repo, 'apply', 0, { expectedHash: stashHash, env: {}, run: conflictRun }),
       (err) => err.status === 409 && err.code === 'STASH_CONFLICT',
     );
     const nothingRun = async (command, args) => {

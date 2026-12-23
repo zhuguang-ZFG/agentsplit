@@ -9938,7 +9938,7 @@ function openGithubProjectModal() {
             diffBody.innerHTML = '<div class="project-empty">没有可显示的 Diff（文件可能未修改或已无差异）</div>';
           } else {
             activeChange.diffHash = data.diffHash;
-            const canHunk = !activeChange.untracked;
+            const canHunk = !activeChange.untracked && !data.truncated;
             const diffHtml = canHunk
               ? renderDiffWithHunkActions(data.diff, { action: staged ? 'unstage' : 'stage' })
               : renderDiffLines(data.diff);
@@ -9989,7 +9989,10 @@ function openGithubProjectModal() {
           try {
             const result = await apiFetch('/api/git/stash', {
               method: 'POST',
-              body: { path: projectPath, action, index: Number(stashActionBtn.dataset.stashIndex) || 0 },
+              body: {
+                path: projectPath, action, index: Number(stashActionBtn.dataset.stashIndex) || 0,
+                expectedHash: lastStashes.find((item) => item.index === Number(stashActionBtn.dataset.stashIndex))?.hash,
+              },
             });
             if (result?.changes) lastChanges = result.changes;
             if (Array.isArray(result?.stashes)) lastStashes = result.stashes;
@@ -10011,6 +10014,7 @@ function openGithubProjectModal() {
               stashActionBtn.classList.remove('is-armed');
             }
             showToast({ tone: 'error', title: 'Stash 操作失败', text: err?.message || '未知错误', timeout: 4800 });
+            if (err?.code === 'STASH_CHANGED') await load(true);
           }
           return;
         }
@@ -10600,7 +10604,7 @@ function openStashDiffModal(projectPath, stash = {}) {
     html,
     onMount(modal) {
       const bodyEl = modal.querySelector('#stash-diff-body');
-      apiFetch(`/api/git/stash/diff?path=${encodeURIComponent(projectPath)}&index=${encodeURIComponent(index)}`)
+      apiFetch(`/api/git/stash/diff?path=${encodeURIComponent(projectPath)}&index=${encodeURIComponent(index)}${stash.hash ? `&expectedHash=${encodeURIComponent(stash.hash)}` : ''}`)
         .then((data) => {
           if (!modal.isConnected) return;
           if (!data?.diff) {

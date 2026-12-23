@@ -210,7 +210,9 @@ export async function handleGitApiRoute({
   if (pathname === '/api/git/stash/diff' && method === 'GET') {
     try {
       const target = resolveWorkingDirectory(url.searchParams.get('path') || defaultCwd, defaultCwd);
-      const data = await getStashDiff(target, url.searchParams.get('index') || 0, { env, run });
+      const data = await getStashDiff(target, url.searchParams.get('index') || 0, {
+        expectedHash: url.searchParams.get('expectedHash') || undefined, env, run,
+      });
       sendJson(res, 200, data);
     } catch (err) {
       sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 Stash Diff 失败', code: err?.code });
@@ -263,7 +265,7 @@ export async function handleGitApiRoute({
               },
               { env, run },
             )
-          : await stashAction(target, action, body.index, { env, run });
+          : await stashAction(target, action, body.index, { expectedHash: body.expectedHash, env, run });
       onMutated?.();
       sendJson(res, 200, data);
     } catch (err) {

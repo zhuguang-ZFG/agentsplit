@@ -75,3 +75,38 @@ test('serializeTerminalSnapshot switches to the alternate screen when the pane u
     term.dispose();
   }
 });
+
+test('serializeTerminalSnapshot preserves blank viewport rows and input modes for reconnects', async () => {
+  const term = new Terminal({ cols: 30, rows: 4, scrollback: 30, allowProposedApi: true });
+  const replay = new Terminal({ cols: 30, rows: 4, scrollback: 30, allowProposedApi: true });
+  const write = (target, data) => new Promise((resolve) => target.write(data, resolve));
+  try {
+    await write(term, Array.from({ length: 8 }, (_, i) => `line-${i}`).join('\r\n') + '\r\n');
+    await write(term, '\x1b[?2004h\x1b[?1h\x1b[?66h\x1b[?1004h\x1b[?1002h');
+    await write(replay, serializeTerminalSnapshot(term));
+    assert.equal(replay.modes.bracketedPasteMode, true);
+    assert.equal(replay.modes.applicationCursorKeysMode, true);
+    assert.equal(replay.modes.applicationKeypadMode, true);
+    assert.equal(replay.modes.sendFocusMode, true);
+    assert.equal(replay.modes.mouseTrackingMode, 'drag');
+    await write(term, 'NEXT');
+    await write(replay, 'NEXT');
+    assert.equal(term.buffer.active.getLine(term.buffer.active.baseY + term.buffer.active.cursorY).translateToString(true), 'NEXT');
+    assert.equal(replay.buffer.active.getLine(replay.buffer.active.baseY + replay.buffer.active.cursorY).translateToString(true), 'NEXT');
+  } finally { term.dispose(); replay.dispose(); }
+});
+
+test('an empty alternate screen snapshot preserves the screen and paste mode', async () => {
+  const term = new Terminal({ cols: 20, rows: 4, allowProposedApi: true });
+  const replay = new Terminal({ cols: 20, rows: 4, allowProposedApi: true });
+  try {
+    await write(term, '\x1b[?1049h');
+    await write(replay, serializeTerminalSnapshot(term));
+    assert.equal(replay.buffer.active.type, 'alternate');
+    await write(term, '\x1b[?2004h');
+    await write(replay, serializeTerminalSnapshot(term));
+    assert.equal(replay.modes.bracketedPasteMode, true);
+    await write(term, 'NEXT'); await write(replay, 'NEXT');
+    assert.equal(replay.buffer.active.getLine(0).translateToString(true), term.buffer.active.getLine(0).translateToString(true));
+  } finally { term.dispose(); replay.dispose(); }
+});
