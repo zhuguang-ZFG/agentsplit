@@ -503,6 +503,7 @@ let githubNotificationsRequest = null;
 let projectSearchTimer = null;
 let workspaceSyncTimer = null;
 let workspaceSyncQueue = Promise.resolve();
+const restoringProjectWorkspaces = new Set();
 let resourcePollTimer = null;
 let resourcePolling = false;
 let windowFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
@@ -878,6 +879,7 @@ function projectWorkspacePayload(projectPath) {
 
 function persistProjectWorkspaceNow(projectPath = state.projectPath, { allowEmpty = false } = {}) {
   if (!state.ready || !projectPath) return Promise.resolve(null);
+  if (restoringProjectWorkspaces.has(normalizeProjectKey(projectPath))) return Promise.resolve(null);
   const payload = projectWorkspacePayload(projectPath);
   // Switching to a project whose panes are not running must not overwrite a
   // saved snapshot with an empty layout before the user can restore it.
@@ -969,27 +971,59 @@ async function hydrateProjectWorkspace(target) {
 }
 
 async function restoreProjectWorkspacePanes(workspace, targetPath) {
+  const target = targetPath || state.projectPath || state.defaultCwd || '';
+  const key = normalizeProjectKey(target);
+  if (key !== normalizeProjectKey(state.projectPath || state.defaultCwd || '')) {
+    showToast({ tone: 'info', title: '工程已切换', text: '请回到原工程后再恢复窗格。' });
+    return false;
+  }
+  if (restoringProjectWorkspaces.has(key)) return false;
+  restoringProjectWorkspaces.add(key);
+  try {
+    return await restoreProjectWorkspacePanesNow(workspace, target);
+  } catch (err) {
+    showToast({ tone: 'error', title: '恢复工程窗格失败', text: err?.message || '未知错误' });
+    return false;
+  } finally {
+    restoringProjectWorkspaces.delete(key);
+  }
+}
+
+function requireCurrentProject(target) {
+  if (normalizeProjectKey(target) !== normalizeProjectKey(state.projectPath || state.defaultCwd || '')) {
+    throw new Error('工程已切换，操作已停止，请回到原工程后重试。');
+  }
+}
+
+async function closeWorkspacePane(paneId) {
+  try {
+    await apiFetch(`/api/panes/${encodeURIComponent(paneId)}`, { method: 'DELETE' });
+  } catch (err) {
+    if (err?.status !== 404) throw err;
+  }
+  if (state.panes.has(paneId)) removePaneLocally(paneId);
+}
+
+async function restoreProjectWorkspacePanesNow(workspace, targetPath) {
   if (!workspace || !Array.isArray(workspace.panes) || !workspace.panes.length) {
     showToast({ tone: 'info', title: '没有可恢复的窗格', text: '当前工程尚未保存窗格快照，先打开窗格后会自动保存。' });
     return false;
   }
-  const busyPane = activePanes().find((pane) => pane.agent);
+  const targetPanes = Array.from(state.panes.values()).filter((pane) => paneBelongsToProject(pane, targetPath));
+  const busyPane = targetPanes.find((pane) => pane.agent);
   if (busyPane && !window.confirm('恢复该工程的窗格会关闭当前工程的所有窗格，运行中的 Agent 会话可能结束。继续？')) {
     return false;
   }
-  for (const paneId of activePaneIds()) {
-    try {
-      await apiFetch(`/api/panes/${encodeURIComponent(paneId)}`, { method: 'DELETE' });
-    } catch {
-      // Pane may already be gone.
-    }
-    if (state.panes.has(paneId)) removePaneLocally(paneId);
+  for (const pane of targetPanes) {
+    requireCurrentProject(targetPath);
+    await closeWorkspacePane(pane.id);
   }
   const idMap = new Map();
   const spawned = [];
   let failed = 0;
   let firstError = '';
   for (const descriptor of workspace.panes) {
+    requireCurrentProject(targetPath);
     try {
       const { pane } = await apiFetch('/api/panes', {
         method: 'POST',
@@ -1005,17 +1039,16 @@ async function restoreProjectWorkspacePanes(workspace, targetPath) {
       });
       idMap.set(descriptor.id, pane.id);
       spawned.push(pane);
+      if (!state.panes.has(pane.id)) upsertPane(pane);
     } catch (err) {
       failed++;
       if (!firstError) firstError = err?.message || '启动失败';
     }
   }
+  requireCurrentProject(targetPath);
   if (!spawned.length) {
     showToast({ tone: 'error', title: '恢复工程窗格失败', text: firstError || '保存的窗格无法启动' });
     return false;
-  }
-  for (const pane of spawned) {
-    if (!state.panes.has(pane.id)) upsertPane(pane);
   }
   const liveIds = spawned.map((pane) => pane.id);
   const mapped = mapLayoutPaneIds(workspace.layout, idMap);
@@ -6049,6 +6082,7 @@ function openFilePreviewModal(relPath, line = 1) {
         if (targetEl) setTimeout(() => targetEl.scrollIntoView({ block: 'center' }), 0);
       };
       const requestCancel = () => {
+        if (saving) return;
         const textarea = bodyEl.querySelector('#file-edit-content');
         if (!textarea) {
           renderPreview();
@@ -6078,6 +6112,7 @@ function openFilePreviewModal(relPath, line = 1) {
         renderPreview();
       };
       guardClose = () => {
+        if (saving) return false;
         const textarea = bodyEl.querySelector('#file-edit-content');
         if (!textarea || !fileData || textarea.value === normalizedFileContent()) return true;
         const wasArmed = discardArmed;
@@ -6171,6 +6206,7 @@ function openFilePreviewModal(relPath, line = 1) {
         return data;
       };
       const reloadFromDisk = async () => {
+        if (saving) return;
         try {
           await fetchFile();
           if (canEdit()) {
@@ -6229,10 +6265,17 @@ function openFilePreviewModal(relPath, line = 1) {
             binary: false,
           };
           saving = false;
-          renderPreview();
+          const hasNewDraft = textarea.isConnected && textarea.value !== draftContent;
+          if (hasNewDraft) {
+            saveBtn.disabled = false;
+            saveBtn.textContent = '保存';
+            updateEditHint(textarea, bodyEl.querySelector('#file-edit-hint'));
+          } else {
+            renderPreview();
+          }
           showToast({
             tone: 'success',
-            title: '文件已保存',
+            title: hasNewDraft ? '已保存，仍有新的修改待保存' : '文件已保存',
             text: `${relPath} · ${formatFileSize(result.size)}`,
             timeout: 2600,
           });
@@ -9894,6 +9937,7 @@ function openGithubProjectModal() {
           } else if (!data.diff) {
             diffBody.innerHTML = '<div class="project-empty">没有可显示的 Diff（文件可能未修改或已无差异）</div>';
           } else {
+            activeChange.diffHash = data.diffHash;
             const canHunk = !activeChange.untracked;
             const diffHtml = canHunk
               ? renderDiffWithHunkActions(data.diff, { action: staged ? 'unstage' : 'stage' })
@@ -10145,6 +10189,7 @@ function openGithubProjectModal() {
                 path: projectPath,
                 file: snapshot.path,
                 hunkIndex: Number(hunkBtn.dataset.hunkIndex),
+                expectedDiffHash: snapshot.diffHash,
                 reverse: action === 'unstage',
               },
             });
@@ -10174,6 +10219,7 @@ function openGithubProjectModal() {
             }
           } catch (err) {
             hunkBtn.disabled = false;
+            if (err?.code === 'DIFF_CHANGED' && activeChange?.path === snapshot.path) openChangeDiff(snapshot, viewStaged);
             showToast({ tone: 'error', title: 'Hunk 操作失败', text: err?.message || '未知错误', timeout: 4800 });
           }
           return;
@@ -15466,21 +15512,12 @@ function validateTemplateAdapters(specs) {
   }
 }
 
-async function closeAllPanesForTemplate() {
+async function closeAllPanesForTemplate(projectPath = state.projectPath || state.defaultCwd || '') {
   for (const id of activePaneIds()) {
-    try {
-      await apiFetch(`/api/panes/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    } catch {
-      // Pane may already be gone.
-    }
-    if (!state.panes.has(id)) continue;
-    disposeView(id);
-    state.panes.delete(id);
-    state.lastSeq.delete(id);
-    state.suspendedOutputPanes.delete(id);
-    clearPendingForPane(id);
-    state.prevStatus.delete(id);
+    requireCurrentProject(projectPath);
+    await closeWorkspacePane(id);
   }
+  requireCurrentProject(projectPath);
   clearPendingSpawn();
   state.layout = null;
   state.focusedPaneId = null;
@@ -15488,19 +15525,20 @@ async function closeAllPanesForTemplate() {
   renderWorkspace();
 }
 
-async function spawnTemplatePanes(specs) {
+async function spawnTemplatePanes(specs, projectPath = state.projectPath || state.defaultCwd || '') {
   const createdIds = [];
   try {
     for (const spec of specs) {
-      const candidates = uniqueStrings([spec.cwd, state.projectPath, state.defaultCwd].filter(Boolean));
+      const candidates = uniqueStrings([spec.cwd, projectPath, state.defaultCwd].filter(Boolean));
       let pane = null;
       let lastErr = null;
       for (const cwd of candidates) {
+        requireCurrentProject(projectPath);
         try {
           const body = {
             adapterId: spec.adapterId || 'shell',
             cwd,
-            projectPath: state.projectPath || state.defaultCwd || cwd,
+            projectPath: projectPath || cwd,
             title: spec.title || undefined,
           };
           if ((spec.adapterId || 'shell') === 'shell' && spec.shellProfileId) {
@@ -15523,21 +15561,19 @@ async function spawnTemplatePanes(specs) {
       if (!pane) throw lastErr || new Error(`无法启动窗格（${spec.adapterId || 'shell'}）`);
       createdIds.push(pane.id);
       if (!state.panes.has(pane.id)) {
-        state.panes.set(pane.id, pane);
-        state.prevStatus.set(pane.id, pane.status);
+        upsertPane(pane);
       }
     }
+    requireCurrentProject(projectPath);
     return createdIds;
   } catch (err) {
     for (const id of createdIds) {
       try {
-        await apiFetch(`/api/panes/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      } catch {
-        // ignore
+        await closeWorkspacePane(id);
+      } catch (closeError) {
+        // Keep failed cleanup panes visible so they can be closed or retried.
+        throw new Error(`${err?.message || '启动模板失败'}；清理窗格失败：${closeError?.message || closeError}`);
       }
-      disposeView(id);
-      state.panes.delete(id);
-      state.prevStatus.delete(id);
     }
     throw err;
   }
@@ -15567,6 +15603,7 @@ function finishAppendedTemplateLayout(layoutTree, createdIds, existingLayout) {
 }
 
 async function applyLayoutTemplate(template, { append = false } = {}) {
+  const projectPath = state.projectPath || state.defaultCwd || '';
   const specs = collectTemplateLeaves(template?.layout);
   if (!specs.length) throw new Error('模板没有窗格');
   if (specs.length > state.maxPanes) {
@@ -15579,16 +15616,19 @@ async function applyLayoutTemplate(template, { append = false } = {}) {
   validateTemplateAdapters(specs);
   if (append) {
     const existingLayout = state.layout;
-    const createdIds = await spawnTemplatePanes(specs);
+    const createdIds = await spawnTemplatePanes(specs, projectPath);
+    requireCurrentProject(projectPath);
     finishAppendedTemplateLayout(template.layout, createdIds, existingLayout);
     return;
   }
   const previousLayout = captureTemplateLayout();
-  await closeAllPanesForTemplate();
+  await closeAllPanesForTemplate(projectPath);
   try {
-    const createdIds = await spawnTemplatePanes(specs);
+    const createdIds = await spawnTemplatePanes(specs, projectPath);
+    requireCurrentProject(projectPath);
     finishTemplateLayout(template.layout, createdIds);
   } catch (err) {
+    requireCurrentProject(projectPath);
     const previousSpecs = collectTemplateLeaves(previousLayout);
     if (!previousSpecs.length) {
       state.layout = reconcileLayout(state.layout, activePaneIds());
@@ -15596,8 +15636,9 @@ async function applyLayoutTemplate(template, { append = false } = {}) {
       throw err;
     }
     try {
-      await closeAllPanesForTemplate();
-      const restoredIds = await spawnTemplatePanes(previousSpecs);
+      await closeAllPanesForTemplate(projectPath);
+      const restoredIds = await spawnTemplatePanes(previousSpecs, projectPath);
+      requireCurrentProject(projectPath);
       finishTemplateLayout(previousLayout, restoredIds);
     } catch (rollbackErr) {
       throw new Error(

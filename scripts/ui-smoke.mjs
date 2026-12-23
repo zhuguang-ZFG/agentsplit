@@ -643,6 +643,47 @@ async function main() {
     );
     await evaluate(cdp, `document.getElementById('file-preview-edit')?.click()`);
     await waitForEval(cdp, `Boolean(document.getElementById('file-edit-content'))`, Boolean, 4000, 'file editor mode');
+    // Delay saves to verify browser drafts without modifying the source file.
+    await evaluate(cdp, `(() => {
+      window.__editorFetch = window.fetch;
+      window.__editorSaves = [];
+      window.fetch = (url, options) => {
+        if (url === '/api/project/file' && options?.method === 'PUT') {
+          window.__editorSaves.push(JSON.parse(options.body));
+          return new Promise(resolve => {
+            window.__finishEditorSave = () => resolve(new Response(JSON.stringify({
+              hash: 'ui-save-' + window.__editorSaves.length,
+              size: window.__editorSaves.at(-1).content.length, mtimeMs: Date.now(),
+            }), { status: 200 }));
+          });
+        }
+        return window.__editorFetch(url, options);
+      };
+      const ta = document.getElementById('file-edit-content');
+      ta.value += ' first saved edit';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('file-preview-save').click();
+      ta.value += ' later unsaved edit';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('.modal-foot [data-modal-close]').click();
+      if (!document.getElementById('file-edit-content')) throw new Error('save-in-progress editor closed');
+      window.__finishEditorSave();
+    })()`);
+    await waitForEval(
+      cdp,
+      `(() => ({ draft: document.getElementById('file-edit-content')?.value, hint: document.getElementById('file-edit-hint')?.textContent }))()`,
+      (value) => value?.draft?.endsWith(' later unsaved edit') && value.hint.includes('已修改'),
+      4000,
+      'typing during save remains an unsaved draft',
+    );
+    await evaluate(cdp, `(() => {
+      document.getElementById('file-preview-save').click();
+      if (window.__editorSaves[1]?.expectedHash !== 'ui-save-1') throw new Error('second save used a stale disk hash');
+      window.__finishEditorSave();
+      window.fetch = window.__editorFetch;
+    })()`);
+    await waitForEval(cdp, `!document.getElementById('file-edit-content')`, Boolean, 4000, 'second save exits editor');
+    await evaluate(cdp, `document.getElementById('file-preview-edit')?.click()`);
     await evaluate(
       cdp,
       `(() => {

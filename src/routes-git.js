@@ -224,6 +224,7 @@ export async function handleGitApiRoute({
       const target = resolveWorkingDirectory(body.path || defaultCwd, defaultCwd);
       const data = await applyFileHunk(target, body.file, body.hunkIndex, {
         reverse: body.reverse === true,
+        expectedDiffHash: body.expectedDiffHash,
         env,
         run,
       });

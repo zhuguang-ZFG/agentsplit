@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -825,7 +826,8 @@ test('applyFileHunk applies a single hunk to index and supports reverse unstagin
     throw new Error(`unexpected ${args.join(' ')}`);
   };
   try {
-    const staged = await applyFileHunk(repo, 'a.txt', 1, { env: {}, run });
+    const expectedDiffHash = createHash('sha256').update(diffText).digest('hex');
+    const staged = await applyFileHunk(repo, 'a.txt', 1, { env: {}, run, expectedDiffHash });
     assert.equal(staged.ok, true);
     assert.equal(staged.hunkIndex, 1);
     const applyCall = calls.find((call) => call.args[0] === 'apply');
@@ -835,7 +837,7 @@ test('applyFileHunk applies a single hunk to index and supports reverse unstagin
     assert.ok(applyCall.opts.input.includes('diff --git a/a.txt b/a.txt'));
 
     calls.length = 0;
-    const unstaged = await applyFileHunk(repo, 'a.txt', 0, { reverse: true, env: {}, run });
+    const unstaged = await applyFileHunk(repo, 'a.txt', 0, { reverse: true, env: {}, run, expectedDiffHash });
     assert.equal(unstaged.reverse, true);
     const diffCall = calls.find((call) => call.args[0] === 'diff');
     assert.ok(diffCall.args.includes('--cached'));
@@ -843,7 +845,7 @@ test('applyFileHunk applies a single hunk to index and supports reverse unstagin
     assert.ok(reverseCall.args.includes('--reverse'));
 
     await assert.rejects(
-      applyFileHunk(repo, 'a.txt', 9, { env: {}, run }),
+      applyFileHunk(repo, 'a.txt', 9, { env: {}, run, expectedDiffHash }),
       (err) => err.status === 400 && err.code === 'INVALID_HUNK',
     );
     await assert.rejects(
@@ -855,7 +857,7 @@ test('applyFileHunk applies a single hunk to index and supports reverse unstagin
       throw new Error('unexpected');
     };
     await assert.rejects(
-      applyFileHunk(repo, 'a.txt', 0, { env: {}, run: noHunkRun }),
+      applyFileHunk(repo, 'a.txt', 0, { env: {}, run: noHunkRun, expectedDiffHash: createHash('sha256').update('').digest('hex') }),
       (err) => err.status === 409 && err.code === 'NO_HUNKS',
     );
     const conflictRun = async (command, args) => {
@@ -864,7 +866,7 @@ test('applyFileHunk applies a single hunk to index and supports reverse unstagin
       throw new Error('unexpected');
     };
     await assert.rejects(
-      applyFileHunk(repo, 'a.txt', 0, { env: {}, run: conflictRun }),
+      applyFileHunk(repo, 'a.txt', 0, { env: {}, run: conflictRun, expectedDiffHash }),
       (err) => err.status === 409 && err.code === 'HUNK_APPLY_FAILED',
     );
   } finally {

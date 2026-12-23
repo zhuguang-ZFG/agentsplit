@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -512,6 +513,7 @@ export async function getProjectFileDiff(
     }
   }
 
+  const diffHash = crypto.createHash('sha256').update(diff).digest('hex');
   const cut = truncateUtf8(diff, Math.max(64, maxBytes));
   diff = cut.text;
   if (cut.truncated) truncated = true;
@@ -520,6 +522,7 @@ export async function getProjectFileDiff(
     gitRoot,
     file: rel,
     staged: wantStaged,
+    diffHash,
     diff,
     binary,
     truncated,
@@ -675,6 +678,22 @@ export async function unstageFile(rawPath, file, { env = process.env, run = defa
       timeout: 15000,
     });
   } catch (err) {
+    // An unborn branch has no HEAD for restore to use as its source. Removing
+    // only the index entry also preserves edits made since the file was added.
+    try {
+      await run(gitCommand(env), ['rev-parse', '--verify', '--quiet', 'HEAD'], { env, cwd: gitRoot, timeout: 10000 });
+    } catch (headError) {
+      if (headError?.code === 1) {
+        try {
+          await run(gitCommand(env), ['rm', '--cached', '-f', '--', rel], {
+            env: literalPathspecEnv(env), cwd: gitRoot, timeout: 15000,
+          });
+          return listProjectChanges(projectPath, { env, run });
+        } catch (removeError) {
+          throw httpError(502, `取消暂存失败：${commandFailure(removeError)}`, 'GIT_FAILED');
+        }
+      }
+    }
     throw httpError(502, `取消暂存失败：${commandFailure(err)}`, 'GIT_FAILED');
   }
   return listProjectChanges(projectPath, { env, run });
@@ -1136,13 +1155,16 @@ export async function applyFileHunk(
   rawPath,
   file,
   hunkIndex,
-  { reverse = false, env = process.env, run = defaultRun } = {},
+  { reverse = false, expectedDiffHash, env = process.env, run = defaultRun } = {},
 ) {
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
   const { rel } = await normalizeRelativeFile(gitRoot, file, { followFinal: true, env, run });
   const index = Number(hunkIndex);
   if (!Number.isInteger(index) || index < 0) {
     throw httpError(400, 'Hunk 索引不合法', 'INVALID_HUNK');
+  }
+  if (typeof expectedDiffHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedDiffHash)) {
+    throw httpError(409, '请刷新 Diff 后重新选择变更块', 'DIFF_CHANGED');
   }
   const diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv'];
   if (reverse) diffArgs.push('--cached');
@@ -1157,6 +1179,9 @@ export async function applyFileHunk(
     diffStdout = res.stdout || '';
   } catch (err) {
     throw httpError(502, `读取 Diff 失败：${commandFailure(err)}`, 'DIFF_FAILED');
+  }
+  if (crypto.createHash('sha256').update(diffStdout).digest('hex') !== expectedDiffHash) {
+    throw httpError(409, '文件变更已更新，请查看最新 Diff 后重新选择变更块', 'DIFF_CHANGED');
   }
   const { header, hunks } = splitUnifiedDiff(diffStdout);
   if (!hunks.length) throw httpError(409, '当前文件没有可应用的 Change Hunk', 'NO_HUNKS');

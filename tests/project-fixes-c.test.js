@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readProjectFile, writeProjectFile, searchProjectFiles, filterRgOutput } from '../src/project-files.js';
-import { applyFileHunk } from '../src/git-changes.js';
+import { applyFileHunk, getProjectFileDiff } from '../src/git-changes.js';
 import { parseNetstatOutput } from '../src/ports.js';
 import { readProjectScripts, resolveProjectScript } from '../src/project-scripts.js';
 import { findExecutable } from '../src/catalog.js';
@@ -141,12 +141,14 @@ test('applyFileHunk stages a single hunk of a CRLF file in a real repository', {
     fs.writeFileSync(path.join(repo, 'a.txt'), `${lines.join('\r\n')}\r\n`);
 
     const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
-    await applyFileHunk(repo, 'a.txt', 1, { env });
+    const preview = await getProjectFileDiff(repo, 'a.txt', { env });
+    await applyFileHunk(repo, 'a.txt', 1, { env, expectedDiffHash: preview.diffHash });
     const staged = git(repo, ['diff', '--cached', '--', 'a.txt']);
     assert.match(staged, /\+changed19\r/);
     assert.doesNotMatch(staged, /changed2/);
 
-    await applyFileHunk(repo, 'a.txt', 0, { reverse: true, env });
+    const stagedPreview = await getProjectFileDiff(repo, 'a.txt', { env, staged: true });
+    await applyFileHunk(repo, 'a.txt', 0, { reverse: true, env, expectedDiffHash: stagedPreview.diffHash });
     assert.equal(git(repo, ['diff', '--cached', '--', 'a.txt']), '');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
