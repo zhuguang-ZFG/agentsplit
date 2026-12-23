@@ -16626,8 +16626,7 @@ function openProjectPickerFromTopbar() {
   openProjectPicker({
     initialPath: state.projectPath || state.defaultCwd || state.home,
     selectLabel: '使用此目录并继续',
-    subtitle:
-      '选择本机工程文件夹，或从 GitHub 克隆仓库；确认后设为当前工程：已有运行中的窗格会直接显示，空工程则打开启动器。',
+    subtitle: '选择本机文件夹或从 GitHub 克隆仓库，确认后切换当前工程。',
     onSelect: (selected) => switchToProjectWorkspace(selected),
   });
 }
@@ -16897,17 +16896,16 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
   const sep = state.platform === 'win32' ? '\\' : '/';
   const homeBase = String(state.home || state.defaultCwd || '').replace(/[\\/]+$/, '');
   const defaultCloneDir = homeBase ? `${homeBase}${sep}projects` : 'projects';
-  const description =
-    subtitle || '选择本机工程文件夹，或从 GitHub 克隆仓库；确认后会设为当前工程，并在该目录中启动智能体或终端。';
+  const description = subtitle || '选择本机文件夹，或从 GitHub 克隆仓库。确认后切换当前工程。';
   const html = `
     ${modalHeader('选择工程', description)}
     <div class="modal-body">
       <div class="picker-tabs" role="tablist" aria-label="工程来源">
-        <button class="picker-tab is-active" type="button" role="tab" aria-selected="true" data-picker-tab="local">本机目录</button>
-        <button class="picker-tab" type="button" role="tab" aria-selected="false" data-picker-tab="github">GitHub 仓库</button>
+        <button class="picker-tab is-active" id="picker-tab-local" type="button" role="tab" aria-selected="true" aria-controls="picker-panel-local" data-picker-tab="local">本机目录</button>
+        <button class="picker-tab" id="picker-tab-github" type="button" role="tab" aria-selected="false" aria-controls="picker-panel-github" tabindex="-1" data-picker-tab="github">GitHub 仓库</button>
       </div>
-      <div class="picker-panel" data-picker-panel="local">
-      <label class="form-label" for="project-path"><span>工程目录</span><span class="hint">输入路径后按 Enter 可浏览</span></label>
+      <div class="picker-panel" id="picker-panel-local" role="tabpanel" aria-labelledby="picker-tab-local" data-picker-panel="local">
+      <label class="form-label" for="project-path"><span>工程目录</span><span class="hint">输入路径后按 Enter 浏览</span></label>
       <div class="cwd-row">
         <input class="text-input" id="project-path" type="text" value="${esc(startPath)}" spellcheck="false" autocomplete="off" placeholder="例如 D:\\projects\\my-app" />
         <button class="btn" type="button" id="project-native" hidden>系统文件夹…</button>
@@ -16931,7 +16929,7 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
         </div>
       </div>
       </div>
-      <div class="picker-panel" data-picker-panel="github" hidden>
+      <div class="picker-panel" id="picker-panel-github" role="tabpanel" aria-labelledby="picker-tab-github" data-picker-panel="github" hidden>
         <label class="form-label" for="gh-repo"><span>仓库地址</span><span class="hint">https://github.com/owner/repo、git@github.com:owner/repo.git 或 owner/repo</span></label>
         <div class="cwd-row">
           <input class="text-input" id="gh-repo" type="text" value="" spellcheck="false" autocomplete="off" placeholder="owner/repo 或 https://github.com/owner/repo" />
@@ -16940,7 +16938,7 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
         <label class="form-label" for="gh-dir"><span>克隆到目录</span><span class="hint">会在该目录下创建 &lt;仓库名&gt; 子文件夹</span></label>
         <input class="text-input" id="gh-dir" type="text" value="${esc(defaultCloneDir)}" spellcheck="false" autocomplete="off" placeholder="${esc(defaultCloneDir)}" />
         <div class="form-error" id="gh-error" hidden></div>
-        <div class="form-label"><span>搜索 GitHub 仓库</span><span class="hint">支持名称、owner、language、topic 等 GitHub 搜索语法</span></div>
+        <div class="form-label"><span>搜索 GitHub 仓库</span><span class="hint">支持名称、owner、language、topic 等语法</span></div>
         <div class="cwd-row">
           <input class="text-input" id="gh-repo-search" type="text" placeholder="例如 cli language:javascript" spellcheck="false" autocomplete="off" />
           <select class="text-input gh-sort-select" id="gh-sort" aria-label="GitHub 仓库搜索排序">
@@ -16948,8 +16946,8 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
           </select>
           <button class="btn btn-mini" type="button" id="gh-search-btn">搜索</button>
         </div>
-        <div class="gh-recommend-row" id="gh-recommend-row" role="group" aria-label="GitHub 高星推荐">
-          <span class="window-hint">高星推荐：</span>
+        <div class="gh-recommend-row" id="gh-recommend-row" role="group" aria-label="GitHub 主题快捷筛选">
+          <span class="window-hint">按主题筛选：</span>
           ${GITHUB_RECOMMENDATION_PRESETS.map((preset) => `<button class="chip-btn" type="button" data-gh-preset="${esc(preset.id)}" title="${esc(preset.hint || preset.query)}">${esc(preset.label)}</button>`).join('')}
         </div>
         <div class="form-error" id="gh-search-error" hidden></div>
@@ -17040,7 +17038,7 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
         const searching = ghMode === 'search';
         ghReposLabelEl.textContent = searching
           ? ghPresetLabel
-            ? `高星推荐 · ${ghPresetLabel}`
+            ? `主题筛选 · ${ghPresetLabel}`
             : 'GitHub 仓库搜索结果'
           : '我的 GitHub 仓库';
         ghRefreshBtn.hidden = searching;
@@ -17135,22 +17133,24 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
           if (modal.isConnected) renderGithubRepos();
         }
       };
-      const switchTab = (tab) => {
+      const switchTab = (tab, { focusTab = false } = {}) => {
         activeTab = tab === 'github' ? 'github' : 'local';
         for (const item of tabs) {
           const on = item.dataset.pickerTab === activeTab;
           item.classList.toggle('is-active', on);
           item.setAttribute('aria-selected', on ? 'true' : 'false');
+          item.tabIndex = on ? 0 : -1;
         }
         for (const panel of panels) panel.hidden = panel.dataset.pickerPanel !== activeTab;
         confirmBtn.hidden = activeTab !== 'local';
         ghCloneBtn.hidden = activeTab !== 'github';
         if (activeTab === 'github') {
           if (!ghLoaded && !ghLoading) loadGithubRepos(false);
-          ghRepoInput.focus();
-        } else {
+          if (!focusTab) ghRepoInput.focus();
+        } else if (!focusTab) {
           input.focus();
         }
+        if (focusTab) tabs.find((item) => item.dataset.pickerTab === activeTab)?.focus();
       };
       const cloneGithubRepoFromUi = async () => {
         if (ghBusy) return;
@@ -17383,7 +17383,19 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
           navigateTo(input.value);
         }
       });
-      tabs.forEach((tabBtn) => tabBtn.addEventListener('click', () => switchTab(tabBtn.dataset.pickerTab)));
+      tabs.forEach((tabBtn, index) => {
+        tabBtn.addEventListener('click', () => switchTab(tabBtn.dataset.pickerTab));
+        tabBtn.addEventListener('keydown', (event) => {
+          let nextIndex = -1;
+          if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+          else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+          else if (event.key === 'Home') nextIndex = 0;
+          else if (event.key === 'End') nextIndex = tabs.length - 1;
+          if (nextIndex < 0) return;
+          event.preventDefault();
+          switchTab(tabs[nextIndex].dataset.pickerTab, { focusTab: true });
+        });
+      });
       ghRepoInput.addEventListener('input', () => {
         ghSelectedRepo = '';
         setGhError('');

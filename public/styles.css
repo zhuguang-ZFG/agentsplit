@@ -259,8 +259,8 @@ button {
 .project-browse-path {
   padding: 6px 8px;
   margin-bottom: 6px;
-  border-radius: 7px;
-  background: rgba(7, 10, 15, 0.55);
+  border-radius: 5px;
+  background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--text-dim);
   font-family: var(--font-mono);
@@ -12203,6 +12203,17 @@ kbd {
     box-shadow: none;
   }
 
+  .project-item,
+  .dir-row {
+    border-radius: 4px;
+  }
+
+  .project-item:hover:not(.is-selected),
+  .dir-row:hover {
+    border-color: var(--border);
+    background: var(--surface-2);
+  }
+
   .project-item-icon {
     background: var(--accent-soft);
     color: var(--accent-strong);
@@ -12228,6 +12239,15 @@ kbd {
   .picker-tabs {
     border-radius: 5px;
     background: var(--surface-2);
+  }
+
+  .picker-tab {
+    border-radius: 3px;
+  }
+
+  .picker-tab:hover {
+    background: var(--surface-3);
+    color: var(--text);
   }
 
   .picker-tab.is-active {
