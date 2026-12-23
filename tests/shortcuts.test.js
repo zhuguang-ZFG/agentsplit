@@ -69,7 +69,7 @@ test('default shortcuts cover quick shell and pane navigation', () => {
   );
 });
 
-test('eventToShortcut uses physical key codes so shifted digits and Alt characters still match', () => {
+test('eventToShortcut handles shifted digits, Alt characters and non-QWERTY key labels', () => {
   assert.equal(
     matchesShortcut(
       { key: '!', code: 'Digit1', ctrlKey: true, shiftKey: true },
@@ -97,5 +97,20 @@ test('eventToShortcut uses physical key codes so shifted digits and Alt characte
       'Ctrl+Shift+P',
     ),
     true,
+  );
+  // A non-QWERTY layout's printed key label wins over the physical code.
+  assert.equal(
+    matchesShortcut(
+      { key: 'p', code: 'KeyK', ctrlKey: true, shiftKey: true },
+      'Ctrl+Shift+P',
+    ),
+    true,
+  );
+  assert.equal(
+    matchesShortcut(
+      { key: 'p', code: 'KeyK', ctrlKey: true, shiftKey: true },
+      'Ctrl+Shift+K',
+    ),
+    false,
   );
 });

@@ -34,12 +34,13 @@ function desktop() {
     requestDaemonShutdown: async info => { shutdowns.push(info.pid); return true; },
     autoUpdater: { quitAndInstall() {} }, loadAutoUpdater: async () => null,
     setInterval(fn) { tick = fn; return { unref() {} }; },
+    clearInterval() {},
     setTimeout(fn) { timers.push(fn); },
   });
   ctx.setUpdateState = patch => Object.assign(ctx.updateState, patch);
   ctx.updateSnapshot = () => ({ ...ctx.updateState });
   vm.runInContext(
-    section(desktopSource, 'function startDaemonWatchdog()', 'async function stopDaemonProcess()') +
+    section(desktopSource, 'function startDaemonWatchdog()', 'function applyGlobalShortcuts(enabled)') +
     section(desktopSource, 'async function installUpdate()', 'function broadcastWindowState()') +
     ';startDaemonWatchdog();', ctx);
   return { ctx, tick: () => tick(), loads, timers, shutdowns, recoveries: () => recoveries };
@@ -98,6 +99,34 @@ test('installation waits for an already-spawning daemon and shuts down its final
   await Promise.all([recovery, installing]);
   assert.deepEqual(h.shutdowns, [456]);
   assert.equal(h.ctx.daemonMaintenance, 'scheduled');
+});
+
+test('stopping the daemon waits for an in-flight recovery and shuts down the final PID', async () => {
+  const h = desktop();
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  let info = null;
+  h.ctx.readDaemonInfo = () => info;
+  h.ctx.ensureDaemonServer = async () => {
+    started.resolve();
+    await gate.promise;
+    info = { pid: 789 };
+    return { url: 'http://127.0.0.1:4321/#token=recovered', baseUrl: 'http://127.0.0.1:4321' };
+  };
+  const recovery = h.tick();
+  await started.promise;
+  let stopSettled = false;
+  const stopping = h.ctx.stopDaemonProcess().then((result) => {
+    stopSettled = true;
+    return result;
+  });
+  await Promise.resolve();
+  assert.equal(stopSettled, false, 'stop must wait while recovery is spawning a daemon');
+  gate.resolve();
+  const [result] = await Promise.all([stopping, recovery]);
+  assert.equal(result.ok, true);
+  assert.deepEqual(h.shutdowns, [789]);
+  assert.equal(h.ctx.quitting, true);
 });
 
 test('installation during an awaited health probe prevents a later recovery spawn', async () => {

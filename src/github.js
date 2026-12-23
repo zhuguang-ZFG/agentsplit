@@ -597,7 +597,9 @@ function sanitizeRemoteUrl(raw) {
     // remotes.
     return `${url.protocol}//${url.host}${url.pathname}`;
   } catch {
-    return value.split(/[?#]/)[0];
+    // Malformed URLs (e.g. invalid port) still must not expose userinfo.
+    const withoutQuery = value.split(/[?#]/)[0];
+    return withoutQuery.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, '$1');
   }
 }
 

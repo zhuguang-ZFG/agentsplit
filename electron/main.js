@@ -1082,6 +1082,16 @@ function startDaemonWatchdog() {
 
 async function stopDaemonProcess() {
   const { configDir, infoFile } = daemonContext();
+  // A watchdog recovery may already be spawning a replacement daemon. Let it
+  // settle before reading daemon.json so an explicit stop cannot leave the
+  // freshly spawned daemon running as an orphan.
+  if (daemonRecoveryInFlight) {
+    try {
+      await Promise.resolve(daemonRecoveryInFlight);
+    } catch {
+      // Recovery failures are already logged by the watchdog task.
+    }
+  }
   const info = readDaemonInfo(infoFile);
   if (!info) return { ok: false, error: '未检测到后台守护进程' };
   quitting = true;
