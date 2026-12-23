@@ -96,6 +96,7 @@ import {
   collectPaneStyledLines,
   snapshotPaneText,
   startPaneRecording,
+  stopPaneRecording,
 } from '/src/terminal-capture.js';
 import {
   collectPaneDescriptors,
@@ -140,6 +141,7 @@ const SEARCH_HISTORY_LIMIT = 10;
 const TERMINAL_SEARCH_HIGHLIGHT_LIMIT = 5000;
 const ALL_PANES_SEARCH_LIMIT = 300;
 const MAX_CLIENT_WRITE_BACKLOG = 1536 * 1024;
+const RETAINED_INACTIVE_VIEW_LIMIT = 6;
 
 const STATUS_TEXT = {
   working: '工作中',
@@ -504,6 +506,7 @@ let projectSearchTimer = null;
 let workspaceSyncTimer = null;
 let workspaceSyncQueue = Promise.resolve();
 const restoringProjectWorkspaces = new Set();
+let previousProjectPath = '';
 let resourcePollTimer = null;
 let resourcePolling = false;
 let windowFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
@@ -545,6 +548,11 @@ function ensurePaneView(paneId) {
   const view = createPaneView(paneId);
   if (view && !view.term) openTerminalForView(view);
   return view;
+}
+
+function hasLivePaneView(paneId) {
+  const view = state.terminal.get(paneId);
+  return Boolean(view && !view.disposed && view.term);
 }
 
 function atPaneLimit() {
@@ -1298,6 +1306,7 @@ function setProjectPath(target, { silent = false } = {}) {
   const changed = normalizeProjectKey(next) !== normalizeProjectKey(state.projectPath);
   if (changed) {
     // Persist the outgoing project's layout before switching context.
+    previousProjectPath = state.projectPath;
     clearTimeout(workspaceSyncTimer);
     workspaceSyncTimer = null;
     savePrefsNow();
@@ -1406,7 +1415,7 @@ function scheduleSessionsRefresh(delay = 350) {
 }
 
 function sessionsPollDelayMs() {
-  return windowFocused ? 5000 : 20000;
+  return windowFocused ? 10000 : 30000;
 }
 
 function scheduleSessionsPolling(delay = sessionsPollDelayMs()) {
@@ -3401,9 +3410,8 @@ function disposeView(paneId) {
   cancelAnimationFrame(view.scrollBottomRaf);
   view.scrollBottomRaf = 0;
   view.disposed = true;
-  clearTimeout(view.recordInitTimer);
+  stopPaneRecording(view);
   view.recordInitTimer = null;
-  clearInterval(view.recordTimer);
   view.recordTimer = null;
   clearTimeout(view.searchDebounceTimer);
   view.searchDebounceTimer = null;
@@ -4713,7 +4721,24 @@ function fitLayoutToWorkspace(node) {
 }
 
 function disposeInactivePaneViews() {
+  const currentKey = normalizeProjectKey(state.projectPath || state.defaultCwd || '');
+  const previousKey = previousProjectPath ? normalizeProjectKey(previousProjectPath) : '';
+  const keepIds = new Set();
+  if (previousKey && previousKey !== currentKey) {
+    let retained = 0;
+    for (const meta of state.panes.values()) {
+      if (retained >= RETAINED_INACTIVE_VIEW_LIMIT) break;
+      if (!state.terminal.has(meta.id)) continue;
+      if (!paneBelongsToProject(meta, previousProjectPath)) continue;
+      keepIds.add(meta.id);
+      retained += 1;
+    }
+  }
   for (const paneId of Array.from(state.terminal.keys())) {
+    if (keepIds.has(paneId)) {
+      state.suspendedOutputPanes.delete(paneId);
+      continue;
+    }
     const meta = state.panes.get(paneId);
     if (meta && paneBelongsToProject(meta)) continue;
     disposeView(paneId);
@@ -5475,20 +5500,20 @@ async function refreshPaneResources() {
 }
 
 function resourcePollDelayMs() {
-  if (!windowFocused) return 20000;
+  if (!windowFocused) return 30000;
   const panes = activePanes();
   const count = panes.length;
-  if (!count) return 15000;
+  if (!count) return 20000;
   const hasBusyPane = panes.some((pane) => pane.status === 'working' || pane.status === 'blocked');
   if (!hasBusyPane) {
-    if (count >= 9) return 16000;
-    if (count >= 5) return 12000;
-    return 10000;
+    if (count >= 9) return 20000;
+    if (count >= 5) return 16000;
+    return 12000;
   }
-  if (count >= 9) return 12000;
-  if (count >= 5) return 9000;
-  if (count >= 3) return 6000;
-  return 4000;
+  if (count >= 9) return 16000;
+  if (count >= 5) return 12000;
+  if (count >= 3) return 10000;
+  return 8000;
 }
 
 function scheduleResourcePolling(delay = resourcePollDelayMs()) {
@@ -6802,7 +6827,7 @@ function applySnapshot(panes, { initial = false } = {}) {
     }
     if (isActive) {
       ensurePaneView(meta.id);
-    } else {
+    } else if (!hasLivePaneView(meta.id)) {
       state.suspendedOutputPanes.add(meta.id);
       clearPendingForPane(meta.id);
     }
@@ -6844,8 +6869,10 @@ function insertPane(meta, { targetId = null, dir = 'row', focus = true, notifyBa
   state.panes.set(meta.id, meta);
   state.prevStatus.set(meta.id, meta.status);
   if (!paneBelongsToProject(meta)) {
-    state.suspendedOutputPanes.add(meta.id);
-    clearPendingForPane(meta.id);
+    if (!hasLivePaneView(meta.id)) {
+      state.suspendedOutputPanes.add(meta.id);
+      clearPendingForPane(meta.id);
+    }
     return;
   }
   const target = targetId && findLeaf(state.layout, targetId) ? targetId : rightmostLeaf(state.layout)?.paneId || null;
@@ -6917,8 +6944,10 @@ function upsertPane(meta) {
   state.panes.set(meta.id, meta);
   state.prevStatus.set(meta.id, meta.status);
   if (!paneBelongsToProject(meta)) {
-    state.suspendedOutputPanes.add(meta.id);
-    clearPendingForPane(meta.id);
+    if (!hasLivePaneView(meta.id)) {
+      state.suspendedOutputPanes.add(meta.id);
+      clearPendingForPane(meta.id);
+    }
     return;
   }
   ensurePaneView(meta.id);
@@ -6934,6 +6963,7 @@ function upsertPane(meta) {
 }
 
 function resetForNewServer() {
+  previousProjectPath = '';
   paneRestartRequests.clear();
   for (const id of Array.from(state.terminal.keys())) disposeView(id);
   state.paneEls.clear();
@@ -8020,7 +8050,7 @@ function openHelpModal() {
           <li><strong>工程文件与搜索</strong>：侧栏「工程文件」默认折叠，点击标题展开并按层加载目录；文件行点击在编辑器中打开，右侧 <kbd>＋</kbd> 把绝对路径插入当前终端；右键文件可先在应用内预览或直接编辑保存（带行号、冲突检测与重新加载/强制保存、可转入外部编辑器），或复制绝对/相对路径、插入相对/绝对路径、在资源管理器中显示或打开所在目录；上方搜索框可搜索文件名与内容（优先使用 ripgrep），支持区分大小写、正则（仅内容）、包含/排除路径与文件类型过滤（筛选条件随界面偏好保存），点击结果定位文件行号，<kbd>＋</kbd> 插入带行号路径。</li>
           <li><strong>工程脚本</strong>：命令面板「运行工程脚本…」读取当前工程的 <code>package.json</code> scripts、<code>deno.json(.jsonc)</code> tasks、<code>Makefile</code> 目标与 <code>justfile</code> recipes（合并展示，重复任务用 <code>make:</code> / <code>just:</code> / <code>deno:</code> 前缀 ID 区分）；<code>package.json</code> 自动识别 npm / pnpm / yarn / bun（<code>packageManager</code> 字段优先，其次 lockfile），选择任务后在新分屏 Shell 窗格中运行，并在重启/恢复窗格时保留该启动命令；脚本弹窗与命令面板保留最近运行记录，脚本窗格右键可发送 Ctrl+C 停止脚本并保留 Shell，或打开「查看监听端口」检测该窗格进程树监听的 TCP 端口并在浏览器打开。</li>
           <li><strong>GitHub 写操作</strong>：GitHub 概览内可直接新建 Issue；Issue 详情可发表评论、关闭 / 重新打开；PR 详情可切换草稿、管理标签（仓库标签自动补全）与请求审查人、按文件过滤 Diff、点击 Diff 行发表行内评论，并可选择 Merge / Squash / Rebase 合并（可选删除分支）或 Checkout 到本地；GitHub 通知支持单条标为已读、按类型/仓库/原因过滤及本地静音规则。</li>
-          <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 3 秒自动扫描该工程内正在运行的 agent。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID / PPID、工作目录、终端类型、启动时间、识别依据、父进程链（含 PID）与命令行，并复制 PID、命令行或诊断信息。侧栏标题旁 ↻ 可立即刷新；「诊断」打开分析定位诊断（进程扫描健康度状态标记、快照进程数 / 耗时、缺 cwd 候选统计、近期排除 PID、带识别依据的当前会话列表）；也可从命令面板搜索「诊断」或「刷新当前工程 Agent 扫描」。扫描异常时侧栏会提示已回退到窗格 / 标题识别，点击警告可直接打开诊断。仅展示位置，不嵌入、不接管外部进程。</li>
+          <li><strong>当前工程 Agent</strong>：选定工程后，侧栏每 10 秒自动扫描该工程内正在运行的 agent（窗口失焦后 30 秒）。本应用窗格显示为「窗格 pN」，点击即可聚焦；Windows Terminal / VS Code 等其他终端里的同工程 agent 以「外部 · PID」列出，点击可查看 PID / PPID、工作目录、终端类型、启动时间、识别依据、父进程链（含 PID）与命令行，并复制 PID、命令行或诊断信息。侧栏标题旁 ↻ 可立即刷新；「诊断」打开分析定位诊断（进程扫描健康度状态标记、快照进程数 / 耗时、缺 cwd 候选统计、近期排除 PID、带识别依据的当前会话列表）；也可从命令面板搜索「诊断」或「刷新当前工程 Agent 扫描」。扫描异常时侧栏会提示已回退到窗格 / 标题识别，点击警告可直接打开诊断。仅展示位置，不嵌入、不接管外部进程。</li>
           <li>每个窗格标题栏提供：拖动把手（拖到另一窗格中央交换位置，拖到边缘则移动到对应方向重新分屏）、向右分屏、向下分屏、最大化/还原、关闭；拖动分隔条可调整比例（双击等分，聚焦分隔条后可用方向键微调），顶栏「窗格」菜单提供等分全部窗格；启动器会记住上次选择的向右 / 向下分屏方向。新增窗格时会按窗格数自动扩展路径上的分割比例，避免出现 50/25/25 等失衡（已手动调好的比例在空间足够时保留）；窗格空间不足时自动切换为更均衡的布局，窄窗口会自动收起侧栏以免遮挡窗格。</li>
           <li><strong>Shell 类型</strong>：启动器选择 Shell 时可在系统默认、PowerShell 7、Windows PowerShell、cmd、Git Bash、WSL（按本机可用性列出）之间切换；每个 Shell 窗格的类型会随窗格状态和布局模板保存与恢复，快捷键新建 Shell 使用上次选择。</li>
           <li><strong>终端导出</strong>：窗格右键菜单或命令面板可把完整回滚缓冲区导出为 <code>.log</code>、带 ANSI 颜色的独立 HTML，或把当前会话录制帧导出为可播放/拖动进度的 HTML 回放；窗格搜索栏的 <kbd>⤓</kbd> 按钮可导出当前搜索词的全部匹配行。</li>
@@ -11166,6 +11196,30 @@ function openPullRequestModal(projectPath, number) {
       const openExternalBtn = modal.querySelector('#pr-open-external');
       let data = null;
       let loadSeq = 0;
+      let mutationBusy = false;
+      const runMutation = async (url, options) => {
+        if (mutationBusy) {
+          const busyError = new Error('操作进行中，请稍候');
+          busyError.code = 'BUSY';
+          throw busyError;
+        }
+        mutationBusy = true;
+        try {
+          return await apiFetch(url, options);
+        } finally {
+          mutationBusy = false;
+        }
+      };
+      bodyEl.addEventListener(
+        'click',
+        (event) => {
+          if (mutationBusy && event.target.closest?.('button')) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          }
+        },
+        true,
+      );
       let inlineTarget = null;
       let inlineAnchor = null;
       let pendingComments = [];
@@ -11370,7 +11424,7 @@ function openPullRequestModal(projectPath, number) {
           const nextResolved = resolveBtn.dataset.prNextResolved === '1';
           resolveBtn.disabled = true;
           try {
-            await apiFetch('/api/github/pr/thread/resolve', {
+            await runMutation('/api/github/pr/thread/resolve', {
               method: 'POST',
               body: { path: projectPath, threadId, resolved: nextResolved },
             });
@@ -11418,7 +11472,7 @@ function openPullRequestModal(projectPath, number) {
           if (errEl) errEl.hidden = true;
           replySubmitBtn.disabled = true;
           try {
-            await apiFetch('/api/github/pr/comment/reply', {
+            await runMutation('/api/github/pr/comment/reply', {
               method: 'POST',
               body: { path: projectPath, number, commentId, body: replyText },
             });
@@ -11454,7 +11508,7 @@ function openPullRequestModal(projectPath, number) {
           if (metaHint) metaHint.textContent = action === 'close' ? '正在关闭 PR…' : '正在重新打开 PR…';
           setMetaError('');
           try {
-            await apiFetch('/api/github/pr/state', {
+            await runMutation('/api/github/pr/state', {
               method: 'POST',
               body: { path: projectPath, number, state: action },
             });
@@ -11482,7 +11536,7 @@ function openPullRequestModal(projectPath, number) {
           if (metaHint) metaHint.textContent = '正在切换草稿状态…';
           setMetaError('');
           try {
-            await apiFetch('/api/github/pr/draft', {
+            await runMutation('/api/github/pr/draft', {
               method: 'POST',
               body: { path: projectPath, number, draft: nextDraft },
             });
@@ -11537,7 +11591,7 @@ function openPullRequestModal(projectPath, number) {
         setMetaError('');
         if (metaHint) metaHint.textContent = '正在更新 PR…';
         try {
-          await apiFetch('/api/github/pr/edit', { method: 'POST', body: payload });
+          await runMutation('/api/github/pr/edit', { method: 'POST', body: payload });
           showToast({ tone: 'success', title: 'Pull Request 已更新', text: successText, timeout: 2800 });
           await load();
         } catch (err) {
@@ -11967,7 +12021,7 @@ function openPullRequestModal(projectPath, number) {
           if (inlineQueueBtn) inlineQueueBtn.disabled = true;
           inlineHintEl.textContent = '正在发表行内评论…';
           try {
-            await apiFetch('/api/github/pr/comment', {
+            await runMutation('/api/github/pr/comment', {
               method: 'POST',
               body: {
                 path: projectPath,
@@ -12015,7 +12069,7 @@ function openPullRequestModal(projectPath, number) {
           submitBtn.textContent = '提交中…';
           const queuedCount = pendingComments.length;
           try {
-            await apiFetch('/api/github/pr/review', {
+            await runMutation('/api/github/pr/review', {
               method: 'POST',
               body: {
                 path: projectPath,
@@ -12064,7 +12118,7 @@ function openPullRequestModal(projectPath, number) {
           mergeBtn.disabled = true;
           mergeHintEl.textContent = '正在合并…';
           try {
-            await apiFetch('/api/github/pr/merge', {
+            await runMutation('/api/github/pr/merge', {
               method: 'POST',
               body: {
                 path: projectPath,
@@ -12089,7 +12143,7 @@ function openPullRequestModal(projectPath, number) {
           mergeHintEl.textContent = '正在 Checkout PR 分支…';
           checkoutBtn.disabled = true;
           try {
-            const result = await apiFetch('/api/github/pr/checkout', {
+            const result = await runMutation('/api/github/pr/checkout', {
               method: 'POST',
               body: { path: projectPath, number },
             });
@@ -12215,6 +12269,30 @@ function openIssueModal(projectPath, number) {
       const openExternalBtn = modal.querySelector('#issue-open-external');
       let data = null;
       let loadSeq = 0;
+      let mutationBusy = false;
+      const runMutation = async (url, options) => {
+        if (mutationBusy) {
+          const busyError = new Error('操作进行中，请稍候');
+          busyError.code = 'BUSY';
+          throw busyError;
+        }
+        mutationBusy = true;
+        try {
+          return await apiFetch(url, options);
+        } finally {
+          mutationBusy = false;
+        }
+      };
+      bodyEl.addEventListener(
+        'click',
+        (event) => {
+          if (mutationBusy && event.target.closest?.('button')) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          }
+        },
+        true,
+      );
       let keepEditOpen = false;
       openExternalBtn.addEventListener('click', () => {
         if (data?.issue?.url && /^https:\/\//i.test(data.issue.url)) openExternal(data.issue.url);
@@ -12334,7 +12412,7 @@ function openIssueModal(projectPath, number) {
             if (editHintEl) editHintEl.textContent = '正在更新 Issue…';
             if (button) button.disabled = true;
             try {
-              await apiFetch('/api/github/issue/edit', {
+              await runMutation('/api/github/issue/edit', {
                 method: 'POST',
                 body: { path: projectPath, number, ...payload },
               });
@@ -12430,7 +12508,7 @@ function openIssueModal(projectPath, number) {
             actionHint.textContent = '正在发表评论…';
             commentBtn.disabled = true;
             try {
-              await apiFetch('/api/github/issue/comment', {
+              await runMutation('/api/github/issue/comment', {
                 method: 'POST',
                 body: { path: projectPath, number, body: comment },
               });
@@ -12448,7 +12526,7 @@ function openIssueModal(projectPath, number) {
             actionHint.textContent = nextState === 'close' ? '正在关闭 Issue…' : '正在重新打开 Issue…';
             stateBtn.disabled = true;
             try {
-              await apiFetch('/api/github/issue/state', {
+              await runMutation('/api/github/issue/state', {
                 method: 'POST',
                 body: { path: projectPath, number, state: nextState },
               });
@@ -17277,12 +17355,20 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
           const clonedPath = result?.project?.path;
           if (!clonedPath) throw new Error('克隆完成但服务未返回工程路径');
           ghBusy = false;
-          closeModal({ restoreFocus: false, silent: true });
           rememberCwd(clonedPath);
+          if (!modal.isConnected) {
+            showToast({ tone: 'success', title: '仓库已在后台克隆完成', text: clonedPath, timeout: 3800 });
+            return;
+          }
+          closeSelf({ restoreFocus: false, silent: true });
           showToast({ tone: 'success', title: '仓库已克隆', text: clonedPath, timeout: 3800 });
           onSelect?.(clonedPath);
         } catch (err) {
           ghBusy = false;
+          if (!modal.isConnected) {
+            showToast({ tone: 'error', title: '后台克隆失败', text: err?.message || '克隆失败' });
+            return;
+          }
           updateGhButtons();
           const suffix = err?.code === 'TARGET_EXISTS' ? '。可切换到「本机目录」选择已有目录。' : '';
           setGhError(`${err?.message || '克隆失败'}${suffix}`);
@@ -17414,8 +17500,9 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
           renderProjects();
         }
       };
-      const confirmSelection = async () => {
-        const target = input.value.trim();
+      const confirmSelection = async (overrideTarget = null) => {
+        if (busy) return;
+        const target = String(typeof overrideTarget === 'string' ? overrideTarget : input.value).trim();
         if (!target) {
           setError('请选择或输入工程目录');
           input.focus();
@@ -17460,9 +17547,17 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
         const btn = event.target.closest('[data-project-path]');
         if (btn) navigateTo(btn.dataset.projectPath);
       });
+      recentEl.addEventListener('dblclick', (event) => {
+        const btn = event.target.closest('[data-project-path]');
+        if (btn) confirmSelection(btn.dataset.projectPath);
+      });
       foundEl.addEventListener('click', (event) => {
         const btn = event.target.closest('[data-project-path]');
         if (btn) navigateTo(btn.dataset.projectPath);
+      });
+      foundEl.addEventListener('dblclick', (event) => {
+        const btn = event.target.closest('[data-project-path]');
+        if (btn) confirmSelection(btn.dataset.projectPath);
       });
       dirsEl.addEventListener('click', (event) => {
         const btn = event.target.closest('[data-dir-path]');
@@ -17479,9 +17574,15 @@ function openProjectPicker({ initialPath, onSelect, onCancel, selectLabel = '使
         updateConfirm();
       });
       input.addEventListener('keydown', (event) => {
+        if (event.isComposing) return;
         if (event.key === 'Enter') {
           event.preventDefault();
-          navigateTo(input.value);
+          const wanted = input.value.trim();
+          if (listing && wanted && normalizeProjectKey(wanted) === normalizeProjectKey(listing.path)) {
+            confirmSelection(wanted);
+          } else {
+            navigateTo(wanted);
+          }
         }
       });
       tabs.forEach((tabBtn, index) => {
@@ -18670,8 +18771,18 @@ function bindGlobalListeners() {
     if (dirBtn) {
       const dirPath = dirBtn.dataset.treeDir;
       const pf = state.projectFiles;
-      if (pf.expanded.has(dirPath)) pf.expanded.delete(dirPath);
-      else {
+      if (pf.expanded.has(dirPath)) {
+        pf.expanded.delete(dirPath);
+        const prefix = `${dirPath}/`;
+        for (const key of Array.from(pf.expanded)) {
+          if (key.startsWith(prefix)) pf.expanded.delete(key);
+        }
+        for (const map of [pf.children, pf.truncated, pf.dirErrors]) {
+          for (const key of Array.from(map.keys())) {
+            if (key === dirPath || key.startsWith(prefix)) map.delete(key);
+          }
+        }
+      } else {
         pf.expanded.add(dirPath);
         if (!pf.children.has(dirPath)) fetchProjectTreeDir(dirPath);
       }

@@ -77,7 +77,9 @@ test('openFileLocation launches a detected editor with --goto file:line:col', as
     return { on() {}, unref() {} };
   };
   try {
-    assert.equal(resolveFileEditor({ env: { LOCALAPPDATA: localAppData }, platform: 'win32' }).command, exe);
+    const detected = resolveFileEditor({ env: { LOCALAPPDATA: localAppData }, platform: 'win32' });
+    assert.equal(detected.command, exe);
+    assert.equal(detected.family, 'vscode');
     const result = await openFileLocation(
       { path: file, line: 12, column: 4 },
       { env: { LOCALAPPDATA: localAppData }, platform: 'win32', spawn },
@@ -92,6 +94,49 @@ test('openFileLocation launches a detected editor with --goto file:line:col', as
     assert.deepEqual(calls[0].args, ['--goto', `${file}:12:4`]);
     assert.equal(calls[0].options.detached, true);
     assert.equal(calls[0].options.env.LOCALAPPDATA, localAppData);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('openFileLocation opens CLion with --line/--column and detects VS Code Insiders', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-clion-test-'));
+  const file = path.join(root, 'main.cpp');
+  fs.writeFileSync(file, 'int main() {}');
+  const calls = [];
+  const spawn = (command, args, options) => {
+    calls.push({ command, args, options });
+    return { on() {}, unref() {} };
+  };
+  try {
+    const programFiles = path.join(root, 'pf');
+    const clionExe = path.join(programFiles, 'JetBrains', 'CLion 2024.3', 'bin', 'clion64.exe');
+    fs.mkdirSync(path.dirname(clionExe), { recursive: true });
+    fs.writeFileSync(clionExe, '');
+    const env = { ProgramFiles: programFiles, PATH: '' };
+    const editor = resolveFileEditor({ env, platform: 'win32' });
+    assert.equal(editor.command, clionExe);
+    assert.equal(editor.family, 'jetbrains');
+    const result = await openFileLocation({ path: file, line: 12, column: 4 }, { env, platform: 'win32', spawn });
+    assert.equal(result.opener, 'editor');
+    assert.equal(result.command, clionExe);
+    assert.deepEqual(calls[0].args, ['--line', '12', '--column', '4', file]);
+
+    const localAppData = path.join(root, 'local');
+    const insiders = path.join(localAppData, 'Programs', 'Microsoft VS Code Insiders', 'Code - Insiders.exe');
+    fs.mkdirSync(path.dirname(insiders), { recursive: true });
+    fs.writeFileSync(insiders, '');
+    const insidersEditor = resolveFileEditor({ env: { LOCALAPPDATA: localAppData }, platform: 'win32' });
+    assert.equal(insidersEditor.command, insiders);
+    assert.equal(insidersEditor.family, 'vscode');
+
+    const clionLauncher = path.join(root, 'clion');
+    fs.writeFileSync(clionLauncher, '');
+    await openFileLocation(
+      { path: file, line: 7, column: 2 },
+      { env: { AGENTSPLIT_EDITOR: clionLauncher }, platform: 'linux', spawn },
+    );
+    assert.deepEqual(calls[1].args, ['--line', '7', '--column', '2', file]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

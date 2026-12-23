@@ -32,6 +32,19 @@ test('inferTerminalHint recognises common terminal ancestors', () => {
   assert.equal(inferTerminalHint(['pwsh.exe', 'explorer.exe']), '');
 });
 
+test('inferTerminalHint recognises CLion and VS Code variants', () => {
+  assert.equal(inferTerminalHint(['pwsh.exe', 'clion64.exe']), 'CLion 终端');
+  assert.equal(inferTerminalHint(['bash', 'clion']), 'CLion 终端');
+  assert.equal(inferTerminalHint(['bash', 'Code - Insiders.exe']), 'VS Code 终端');
+  assert.equal(inferTerminalHint(['zsh', 'code-insiders']), 'VS Code 终端');
+  assert.equal(inferTerminalHint(['zsh', 'Code Helper (Renderer)']), 'VS Code 终端');
+  assert.equal(inferTerminalHint(['zsh', 'java'], ['/opt/clion-2024.3/jbr/bin/java com.intellij.idea.Main']), 'CLion 终端');
+  assert.equal(
+    inferTerminalHint(['zsh', 'Electron'], ['"/Applications/Visual Studio Code.app/Contents/MacOS/Electron" --type=renderer']),
+    'VS Code 终端',
+  );
+});
+
 test('discovers in-app pane sessions and external sessions in the project only', () => {
   const project = 'D:\\work\\proj';
   const claudeCmd = '"C:\\Program Files\\nodejs\\node.exe" D:\\x\\node_modules\\@anthropic-ai\\claude-code\\cli.js';
@@ -147,6 +160,23 @@ test('recently closed pane process trees can be excluded from external sessions'
     excludePids: exclude,
   });
   assert.deepEqual(result.sessions.map((s) => s.pid), [2001]);
+});
+
+test('external sessions infer CLion and VS Code terminal hints from paths', () => {
+  const project = '/work/proj';
+  const codexCmd = 'node /x/node_modules/@openai/codex/bin/codex.js';
+  const snapshot = new Map([
+    [100, proc(100, 1, 'java', '/opt/clion-2024.3/jbr/bin/java com.intellij.idea.Main', '', 1)],
+    [101, proc(101, 100, 'bash', 'bash', project, 2)],
+    [102, proc(102, 101, 'node', codexCmd, project, 3)],
+    [200, proc(200, 1, 'Electron', '"/Applications/Visual Studio Code.app/Contents/MacOS/Electron" --type=renderer', '', 1)],
+    [201, proc(201, 200, 'zsh', 'zsh', `${project}/sub`, 2)],
+    [202, proc(202, 201, 'node', codexCmd, `${project}/sub`, 3)],
+  ]);
+  const result = discoverProjectSessions({ snapshot, catalog, panes: [], projectPath: project, platform: 'linux' });
+  assert.equal(result.counts.external, 2);
+  const hints = result.sessions.map((session) => session.terminalHint).sort();
+  assert.deepEqual(hints, ['CLion 终端', 'VS Code 终端']);
 });
 
 test('returns empty results when there is no snapshot evidence in the project', () => {

@@ -41,6 +41,38 @@ export function snapshotVisiblePaneText(view) {
   return lines.join('\n');
 }
 
+const recordingViews = new Set();
+let recordingTimer = null;
+
+function stopRecordingView(view) {
+  if (!view) return;
+  recordingViews.delete(view);
+  clearTimeout(view.recordInitTimer);
+  view.recordInitTimer = null;
+  view.recordTimer = null;
+  if (!recordingViews.size && recordingTimer) {
+    clearInterval(recordingTimer);
+    recordingTimer = null;
+  }
+}
+
+/** Stop the shared recording timer membership for one pane view. */
+export function stopPaneRecording(view) {
+  stopRecordingView(view);
+}
+
+function tickRecordingViews() {
+  if (typeof document !== 'undefined' && document.hidden) return;
+  for (const view of Array.from(recordingViews)) {
+    if (!view || view.disposed || !view.term || view.recordLimited) {
+      stopRecordingView(view);
+      continue;
+    }
+    if (!view.recordDirty) continue;
+    capturePaneFrame(view);
+  }
+}
+
 export function capturePaneFrame(view) {
   if (!view?.term || view.disposed || view.recordLimited) return false;
   const text = snapshotVisiblePaneText(view);
@@ -59,10 +91,7 @@ export function capturePaneFrame(view) {
   if (view.recordFrames.length >= 300 || view.recordChars + text.length > 2 * 1024 * 1024) {
     view.recordLimited = true;
     view.recordDirty = false;
-    if (view.recordTimer) {
-      clearInterval(view.recordTimer);
-      view.recordTimer = null;
-    }
+    stopRecordingView(view);
     return false;
   }
   view.recordFrames.push({ t: Math.max(0, Date.now() - view.recordStart), text });
@@ -73,16 +102,17 @@ export function capturePaneFrame(view) {
 }
 
 export function startPaneRecording(view) {
-  if (!view || view.recordTimer) return;
+  if (!view || recordingViews.has(view)) return;
+  recordingViews.add(view);
   view.recordStart = Date.now();
   view.recordInitTimer = setTimeout(() => {
     view.recordInitTimer = null;
     if (!view.disposed && view.term) capturePaneFrame(view);
   }, 250);
-  view.recordTimer = setInterval(() => {
-    if (document.hidden || view.disposed || !view.term || !view.recordDirty || view.recordLimited) return;
-    capturePaneFrame(view);
-  }, 1000);
+  if (!recordingTimer) {
+    recordingTimer = setInterval(tickRecordingViews, 1000);
+    if (typeof recordingTimer?.unref === 'function') recordingTimer.unref();
+  }
 }
 
 export function collectPaneStyledLines(view) {

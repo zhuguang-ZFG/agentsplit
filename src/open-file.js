@@ -75,8 +75,10 @@ function waitForLaunch(child, timeoutMs = 2000) {
 }
 
 /**
- * Detect an installed VS Code–compatible editor CLI (`--goto file:line:col`).
- * `AGENTSPLIT_EDITOR` overrides auto-detection with an explicit executable path or command.
+ * Detect an installed editor CLI. VS Code–compatible CLIs accept
+ * `--goto file:line:col`; CLion accepts `--line N --column N <file>`.
+ * `AGENTSPLIT_EDITOR` overrides auto-detection with an explicit executable path
+ * or command; CLion launchers are recognized by executable name.
  */
 export function resolveFileEditor({ env = process.env, platform = process.platform } = {}) {
   const override = String(env.AGENTSPLIT_EDITOR || '').trim().replace(/^["']|["']$/g, '');
@@ -86,7 +88,9 @@ export function resolveFileEditor({ env = process.env, platform = process.platfo
       : findExecutable(override, { env, platform }) || '';
     if (resolved) {
       try {
-        if (fs.statSync(resolved).isFile()) return { command: resolved, kind: 'editor' };
+        if (fs.statSync(resolved).isFile()) {
+          return { command: resolved, kind: 'editor', family: editorFamilyFor(resolved) };
+        }
       } catch {
         // Invalid override; fall through to auto-detection.
       }
@@ -128,9 +132,12 @@ export function resolveFileEditor({ env = process.env, platform = process.platfo
       if (found) addCandidate(found);
     }
   }
+  addClionCandidates({ env, platform, addCandidate });
   for (const candidate of candidates) {
     try {
-      if (fs.statSync(candidate).isFile()) return { command: candidate, kind: 'editor' };
+      if (fs.statSync(candidate).isFile()) {
+        return { command: candidate, kind: 'editor', family: editorFamilyFor(candidate) };
+      }
     } catch {
       // keep looking
     }
@@ -138,9 +145,71 @@ export function resolveFileEditor({ env = process.env, platform = process.platfo
   return null;
 }
 
+function editorFamilyFor(command) {
+  const base = path.basename(String(command || ''));
+  return /^clion(?:64)?(?:\.(?:exe|cmd|bat|sh))?$/i.test(base) ? 'jetbrains' : 'vscode';
+}
+
+function subdirectories(dir, pattern = null) {
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => (entry.isDirectory() || entry.isSymbolicLink()) && (!pattern || pattern.test(entry.name)))
+      .map((entry) => entry.name)
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  } catch {
+    return [];
+  }
+}
+
+function addClionCandidates({ env, platform, addCandidate }) {
+  for (const name of platform === 'win32' ? ['clion64', 'clion'] : ['clion', 'clion.sh']) {
+    const found = findExecutable(name, { env, platform });
+    if (found) addCandidate(found);
+  }
+  if (platform === 'win32') {
+    const local = env.LOCALAPPDATA || '';
+    if (local) {
+      const scriptsDir = path.join(local, 'JetBrains', 'Toolbox', 'scripts');
+      for (const name of ['clion.cmd', 'clion.bat', 'clion']) addCandidate(path.join(scriptsDir, name));
+      const toolboxRoot = path.join(local, 'JetBrains', 'Toolbox', 'apps', 'CLion');
+      for (const channel of subdirectories(toolboxRoot)) {
+        const channelDir = path.join(toolboxRoot, channel);
+        addCandidate(path.join(channelDir, 'bin', 'clion64.exe'));
+        addCandidate(path.join(channelDir, 'bin', 'clion.exe'));
+        for (const version of subdirectories(channelDir)) {
+          const binDir = path.join(channelDir, version, 'bin');
+          addCandidate(path.join(binDir, 'clion64.exe'));
+          addCandidate(path.join(binDir, 'clion.exe'));
+        }
+      }
+    }
+    const programRoots = [
+      env.ProgramFiles ? path.join(env.ProgramFiles, 'JetBrains') : '',
+      env['ProgramFiles(x86)'] ? path.join(env['ProgramFiles(x86)'], 'JetBrains') : '',
+      local ? path.join(local, 'Programs', 'JetBrains') : '',
+    ].filter(Boolean);
+    for (const root of programRoots) {
+      for (const dirName of subdirectories(root, /^clion\b/i)) {
+        const binDir = path.join(root, dirName, 'bin');
+        addCandidate(path.join(binDir, 'clion64.exe'));
+        addCandidate(path.join(binDir, 'clion.exe'));
+        addCandidate(path.join(binDir, 'clion.bat'));
+      }
+    }
+  } else if (platform === 'darwin') {
+    addCandidate('/Applications/CLion.app/Contents/MacOS/clion');
+    if (env.HOME) addCandidate(path.join(env.HOME, 'Applications', 'CLion.app', 'Contents', 'MacOS', 'clion'));
+  } else if (env.HOME) {
+    addCandidate(path.join(env.HOME, '.local', 'share', 'JetBrains', 'Toolbox', 'scripts', 'clion'));
+    addCandidate(path.join(env.HOME, '.local', 'bin', 'clion'));
+  }
+}
+
 /**
- * Open an existing file at a line/column. Uses VS Code–compatible `--goto` when an
- * editor is available, otherwise falls back to the platform's default opener.
+ * Open an existing file at a line/column. Uses the detected editor's CLI
+ * (`--goto` for VS Code–compatible editors, `--line/--column` for CLion),
+ * otherwise falls back to the platform's default opener.
  */
 export async function openFileLocation(
   input = {},
@@ -184,7 +253,10 @@ export async function openFileLocation(
   };
 
   const editor = resolveFileEditor({ env, platform });
-  if (editor && (await launch(editor.command, ['--goto', target]))) {
+  const editorArgs = editor?.family === 'jetbrains'
+    ? ['--line', String(line), '--column', String(column), filePath]
+    : ['--goto', target];
+  if (editor && (await launch(editor.command, editorArgs))) {
     return { ok: true, opener: 'editor', command: editor.command, file: filePath, line, column };
   }
 

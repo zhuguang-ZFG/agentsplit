@@ -13049,4 +13049,113 @@ kbd {
   .empty-step em {
     font-style: normal;
   }
+
+  /* Quiet workbench refinement: fewer filled pills and boxes, calmer chrome. */
+  .pane {
+    border-color: var(--border);
+  }
+
+  .pane:not(.is-focused):not(.st-blocked):hover {
+    border-color: var(--border-strong);
+  }
+
+  .status-pill,
+  .status-pill.st-working,
+  .status-pill.st-blocked,
+  .status-pill.st-idle,
+  .status-pill.st-unknown,
+  .status-pill.st-exited,
+  .pane[data-terminal-theme-tone] .status-pill,
+  .pane[data-terminal-theme-tone] .status-pill.st-working,
+  .pane[data-terminal-theme-tone] .status-pill.st-blocked,
+  .pane[data-terminal-theme-tone] .status-pill.st-idle,
+  .pane[data-terminal-theme-tone] .status-pill.st-unknown,
+  .pane[data-terminal-theme-tone] .status-pill.st-exited {
+    border-color: transparent;
+    background: transparent;
+    color: var(--text-dim);
+  }
+
+  .status-pill:hover {
+    background: var(--surface-3);
+  }
+
+  .status-pill.st-blocked,
+  .pane[data-terminal-theme-tone] .status-pill.st-blocked {
+    color: var(--blocked);
+  }
+
+  .status-pill.st-exited,
+  .pane[data-terminal-theme-tone] .status-pill.st-exited {
+    color: var(--exited);
+  }
+
+  .pane-cmd-badge,
+  .pane-cmd-badge.is-ok,
+  .pane-cmd-badge.is-fail,
+  .pane-cmd-badge.is-running {
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .pane-cmd-badge:hover {
+    background: var(--surface-3);
+  }
+
+  .row-glyph,
+  .tool-glyph,
+  .pane-glyph {
+    border-color: transparent;
+    background: transparent;
+    color: color-mix(in srgb, var(--agent-color, #64748b) 62%, var(--text));
+  }
+
+  .agent-badge,
+  .agent-badge.is-shell {
+    border-color: transparent;
+    background: transparent;
+    color: var(--text-dim);
+  }
+
+  .agent-badge:hover {
+    background: var(--surface-3);
+    color: var(--text);
+  }
+
+  .project-chip.project-chip-primary,
+  .topbar-pane-btn {
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .project-chip.project-chip-primary:hover,
+  .topbar-pane-btn:hover {
+    border-color: var(--border);
+    background: var(--surface-2);
+  }
+
+  .side-head-actions {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .side-head .side-count {
+    padding: 0 2px;
+    border: 0;
+    background: transparent;
+  }
+
+  .sidebar-empty {
+    padding: 2px 0 2px 10px;
+    border: 0;
+    border-left: 2px solid var(--border);
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .sidebar-empty-actions {
+    margin-top: 6px;
+  }
 }

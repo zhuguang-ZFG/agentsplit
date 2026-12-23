@@ -413,6 +413,14 @@ function ompProfileList(env) {
 const ompVersionCache = new Map();
 const ompVersionAsyncCache = new Map();
 
+function rememberOmpVersion(executable, key, version) {
+  const prefix = `${executable}|`;
+  for (const existing of Array.from(ompVersionCache.keys())) {
+    if (existing !== key && existing.startsWith(prefix)) ompVersionCache.delete(existing);
+  }
+  ompVersionCache.set(key, version);
+}
+
 function ompVersionKey(executable) {
   try {
     const stat = fs.statSync(executable);
@@ -439,7 +447,7 @@ function detectOmpVersion(executable) {
       const match = String(output).match(/(\d+\.\d+\.\d+)/);
       version = match ? match[1] : null;
     }
-    ompVersionCache.set(key, version);
+    rememberOmpVersion(executable, key, version);
     return version;
   } catch {
     return null;
@@ -452,7 +460,7 @@ function detectOmpVersionAsync(executable) {
   if (ompVersionCache.has(key)) return Promise.resolve(ompVersionCache.get(key));
   if (ompVersionAsyncCache.has(key)) return ompVersionAsyncCache.get(key);
   if (process.platform === 'win32' && !/\.exe$/i.test(executable)) {
-    ompVersionCache.set(key, null);
+    rememberOmpVersion(executable, key, null);
     return Promise.resolve(null);
   }
   const task = new Promise((resolve) => {
@@ -466,7 +474,7 @@ function detectOmpVersionAsync(executable) {
           const match = String(stdout || '').match(/(\d+\.\d+\.\d+)/);
           version = match ? match[1] : null;
         }
-        ompVersionCache.set(key, version);
+        rememberOmpVersion(executable, key, version);
         ompVersionAsyncCache.delete(key);
         resolve(version);
       },

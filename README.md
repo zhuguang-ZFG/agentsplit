@@ -117,9 +117,9 @@ npm run release -- --build --publish # 一步构建、校验并发布
 - **终端协议**：OSC 52 读写系统剪贴板（默认每次询问，可设为始终允许 / 拒绝，单次上限 96 KiB base64）；Sixel / iTerm2 内联图像；Kitty 静态图像子集由服务端桥接为 IIP；OSC 133 / 633 命令标记（窗格标题显示最近命令成功 / 失败与耗时、右侧标尺、命令记录弹窗、上一条 / 下一条跳转、复制命令 / 输出、重新执行命令）；OSC 10/11 颜色查询代答；OSC 8 超链接（仅允许 `http(s)` 与 `file://`）。
 - **原生操作**：不劫持 `Ctrl+C/D/Z/R/L`、`Tab`、方向键、`Shift+Enter`；复制粘贴、右键菜单、中文输入、滚轮回滚按原生终端习惯工作；`Shift+PageUp/PageDown` 分页，回滚时显示「↓ 滚动到底部」；完整键位见 [终端操作（与原生终端一致）](#终端操作与原生终端一致)。
 - **Shell 类型与自动集成**：启动器可在系统默认 / PowerShell 7 / Windows PowerShell / cmd / Git Bash / WSL 间切换；设置中心可开启自动加载 OSC 133 集成（PowerShell、Bash / Git Bash、Zsh、Fish 通过临时启动参数加载，不改写用户配置；cmd / Clink 使用独立集成脚本）；Shell 通过 OSC 7 上报当前目录，`cd` 后用于相对链接解析与分屏新窗格目录。
-- **窗格与布局**：横 / 竖分屏、拖动分隔条（双击等分、聚焦后方向键微调）、拖动把手重排或拖到中央交换、最大化、等分、重命名、重启、关闭；单窗格广播输入；窗格标题栏实时显示进程树 CPU / 内存（每 2.8 秒）；多客户端显示「协作 N」与输入活跃窗格。
+- **窗格与布局**：横 / 竖分屏、拖动分隔条（双击等分、聚焦后方向键微调）、拖动把手重排或拖到中央交换、最大化、等分、重命名、重启、关闭；单窗格广播输入；窗格标题栏实时显示进程树 CPU / 内存（约每 8–20 秒，窗口失焦后更低频）；多客户端显示「协作 N」与输入活跃窗格。
 - **搜索与导出**：窗格搜索支持区分大小写、全词、正则、最近 10 条历史、5000+ 高亮提示、新输出到达时自动刷新且保持滚动位置；命令面板「在所有窗格中搜索」跨窗格搜索并跳转；可导出 `.log`、保留 ANSI 颜色的独立 HTML、可播放 / 暂停 / 拖动的回放 HTML（每窗格 1 秒采样，最多 300 帧 / 2 MB）以及导出搜索结果匹配行。
-- **输入增强**：命令片段库保存在 `<AGENTSPLIT_HOME>/snippets.json`，命令面板可搜索、插入或执行；桌面版支持拖放文件插入按 Shell 转义的路径、剪贴板截图保存为 PNG 并插入路径（≤ 8 MB）、点击终端里的 `file:line:col` / `file://` 链接（优先 VS Code / Cursor `--goto`，否则系统默认程序打开）。
+- **输入增强**：命令片段库保存在 `<AGENTSPLIT_HOME>/snippets.json`，命令面板可搜索、插入或执行；桌面版支持拖放文件插入按 Shell 转义的路径、剪贴板截图保存为 PNG 并插入路径（≤ 8 MB）、点击终端里的 `file:line:col` / `file://` 链接（优先 VS Code / Cursor `--goto` 或 CLion `--line/--column`，否则系统默认程序打开）。
 - **轻量文件编辑器**：应用内预览 / 编辑带行号、目标行定位、sha256 冲突检测、重新加载磁盘版本 / 强制保存、转入外部编辑器；支持撤销 / 重做（`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`，连续输入合并为一步，最多 64 步 / 4 MB 历史），未保存退出需要二次确认。
 
 ### Agent 识别、启动与适配
@@ -185,9 +185,9 @@ npm run release -- --build --publish # 一步构建、校验并发布
 
 选定当前工程后，应用会自动回答「这个工程里有哪些 agent 正在运行、分别在哪个窗格/终端里」：
 
-- **侧栏「当前工程 Agent」**：每 3 秒自动刷新（切换工程、窗格变化、窗口重新可见时立即刷新），同时顶栏工程按钮显示 `N 运行中` 徽标（有等待输入的窗格时变琥珀色）。
-- **本应用窗格**：属于当前工程的 AgentSplit 窗格显示为 `Claude Code · 窗格 p2 · 等待输入`，点击直接聚焦该窗格；即使窗格是通过标题/屏幕回退识别、或进程扫描关闭时也会列出。状态通过 WebSocket 实时合并到会话行，无需等待 3 秒轮询。
-- **外部会话**：在 AgentSplit 之外（Windows Terminal、VS Code 集成终端、Cursor、WezTerm、tmux、普通 Shell…）运行、且**进程工作目录位于当前工程内**的 agent 也会被发现，显示 `✳ Claude Code · 外部 · PID 19404 · 外部会话 · Windows Terminal`。点击打开详情：PID / PPID、工作目录、终端类型、启动时间、识别依据、父进程链（含 PID）、命令行，并可复制 PID / 命令行 / 诊断信息或一键打开该工程的启动器新建窗格。外部 Claude Code / Codex / OpenCode 会话还会查询本机会话记录（`~/.claude/projects/<编码目录>/<sessionId>.jsonl`、`~/.codex/sessions` rollout 或 `opencode session list --format json`，支持 `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `AGENTSPLIT_OPENCODE`），按 cwd 与进程启动时间匹配最近会话；找到后详情弹窗显示「继续此会话」，点击即可在新窗格中以 `claude --resume <id>`、`codex resume <id>` 或 `opencode --session <id>` 继续该对话，外部终端里的原进程不受影响。
+- **侧栏「当前工程 Agent」**：每 10 秒自动刷新（窗口失焦后 30 秒；切换工程、窗格变化、窗口重新可见时立即刷新），同时顶栏工程按钮显示 `N 运行中` 徽标（有等待输入的窗格时变琥珀色）。
+- **本应用窗格**：属于当前工程的 AgentSplit 窗格显示为 `Claude Code · 窗格 p2 · 等待输入`，点击直接聚焦该窗格；即使窗格是通过标题/屏幕回退识别、或进程扫描关闭时也会列出。状态通过 WebSocket 实时合并到会话行，无需等待轮询。
+- **外部会话**：在 AgentSplit 之外（Windows Terminal、VS Code / Insiders 集成终端、CLion、Cursor、WezTerm、tmux、普通 Shell…）运行、且**进程工作目录位于当前工程内**的 agent 也会被发现，显示 `✳ Claude Code · 外部 · PID 19404 · 外部会话 · Windows Terminal`。点击打开详情：PID / PPID、工作目录、终端类型、启动时间、识别依据、父进程链（含 PID）、命令行，并可复制 PID / 命令行 / 诊断信息或一键打开该工程的启动器新建窗格。外部 Claude Code / Codex / OpenCode 会话还会查询本机会话记录（`~/.claude/projects/<编码目录>/<sessionId>.jsonl`、`~/.codex/sessions` rollout 或 `opencode session list --format json`，支持 `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `AGENTSPLIT_OPENCODE`），按 cwd 与进程启动时间匹配最近会话；找到后详情弹窗显示「继续此会话」，点击即可在新窗格中以 `claude --resume <id>`、`codex resume <id>` 或 `opencode --session <id>` 继续该对话，外部终端里的原进程不受影响。
 - **工作目录来源**：Windows 由常驻 PowerShell 读取目标进程 PEB 的 `CurrentDirectory`（同用户进程，约 57ms/300 进程；原生 x64 与 WOW64 / 32 位进程分别通过 PEB64 / `ProcessWow64Information` 的 PEB32 偏移读取）；Linux 读取 `/proc/<pid>/cwd`；macOS 批量 `lsof -a -d cwd`。无法读取工作目录的进程不会猜测归属，不会误报。
 - **分析定位诊断**：侧栏「当前工程 Agent」标题旁 ↻ 可强制刷新（手动刷新时按钮立即进入忙碌态）；「诊断」弹窗显示进程扫描健康度（带正常 / 提示 / 异常状态标记）、扫描模式与间隔、最近快照进程数与耗时、本次扫描耗时、缺 cwd 候选及补全数量、近期关闭窗格排除 PID，以及带识别依据的当前会话列表（点击可聚焦窗格或打开外部会话详情），支持重新扫描（按钮显示「扫描中…」与 aria-busy）和复制诊断信息；命令面板也可搜索「Agent 分析定位诊断」「刷新当前工程 Agent 扫描」。扫描器异常时侧栏会话区会显示可点击的降级警告、诊断按钮高亮提醒，空状态提供立即刷新 / 查看诊断入口。
 - **去重规则**：本应用窗格的后代进程只按窗格会话报告，不再重复列为外部会话；同一 agent 的嵌套子进程（如 node 包装器再启动自身）只保留最外层；Shell 包装进程（`pwsh -Command claude`）本身不计为 agent，只报告实际 agent 进程。
@@ -393,7 +393,7 @@ flowchart LR
 | `src/github.js` | GitHub 仓库地址解析、`gh repo list` 读取、`gh repo clone` / `git clone` 克隆与暂存目录管理、当前工程 GitHub 概览（git 状态/提交 + `gh repo view` / `pr list` / `issue list` / `run list`） |
 | `src/git-changes.js` | Git 工作区状态解析、仓库内文件 unified diff（含暂存/未暂存、未跟踪文本合成、二进制与截断） |
 | `src/clipboard-image.js` | 剪贴板 PNG 截图落盘到临时目录并清理过期文件 |
-| `src/open-file.js` | 检测 VS Code / Cursor 并使用 `--goto file:line:col`，或回退系统默认打开方式 |
+| `src/open-file.js` | 检测 VS Code / Cursor / CLion，分别使用 `--goto file:line:col` 或 `--line N --column N file`，或回退系统默认打开方式 |
 | `src/templates.js` | 布局模板校验与 `<AGENTSPLIT_HOME>/templates.json` 读写 |
 | `public/src/terminal-input.js` | Shell 路径转义、`file:line:col` 检测、显示列宽与相对路径解析 |
 | `src/window-state.js` | 缩放钳制、窗口状态归一化、可见性/多显示器循环/居中计算 |
@@ -435,7 +435,7 @@ flowchart LR
 | `GET` | `/api/git/diff?path=&file=&staged=0` | 仓库内单个文件的 unified diff（`staged=1` 查看暂存区）；未跟踪文本合成新增 Diff，二进制标记 `binary`，过长截断 |
 | `GET` / `POST` | `/api/templates` | 读取 / 保存布局模板（`{ name, layout }`，同名覆盖；最多 6 窗格，校验节点与智能体 id） |
 | `DELETE` | `/api/templates/:id` | 删除布局模板（不存在返回 404） |
-| `POST` | `/api/files/open` | `{ path, line?, column? }`：打开已存在文件并定位行列（VS Code/Cursor `--goto` 或系统默认程序） |
+| `POST` | `/api/files/open` | `{ path, line?, column? }`：打开已存在文件并定位行列（VS Code/Cursor `--goto`、CLion `--line/--column` 或系统默认程序） |
 | `POST` | `/api/files/reveal` | `{ path, mode?: "reveal"|"openDir" }`：在系统文件管理器中显示文件/打开所在目录（Windows `explorer /select,`、macOS `open -R`、Linux `xdg-open`） |
 | `POST` | `/api/clipboard/image` | `{ dataUrl }` 或 base64 PNG（≤ 8 MB）：保存到临时目录并返回 `{ path, bytes }` |
 | `GET` | `/api/magpie/status` | 内置/外部 Magpie 网关状态：`{ available, bundled, version, executable, url, webUrl, running, managed, pid, starting, autoStart, autoRestart, restartCount, lastExit, error, models, logs, logFile, lastProbeAt, lastProbeMs, probeCached }` |
@@ -540,7 +540,7 @@ flowchart LR
 | `AGENTSPLIT_PROJECT_ROOTS` | 额外工程扫描根目录（路径分隔符分隔） |
 | `AGENTSPLIT_GH` / `AGENTSPLIT_GIT` | 覆盖 `gh` / `git` 可执行文件名或路径（默认 `gh` / `git`） |
 | `AGENTSPLIT_OPENCODE` | 覆盖 OpenCode 会话列表探测使用的可执行文件（默认使用已检测到的 `opencode` 路径或 PATH 中的 `opencode`） |
-| `AGENTSPLIT_EDITOR` | 文件链接打开使用的编辑器可执行文件（支持 `--goto file:line:col`；默认自动检测 VS Code / Cursor） |
+| `AGENTSPLIT_EDITOR` | 文件链接打开使用的编辑器可执行文件（默认自动检测 VS Code / Cursor / CLion；VS Code 兼容编辑器使用 `--goto file:line:col`，名称为 `clion*` 的 CLion 启动器使用 `--line N --column N file`） |
 | `AGENTSPLIT_PASTE_DIR` | 剪贴板截图临时目录（默认 `<tmp>/agentsplit-paste`） |
 | `AGENTSPLIT_MAGPIE` | 覆盖 Magpie 可执行文件路径（默认依次检查打包资源、仓库内置 `assets/magpie/`、PATH `magpie`） |
 | `AGENTSPLIT_MAGPIE_AUTOSTART=0` | 禁用应用启动时自动启动内置 Magpie 网关 |
@@ -646,7 +646,7 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 - 每个工程最多 6 个窗格，应用全局最多同时保留 24 个后台/前台窗格；不同工程窗格切换时保持存活，但服务端进程重启后仅按 `panes.json` 重建窗格（Shell 进程重启，Pi/OMP/Embit/Claude Code/Codex 通过会话引用恢复），不保留旧进程内存。开启「重启 / 自动更新后恢复窗格最近输出」后会额外恢复各窗格最近最多 1000 行的主屏幕输出快照（默认关闭；只保存服务端镜像能表示的内容，不保存隐藏的 Alt 屏幕历史与图像像素，也不保存命令历史以外的客户端本地状态）；未开启时或异常崩溃未触发关闭保存时不保留滚动历史。按快照「恢复工程窗格」属于重建缺失窗格，不会恢复已退出进程的实时状态（Pi/OMP/Embit/Claude Code/Codex 仍通过会话参数继续会话）。
 - 外部会话发现依赖进程工作目录：以其他用户 / 管理员身份运行、无法读取 PEB 或 `/proc` 的进程会被跳过（不猜测归属）；Windows 上已区分原生 x64 与 WOW64 / 32 位目标（PEB64 / PEB32 偏移），但未来系统结构变化仍可能影响读取（失败时仅退化为 `cwd` 为空，可在「诊断」中查看缺 cwd 候选数量）。
 - 内置状态扩展默认安装到已存在的 Pi/OMP 全局扩展目录，手动在 Shell 中运行也会生效；若设置 `AGENTSPLIT_INSTALL_EXTENSIONS=0`、启动时对应 agent 配置目录尚不存在，或用户以 `--no-extensions` 启动 agent，则回退到已有 herdr 扩展/屏幕规则（Oh My Pi 无内置屏幕清单时仅识别身份）。真实 Pi TUI 的 UI 提示阻塞态已用临时提示扩展验证（无需付费模型）；权限系统/工具审批链路由本地 socket 事件模拟与桥接单测覆盖，未使用付费模型触发完整模型工具调用。
-- 外部会话仅做发现与位置展示，不接管或镜像已有 PTY，也不嵌入外部进程；终端类型（Windows Terminal、VS Code 等）由父进程链推断，未知时显示「外部终端」，Windows Terminal 内部的具体 pane 编号无法获取。外部会话的「继续此会话」只会在新窗格中按匹配到的会话 ID 恢复对话（当前支持 Claude Code / Codex / OpenCode；找不到会话记录或同一目录存在多个同时运行的会话时可能无法匹配或匹配到最近活跃的会话），不会向原外部进程发送输入或改变其状态。OpenCode 会话探测依赖 `opencode session list --format json`，首次调用可能需要启动 OpenCode 后台服务而较慢（冷启动可达十余秒），后续调用通常很快。
+- 外部会话仅做发现与位置展示，不接管或镜像已有 PTY，也不嵌入外部进程；终端类型（Windows Terminal、VS Code / Insiders、CLion 等）由父进程链推断，未知时显示「外部终端」，Windows Terminal 内部的具体 pane 编号无法获取。外部会话的「继续此会话」只会在新窗格中按匹配到的会话 ID 恢复对话（当前支持 Claude Code / Codex / OpenCode；找不到会话记录或同一目录存在多个同时运行的会话时可能无法匹配或匹配到最近活跃的会话），不会向原外部进程发送输入或改变其状态。OpenCode 会话探测依赖 `opencode session list --format json`，首次调用可能需要启动 OpenCode 后台服务而较慢（冷启动可达十余秒），后续调用通常很快。
 - 回放缓冲溢出后的屏幕快照取自服务端 `@xterm/headless` 镜像（保留 1000 行回滚 + 当前屏幕，快照最多输出 1000 行），因此客户端更早的完整回滚历史（默认 8000 行）在该场景下无法完全恢复；快照恢复后继续接收实时输出。
 - OSC 7501 当前仅建模 root record（无 `id` 或空 `id`）；带子记录 `id` 的上报会被忽略，`done / error` 映射为空闲并在提示/通知中保留原始状态文字，不新增独立状态筛选。Windows ConPTY 若过滤 OSC 7501 序列，则程序无法通过该协议上报，仍回退到进程/标题/屏幕/扩展识别。
 - 不做 SSH / 远程主机、agent 间编排。Git Worktree 仅管理本机仓库的 worktree（不支持远程仓库）；不能移除主工作区或当前工程所在的 worktree，移除 worktree 不会删除对应分支；创建的目标目录必须位于所有现有工作区之外且不能已存在。

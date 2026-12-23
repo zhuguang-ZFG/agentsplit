@@ -1118,3 +1118,105 @@ html[data-ui-theme='dark'] .agent-row.st-blocked .row-dot {
   animation: none;
   box-shadow: none;
 }
+
+/* Quiet workbench refinement */
+
+html[data-ui-theme='dark'] .pane {
+  border-color: var(--border);
+}
+
+html[data-ui-theme='dark'] .pane:not(.is-focused):not(.st-blocked):hover {
+  border-color: var(--border-strong);
+}
+
+html[data-ui-theme='dark'] .status-pill,
+html[data-ui-theme='dark'] .status-pill.st-working,
+html[data-ui-theme='dark'] .status-pill.st-blocked,
+html[data-ui-theme='dark'] .status-pill.st-idle,
+html[data-ui-theme='dark'] .status-pill.st-unknown,
+html[data-ui-theme='dark'] .status-pill.st-exited {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-dim);
+}
+
+html[data-ui-theme='dark'] .status-pill:hover {
+  background: var(--surface-3);
+}
+
+html[data-ui-theme='dark'] .status-pill.st-blocked {
+  color: var(--blocked);
+}
+
+html[data-ui-theme='dark'] .status-pill.st-exited {
+  color: var(--exited);
+}
+
+html[data-ui-theme='dark'] .pane-cmd-badge,
+html[data-ui-theme='dark'] .pane-cmd-badge.is-ok,
+html[data-ui-theme='dark'] .pane-cmd-badge.is-fail,
+html[data-ui-theme='dark'] .pane-cmd-badge.is-running {
+  border-color: transparent;
+  background: transparent;
+}
+
+html[data-ui-theme='dark'] .pane-cmd-badge:hover {
+  background: var(--surface-3);
+}
+
+html[data-ui-theme='dark'] .row-glyph,
+html[data-ui-theme='dark'] .tool-glyph,
+html[data-ui-theme='dark'] .pane-glyph {
+  border-color: transparent;
+  background: transparent;
+  color: color-mix(in srgb, var(--agent-color, #94a3b8) 62%, var(--text));
+}
+
+html[data-ui-theme='dark'] .agent-badge,
+html[data-ui-theme='dark'] .agent-badge.is-shell {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-dim);
+}
+
+html[data-ui-theme='dark'] .agent-badge:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+html[data-ui-theme='dark'] .project-chip.project-chip-primary,
+html[data-ui-theme='dark'] .topbar-pane-btn {
+  border-color: transparent;
+  background: transparent;
+}
+
+html[data-ui-theme='dark'] .project-chip.project-chip-primary:hover,
+html[data-ui-theme='dark'] .topbar-pane-btn:hover {
+  border-color: var(--border);
+  background: var(--surface-2);
+}
+
+html[data-ui-theme='dark'] .side-head-actions {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+html[data-ui-theme='dark'] .side-head .side-count {
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+}
+
+html[data-ui-theme='dark'] .sidebar-empty {
+  padding: 2px 0 2px 10px;
+  border: 0;
+  border-left: 2px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+
+html[data-ui-theme='dark'] .sidebar-empty-actions {
+  margin-top: 6px;
+}

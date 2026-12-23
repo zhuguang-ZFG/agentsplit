@@ -31,7 +31,16 @@ export function isPathInsideProject(childPath, projectPath, { platform = process
 
 const TERMINAL_RULES = [
   [/windowsterminal|^wt(\.exe)?$/i, 'Windows Terminal'],
-  [/^code(\.exe)?$/i, 'VS Code 终端'],
+  [
+    /^code(?: - insiders|-insiders)?(?: helper(?: \([^)]*\))?)?(?:\.exe)?$/i,
+    'VS Code 终端',
+    /(?:^|[\\/])visual studio code(?: - insiders)?\.app[\\/]/i,
+  ],
+  [
+    /^clion(?:64)?(?:\.exe)?$/i,
+    'CLion 终端',
+    /(?:^|[\\/])clion(?:\.app|(?:[ -]?20\d{2}[^\\/]*))?[\\/]/i,
+  ],
   [/^cursor(\.exe)?$/i, 'Cursor 终端'],
   [/wezterm/i, 'WezTerm'],
   [/alacritty/i, 'Alacritty'],
@@ -49,14 +58,30 @@ function baseName(name) {
   return parts[parts.length - 1] || String(name || '');
 }
 
-/** Best-effort terminal family guess from a process's ancestor names. */
-export function inferTerminalHint(parentChain = []) {
+function executableFromCommandLine(commandLine) {
+  const text = String(commandLine || '').trim();
+  if (!text) return '';
+  const quote = text[0] === '"' || text[0] === "'" ? text[0] : '';
+  if (quote) {
+    const end = text.indexOf(quote, 1);
+    return end > 0 ? text.slice(1, end) : text.slice(1);
+  }
+  return text.split(/\s+/)[0] || '';
+}
+
+/**
+ * Best-effort terminal family guess from a process's ancestor names and
+ * command lines. Full command lines cover Linux JetBrains launchers running
+ * as `java` and the macOS VS Code `Electron` main process.
+ */
+export function inferTerminalHint(parentChain = [], parentCommandLines = []) {
   // Rule priority wins over chain proximity, so OpenConsole.exe under
   // WindowsTerminal.exe is reported as Windows Terminal.
-  for (const [pattern, label] of TERMINAL_RULES) {
-    for (const raw of parentChain) {
-      if (pattern.test(baseName(raw))) return label;
-    }
+  const names = parentChain.map((raw) => baseName(raw));
+  const executables = parentCommandLines.map(executableFromCommandLine);
+  for (const [pattern, label, pathPattern] of TERMINAL_RULES) {
+    if (names.some((name) => pattern.test(name))) return label;
+    if (pathPattern && executables.some((value) => pathPattern.test(value))) return label;
   }
   return '';
 }
@@ -197,16 +222,18 @@ export function discoverProjectSessions({
     if (!adapter) continue;
 
     const parentChain = [];
+    const parentCommandLines = [];
     const parentProcesses = [];
     let parent = procs.get(proc.ppid);
     for (let depth = 0; depth < 12 && parent; depth++) {
       const parentName = baseName(parent.name || parent.commandLine || '');
       parentChain.push(parentName);
+      parentCommandLines.push(parent.commandLine || parent.name || '');
       parentProcesses.push({ pid: parent.pid, name: parentName });
       if (parent.ppid === parent.pid) break;
       parent = procs.get(parent.ppid);
     }
-    const terminalHint = inferTerminalHint(parentChain);
+    const terminalHint = inferTerminalHint(parentChain, parentCommandLines);
     sessions.push({
       source: 'external',
       pid: proc.pid,
