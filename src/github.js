@@ -148,6 +148,148 @@ function commandFailure(err) {
   return (lines.slice(-4).join(' | ') || '未知错误').slice(0, 600);
 }
 
+const GITHUB_REST_PAGE_SIZE = 100;
+const GITHUB_MAX_REST_PAGES = 50;
+const GITHUB_MAX_THREAD_PAGES = 25;
+
+function githubFailureDetails(err) {
+  const rawText = [err?.stderr, err?.stdout, err?.message]
+    .filter((part) => part !== undefined && part !== null && String(part) !== '')
+    .map(String)
+    .join('\n');
+  const status = Number(err?.status ?? err?.statusCode ?? 0);
+  const rateLimited =
+    status === 429 ||
+    /(?:(?:api\s+|secondary\s+)?rate[\s_-]*limit|too\s+many\s+requests|abuse\s+detection)/i.test(rawText);
+  let resetAt = null;
+  if (rateLimited) {
+    const headerReset = /x-ratelimit-reset\s*[:=]\s*["']?(\d{9,13})/i.exec(rawText);
+    const jsonReset = /"reset"\s*:\s*(\d{9,13})/.exec(rawText);
+    const retryAfter = /retry-after\s*[:=]\s*["']?(\d{1,7})/i.exec(rawText);
+    if (headerReset || jsonReset) {
+      const value = Number((headerReset || jsonReset)[1]);
+      resetAt = value < 1e12 ? value * 1000 : value;
+    } else if (retryAfter) {
+      resetAt = Date.now() + Number(retryAfter[1]) * 1000;
+    }
+  }
+  return {
+    rateLimited,
+    resetAt,
+    retryAfterSeconds: resetAt ? Math.max(0, Math.ceil((resetAt - Date.now()) / 1000)) : null,
+    message: commandFailure(err),
+  };
+}
+
+function githubFailureText(failure, fallback = '未知错误') {
+  const base = failure?.message || fallback;
+  if (!failure?.rateLimited) return base;
+  const resetHint =
+    failure.resetAt && Number.isFinite(failure.resetAt)
+      ? `，约 ${Math.max(0, Math.ceil((failure.resetAt - Date.now()) / 1000))} 秒后重置`
+      : '';
+  return `GitHub API 已触发限流，请稍后重试${resetHint}（${base}）`;
+}
+
+async function resolveGithubRateLimit(run, gh, env, failure, timeout = 10000) {
+  if (!failure?.rateLimited || failure.resetAt) return failure;
+  try {
+    const res = await run(gh, ['api', 'rate_limit'], {
+      env: { ...env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' },
+      timeout,
+    });
+    const parsed = JSON.parse(res?.stdout || '{}');
+    for (const resource of [parsed?.resources?.graphql, parsed?.resources?.core, parsed?.rate]) {
+      const reset = Number(resource?.reset);
+      if (Number.isFinite(reset) && reset > 0) {
+        const resetAt = reset < 1e12 ? reset * 1000 : reset;
+        return { ...failure, resetAt, retryAfterSeconds: Math.max(0, Math.ceil((resetAt - Date.now()) / 1000)) };
+      }
+    }
+  } catch {
+    // Reset metadata is best-effort; the rate-limit error itself is still surfaced.
+  }
+  return failure;
+}
+
+async function fetchGithubRestList(run, gh, endpoint, options, maxPages = GITHUB_MAX_REST_PAGES) {
+  const items = [];
+  let page = 1;
+  let truncated = false;
+  for (;;) {
+    const separator = endpoint.includes('?') ? '&' : '?';
+    const res = await run(
+      gh,
+      ['api', `${endpoint}${separator}per_page=${GITHUB_REST_PAGE_SIZE}&page=${page}`],
+      options,
+    );
+    let parsed;
+    try {
+      parsed = JSON.parse(res?.stdout || '[]');
+    } catch {
+      throw new Error('GitHub API 返回了无法解析的数据');
+    }
+    if (!Array.isArray(parsed)) throw new Error('GitHub API 返回了非列表数据');
+    items.push(...parsed);
+    if (parsed.length < GITHUB_REST_PAGE_SIZE) break;
+    if (page >= maxPages) {
+      truncated = true;
+      break;
+    }
+    page += 1;
+  }
+  return { items, truncated };
+}
+
+const REVIEW_THREAD_FIELDS =
+  'nodes{id isResolved isOutdated path line originalLine diffSide startLine startDiffSide comments(first:1){nodes{databaseId}}} pageInfo{hasNextPage endCursor}';
+
+function reviewThreadsQuery(withAfter) {
+  const afterDef = withAfter ? ',$after:String' : '';
+  const afterArg = withAfter ? ',after:$after' : '';
+  return `query($owner:String!,$name:String!,$number:Int!${afterDef}){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100${afterArg}){${REVIEW_THREAD_FIELDS}}}}}`;
+}
+
+async function fetchGithubReviewThreads(run, gh, repo, prNumber, env, gitRoot, maxPages = GITHUB_MAX_THREAD_PAGES) {
+  const nodes = [];
+  let cursor = null;
+  let pageCount = 0;
+  let truncated = false;
+  for (;;) {
+    const withAfter = Boolean(cursor);
+    const args = ['api', 'graphql', '-f', `owner=${repo.owner}`, '-f', `name=${repo.name}`, '-F', `number=${prNumber}`];
+    if (withAfter) args.push('-f', `after=${cursor}`);
+    args.push('-f', `query=${reviewThreadsQuery(withAfter)}`);
+    const res = await run(gh, args, ghOptions(env, gitRoot, 20000));
+    let parsed;
+    try {
+      parsed = JSON.parse(res?.stdout || '{}');
+    } catch {
+      throw new Error('GitHub GraphQL 返回了无法解析的数据');
+    }
+    if (Array.isArray(parsed?.errors) && parsed.errors.length) {
+      const message = parsed.errors
+        .map((item) => String(item?.message || ''))
+        .filter(Boolean)
+        .join('; ');
+      const err = new Error(message || 'GitHub GraphQL 返回错误');
+      err.stderr = message;
+      throw err;
+    }
+    const threads = parsed?.data?.repository?.pullRequest?.reviewThreads;
+    if (Array.isArray(threads?.nodes)) nodes.push(...threads.nodes.filter(Boolean));
+    pageCount += 1;
+    const pageInfo = threads?.pageInfo;
+    if (!pageInfo?.hasNextPage || !pageInfo?.endCursor) break;
+    if (pageCount >= maxPages) {
+      truncated = true;
+      break;
+    }
+    cursor = String(pageInfo.endCursor);
+  }
+  return { nodes, truncated };
+}
+
 function ghCommand(env) {
   return String(env?.AGENTSPLIT_GH || 'gh');
 }
@@ -886,13 +1028,17 @@ export async function getPullRequestDetails(rawPath, number, { env = process.env
     );
     info = JSON.parse(res.stdout || '{}');
   } catch (err) {
-    throw httpError(502, `读取 Pull Request 失败：${commandFailure(err)}`, 'PR_VIEW_FAILED');
+    let failure = githubFailureDetails(err);
+    failure = await resolveGithubRateLimit(run, gh, env, failure);
+    throw httpError(
+      502,
+      `读取 Pull Request 失败：${githubFailureText(failure)}`,
+      failure.rateLimited ? 'RATE_LIMITED' : 'PR_VIEW_FAILED',
+    );
   }
   let diff = '';
   let truncated = false;
   let diffError = null;
-  const threadsQuery =
-    'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine diffSide startLine startDiffSide comments(first:1){nodes{databaseId}}}}}}}';
   const safeCall = (fn) =>
     Promise.resolve()
       .then(fn)
@@ -900,112 +1046,105 @@ export async function getPullRequestDetails(rawPath, number, { env = process.env
         (res) => ({ ok: true, res }),
         (err) => ({ ok: false, err }),
       );
+  const restOptions = { env: { ...env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }, timeout: 20000 };
   const [diffResult, inlineResult, labelsResult, threadsResult] = await Promise.all([
     safeCall(() => runForTruncatedOutput(run, gh, ['pr', 'diff', String(prNumber)], ghOptions(env, gitRoot), maxDiffBytes)),
-    safeCall(() =>
-      run(
-        gh,
-        ['api', `repos/${repo.fullName}/pulls/${prNumber}/comments?per_page=100`],
-        { env: { ...env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }, timeout: 20000 },
-      ),
-    ),
-    safeCall(() =>
-      run(
-        gh,
-        ['api', `repos/${repo.fullName}/labels?per_page=100`],
-        { env: { ...env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }, timeout: 20000 },
-      ),
-    ),
-    safeCall(() =>
-      run(
-        gh,
-        [
-          'api',
-          'graphql',
-          '-f',
-          `owner=${repo.owner}`,
-          '-f',
-          `name=${repo.name}`,
-          '-F',
-          `number=${prNumber}`,
-          '-f',
-          `query=${threadsQuery}`,
-        ],
-        ghOptions(env, gitRoot, 20000),
-      ),
-    ),
+    safeCall(() => fetchGithubRestList(run, gh, `repos/${repo.fullName}/pulls/${prNumber}/comments`, restOptions)),
+    safeCall(() => fetchGithubRestList(run, gh, `repos/${repo.fullName}/labels`, restOptions)),
+    safeCall(() => fetchGithubReviewThreads(run, gh, repo, prNumber, env, gitRoot)),
   ]);
+  const failures = [];
+  const recordFailure = (area, label, err) => {
+    const failure = githubFailureDetails(err);
+    failures.push({ area, label, failure });
+    return failure;
+  };
+  let diffFailure = null;
   if (diffResult.ok) {
     const cut = truncateUtf8(diffResult.res.stdout, maxDiffBytes);
     diff = cut.text;
     truncated = cut.truncated || diffResult.res.overflow;
   } else {
-    diffError = commandFailure(diffResult.err);
+    diffFailure = recordFailure('diff', 'Diff', diffResult.err);
   }
   let inlineComments = [];
+  let inlineCommentsTruncated = false;
   if (inlineResult.ok) {
-    try {
-      const list = JSON.parse(inlineResult.res.stdout || '[]');
-      inlineComments = (Array.isArray(list) ? list : [])
-        .map((item) => {
-          if (!item || typeof item !== 'object') return null;
-          const activeLine = item.line !== null && item.line !== undefined ? Number(item.line) : NaN;
-          const origLine = item.original_line !== null && item.original_line !== undefined ? Number(item.original_line) : NaN;
-          const line = Number.isFinite(activeLine) ? activeLine : origLine;
-          const body = String(item.body || '').trim();
-          const filePath = String(item.path || '').trim();
-          if (!body || !filePath || !Number.isFinite(line)) return null;
-          const rawStart = item.start_line ?? item.original_start_line;
-          const startLine = rawStart !== null && rawStart !== undefined && Number.isFinite(Number(rawStart)) ? Number(rawStart) : null;
-          const rawStartSide = item.start_side;
-          const side = String(item.side || 'RIGHT').toUpperCase() === 'LEFT' ? 'LEFT' : 'RIGHT';
-          const startSide = rawStartSide ? (String(rawStartSide).toUpperCase() === 'LEFT' ? 'LEFT' : 'RIGHT') : null;
-          return {
-            id: item.id || null,
-            inReplyToId: item.in_reply_to_id || null,
-            author: item.user?.login || '',
-            body: body.slice(0, 4000),
-            path: filePath.slice(0, 500),
-            line,
-            originalLine: Number.isFinite(origLine) ? origLine : null,
-            outdated: !Number.isFinite(activeLine) && Number.isFinite(origLine),
-            startLine,
-            startSide,
-            side,
-            diffHunk: typeof item.diff_hunk === 'string' ? item.diff_hunk.slice(-1200) : '',
-            createdAt: item.created_at || null,
-            url: item.html_url || null,
-          };
-        })
-        .filter(Boolean)
-        .slice(0, 100);
-    } catch {
-      inlineComments = [];
-    }
+    inlineCommentsTruncated = Boolean(inlineResult.res.truncated);
+    inlineComments = (Array.isArray(inlineResult.res.items) ? inlineResult.res.items : [])
+      .map((item) => {
+        if (!item || typeof item !== 'object') return null;
+        const activeLine = item.line !== null && item.line !== undefined ? Number(item.line) : NaN;
+        const origLine = item.original_line !== null && item.original_line !== undefined ? Number(item.original_line) : NaN;
+        const line = Number.isFinite(activeLine) ? activeLine : origLine;
+        const body = String(item.body || '').trim();
+        const filePath = String(item.path || '').trim();
+        if (!body || !filePath || !Number.isFinite(line)) return null;
+        const rawStart = item.start_line ?? item.original_start_line;
+        const startLine = rawStart !== null && rawStart !== undefined && Number.isFinite(Number(rawStart)) ? Number(rawStart) : null;
+        const rawStartSide = item.start_side;
+        const side = String(item.side || 'RIGHT').toUpperCase() === 'LEFT' ? 'LEFT' : 'RIGHT';
+        const startSide = rawStartSide ? (String(rawStartSide).toUpperCase() === 'LEFT' ? 'LEFT' : 'RIGHT') : null;
+        return {
+          id: item.id || null,
+          inReplyToId: item.in_reply_to_id || null,
+          author: item.user?.login || '',
+          body: body.slice(0, 4000),
+          path: filePath.slice(0, 500),
+          line,
+          originalLine: Number.isFinite(origLine) ? origLine : null,
+          outdated: !Number.isFinite(activeLine) && Number.isFinite(origLine),
+          startLine,
+          startSide,
+          side,
+          diffHunk: typeof item.diff_hunk === 'string' ? item.diff_hunk.slice(-1200) : '',
+          createdAt: item.created_at || null,
+          url: item.html_url || null,
+        };
+      })
+      .filter(Boolean);
+  } else {
+    recordFailure('inlineComments', '行内评论', inlineResult.err);
   }
   let graphqlThreads = [];
+  let reviewThreadsTruncated = false;
   if (threadsResult.ok) {
-    try {
-      const parsed = JSON.parse(threadsResult.res.stdout || '{}');
-      const nodes = parsed?.data?.repository?.pullRequest?.reviewThreads?.nodes;
-      if (Array.isArray(nodes)) graphqlThreads = nodes.filter(Boolean);
-    } catch {
-      graphqlThreads = [];
-    }
+    graphqlThreads = Array.isArray(threadsResult.res.nodes) ? threadsResult.res.nodes : [];
+    reviewThreadsTruncated = Boolean(threadsResult.res.truncated);
+  } else {
+    recordFailure('reviewThreads', '审阅线程', threadsResult.err);
   }
   const reviewThreads = buildPullRequestReviewThreads(inlineComments, graphqlThreads);
   let repoLabels = [];
+  let repoLabelsTruncated = false;
   if (labelsResult.ok) {
-    try {
-      const list = JSON.parse(labelsResult.res.stdout || '[]');
-      repoLabels = (Array.isArray(list) ? list : [])
-        .map((item) => (typeof item === 'string' ? item : item?.name))
-        .filter(Boolean)
-        .slice(0, 200);
-    } catch {
-      repoLabels = [];
+    repoLabelsTruncated = Boolean(labelsResult.res.truncated);
+    repoLabels = (Array.isArray(labelsResult.res.items) ? labelsResult.res.items : [])
+      .map((item) => (typeof item === 'string' ? item : item?.name))
+      .filter(Boolean);
+  } else {
+    recordFailure('labels', '仓库标签', labelsResult.err);
+  }
+  const firstRateLimited = failures.find((item) => item.failure.rateLimited);
+  if (firstRateLimited) {
+    const resolved = await resolveGithubRateLimit(run, gh, env, firstRateLimited.failure);
+    if (resolved.resetAt) {
+      for (const item of failures) {
+        if (item.failure.rateLimited && !item.failure.resetAt) item.failure.resetAt = resolved.resetAt;
+      }
     }
   }
+  if (diffFailure) diffError = githubFailureText(diffFailure);
+  const apiErrors = failures.map((item) => ({
+    area: item.area,
+    label: item.label,
+    message: githubFailureText(item.failure),
+    code: item.failure.rateLimited ? 'RATE_LIMITED' : 'GITHUB_API_FAILED',
+    rateLimited: Boolean(item.failure.rateLimited),
+    resetAt: item.failure.resetAt ?? null,
+  }));
+  const rateLimited = apiErrors.some((item) => item.rateLimited);
+  const rateLimitResetAt = apiErrors.find((item) => item.rateLimited && item.resetAt)?.resetAt ?? null;
   const pr = {
     number: Number(info.number) || prNumber,
     title: String(info.title || ''),
@@ -1063,7 +1202,24 @@ export async function getPullRequestDetails(rawPath, number, { env = process.env
       .filter(Boolean)
       .slice(0, 50),
   };
-  return { repo, gitRoot, number: prNumber, pr, diff, truncated, diffError, inlineComments, reviewThreads, repoLabels };
+  return {
+    repo,
+    gitRoot,
+    number: prNumber,
+    pr,
+    diff,
+    truncated,
+    diffError,
+    inlineComments,
+    reviewThreads,
+    repoLabels,
+    apiErrors,
+    rateLimited,
+    rateLimitResetAt,
+    inlineCommentsTruncated,
+    repoLabelsTruncated,
+    reviewThreadsTruncated,
+  };
 }
 
 /** Group REST inline PR comments into review threads and enrich with GraphQL thread state. */
@@ -1488,12 +1644,17 @@ export async function listGithubNotifications(
     });
     raw = JSON.parse(res.stdout || '[]');
   } catch (err) {
+    let failure = githubFailureDetails(err);
+    failure = await resolveGithubRateLimit(run, gh, env, failure);
     return {
       available: true,
       authenticated: true,
       notifications: [],
       unreadCount: 0,
-      error: `读取 GitHub 通知失败：${commandFailure(err)}`,
+      error: `读取 GitHub 通知失败：${githubFailureText(failure)}`,
+      code: failure.rateLimited ? 'RATE_LIMITED' : 'GITHUB_API_FAILED',
+      rateLimited: Boolean(failure.rateLimited),
+      rateLimitResetAt: failure.resetAt ?? null,
       checkedAt: Date.now(),
     };
   }

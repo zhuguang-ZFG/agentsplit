@@ -672,7 +672,7 @@ export class ProcessSampler {
     this.stdoutBuffer = '';
     let stderrTail = '';
     child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk) => this._onWorkerStdout(chunk));
+    child.stdout.on('data', (chunk) => this._onWorkerStdout(chunk, child));
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk) => {
       stderrTail = (stderrTail + chunk).slice(-500);
@@ -731,6 +731,7 @@ export class ProcessSampler {
     this.worker = null;
     this.workerReady = false;
     this.workerWarmedUp = false;
+    this.stdoutBuffer = '';
     // A killed worker will not answer its pending request; reject it now
     // instead of waiting for a timeout or an exit event that may be ignored.
     this._rejectPending(new Error('PowerShell worker stopped'));
@@ -755,7 +756,10 @@ export class ProcessSampler {
     pending.reject(err);
   }
 
-  _onWorkerStdout(chunk) {
+  _onWorkerStdout(chunk, source = null) {
+    // Output already buffered by a killed/replaced worker must never satisfy
+    // the current request, even if its data event arrives after the restart.
+    if (source && this.worker !== source) return;
     if (this.stopped && this.hasStarted) return;
     if (this.stdoutBuffer.length + chunk.length > MAX_WORKER_STDOUT_CHARS) {
       // Never let a line without a newline grow the buffer without bound.

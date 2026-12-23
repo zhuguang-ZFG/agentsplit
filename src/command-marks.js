@@ -20,10 +20,15 @@ export function parseCommandMarkPayload(payload) {
   if (kind !== 'A' && kind !== 'B' && kind !== 'C' && kind !== 'D') return null;
   if (kind === 'D') {
     const codeText = String(parts[1] ?? '').trim();
-    return {
-      kind,
-      exitCode: /^-?\d+$/.test(codeText) ? Number(codeText) : null,
-    };
+    let exitCode = null;
+    // Reject overflowing or precision-losing codes instead of turning them
+    // into Infinity or silently rounding. Signed 32-bit covers POSIX and
+    // Windows exit statuses while remaining a safe integer.
+    if (/^-?\d{1,10}$/.test(codeText)) {
+      const parsed = Number(codeText);
+      if (Number.isSafeInteger(parsed) && parsed >= -2147483648 && parsed <= 2147483647) exitCode = parsed;
+    }
+    return { kind, exitCode };
   }
   return { kind };
 }

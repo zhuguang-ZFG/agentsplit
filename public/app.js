@@ -7140,21 +7140,24 @@ async function restartPane(paneId) {
 }
 
 async function chooseAgentOverride(paneId, agentId) {
+  const projectKey = normalizeProjectKey(state.projectPath || state.defaultCwd || '');
   try {
     const { pane } = await apiFetch(`/api/panes/${encodeURIComponent(paneId)}`, {
       method: 'PATCH',
       body: { agentOverride: agentId || null },
     });
-    if (!state.panes.has(paneId)) return;
+    if (!state.panes.has(paneId) || !pane) return;
     const prev = state.panes.get(paneId);
     if (prev && prev.status !== pane.status) notifyTransition(prev, pane);
-    state.panes.set(paneId, pane);
-    state.prevStatus.set(paneId, pane.status);
+    const updated = { ...prev, ...pane };
+    state.panes.set(paneId, updated);
+    state.prevStatus.set(paneId, updated.status);
     updatePaneUI(paneId);
     renderSidebar();
     updateTopbar();
     closeModal({ restoreFocus: false });
-    setFocus(paneId, { focusTerminal: true });
+    const sameProject = projectKey === normalizeProjectKey(state.projectPath || state.defaultCwd || '');
+    if (sameProject && paneBelongsToProject(updated)) setFocus(paneId, { focusTerminal: true });
   } catch (err) {
     showToast({ tone: 'error', title: '设置智能体失败', text: err.message });
   }
@@ -11573,6 +11576,16 @@ function openPullRequestModal(projectPath, number) {
           return true;
         });
         const repoLabels = Array.isArray(data.repoLabels) ? data.repoLabels : [];
+        const partialErrors = (Array.isArray(data.apiErrors) ? data.apiErrors : []).filter(
+          (item) => item && item.area !== 'diff',
+        );
+        const partialNoticeHtml = partialErrors.length
+          ? `<div class="gh-notice is-error">部分 GitHub 数据读取失败：${partialErrors
+              .map((item) => esc(`${item.label || item.area || 'GitHub 数据'}: ${item.message || '未知错误'}`))
+              .join('；')}</div>`
+          : data.inlineCommentsTruncated || data.repoLabelsTruncated || data.reviewThreadsTruncated
+            ? '<div class="gh-notice">部分评论、标签或审阅线程超过分页上限，列表可能不完整</div>'
+            : '';
         const checks = Array.isArray(pr.checks) ? pr.checks : [];
         const commits = Array.isArray(pr.commits) ? pr.commits : [];
         const isOpen = String(pr.state || '').toUpperCase() === 'OPEN';
@@ -11645,6 +11658,7 @@ function openPullRequestModal(projectPath, number) {
           ${commitsHtml}
           ${checksHtml}
           ${filesHtml}
+          ${partialNoticeHtml}
           <div class="gh-section pr-manage-section">
             <div class="gh-section-head">
               <span>标签、审查人与状态</span>

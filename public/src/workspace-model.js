@@ -35,15 +35,22 @@ export function collectPaneDescriptors(panes) {
 }
 
 export function isPathInsideProjectClient(childPath, projectPath, platform = '') {
-  const child = String(childPath || '').trim().replace(/[\\/]+$/, '');
-  const parent = String(projectPath || '').trim().replace(/[\\/]+$/, '');
+  const rawChild = String(childPath || '').trim();
+  const rawParent = String(projectPath || '').trim();
+  let child = rawChild.replace(/[\\/]+$/, '');
+  let parent = rawParent.replace(/[\\/]+$/, '');
+  if (platform !== 'win32') {
+    // Preserve the POSIX root instead of collapsing '/' to an empty string.
+    if (!child && rawChild.startsWith('/')) child = '/';
+    if (!parent && rawParent.startsWith('/')) parent = '/';
+  }
   if (!child || !parent) return false;
   if (platform === 'win32') {
     const c = child.replace(/\//g, '\\').toLowerCase();
     const p = parent.replace(/\//g, '\\').toLowerCase();
     return c === p || c.startsWith(`${p}\\`);
   }
-  return child === parent || child.startsWith(`${parent}/`);
+  return child === parent || (parent === '/' ? child.startsWith('/') : child.startsWith(`${parent}/`));
 }
 
 export function descriptorsInProject(descriptors, projectPath, platform = '') {

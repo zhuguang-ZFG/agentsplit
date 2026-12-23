@@ -284,21 +284,19 @@ export class PaneManager extends EventEmitter {
   }
 
   _refreshPaneStateLock() {
-    // Replace the lock atomically so a concurrent reader never sees a
-    // truncated JSON file and mistakes our live lock for a stale one.
-    const temp = `${this.paneStateLockFile}.${process.pid}.tmp`;
-    const payload = JSON.stringify({ pid: process.pid, token: this.paneStateLockToken, updatedAt: Date.now() });
+    // Renew the lease by touching mtime only. Never replace the canonical lock
+    // file: a former owner resuming after a takeover must not be able to
+    // overwrite the new owner's lock with its own token.
+    const current = this._readPaneStateLock();
+    if (!current || current.invalid || current.token !== this.paneStateLockToken) return false;
+    const now = new Date();
     try {
-      fs.writeFileSync(temp, payload, { encoding: 'utf8', mode: 0o600 });
-      fs.renameSync(temp, this.paneStateLockFile);
+      fs.utimesSync(this.paneStateLockFile, now, now);
     } catch (err) {
-      try {
-        fs.rmSync(temp, { force: true });
-      } catch {
-        // ignore cleanup failures
-      }
+      if (err?.code === 'ENOENT') return false;
       throw err;
     }
+    return this._readPaneStateLock()?.token === this.paneStateLockToken;
   }
 
   _readPaneStateLock() {
@@ -339,20 +337,32 @@ export class PaneManager extends EventEmitter {
       // A peer already moved or released the lock; retry exclusive creation.
       return err?.code === 'ENOENT';
     }
-    let matches = Boolean(staleLock?.invalid);
+    // Re-check the quarantined lock itself: the owner may have renewed its
+    // lease after we inspected the canonical path but before the rename.
+    let moved = null;
+    let movedMtimeMs = 0;
     try {
-      const moved = JSON.parse(fs.readFileSync(quarantine, 'utf8'));
-      if (moved && typeof moved === 'object') {
-        matches = staleLock?.invalid
-          ? false
-          : moved.token === staleLock?.token && moved.pid === staleLock?.pid;
-      }
+      movedMtimeMs = fs.statSync(quarantine).mtimeMs;
+      moved = JSON.parse(fs.readFileSync(quarantine, 'utf8'));
     } catch {
-      // An unreadable lock only matches when the observed lock was invalid.
+      // unreadable or partially written lock
+    }
+    let matches = false;
+    if (moved && typeof moved === 'object') {
+      const sameOwner =
+        !staleLock?.invalid &&
+        moved.token === staleLock?.token &&
+        moved.pid === staleLock?.pid;
+      matches = sameOwner && this._paneStateLockIsStale({ ...moved, mtimeMs: movedMtimeMs });
+    } else {
+      matches =
+        Boolean(staleLock?.invalid) &&
+        movedMtimeMs > 0 &&
+        Date.now() - movedMtimeMs > PANE_STATE_LOCK_STALE_MS;
     }
     if (!matches) {
-      // A peer replaced the stale file between inspection and rename; restore
-      // the live lock atomically when the canonical path is still empty.
+      // A peer replaced or refreshed the lock between inspection and rename;
+      // restore the live lock atomically when the canonical path is still empty.
       try {
         fs.linkSync(quarantine, this.paneStateLockFile);
       } catch {
@@ -385,10 +395,33 @@ export class PaneManager extends EventEmitter {
     if (!this.paneStateFile) return false;
     if (this.paneStateLockHeld) {
       // A suspended process can have its lock declared stale and taken over;
-      // verify ownership before every write instead of trusting the flag.
-      if (this._readPaneStateLock()?.token === this.paneStateLockToken) return true;
-      this._demotePaneStateLock();
-      return false;
+      // verify ownership and renew an aging lease before every write instead
+      // of trusting the flag.
+      const current = this._readPaneStateLock();
+      if (!current || current.invalid || current.token !== this.paneStateLockToken) {
+        this._demotePaneStateLock();
+        return false;
+      }
+      const mtimeMs = Number(current.mtimeMs) || 0;
+      if (Date.now() - mtimeMs >= PANE_STATE_LOCK_REFRESH_MS) {
+        let renewed = false;
+        try {
+          renewed = this._refreshPaneStateLock();
+        } catch {
+          renewed = false;
+        }
+        const latest = this._readPaneStateLock();
+        if (!latest || latest.invalid || latest.token !== this.paneStateLockToken) {
+          this._demotePaneStateLock();
+          return false;
+        }
+        if (!renewed && Date.now() - (Number(latest.mtimeMs) || 0) >= PANE_STATE_LOCK_STALE_MS) {
+          // The lease has already expired and renewal failed; do not write.
+          this._demotePaneStateLock();
+          return false;
+        }
+      }
+      return true;
     }
     if (this.closed) return false;
     try {
@@ -405,11 +438,7 @@ export class PaneManager extends EventEmitter {
         this.paneStateLockWarned = false;
         this.paneStateLockTimer = setInterval(() => {
           try {
-            if (this._readPaneStateLock()?.token !== this.paneStateLockToken) {
-              this._demotePaneStateLock();
-              return;
-            }
-            this._refreshPaneStateLock();
+            if (!this._refreshPaneStateLock()) this._demotePaneStateLock();
           } catch {
             // the next refresh retries
           }

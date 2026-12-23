@@ -103,6 +103,48 @@ function isPng(buf) {
   return Buffer.isBuffer(buf) && buf.length >= PNG_SIGNATURE.length && buf.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE);
 }
 
+const PNG_BIT_DEPTHS = {
+  0: new Set([1, 2, 4, 8, 16]),
+  2: new Set([8, 16]),
+  3: new Set([1, 2, 4, 8]),
+  4: new Set([8, 16]),
+  6: new Set([8, 16]),
+};
+
+// Parse the PNG signature, first IHDR chunk and chunk boundaries. Image data
+// is decoded by the renderer, so the declared dimensions must be checked here
+// before a tiny PNG can claim an unbounded canvas.
+function parsePngInfo(buf) {
+  if (!isPng(buf) || buf.length < 8 + 8 + 13 + 4) return null;
+  const firstLength = buf.readUInt32BE(8);
+  const firstType = buf.toString('ascii', 12, 16);
+  if (firstLength !== 13 || firstType !== 'IHDR') return null;
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  const bitDepth = buf[24];
+  const colorType = buf[25];
+  const compression = buf[26];
+  const filter = buf[27];
+  const interlace = buf[28];
+  if (!width || !height) return null;
+  if (!PNG_BIT_DEPTHS[colorType]?.has(bitDepth)) return null;
+  if (compression !== 0 || filter !== 0 || (interlace !== 0 && interlace !== 1)) return null;
+  let offset = 8;
+  let sawEnd = false;
+  while (offset + 12 <= buf.length) {
+    const length = buf.readUInt32BE(offset);
+    if (length > buf.length - offset - 12) return null;
+    const type = buf.toString('ascii', offset + 4, offset + 8);
+    offset += 12 + length;
+    if (type === 'IEND') {
+      sawEnd = true;
+      break;
+    }
+  }
+  if (!sawEnd) return null;
+  return { width, height };
+}
+
 export class KittyGraphicsBridge {
   constructor(options = {}) {
     this.maxPixels = options.maxPixels ?? MAX_PIXELS;
@@ -336,6 +378,9 @@ export class KittyGraphicsBridge {
     if (format === 100) {
       if (!isPng(data)) return { ok: false, error: 'EINVAL:Payload is not a PNG' };
       if (data.length > this.maxPngBytes) return { ok: false, error: 'EFBIG:PNG image too large' };
+      const info = parsePngInfo(data);
+      if (!info) return { ok: false, error: 'EINVAL:Invalid PNG structure' };
+      if (info.width * info.height > this.maxPixels) return { ok: false, error: 'EFBIG:Image pixel limit exceeded' };
       return { ok: true, png: data };
     }
     if (format === 24 || format === 32) {

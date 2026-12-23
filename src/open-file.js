@@ -250,13 +250,16 @@ export async function revealFileLocation(
     command = 'xdg-open';
     args = [targetDir];
   }
+  let child;
   try {
-    const child = spawn(command, args, {
+    child = spawn(command, args, {
       detached: true,
       stdio: 'ignore',
       windowsHide: false,
     });
     child?.on?.('error', () => {});
+    const launched = await waitForLaunch(child);
+    if (!launched) throw new Error('launch failed');
     child?.unref?.();
   } catch {
     throw httpError(500, '无法打开系统文件管理器', 'REVEAL_FAILED');

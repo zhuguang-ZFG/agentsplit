@@ -332,12 +332,20 @@ async function loadSettings(filePath, { tolerateReadErrors = true } = {}) {
     if (err?.code === 'ENOENT' || tolerateReadErrors) return defaultSettings();
     throw err;
   }
+  let parsed;
   try {
-    return normalizeSettings(JSON.parse(text));
+    parsed = JSON.parse(text);
   } catch {
-    // Corrupt JSON falls back to defaults; a later write repairs the file.
+    if (!tolerateReadErrors) {
+      const err = new Error(`设置文件已损坏，请修复或移走后重试：${filePath}`);
+      err.status = 500;
+      err.code = 'SETTINGS_CORRUPT';
+      throw err;
+    }
+    // Read-only paths may fall back to defaults so the UI remains usable.
     return defaultSettings();
   }
+  return normalizeSettings(parsed);
 }
 
 export async function readSettings(filePath) {

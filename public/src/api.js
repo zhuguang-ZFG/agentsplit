@@ -38,12 +38,18 @@ export async function apiFetch(path, { method = 'GET', body, signal, timeoutMs =
   const requestSignal = controller?.signal || signal;
   let timer = null;
   let timedOut = false;
+  let callerAborted = false;
   let removeAbortListener = null;
   if (controller) {
     if (signal) {
-      if (signal.aborted) controller.abort();
-      else {
-        const abort = () => controller.abort();
+      if (signal.aborted) {
+        callerAborted = true;
+        controller.abort();
+      } else {
+        const abort = () => {
+          callerAborted = true;
+          controller.abort();
+        };
         signal.addEventListener('abort', abort, { once: true });
         removeAbortListener = () => signal.removeEventListener('abort', abort);
       }
@@ -74,6 +80,13 @@ export async function apiFetch(path, { method = 'GET', body, signal, timeoutMs =
       }
     }
   } catch (err) {
+    if (callerAborted || (signal?.aborted && !timedOut)) {
+      const wrapped = new Error('请求已取消');
+      wrapped.name = 'AbortError';
+      wrapped.code = 'ABORTED';
+      wrapped.cause = err;
+      throw wrapped;
+    }
     if (timedOut) {
       const wrapped = new Error('本地服务请求超时，请稍后重试');
       wrapped.code = 'TIMEOUT';
