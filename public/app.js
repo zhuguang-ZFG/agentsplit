@@ -8124,7 +8124,7 @@ function openOverrideModal(paneId) {
   const items = [
     `<button class="choose-item ${selected === null ? 'is-selected' : ''}" type="button" data-agent-id="">
       <span class="row-glyph" style="--agent-color:#38bdf8">自</span>
-      <span class="choose-item-main"><span class="choose-item-name">自动识别（推荐）</span><span class="choose-item-sub">${esc(autoSub)}</span></span>
+      <span class="choose-item-main"><span class="choose-item-name">自动识别</span><span class="choose-item-sub">${esc(autoSub)}</span></span>
       <span class="choose-check">✓</span>
     </button>`,
     ...state.adapters.map(
@@ -9025,7 +9025,7 @@ function buildPaletteCommands() {
     {
       id: 'snippets',
       title: '命令片段库…',
-      hint: '保存常用命令片段，一键插入或发送到当前窗格',
+      hint: '保存常用命令片段，插入或发送到当前窗格',
       keywords: 'snippet snippets command library 片段 命令 模板',
       run: () => openSnippetsModal(),
     },
@@ -9103,7 +9103,7 @@ function buildPaletteCommands() {
     {
       id: 'templates',
       title: '布局模板',
-      hint: '保存当前分屏布局或一键启动多 Agent 模板',
+      hint: '把当前分屏布局保存为可复用模板',
       keywords: 'template layout workspace 模板 布局',
       run: () => openTemplatesModal(),
     },
@@ -9695,7 +9695,7 @@ function openSnippetsModal() {
 
 function openCommandPalette() {
   const html = `
-    ${modalHeader('命令面板', '输入命令或工程名进行快速跳转；↑↓ 选择，Enter 执行，Esc 关闭')}
+    ${modalHeader('命令面板', '输入命令或工程名；↑↓ 选择，Enter 执行，Esc 关闭')}
     <div class="modal-body">
       <input class="text-input command-input" id="command-input" type="text" placeholder="输入命令，例如：工程、模板、Embit、设置、GitHub…" autocomplete="off" spellcheck="false" autofocus role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="command-list" aria-activedescendant="" aria-label="搜索命令" />
       <div class="command-list" id="command-list" role="listbox" aria-label="命令列表"></div>
@@ -17625,7 +17625,7 @@ function openLaunchModal(preselectId, options = {}) {
   };
 
   const html = `
-    ${modalHeader('启动智能体 / 终端', '搜索或选择本机工具与工作目录；常用工具可收藏，启动过的工具会自动排到「最近使用」。')}
+    ${modalHeader('启动智能体 / 终端', '选择本机工具与工作目录。常用工具可收藏，最近使用的会排在前面。')}
     <form class="modal-form" id="launch-form" novalidate>
       <div class="modal-body">
         <div class="form-label">
@@ -17634,7 +17634,7 @@ function openLaunchModal(preselectId, options = {}) {
         </div>
         <div class="launch-tool-search">
           <input class="text-input" id="launch-tool-search" type="text" placeholder="搜索工具名或命令，例如 claude、codex、shell…" autocomplete="off" spellcheck="false" autofocus />
-          <span class="window-hint">点击 ☆ 收藏常用工具</span>
+          <span class="window-hint">点击星标收藏</span>
         </div>
         <div id="launch-tools"></div>
          <details class="more-tools" id="launch-more-tools" hidden>
