@@ -21,6 +21,20 @@ test('PendingOutputStore trims an oversized single chunk to its newest tail', ()
   assert.deepEqual(store.takeChunks('p1'), ['3456']);
 });
 
+test('PendingOutputStore trims without splitting surrogate pairs', () => {
+  const keepWhole = new PendingOutputStore({ maxChars: 3 });
+  keepWhole.append('p1', 'AB😀C');
+  assert.deepEqual(keepWhole.takeChunks('p1'), ['😀C']);
+
+  const skipBroken = new PendingOutputStore({ maxChars: 2 });
+  skipBroken.append('p1', 'AB😀C');
+  assert.deepEqual(skipBroken.takeChunks('p1'), ['C']);
+
+  const tooSmall = new PendingOutputStore({ maxChars: 1 });
+  tooSmall.append('p1', '😀');
+  assert.deepEqual(tooSmall.takeChunks('p1'), []);
+});
+
 test('PendingOutputStore clear and delete drop buffered data', () => {
   const store = new PendingOutputStore({ maxChars: 32 });
   store.append('p1', 'one');

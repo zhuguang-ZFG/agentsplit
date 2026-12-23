@@ -22,8 +22,17 @@ export class PendingOutputStore {
     }
     if (entry.chars > this.maxChars && entry.chunks.length === 1) {
       const only = entry.chunks[0];
-      entry.chunks[0] = only.slice(-this.maxChars);
-      entry.chars = entry.chunks[0].length;
+      let start = only.length - this.maxChars;
+      const previous = only.charCodeAt(start - 1);
+      const current = only.charCodeAt(start);
+      // Keep a supplementary code point intact when the slice boundary falls
+      // between its high and low surrogate; otherwise it renders as U+FFFD.
+      if (previous >= 0xd800 && previous <= 0xdbff && current >= 0xdc00 && current <= 0xdfff) {
+        start += 1;
+      }
+      const tail = start < only.length ? only.slice(start) : '';
+      entry.chunks = tail ? [tail] : [];
+      entry.chars = tail.length;
     }
   }
 

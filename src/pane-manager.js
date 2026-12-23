@@ -2245,6 +2245,10 @@ export class PaneManager extends EventEmitter {
     pane.lastInputAt = 0;
     if (!auto) pane.quickExitRetried = false;
     if (oldProc) this._terminatePaneProcess(pane, oldProc);
+    // Clear the previous run's identity only after teardown so descendant
+    // termination still verifies the old root's start time.
+    pane.rootPid = null;
+    pane.startedAt = 0;
     try {
       pane.term?.dispose();
     } catch {

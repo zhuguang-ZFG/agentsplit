@@ -7,7 +7,7 @@ function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function managerWithPane(exitCode, { enabled = true } = {}) {
+function managerWithPane(exitCode, { enabled = true, mockRestart = true } = {}) {
   const runtime = loadRuntime({ env: process.env });
   const manager = new PaneManager({
     runtime,
@@ -29,11 +29,13 @@ function managerWithPane(exitCode, { enabled = true } = {}) {
   pane.startedAt = Date.now() - 100;
   manager.panes.set('p1', pane);
   const calls = [];
-  manager.restart = (paneId, options = {}) => {
-    calls.push({ paneId, options });
-    pane.running = true;
-    pane.exitCode = null;
-  };
+  if (mockRestart) {
+    manager.restart = (paneId, options = {}) => {
+      calls.push({ paneId, options });
+      pane.running = true;
+      pane.exitCode = null;
+    };
+  }
   return { manager, pane, calls };
 }
 
@@ -75,6 +77,27 @@ test('autoRestartPanes ignores clean exits, disabled setting and deleted panes',
     assert.equal(pane.autoRestartTimer, null);
     manager.close();
     assert.equal(calls.length, 0);
+  }
+});
+
+test('failed restart does not reuse the previous run start time to reset retries', async () => {
+  const { manager, pane } = managerWithPane(1, { mockRestart: false });
+  try {
+    pane.startedAt = Date.now() - 60000;
+    pane.rootPid = 4321;
+    pane.autoRestartAttempts = 2;
+    manager._startPaneProcess = () => {
+      throw new Error('spawn failed');
+    };
+    assert.throws(() => manager.restart(pane.id, { auto: true }), /重启终端失败/);
+    assert.equal(pane.startedAt, 0);
+    assert.equal(pane.rootPid, null);
+    assert.equal(pane.autoRestartAttempts, 2);
+    manager._scheduleAutoRestart(pane);
+    assert.equal(pane.autoRestartAttempts, 2);
+    assert.ok(pane.autoRestartTimer);
+  } finally {
+    manager.close();
   }
 });
 
