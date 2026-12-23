@@ -298,7 +298,7 @@ async function main() {
   };
   process.on('SIGINT', () => shutdown(0));
   process.on('SIGTERM', () => shutdown(0));
-  installProcessErrorGuards({ logger: console, onFatal: () => shutdown(1) });
+  installProcessErrorGuards({ logger: console, failFast: true, onFatal: () => shutdown(1) });
 }
 
 const isDirectRun = (() => {

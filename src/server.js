@@ -344,16 +344,18 @@ export function isRecoverableProcessError(err) {
 
 /**
  * Keep a long-lived server alive across stray stream errors and rejections.
- * Non-recoverable uncaught exceptions are a deliberate tolerance tradeoff
- * (state may be corrupted before shutdown): up to `maxFatal` within `windowMs`
- * are logged and the process keeps serving; reaching the threshold invokes
- * `onFatal` once, and a further uncaught exception force-exits with code 1.
+ * Recoverable stream/socket errors are logged and ignored. With `failFast`,
+ * the first non-recoverable uncaught exception invokes `onFatal` immediately.
+ * Otherwise up to `maxFatal` within `windowMs` are tolerated (state may be
+ * corrupted before shutdown); reaching the threshold invokes `onFatal` once,
+ * and a further uncaught exception force-exits with code 1.
  */
 export function installProcessErrorGuards({
   logger = console,
   onFatal = () => process.exit(1),
   maxFatal = 5,
   windowMs = 60000,
+  failFast = false,
   target = process,
   now = () => Date.now(),
 } = {}) {
@@ -369,6 +371,16 @@ export function installProcessErrorGuards({
     if (fatalTriggered) {
       logger.error?.('[agentsplit] further uncaught exception after fatal shutdown; exiting immediately');
       target.exit?.(1);
+      return;
+    }
+    if (failFast) {
+      fatalTriggered = true;
+      logger.error?.('[agentsplit] non-recoverable uncaught exception; shutting down immediately');
+      try {
+        onFatal(err);
+      } catch {
+        target.exit?.(1);
+      }
       return;
     }
     const time = now();
@@ -395,15 +407,24 @@ export function installProcessErrorGuards({
   };
 }
 
-function readJsonBody(req, limit = 1024 * 1024) {
+const BODY_TOO_LARGE_DRAIN_MS = 2000;
+
+function readJsonBody(req, limit = 1024 * 1024, { drainTimeoutMs = BODY_TOO_LARGE_DRAIN_MS } = {}) {
   return new Promise((resolve, reject) => {
     let size = 0;
     let settled = false;
     let bodyTooLargeError = null;
+    let drainTimer = null;
     const chunks = [];
+    const clearDrainTimer = () => {
+      if (!drainTimer) return;
+      clearTimeout(drainTimer);
+      drainTimer = null;
+    };
     const fail = (err) => {
       if (settled) return;
       settled = true;
+      clearDrainTimer();
       chunks.length = 0;
       reject(err);
     };
@@ -416,18 +437,25 @@ function readJsonBody(req, limit = 1024 * 1024) {
         bodyTooLargeError.code = 'BODY_TOO_LARGE';
         req.bodyTooLarge = true;
         chunks.length = 0;
+        if (!drainTimer && Number(drainTimeoutMs) > 0) {
+          drainTimer = setTimeout(() => {
+            if (!settled) fail(bodyTooLargeError);
+          }, Number(drainTimeoutMs));
+          drainTimer.unref?.();
+        }
         return;
       }
       chunks.push(chunk);
     };
     req.on('data', onData);
     req.on('end', () => {
+      clearDrainTimer();
       if (settled) return;
-      settled = true;
       if (bodyTooLargeError) {
-        reject(bodyTooLargeError);
+        fail(bodyTooLargeError);
         return;
       }
+      settled = true;
       if (!chunks.length) {
         resolve({});
         return;

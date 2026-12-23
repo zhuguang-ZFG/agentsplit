@@ -61,6 +61,7 @@ process.on('SIGINT', () => {
 });
 installProcessErrorGuards({
   logger: console,
+  failFast: true,
   onFatal: () => {
     shutdown({ exitCode: 1 }).catch(() => process.exit(1));
   },

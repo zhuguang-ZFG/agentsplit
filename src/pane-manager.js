@@ -331,6 +331,42 @@ export class PaneManager extends EventEmitter {
     return Date.now() - mtimeMs > PANE_STATE_LOCK_STALE_MS;
   }
 
+  _discardStalePaneStateLock(staleLock) {
+    const quarantine = `${this.paneStateLockFile}.stale-${process.pid}-${crypto.randomUUID()}`;
+    try {
+      fs.renameSync(this.paneStateLockFile, quarantine);
+    } catch (err) {
+      // A peer already moved or released the lock; retry exclusive creation.
+      return err?.code === 'ENOENT';
+    }
+    let matches = Boolean(staleLock?.invalid);
+    try {
+      const moved = JSON.parse(fs.readFileSync(quarantine, 'utf8'));
+      if (moved && typeof moved === 'object') {
+        matches = staleLock?.invalid
+          ? false
+          : moved.token === staleLock?.token && moved.pid === staleLock?.pid;
+      }
+    } catch {
+      // An unreadable lock only matches when the observed lock was invalid.
+    }
+    if (!matches) {
+      // A peer replaced the stale file between inspection and rename; restore
+      // the live lock atomically when the canonical path is still empty.
+      try {
+        fs.linkSync(quarantine, this.paneStateLockFile);
+      } catch {
+        // Another contender already owns the lock path.
+      }
+    }
+    try {
+      fs.rmSync(quarantine, { force: true });
+    } catch {
+      // Best-effort cleanup; never hide a successful lock acquisition.
+    }
+    return matches;
+  }
+
   _demotePaneStateLock() {
     clearInterval(this.paneStateLockTimer);
     this.paneStateLockTimer = null;
@@ -388,11 +424,7 @@ export class PaneManager extends EventEmitter {
       }
       const current = this._readPaneStateLock();
       if (!this._paneStateLockIsStale(current)) break;
-      try {
-        fs.rmSync(this.paneStateLockFile, { force: true });
-      } catch {
-        break;
-      }
+      if (!this._discardStalePaneStateLock(current)) break;
     }
     if (!this.paneStateLockWarned) {
       this.paneStateLockWarned = true;
