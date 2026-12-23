@@ -872,30 +872,78 @@ export function createAgentManagementService(options = {}) {
           const existingEnvNames = rawTransport
             ? [...new Set([...Object.keys(isPlainObject(rawTransport.env) ? rawTransport.env : {}), ...(Array.isArray(rawTransport.env_vars) ? rawTransport.env_vars.map(String) : [])])]
             : [];
-          const hasExistingEnvValues = Boolean(rawTransport && isPlainObject(rawTransport.env) && Object.keys(rawTransport.env).length);
-          if (existingEnvNames.length && payload.env === undefined && (!hasExistingEnvValues || existingEnvNames.some((key) => !isPlainObject(rawTransport?.env) || rawTransport.env[key] === undefined))) {
-            throw httpError(400, '更新 Codex MCP 时请重新填写全部环境变量，避免丢失已有值', 'MCP_ENV_REQUIRED');
+          if (existingEnvNames.some((key) => !isPlainObject(rawTransport?.env) || rawTransport.env[key] === undefined)) {
+            throw httpError(400, 'Codex MCP 含有无法安全保留的环境变量，已取消更新', 'MCP_ENV_REQUIRED');
+          }
+          if (existingRaw?.enabled === false) {
+            throw httpError(400, 'Codex CLI 无法安全替换已禁用的 MCP 项，请先启用后再更新', 'MCP_DISABLED_UPDATE_UNSUPPORTED');
+          }
+          const hasUnsupportedSettings = Boolean(
+            existingRaw && (
+              existingRaw.startup_timeout_sec != null ||
+              existingRaw.tool_timeout_sec != null ||
+              rawTransport?.cwd != null ||
+              rawTransport?.http_headers != null ||
+              (Array.isArray(rawTransport?.env_http_headers) && rawTransport.env_http_headers.length > 0) ||
+              (Array.isArray(rawTransport?.http_headers_helper_env_vars) && rawTransport.http_headers_helper_env_vars.length > 0) ||
+              rawTransport?.http_headers_helper != null
+            ),
+          );
+          if (hasUnsupportedSettings) {
+            throw httpError(400, '此 Codex MCP 含有当前界面无法安全保留的高级配置，已取消更新', 'MCP_ADVANCED_UPDATE_UNSUPPORTED');
           }
           const input = validateMcpInput(cleanName, payload, existingForPreserve);
           if (input.transport === 'http' && Object.keys(input.headers || {}).length) {
             throw httpError(400, 'Codex CLI 不支持通过本界面管理 MCP 请求头', 'MCP_HEADERS_UNSUPPORTED');
           }
+          let removedExisting = Boolean(existingRaw);
           if (existingRaw) {
             try {
               await runChecked(exe, ['mcp', 'remove', cleanName], { label: '更新 Codex MCP' });
             } catch {
-              // If the old entry disappears concurrently, adding still works.
+              // Continue only if the old entry disappeared concurrently.
+              if ((await rawList()).some((item) => item?.name === cleanName)) {
+                removedExisting = false;
+                throw httpError(500, 'Could not remove existing Codex MCP entry; original was kept', 'MCP_REPLACE_REMOVE_FAILED');
+              }
             }
           }
           const args = ['mcp', 'add', cleanName];
           if (input.transport === 'http') {
             args.push('--url', input.url);
+            if (typeof rawTransport?.bearer_token_env_var === 'string' && rawTransport.bearer_token_env_var) {
+              args.push('--bearer-token-env-var', rawTransport.bearer_token_env_var);
+            }
           } else {
             for (const [key, value] of Object.entries(input.env || {})) args.push('--env', `${key}=${value}`);
             args.push('--', input.command, ...input.args);
           }
-          const result = await runChecked(exe, args, { label: '保存 Codex MCP' });
-          return cleanOutput(result);
+          try {
+            const result = await runChecked(exe, args, { label: '保存 Codex MCP' });
+            return cleanOutput(result);
+          } catch (saveError) {
+            if (!existingRaw || !removedExisting) throw saveError;
+            try {
+              const restoreTransport = isPlainObject(existingRaw.transport) ? existingRaw.transport : {};
+              const restoreHttp = ['http', 'streamable-http', 'sse'].includes(String(restoreTransport.type || '').toLowerCase()) || Boolean(restoreTransport.url);
+              const restoreArgs = ['mcp', 'add', cleanName];
+              if (restoreHttp) {
+                if (typeof restoreTransport.url !== 'string' || !restoreTransport.url) throw new Error('previous HTTP URL is unavailable');
+                restoreArgs.push('--url', restoreTransport.url);
+                if (typeof restoreTransport.bearer_token_env_var === 'string' && restoreTransport.bearer_token_env_var) {
+                  restoreArgs.push('--bearer-token-env-var', restoreTransport.bearer_token_env_var);
+                }
+              } else {
+                if (typeof restoreTransport.command !== 'string' || !restoreTransport.command) throw new Error('previous command is unavailable');
+                for (const [key, value] of Object.entries(isPlainObject(restoreTransport.env) ? restoreTransport.env : {})) restoreArgs.push('--env', key + '=' + value);
+                restoreArgs.push('--', restoreTransport.command, ...(Array.isArray(restoreTransport.args) ? restoreTransport.args.map(String) : []));
+              }
+              await runChecked(exe, restoreArgs, { label: '恢复旧 Codex MCP' });
+            } catch (restoreError) {
+              throw httpError(500, 'Codex MCP 保存失败，且无法恢复原配置：' + (cleanOutput(restoreError) || String(restoreError?.message || restoreError)), 'MCP_RESTORE_FAILED');
+            }
+            throw saveError;
+          }
         },
         async remove(name) {
           const exe = executableFor('codex');
