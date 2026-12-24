@@ -6723,24 +6723,28 @@ function openQuickOpenModal() {
       const render = () => {
         if (!modal.isConnected || !list) return;
         if (loading) {
+          list.removeAttribute('role');
           list.innerHTML = '<div class="command-empty" role="status">正在搜索工程文件…</div>';
           input.setAttribute('aria-expanded', 'false');
           input.removeAttribute('aria-activedescendant');
           return;
         }
         if (error) {
+          list.removeAttribute('role');
           list.innerHTML = `<div class="form-error" role="alert">${esc(error)}</div>`;
           input.setAttribute('aria-expanded', 'false');
           input.removeAttribute('aria-activedescendant');
           return;
         }
         if (!input.value.trim()) {
+          list.removeAttribute('role');
           list.innerHTML = '<div class="command-empty" role="status">输入文件名或路径片段开始搜索</div>';
           input.setAttribute('aria-expanded', 'false');
           input.removeAttribute('aria-activedescendant');
           return;
         }
         if (!results.length) {
+          list.removeAttribute('role');
           list.innerHTML = '<div class="command-empty" role="status">没有匹配的文件</div>';
           input.setAttribute('aria-expanded', 'false');
           input.removeAttribute('aria-activedescendant');
@@ -6748,6 +6752,7 @@ function openQuickOpenModal() {
         }
         if (selected >= results.length) selected = results.length - 1;
         if (selected < 0) selected = 0;
+        list.setAttribute('role', 'listbox');
         list.innerHTML = results
           .map(
             (item, index) => `
@@ -10285,6 +10290,7 @@ function openCommandPalette() {
       const render = () => {
         if (!modal.isConnected) return;
         if (!visible.length) {
+          listEl.removeAttribute('role');
           listEl.innerHTML = '<div class="command-empty" role="status">没有匹配的命令</div>';
           inputEl.setAttribute('aria-expanded', 'false');
           inputEl.removeAttribute('aria-activedescendant');
@@ -10292,6 +10298,7 @@ function openCommandPalette() {
         }
         if (selected >= visible.length) selected = visible.length - 1;
         if (selected < 0) selected = 0;
+        listEl.setAttribute('role', 'listbox');
         listEl.innerHTML = visible
           .map(
             (item, index) => `
@@ -18105,7 +18112,7 @@ function openWindowModal() {
             );
             if (sample.length) {
               lines.push(
-                `<div class="magpie-model-list">${sample.map((id) => `<span class="magpie-model-chip" title="${esc(id)}">${esc(id)}</span>`).join('')}${count > sample.length ? `<span class="magpie-model-more">+${count - sample.length}</span>` : ''}</div>`,
+                `<div class="magpie-model-list" tabindex="0" role="group" aria-label="模型列表">${sample.map((id) => `<span class="magpie-model-chip" title="${esc(id)}">${esc(id)}</span>`).join('')}${count > sample.length ? `<span class="magpie-model-more">+${count - sample.length}</span>` : ''}</div>`,
               );
             } else {
               lines.push(
@@ -18353,7 +18360,7 @@ function openWindowModal() {
         }
         if (providers.length) {
           html.push(
-            `<div class="magpie-plugin-subhead">插件供应商</div><div class="magpie-model-list">${providers
+            `<div class="magpie-plugin-subhead">插件供应商</div><div class="magpie-model-list" tabindex="0" role="group" aria-label="插件供应商列表">${providers
               .map(
                 (provider) =>
                   `<span class="magpie-model-chip" title="${esc((provider.methods || []).join(' / '))}">${esc(provider.name || provider.id)}</span>`,

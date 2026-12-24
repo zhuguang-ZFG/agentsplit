@@ -3482,13 +3482,13 @@ body.is-resizing-sidebar { cursor: col-resize; }
 }
 
 .wt-badge.is-current {
-  background: rgba(var(--c-sky-400-rgb), 0.14);
-  color: var(--c-sky-300);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
 }
 
 .wt-badge.is-warn {
-  background: rgba(var(--c-amber-500-rgb), 0.12);
-  color: var(--c-palette-fcd34d);
+  background: rgba(var(--warning-rgb), 0.14);
+  color: var(--warning);
 }
 
 .wt-path {
@@ -4020,7 +4020,7 @@ kbd { display: inline-block; padding: 1px 6px; margin: 1px 2px 1px 0; border: 1p
   padding: 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  background: rgba(var(--c-navy-975-rgb), 0.35);
+  background: var(--surface-2);
 }
 .script-main {
   min-width: 0;

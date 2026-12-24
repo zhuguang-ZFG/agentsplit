@@ -213,6 +213,8 @@
 - 已同步 win32 截图基线（8 张）并复跑 `npm run test:a11y`：0 像素差异、axe 5 状态 0 违规。
 - 跨主题对比度补漏：深色主题 `--text-faint` 由 `#958e81` 提亮到 `#a8a194`，修复选中/高亮表面（`surface-3` / `accent-soft` 合成 ≈ `#2d3034–#33363a`）上次级文字仅 4.08–4.33:1 的问题（现 ≥ 4.5:1，覆盖项目选择、启动器卡片、命令面板与菜单快捷键）；`.tool-card-tag.is-manifest` 浅色 tint 12% → 8%（4.42 → 4.66:1）；`.menu-item:focus-visible .shortcut` 与 hover 统一为 `--accent-strong`；`#context-menu` / `#app-menu` 包进 `role="region" aria-label="弹出菜单"` 消除 axe `region` 中等违规。
 - 扩展 axe 矩阵（浅色 / 深色 / 深色 UI + 浅色终端 × workspace / settings / palette / 工程选择 / 启动器 / 窗格菜单 / 更多菜单 / 帮助 / 520 窄屏）全部 0 违规。
+- 弹窗补漏（更多菜单 / 命令面板入口）：`运行工程脚本` 的 `.script-row` 去掉遗留深色半透明底 `rgba(navy-975, .35)` 改用 `var(--surface-2)`（修复浅色主题 18 处对比度，最低 2.4:1）；`Git Worktree` 的 `.wt-badge.is-current / .is-warn` 改引 `--accent-soft/--accent-strong` 与 `--warning` 令牌（1.36:1 → ≥ 4.5:1）；`窗口与缩放` 的 `.magpie-model-list` 加 `tabindex="0" role="group" aria-label` 支持键盘滚动；`快速打开` 与 `命令面板` 在 `role="listbox"` 容器内渲染 `role="status"` 空态的 `aria-required-children` critical 违规改为空/加载态移除 listbox 角色、有结果时恢复。
+- axe 审计扩展到更多菜单 / 命令面板弹出的 10 余个弹窗（运行脚本、Worktree、GitHub 工程/通知、Agent 管理/版本、窗口与缩放、广播、帮助、片段库、布局模板、快速打开、分支、提交历史、Magpie 管理，浅/深主题）全部 0 违规。
 
 ## 附：实测数据来源
 
