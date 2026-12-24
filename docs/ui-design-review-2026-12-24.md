@@ -211,6 +211,8 @@
 - 修复设置窄屏导航滚动提示：原实现仅在挂载时计算 `is-scrollable`，且伪元素渐隐会随内容滚动；现以 `ResizeObserver` 实时更新 `is-scrollable / is-at-start / is-at-end`，改用固定在元素视口的 `mask-image` 左右渐隐。
 - 窄屏顶栏窗格按钮保留窗格图标并隐藏尾部箭头（不再只剩孤立的「1 / 12」计数）；520 / 460 / 420 宽实测无横向溢出。
 - 已同步 win32 截图基线（8 张）并复跑 `npm run test:a11y`：0 像素差异、axe 5 状态 0 违规。
+- 跨主题对比度补漏：深色主题 `--text-faint` 由 `#958e81` 提亮到 `#a8a194`，修复选中/高亮表面（`surface-3` / `accent-soft` 合成 ≈ `#2d3034–#33363a`）上次级文字仅 4.08–4.33:1 的问题（现 ≥ 4.5:1，覆盖项目选择、启动器卡片、命令面板与菜单快捷键）；`.tool-card-tag.is-manifest` 浅色 tint 12% → 8%（4.42 → 4.66:1）；`.menu-item:focus-visible .shortcut` 与 hover 统一为 `--accent-strong`；`#context-menu` / `#app-menu` 包进 `role="region" aria-label="弹出菜单"` 消除 axe `region` 中等违规。
+- 扩展 axe 矩阵（浅色 / 深色 / 深色 UI + 浅色终端 × workspace / settings / palette / 工程选择 / 启动器 / 窗格菜单 / 更多菜单 / 帮助 / 520 窄屏）全部 0 违规。
 
 ## 附：实测数据来源
 

@@ -6858,7 +6858,8 @@ kbd {
 
 .menu-item .shortcut { color: var(--text-faint); }
 
-.menu-item:hover .shortcut { color: var(--accent-strong); }
+.menu-item:hover .shortcut,
+.menu-item:focus-visible .shortcut { color: var(--accent-strong); }
 
 .menu-sep { background: var(--border); }
 
@@ -7337,7 +7338,7 @@ kbd {
   color: var(--info);
 }
 
-.tool-card-tag.is-manifest { background: rgba(var(--info-rgb), 0.12); }
+.tool-card-tag.is-manifest { background: rgba(var(--info-rgb), 0.08); }
 
 .embit-chip.is-info {
   border-color: rgba(var(--info-rgb), 0.28);

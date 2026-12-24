@@ -204,8 +204,10 @@
       </div>
 
       <div id="toasts" class="toasts" role="region" aria-label="通知"></div>
-      <div id="context-menu" class="context-menu" role="menu" hidden></div>
-      <div id="app-menu" class="context-menu app-menu" role="menu" hidden></div>
+      <div role="region" aria-label="弹出菜单">
+        <div id="context-menu" class="context-menu" role="menu" hidden></div>
+        <div id="app-menu" class="context-menu app-menu" role="menu" hidden></div>
+      </div>
       <div id="modal-root"></div>
 
       <div id="boot-overlay" class="boot-overlay" role="dialog" aria-modal="true" aria-labelledby="boot-title" aria-describedby="boot-message">
