@@ -8,6 +8,7 @@ import {
   listGithubRepos,
   cloneGithubRepo,
   describeProjectGithub,
+  normalizeGithubRunStatus,
   getPullRequestDetails,
   getIssueDetails,
   getWorkflowRunDetails,
@@ -389,7 +390,7 @@ test('describeProjectGithub summarizes git status, commit, repo info, PRs and Ac
     throw new Error(`unexpected command: ${command} ${args.join(' ')}`);
   };
   try {
-    const result = await describeProjectGithub(subDir, { env: {}, run, limit: 20, state: 'closed' });
+    const result = await describeProjectGithub(subDir, { env: {}, run, limit: 20, state: 'closed', runStatus: 'failure' });
     assert.equal(result.isGit, true);
     assert.equal(result.github, true);
     assert.equal(result.gitRoot, repoDir);
@@ -461,6 +462,13 @@ test('describeProjectGithub summarizes git status, commit, repo info, PRs and Ac
         return limitIndex >= 0 && call.args[limitIndex + 1] === '20' && stateIndex >= 0 && call.args[stateIndex + 1] === 'closed';
       }),
     );
+    assert.deepEqual(normalizeGithubRunStatus('failure'), 'failure');
+    assert.deepEqual(normalizeGithubRunStatus('success'), 'success');
+    assert.deepEqual(normalizeGithubRunStatus('invalid'), 'all');
+    const runListCall = ghCalls.find((call) => call.args[0] === 'run' && call.args[1] === 'list');
+    const runStatusIndex = runListCall.args.indexOf('--status');
+    assert.ok(runStatusIndex >= 0 && runListCall.args[runStatusIndex + 1] === 'failure');
+    assert.equal(runListCall.args[runListCall.args.indexOf('--limit') + 1], '20');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

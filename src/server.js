@@ -19,6 +19,7 @@ import {
   searchGithubRepos,
   cloneGithubRepo,
   describeProjectGithub,
+  normalizeGithubRunStatus,
   getPullRequestDetails,
   createPullRequest,
   submitPullRequestReview,
@@ -1317,13 +1318,14 @@ export async function startServer(options = {}) {
               : 5;
             const requestedState = url.searchParams.get('state');
             const listState = requestedState === 'closed' || requestedState === 'all' ? requestedState : 'open';
-            const cacheKey = `${process.platform === 'win32' ? target.toLowerCase() : target}|${limit}|${listState}`;
+            const actionStatus = normalizeGithubRunStatus(url.searchParams.get('runStatus'));
+            const cacheKey = `${process.platform === 'win32' ? target.toLowerCase() : target}|${limit}|${listState}|${actionStatus}`;
             const cached = githubProjectCache.get(cacheKey);
             if (!refresh && cached && Date.now() - cached.at < 30000) {
               sendJson(res, 200, cached.data);
               return;
             }
-            const data = await describeProjectGithub(target, { env, run: options.githubRun, limit, state: listState });
+            const data = await describeProjectGithub(target, { env, run: options.githubRun, limit, state: listState, runStatus: actionStatus });
             if (githubProjectCache.size > 24) githubProjectCache.clear();
             githubProjectCache.set(cacheKey, { at: Date.now(), data });
             sendJson(res, 200, data);

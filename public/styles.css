@@ -511,6 +511,21 @@ button {
   font-size: 11px;
 }
 
+.gh-actions-status-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+
+.gh-actions-status-select {
+  width: auto;
+  min-width: 84px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 10.5px;
+}
+
 .gh-project-toolbar-primary {
   position: sticky;
   top: -1px;
@@ -690,6 +705,22 @@ button {
   border: 1px solid var(--border);
   border-radius: 9px;
   background: linear-gradient(145deg, var(--surface), color-mix(in srgb, var(--accent-soft) 35%, var(--bg-elevated)));
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+}
+
+.gh-stat-card:hover {
+  border-color: var(--border-strong);
+  background: linear-gradient(145deg, var(--surface-2), color-mix(in srgb, var(--accent-soft) 48%, var(--bg-elevated)));
+  transform: translateY(-1px);
+}
+
+.gh-stat-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .gh-stat-label,

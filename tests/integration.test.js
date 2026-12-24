@@ -660,6 +660,7 @@ test('GitHub repository endpoints list via gh and clone into a new project direc
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-gh-it-'));
   const cloneDir = path.join(tempRoot, 'projects');
   const requestedOverviewFilters = [];
+  const requestedRunFilters = [];
   const githubRun = async (command, args) => {
     if (args[0] === 'auth') return { stdout: 'Logged in', stderr: '' };
     if (args[0] === 'repo' && args[1] === 'list') {
@@ -711,6 +712,10 @@ test('GitHub repository endpoints list via gh and clone into a new project direc
       const limitIndex = args.indexOf('--limit');
       const stateIndex = args.indexOf('--state');
       requestedOverviewFilters.push({ limit: limitIndex >= 0 ? args[limitIndex + 1] : '', state: stateIndex >= 0 ? args[stateIndex + 1] : '' });
+      if (args[0] === 'run') {
+        const statusIndex = args.indexOf('--status');
+        requestedRunFilters.push({ limit: limitIndex >= 0 ? args[limitIndex + 1] : '', status: statusIndex >= 0 ? args[statusIndex + 1] : '' });
+      }
     }
     if (args[0] === 'pr' && args[1] === 'list') {
       return {
@@ -878,6 +883,25 @@ test('GitHub repository endpoints list via gh and clone into a new project direc
       { limit: '20', state: 'all' },
       { limit: '20', state: '' },
     ]);
+    assert.deepEqual(requestedRunFilters.slice(-1), [{ limit: '20', status: '' }]);
+    const failedRuns = await fetch(
+      `${handle.baseUrl}/api/github/project?path=${encodeURIComponent(cloned.project.path)}&limit=1&state=closed&runStatus=failure&refresh=1`,
+      { headers: authHeaders },
+    );
+    assert.equal(failedRuns.status, 200);
+    assert.deepEqual(requestedRunFilters.slice(-1), [{ limit: '1', status: 'failure' }]);
+    const successfulRuns = await fetch(
+      `${handle.baseUrl}/api/github/project?path=${encodeURIComponent(cloned.project.path)}&limit=1&state=closed&runStatus=success`,
+      { headers: authHeaders },
+    );
+    assert.equal(successfulRuns.status, 200);
+    assert.deepEqual(requestedRunFilters.slice(-1), [{ limit: '1', status: 'success' }]);
+    const invalidRunStatus = await fetch(
+      `${handle.baseUrl}/api/github/project?path=${encodeURIComponent(cloned.project.path)}&limit=1&state=closed&runStatus=invalid`,
+      { headers: authHeaders },
+    );
+    assert.equal(invalidRunStatus.status, 200);
+    assert.equal(requestedRunFilters.length, 5);
     const lowerLimit = await fetch(
       `${handle.baseUrl}/api/github/project?path=${encodeURIComponent(cloned.project.path)}&limit=1`,
       { headers: authHeaders },
@@ -888,6 +912,7 @@ test('GitHub repository endpoints list via gh and clone into a new project direc
       { limit: '1', state: 'open' },
       { limit: '1', state: '' },
     ]);
+    assert.deepEqual(requestedRunFilters.slice(-1), [{ limit: '1', status: '' }]);
     const projectMethod = await fetch(`${handle.baseUrl}/api/github/project`, {
       method: 'POST',
       headers: repoHeaders,

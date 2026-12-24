@@ -697,12 +697,18 @@ function normalizeWorkflowRun(item) {
   };
 }
 
+export const GITHUB_RUN_STATUS_FILTERS = Object.freeze(['all', 'success', 'failure', 'in_progress', 'cancelled']);
+
+export function normalizeGithubRunStatus(value) {
+  return GITHUB_RUN_STATUS_FILTERS.includes(value) ? value : 'all';
+}
+
 /**
  * Read-only GitHub summary for a local project: origin remote, branch/dirty state,
  * latest commit, repository metadata, open PRs and recent Actions runs. Only GitHub
  * remotes trigger gh calls; local git info is returned even without gh login.
  */
-export async function describeProjectGithub(rawPath, { env = process.env, run = defaultRun, limit = 5, state = 'open' } = {}) {
+export async function describeProjectGithub(rawPath, { env = process.env, run = defaultRun, limit = 5, state = 'open', runStatus = 'all' } = {}) {
   const projectPath = path.resolve(String(rawPath || '.').trim() || '.');
   let stat;
   try {
@@ -730,6 +736,7 @@ export async function describeProjectGithub(rawPath, { env = process.env, run = 
   const gh = ghCommand(env);
   const count = Math.max(1, Math.min(20, Number(limit) || 5));
   const listState = ['open', 'closed', 'all'].includes(state) ? state : 'open';
+  const actionStatus = normalizeGithubRunStatus(runStatus);
 
   const [remoteRes, statusRes, logRes] = await Promise.allSettled([
     run(git, ['remote', 'get-url', 'origin'], { env, cwd: gitRoot, timeout: 10000 }),
@@ -858,6 +865,7 @@ export async function describeProjectGithub(rawPath, { env = process.env, run = 
          'list',
          '-R',
          parsed.fullName,
+         ...(actionStatus === 'all' ? [] : ['--status', actionStatus]),
          '--limit',
          String(count),
          '--json',

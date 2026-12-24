@@ -8,6 +8,22 @@ const VIEWS = Object.freeze([
 
 export const GITHUB_DASHBOARD_VIEWS = VIEWS;
 
+export const GITHUB_ACTIONS_STATUS_OPTIONS = Object.freeze([
+  { id: 'all', label: '全部状态' },
+  { id: 'success', label: '成功' },
+  { id: 'failure', label: '失败' },
+  { id: 'in_progress', label: '运行中' },
+  { id: 'cancelled', label: '已取消' },
+]);
+
+export function normalizeGithubActionsStatus(value) {
+  return GITHUB_ACTIONS_STATUS_OPTIONS.some((option) => option.id === value) ? value : 'all';
+}
+
+export function githubActionsStatusLabel(value) {
+  return GITHUB_ACTIONS_STATUS_OPTIONS.find((option) => option.id === normalizeGithubActionsStatus(value))?.label || '全部状态';
+}
+
 export function normalizeGithubDashboardView(value) {
   return VIEWS.some((item) => item.id === value) ? value : 'all';
 }

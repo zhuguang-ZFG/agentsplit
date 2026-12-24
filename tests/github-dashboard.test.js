@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  GITHUB_ACTIONS_STATUS_OPTIONS,
   GITHUB_DASHBOARD_VIEWS,
+  githubActionsStatusLabel,
   githubDashboardItemMatches,
   githubDashboardStats,
   githubDashboardStateLabel,
   moveGithubDashboardView,
+  normalizeGithubActionsStatus,
   normalizeGithubDashboardState,
   normalizeGithubDashboardView,
 } from '../public/src/github-dashboard.js';
@@ -22,6 +25,18 @@ test('GitHub dashboard state filter accepts open, closed, and all only', () => {
   assert.equal(normalizeGithubDashboardState('all'), 'all');
   assert.equal(normalizeGithubDashboardState('invalid'), 'open');
   assert.equal(normalizeGithubDashboardState(null), 'open');
+});
+
+test('GitHub Actions status filters normalize and label supported values', () => {
+  assert.deepEqual(GITHUB_ACTIONS_STATUS_OPTIONS.map((option) => option.id), ['all', 'success', 'failure', 'in_progress', 'cancelled']);
+  assert.equal(normalizeGithubActionsStatus('failure'), 'failure');
+  assert.equal(normalizeGithubActionsStatus('in_progress'), 'in_progress');
+  assert.equal(normalizeGithubActionsStatus('timeout'), 'all');
+  assert.equal(normalizeGithubActionsStatus(undefined), 'all');
+  assert.equal(githubActionsStatusLabel('success'), '成功');
+  assert.equal(githubActionsStatusLabel('failure'), '失败');
+  assert.equal(githubActionsStatusLabel('cancelled'), '已取消');
+  assert.equal(githubActionsStatusLabel('unknown'), '全部状态');
 });
 
 test('GitHub dashboard status labels follow open, closed, and all filters', () => {
