@@ -204,6 +204,14 @@
 
 验证：`npm run test:contrast`、`npm run lint`、`npm run check`（559 项）、`npm test`（568 项，565 通过 / 3 跳过）、`npm run test:ui`、`npm run test:a11y`（axe 5 状态 0 违规，8 张 win32 截图基线 0 像素差异）全部通过。CSS 去重另以 26 个主题 / 视口 / 辅助特性状态的逐元素计算样式快照比对（仅异步状态噪声）。Linux 截图基线需在 Linux 环境执行 `npm run test:a11y -- --update` 同步（CI 以 `--skip-screens` 运行，不受影响）。
 
+### 2026-12-25 补充改进
+
+- 浅色终端语气（`data-terminal-theme-tone="light"`）窗格 chrome 改引固定暖纸令牌 `--tone-light-*`（`tokens.css`）：pane 头去掉冷蓝渐变并融入终端底色，标题 / 按钮 / 命令徽标 / 状态胶囊改用暖色静默样式；同时修复深色 UI + 浅色终端组合下状态文字在浅底上对比度不足的问题（现 ≥ 4.5:1）。浅色终端主题的滚动条滑块同步改为暖墨色。
+- 修复 `.btn-mini` 高度被后续 `.btn { height: 34px }` 覆盖的问题：通用 mini 按钮恢复 27px（padding 0 10px / 字号 11px / 圆角 4px），设置 `config-actions` 内按 `min-height: 29px` 呈现。
+- 修复设置窄屏导航滚动提示：原实现仅在挂载时计算 `is-scrollable`，且伪元素渐隐会随内容滚动；现以 `ResizeObserver` 实时更新 `is-scrollable / is-at-start / is-at-end`，改用固定在元素视口的 `mask-image` 左右渐隐。
+- 窄屏顶栏窗格按钮保留窗格图标并隐藏尾部箭头（不再只剩孤立的「1 / 12」计数）；520 / 460 / 420 宽实测无横向溢出。
+- 已同步 win32 截图基线（8 张）并复跑 `npm run test:a11y`：0 像素差异、axe 5 状态 0 违规。
+
 ## 附：实测数据来源
 
 - 截图：`docs/assets/ui-review/`（`workspace-light.png`、`workspace-dark.png`、`launcher.png`、`project-picker.png`、`settings-light.png`、`settings-520.png`、`app-menu.png`）。

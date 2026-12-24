@@ -109,30 +109,21 @@
   --c-black: #000000;
   --c-amber-400: #fbbf24;
   --c-amber-500: #f59e0b;
-  --c-amber-700: #b45309;
   --c-sky-300: #7dd3fc;
   --c-sky-200: #bae6fd;
   --c-sky-400: #38bdf8;
   --c-sky-500: #0ea5e9;
-  --c-sky-700: #0369a1;
   --c-cyan-400: #2ed8ff;
-  --c-blue-700: #0757b8;
   --c-red-200: #fecaca;
   --c-red-300: #fca5a5;
   --c-red-500: #ef4444;
-  --c-red-700: #b91c1c;
   --c-emerald-300: #6ee7b7;
   --c-emerald-400: #34d399;
-  --c-emerald-700: #047857;
   --c-slate-300: #cbd5e1;
   --c-slate-400: #94a3b8;
   --c-slate-450: #8b949e;
   --c-slate-500: #64748b;
-  --c-slate-600: #475569;
-  --c-slate-700: #334155;
   --c-slate-750: #30363d;
-  --c-slate-850: #1f2933;
-  --c-slate-900: #0f172a;
   --c-indigo-400: #8294ff;
   --c-indigo-500: #7c5cff;
   --c-violet-400: #9b7bff;
@@ -147,9 +138,6 @@
   --c-paper-250: #eef1f6;
   --c-palette-0b0f16: #0b0f16;
   --c-palette-fcd34d: #fcd34d;
-  --c-palette-f6f8fb: #f6f8fb;
-  --c-palette-e9eef5: #e9eef5;
-  --c-palette-0b1220: #0b1220;
   --c-palette-2a3648: #2a3648;
   --c-palette-6366f1: #6366f1;
   --c-palette-5acbfa: #5acbfa;
@@ -175,29 +163,23 @@
   --c-black-rgb: 0, 0, 0;
   --c-amber-400-rgb: 251, 191, 36;
   --c-amber-500-rgb: 245, 158, 11;
-  --c-amber-700-rgb: 180, 83, 9;
   --c-amber-800-rgb: 184, 106, 16;
   --c-yellow-400-rgb: 250, 204, 21;
   --c-sky-400-rgb: 56, 189, 248;
-  --c-sky-700-rgb: 3, 105, 161;
   --c-sky-100-rgb: 224, 242, 254;
   --c-cyan-400-rgb: 46, 216, 255;
   --c-blue-400-rgb: 96, 165, 250;
   --c-blue-600-rgb: 61, 98, 216;
-  --c-blue-650-rgb: 9, 105, 218;
   --c-red-400-rgb: 248, 113, 113;
   --c-red-500-rgb: 239, 68, 68;
-  --c-red-700-rgb: 185, 28, 28;
   --c-rose-600-rgb: 194, 67, 80;
   --c-emerald-400-rgb: 52, 211, 153;
   --c-emerald-600-rgb: 22, 129, 90;
-  --c-emerald-700-rgb: 4, 120, 87;
   --c-green-500-rgb: 34, 197, 94;
   --c-purple-500-rgb: 168, 85, 247;
   --c-teal-300-rgb: 94, 234, 212;
   --c-slate-200-rgb: 226, 232, 244;
   --c-slate-400-rgb: 148, 163, 184;
-  --c-slate-900-rgb: 15, 23, 42;
   --c-indigo-400-rgb: 130, 148, 255;
   --c-indigo-450-rgb: 139, 124, 255;
   --c-indigo-500-rgb: 124, 92, 255;
@@ -219,4 +201,27 @@
   --c-palette-2e3c8f-rgb: 46, 60, 143;
   --c-palette-3f52d6-rgb: 63, 82, 214;
   --c-palette-808caa-rgb: 128, 140, 170;
+}
+
+/* Light terminal tone — warm paper chrome for panes whose terminal theme is
+   light, independent of the UI theme (light UI and dark UI + light terminal).
+   Fixed values keep text/status contrast >= 4.5:1 on the light surface. */
+:root {
+  --tone-light-surface: #fbfaf7;
+  --tone-light-surface-3: #e9e6df;
+  --tone-light-ink: #1f1d1a;
+  --tone-light-ink-strong: #141413;
+  --tone-light-ink-dim: #4a463f;
+  --tone-light-ink-faint: #6a6459;
+  --tone-light-border: rgba(31, 29, 26, 0.13);
+  --tone-light-border-strong: rgba(31, 29, 26, 0.24);
+  --tone-light-working: #1a56db;
+  --tone-light-blocked: #8f5307;
+  --tone-light-idle: #0f7a55;
+  --tone-light-exited: #b3263a;
+  --tone-light-accent: #1d4f91;
+  --tone-light-accent-soft: rgba(29, 79, 145, 0.12);
+  --tone-light-accent-border: rgba(29, 79, 145, 0.4);
+  --tone-light-shadow: 0 8px 24px -14px rgba(31, 29, 26, 0.35);
+  --tone-light-shadow-sm: 0 6px 18px -10px rgba(31, 29, 26, 0.35);
 }

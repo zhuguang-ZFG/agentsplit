@@ -2456,111 +2456,91 @@ body.is-resizing-sidebar { cursor: col-resize; }
   border-color: var(--border-strong);
 }
 
+/* Light terminal tone — warm paper chrome for panes whose terminal theme is
+   light. Fixed tokens keep the chrome legible in both UI themes. */
+
 .pane[data-terminal-theme-tone="light"] .pane-header {
-  background: linear-gradient(180deg, var(--c-palette-f6f8fb) 0%, var(--c-palette-e9eef5) 100%);
-  border-bottom-color: rgba(var(--c-slate-900-rgb), 0.12);
+  background: transparent;
+  border-bottom-color: var(--tone-light-border);
 }
 
-.pane[data-terminal-theme-tone="light"] .pane-title { color: var(--c-slate-850); }
+.pane[data-terminal-theme-tone="light"] .pane-title { color: var(--tone-light-ink); }
 
-.pane[data-terminal-theme-tone="light"] .pane-title:hover { color: var(--c-palette-0b1220); }
+.pane[data-terminal-theme-tone="light"] .pane-title:hover { color: var(--tone-light-ink-strong); }
 
-.pane[data-terminal-theme-tone="light"] .pane-drag-handle, .pane[data-terminal-theme-tone="light"] .pane-btn { color: var(--c-slate-500); }
+.pane[data-terminal-theme-tone="light"] .pane-drag-handle, .pane[data-terminal-theme-tone="light"] .pane-btn { color: var(--tone-light-ink-faint); }
 
 .pane[data-terminal-theme-tone="light"] .pane-btn:hover {
-  background: rgba(var(--c-slate-900-rgb), 0.08);
-  color: var(--c-slate-900);
+  background: var(--tone-light-surface-3);
+  color: var(--tone-light-ink);
 }
 
 .pane[data-terminal-theme-tone="light"] .agent-badge.is-shell {
-  color: var(--c-slate-600);
-  border-color: rgba(var(--c-slate-900-rgb), 0.16);
-  background: rgba(var(--c-slate-900-rgb), 0.04);
+  color: var(--tone-light-ink-dim);
+  border-color: transparent;
+  background: transparent;
 }
 
-.pane[data-terminal-theme-tone="light"] .status-pill {
-  color: var(--c-slate-600);
-  background: rgba(var(--c-slate-900-rgb), 0.06);
+.pane[data-terminal-theme-tone="light"] .agent-badge:hover {
+  background: var(--tone-light-surface-3);
+  color: var(--tone-light-ink);
 }
 
-.pane[data-terminal-theme-tone="light"] .status-pill.st-working {
-  color: var(--c-sky-700);
-  background: rgba(var(--c-sky-700-rgb), 0.1);
-  border-color: rgba(var(--c-sky-700-rgb), 0.25);
-}
-
-.pane[data-terminal-theme-tone="light"] .status-pill.st-blocked {
-  color: var(--c-amber-700);
-  background: rgba(var(--c-amber-700-rgb), 0.1);
-  border-color: rgba(var(--c-amber-700-rgb), 0.28);
-}
-
-.pane[data-terminal-theme-tone="light"] .status-pill.st-idle {
-  color: var(--c-emerald-700);
-  background: rgba(var(--c-emerald-700-rgb), 0.08);
-  border-color: rgba(var(--c-emerald-700-rgb), 0.22);
-}
-
-.pane[data-terminal-theme-tone="light"] .status-pill.st-exited {
-  color: var(--c-red-700);
-  background: rgba(var(--c-red-700-rgb), 0.08);
-  border-color: rgba(var(--c-red-700-rgb), 0.24);
-}
-
+.pane[data-terminal-theme-tone="light"] .status-pill,
+.pane[data-terminal-theme-tone="light"] .status-pill.st-working,
+.pane[data-terminal-theme-tone="light"] .status-pill.st-idle,
+.pane[data-terminal-theme-tone="light"] .status-pill.st-unknown,
 .pane[data-terminal-theme-tone="light"] .pane-cmd-badge {
-  color: var(--c-slate-600);
-  border-color: rgba(var(--c-slate-900-rgb), 0.15);
-  background: rgba(var(--c-slate-900-rgb), 0.04);
+  color: var(--tone-light-ink-dim);
+  border-color: transparent;
+  background: transparent;
 }
 
-.pane[data-terminal-theme-tone="light"] .pane-cmd-badge.is-ok {
-  color: var(--c-emerald-700);
-  border-color: rgba(var(--c-emerald-700-rgb), 0.25);
-  background: rgba(var(--c-emerald-700-rgb), 0.08);
+.pane[data-terminal-theme-tone="light"] .status-pill:hover,
+.pane[data-terminal-theme-tone="light"] .pane-cmd-badge:hover {
+  background: var(--tone-light-surface-3);
 }
 
-.pane[data-terminal-theme-tone="light"] .pane-cmd-badge.is-fail {
-  color: var(--c-red-700);
-  border-color: rgba(var(--c-red-700-rgb), 0.25);
-  background: rgba(var(--c-red-700-rgb), 0.08);
-}
+.pane[data-terminal-theme-tone="light"] .status-pill.st-blocked { color: var(--tone-light-blocked); }
 
-.pane[data-terminal-theme-tone="light"] .pane-cmd-badge.is-running {
-  color: var(--c-sky-700);
-  border-color: rgba(var(--c-sky-700-rgb), 0.25);
-  background: rgba(var(--c-sky-700-rgb), 0.09);
-}
+.pane[data-terminal-theme-tone="light"] .status-pill.st-exited { color: var(--tone-light-exited); }
+
+.pane[data-terminal-theme-tone="light"] .pane-cmd-badge.is-ok { color: var(--tone-light-idle); }
+
+.pane[data-terminal-theme-tone="light"] .pane-cmd-badge.is-fail { color: var(--tone-light-exited); }
+
+.pane[data-terminal-theme-tone="light"] .pane-cmd-badge.is-running { color: var(--tone-light-working); }
 
 .pane[data-terminal-theme-tone="light"] .pane-search {
-  background: rgba(var(--c-white-rgb), 0.96);
-  border-color: rgba(var(--c-slate-900-rgb), 0.18);
-  box-shadow: 0 8px 24px -14px rgba(var(--c-slate-900-rgb), 0.35);
+  background: var(--tone-light-surface);
+  border-color: var(--tone-light-border-strong);
+  box-shadow: var(--tone-light-shadow);
 }
 
 .pane[data-terminal-theme-tone="light"] .pane-search-input {
-  background: var(--c-white);
-  color: var(--c-slate-850);
-  border-color: rgba(var(--c-slate-900-rgb), 0.18);
+  background: var(--tone-light-surface);
+  color: var(--tone-light-ink);
+  border-color: var(--tone-light-border-strong);
 }
 
-.pane[data-terminal-theme-tone="light"] .pane-search-count, .pane[data-terminal-theme-tone="light"] .pane-search-btn { color: var(--c-slate-600); }
+.pane[data-terminal-theme-tone="light"] .pane-search-count, .pane[data-terminal-theme-tone="light"] .pane-search-btn { color: var(--tone-light-ink-dim); }
 
 .pane[data-terminal-theme-tone="light"] .pane-search-btn:hover {
-  background: rgba(var(--c-slate-900-rgb), 0.07);
-  color: var(--c-slate-900);
+  background: var(--tone-light-surface-3);
+  color: var(--tone-light-ink);
 }
 
 .pane[data-terminal-theme-tone="light"] .pane-search-btn.pane-search-toggle.is-active {
-  background: rgba(var(--c-blue-650-rgb), 0.12);
-  border-color: rgba(var(--c-blue-650-rgb), 0.4);
-  color: var(--c-blue-700);
+  background: var(--tone-light-accent-soft);
+  border-color: var(--tone-light-accent-border);
+  color: var(--tone-light-accent);
 }
 
 .pane[data-terminal-theme-tone="light"] .pane-scroll-bottom {
-  background: rgba(var(--c-white-rgb), 0.94);
-  color: var(--c-slate-700);
-  border-color: rgba(var(--c-slate-900-rgb), 0.18);
-  box-shadow: 0 6px 18px -10px rgba(var(--c-slate-900-rgb), 0.35);
+  background: var(--tone-light-surface);
+  color: var(--tone-light-ink-dim);
+  border-color: var(--tone-light-border-strong);
+  box-shadow: var(--tone-light-shadow-sm);
 }
 
 .status-pill { display: inline-flex; align-items: center; gap: 5px; border: 1px solid transparent; white-space: nowrap; }
@@ -7203,7 +7183,7 @@ kbd {
     gap: 4px;
   }
 
-    .topbar-pane-btn > svg { display: none; }
+    .topbar-pane-btn > svg:last-child { display: none; }
 
     .topbar-pane-label { display: none; }
 }
@@ -8322,7 +8302,7 @@ kbd {
     color: var(--text);
   }
 
-    .btn-mini { border-radius: var(--radius-xs); }
+    .btn-mini { height: 27px; padding: 0 10px; border-radius: var(--radius-xs); }
 
     .icon-btn { border-radius: var(--radius-control); }
 
@@ -9194,23 +9174,17 @@ kbd {
   .status-pill.st-blocked,
   .status-pill.st-idle,
   .status-pill.st-unknown,
-  .status-pill.st-exited,
-  .pane[data-terminal-theme-tone] .status-pill,
-  .pane[data-terminal-theme-tone] .status-pill.st-working,
-  .pane[data-terminal-theme-tone] .status-pill.st-blocked,
-  .pane[data-terminal-theme-tone] .status-pill.st-idle,
-  .pane[data-terminal-theme-tone] .status-pill.st-unknown,
-  .pane[data-terminal-theme-tone] .status-pill.st-exited {
+  .status-pill.st-exited {
     border-color: transparent;
     background: transparent;
     color: var(--text-dim);
   }
 
-    .status-pill:hover { background: var(--surface-3); }
+  .status-pill:hover { background: var(--surface-3); }
 
-    .status-pill.st-blocked, .pane[data-terminal-theme-tone] .status-pill.st-blocked { color: var(--blocked); }
+  .status-pill.st-blocked { color: var(--blocked); }
 
-    .status-pill.st-exited, .pane[data-terminal-theme-tone] .status-pill.st-exited { color: var(--exited); }
+  .status-pill.st-exited { color: var(--exited); }
 
   .pane-cmd-badge,
   .pane-cmd-badge.is-ok,
@@ -9327,35 +9301,28 @@ kbd {
 }
 
 /* Make horizontally scrollable settings navigation discoverable on narrow
-   windows without adding another control to the tab row. */
+   windows with viewport-anchored fade masks (masks stay pinned while the row
+   scrolls, unlike absolutely positioned pseudo-elements inside scrollers). */
 @media (max-width: 760px) {
-    .modal:has(> .settings-nav) > .settings-nav.is-scrollable { position: relative; }
-
-  .modal:has(> .settings-nav) > .settings-nav.is-scrollable::before,
-  .modal:has(> .settings-nav) > .settings-nav.is-scrollable::after {
-    display: block;
-    content: '';
-    position: absolute;
-    z-index: 2;
-    top: 0;
-    bottom: 0;
-    width: 28px;
-    pointer-events: none;
-    opacity: 1;
-    transition: opacity var(--motion-base) ease;
+  .modal:has(> .settings-nav) > .settings-nav.is-scrollable {
+    -webkit-mask-image: linear-gradient(90deg, transparent 0, black 24px, black calc(100% - 24px), transparent 100%);
+    mask-image: linear-gradient(90deg, transparent 0, black 24px, black calc(100% - 24px), transparent 100%);
   }
 
-  .modal:has(> .settings-nav) > .settings-nav.is-scrollable::before {
-    left: 0;
-    background: linear-gradient(90deg, var(--surface), transparent);
+  .modal:has(> .settings-nav) > .settings-nav.is-scrollable.is-at-start {
+    -webkit-mask-image: linear-gradient(90deg, black 0, black calc(100% - 24px), transparent 100%);
+    mask-image: linear-gradient(90deg, black 0, black calc(100% - 24px), transparent 100%);
   }
 
-  .modal:has(> .settings-nav) > .settings-nav.is-scrollable::after {
-    right: 0;
-    background: linear-gradient(270deg, var(--surface), transparent);
+  .modal:has(> .settings-nav) > .settings-nav.is-scrollable.is-at-end {
+    -webkit-mask-image: linear-gradient(90deg, transparent 0, black 24px, black 100%);
+    mask-image: linear-gradient(90deg, transparent 0, black 24px, black 100%);
   }
 
-    .modal:has(> .settings-nav) > .settings-nav.is-scrollable.is-at-start::before, .modal:has(> .settings-nav) > .settings-nav.is-scrollable.is-at-end::after { opacity: 0; }
+  .modal:has(> .settings-nav) > .settings-nav.is-scrollable.is-at-start.is-at-end {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
 }
 
 /* ------------------------------------------------------------ canonical UI polish

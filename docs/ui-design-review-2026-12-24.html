@@ -828,6 +828,7 @@
         </table>
       </div>
       <p style="font-size:12px;color:var(--ink3);margin-top:12px">验证：<code>npm run test:contrast</code>、<code>npm run lint</code>、<code>npm run check</code>（559 项）、<code>npm test</code>（568 项，565 通过 / 3 跳过）、<code>npm run test:ui</code>、<code>npm run test:a11y</code>（axe 5 状态 0 违规，8 张 win32 截图基线 0 像素差异）全部通过；CSS 去重另以 26 个主题 / 视口 / 辅助特性状态的逐元素计算样式快照比对（仅异步状态噪声）。Linux 截图基线需在 Linux 环境执行 <code>npm run test:a11y -- --update</code> 同步（CI 以 <code>--skip-screens</code> 运行，不受影响）。</p>
+      <p style="font-size:12px;color:var(--ink3);margin-top:8px"><b>2026-12-25 补充改进：</b>浅色终端语气窗格改用固定暖纸令牌 <code>--tone-light-*</code>（去掉冷蓝渐变与冷灰文字，修复深色 UI + 浅色终端的状态对比度）；修复 <code>.btn-mini</code> 高度被 <code>.btn</code> 覆盖（通用 27px / 设置 <code>config-actions</code> 最小 29px）；设置窄屏导航改用 <code>ResizeObserver</code> + <code>mask-image</code> 渐隐并随缩放实时更新；窄屏顶栏窗格按钮保留图标；已同步 win32 截图基线并复跑 <code>test:a11y</code>（0 像素差异、axe 0 违规）。</p>
     </section>
 
     <footer>

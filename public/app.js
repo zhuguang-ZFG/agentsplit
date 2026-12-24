@@ -15187,11 +15187,14 @@ function openSettingsModal(options = {}) {
       <span class="foot-spacer"></span>
       <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
     </div>`;
+  let settingsNavObserver = null;
   openModal({
     html,
     onClose: () => {
       updateStatusSync = null;
       modalAgentStatusSync = null;
+      settingsNavObserver?.disconnect();
+      settingsNavObserver = null;
     },
     onMount(modal) {
       const settingsBodyEl = modal.querySelector('.modal-body');
@@ -15241,6 +15244,10 @@ function openSettingsModal(options = {}) {
         button.addEventListener('click', () => jumpToSettingsSection(button.dataset.settingsTarget));
       }
       settingsNavEl?.addEventListener('scroll', syncSettingsNavCue, { passive: true });
+      if (settingsNavEl && typeof ResizeObserver === 'function') {
+        settingsNavObserver = new ResizeObserver(() => syncSettingsNavCue());
+        settingsNavObserver.observe(settingsNavEl);
+      }
       requestAnimationFrame(syncSettingsNavCue);
       if (settingsNavButtons[0]) setActiveSettingsNav(settingsNavButtons[0].dataset.settingsTarget);
       if (settingsBodyEl) {
