@@ -895,11 +895,11 @@ test('GitHub repository endpoints list via gh and clone into a new project direc
     );
     assert.equal(allItems.status, 200);
     assert.deepEqual(requestedOverviewFilters.slice(-3), [
-      { limit: '20', state: 'all' },
-      { limit: '20', state: 'all' },
-      { limit: '20', state: '' },
+      { limit: '50', state: 'all' },
+      { limit: '50', state: 'all' },
+      { limit: '50', state: '' },
     ]);
-    assert.deepEqual(requestedRunFilters.slice(-1), [{ limit: '20', status: '' }]);
+    assert.deepEqual(requestedRunFilters.slice(-1), [{ limit: '50', status: '' }]);
     const failedRuns = await fetch(
       `${handle.baseUrl}/api/github/project?path=${encodeURIComponent(cloned.project.path)}&limit=1&state=closed&runStatus=failure&refresh=1`,
       { headers: authHeaders },

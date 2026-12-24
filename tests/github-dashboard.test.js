@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   GITHUB_ACTIONS_STATUS_OPTIONS,
+  GITHUB_DASHBOARD_LIMIT,
   GITHUB_DASHBOARD_VIEWS,
   GITHUB_ISSUE_FILTERS,
   GITHUB_PR_REVIEW_FILTERS,
   githubActionsStatusLabel,
+  githubDashboardHasMore,
   githubDashboardItemMatches,
   githubDashboardStats,
   githubDashboardStateLabel,
@@ -15,12 +17,30 @@ import {
   githubPrReviewFilterLabel,
   githubPullRequestMatchesFilter,
   moveGithubDashboardView,
+  nextGithubDashboardLimit,
   normalizeGithubActionsStatus,
+  normalizeGithubDashboardLimit,
   normalizeGithubDashboardState,
   normalizeGithubDashboardView,
   normalizeGithubIssueFilter,
   normalizeGithubPrReviewFilter,
 } from '../public/src/github-dashboard.js';
+
+test('GitHub dashboard pagination limits grow in steps up to 50', () => {
+  assert.deepEqual(GITHUB_DASHBOARD_LIMIT, { initial: 20, step: 20, max: 50 });
+  assert.equal(normalizeGithubDashboardLimit(undefined), 20);
+  assert.equal(normalizeGithubDashboardLimit(5), 20);
+  assert.equal(normalizeGithubDashboardLimit(35), 35);
+  assert.equal(normalizeGithubDashboardLimit(99), 50);
+  assert.equal(nextGithubDashboardLimit(20), 40);
+  assert.equal(nextGithubDashboardLimit(40), 50);
+  assert.equal(nextGithubDashboardLimit(50), 50);
+  assert.equal(githubDashboardHasMore(20, 19), false);
+  assert.equal(githubDashboardHasMore(20, 20), true);
+  assert.equal(githubDashboardHasMore(40, 40), true);
+  assert.equal(githubDashboardHasMore(50, 50), false);
+  assert.equal(githubDashboardHasMore(20, Number.NaN), false);
+});
 
 test('GitHub dashboard views normalize and expose stable labels', () => {
   assert.deepEqual(GITHUB_DASHBOARD_VIEWS.map((view) => view.id), ['all', 'prs', 'issues', 'actions', 'commits']);

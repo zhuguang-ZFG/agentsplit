@@ -75,24 +75,25 @@ import {
 } from '/src/github-format.js';
 import {
   GITHUB_ACTIONS_STATUS_OPTIONS,
+  GITHUB_DASHBOARD_LIMIT,
   GITHUB_DASHBOARD_VIEWS,
   GITHUB_ISSUE_FILTERS,
   GITHUB_PR_REVIEW_FILTERS,
   githubActionsStatusLabel,
-  githubDashboardItemMatches,
   githubDashboardStats,
   githubDashboardStateLabel,
+  githubDashboardSectionHasMore,
+  githubDashboardLoadMoreKinds,
   githubIssueFilterLabel,
-  githubIssueMatchesFilter,
   githubPrReviewDecisionLabel,
   githubPrReviewFilterLabel,
-  githubPullRequestMatchesFilter,
   moveGithubDashboardView,
   normalizeGithubActionsStatus,
   normalizeGithubDashboardState,
   normalizeGithubDashboardView,
   normalizeGithubIssueFilter,
   normalizeGithubPrReviewFilter,
+  formatGithubDashboardCount,
 } from '/src/github-dashboard.js';
 import {
   commandCompletionDecision,
@@ -8370,19 +8371,22 @@ function nonNegativeDisplayCount(value) {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
-function renderGithubProjectData(data, { commits = [], commitsError = '', actionsStatus = 'all', prReviewFilter = 'all', issueFilter = 'all' } = {}) {
+function renderGithubProjectData(data, { commits = [], commitsError = '', actionsStatus = 'all', prReviewFilter = 'all', issueFilter = 'all', dashboardState = 'open', dashboardLimit = GITHUB_DASHBOARD_LIMIT.initial, searchQuery = '', commitsHasMore = false } = {}) {
   if (!data?.isGit) {
     return `<div class="gh-empty-card"><div class="gh-empty-title">不是 Git 仓库</div><div class="gh-empty-text">${esc(data?.reason || '当前工程不是 Git 仓库，无法读取 GitHub 信息。')}</div></div>`;
   }
   const commitList = Array.isArray(commits) ? commits : [];
+  const searchActive = Boolean(String(searchQuery || '').trim());
+  const commitMoreHint = commitsHasMore ? '，可点击「加载更多」扩大范围' : '';
+  const commitCountText = formatGithubDashboardCount(commitList.length, commitsHasMore);
   const commitRows = commitList.length
     ? commitRowsHtml(commitList)
-    : `<div class="project-empty">${commitsError ? esc(commitsError) : '暂无提交'}</div>`;
+    : `<div class="project-empty">${commitsError ? esc(commitsError) : searchActive ? `已加载的条目中没有匹配的提交${commitMoreHint}` : '暂无提交'}</div>`;
   const commitsSection = `
     <div class="gh-section" data-gh-dashboard-section="commits">
       <div class="gh-section-head">
         <span>最近提交</span>
-        <span class="gh-section-actions"><button class="link-btn" type="button" data-git-history>全部历史</button><span class="gh-count">${commitList.length}</span></span>
+        <span class="gh-section-actions"><button class="link-btn" type="button" data-git-history>全部历史</button><span class="gh-count">${commitCountText}</span></span>
       </div>
       ${commitsError && commitList.length ? `<div class="gh-notice is-error">${esc(commitsError)}</div>` : ''}
       <div class="gh-list">${commitRows}</div>
@@ -8409,6 +8413,36 @@ function renderGithubProjectData(data, { commits = [], commitsError = '', action
   const normalizedActionsStatus = normalizeGithubActionsStatus(actionsStatus);
   const normalizedPrReviewFilter = normalizeGithubPrReviewFilter(prReviewFilter);
   const normalizedIssueFilter = normalizeGithubIssueFilter(issueFilter);
+  const prHasMore = githubDashboardSectionHasMore(data, 'prs', dashboardLimit, prs.length);
+  const issueHasMore = githubDashboardSectionHasMore(data, 'issues', dashboardLimit, issues.length);
+  const runHasMore = githubDashboardSectionHasMore(data, 'runs', dashboardLimit, runs.length);
+  const prCountText = formatGithubDashboardCount(prs.length, prHasMore);
+  const issueCountText = formatGithubDashboardCount(issues.length, issueHasMore);
+  const runCountText = formatGithubDashboardCount(runs.length, runHasMore);
+  const emptyStatePrefix = dashboardState === 'closed' ? '已关闭的' : dashboardState === 'all' ? '' : '打开的';
+  const stateMetaLabel = dashboardState === 'closed' ? '已关闭' : dashboardState === 'all' ? '全部' : '打开';
+  const prMoreHint = prHasMore ? '，可点击「加载更多」扩大范围' : '';
+  const issueMoreHint = issueHasMore ? '，可点击「加载更多」扩大范围' : '';
+  const runMoreHint = runHasMore ? '，可点击「加载更多」扩大范围' : '';
+  const prEmptyText = data.authenticated
+    ? searchActive
+      ? `已加载的条目中没有匹配的 Pull Request${prMoreHint}`
+      : normalizedPrReviewFilter !== 'all'
+        ? `已加载的条目中没有符合「${githubPrReviewFilterLabel(normalizedPrReviewFilter)}」筛选的 Pull Request${prMoreHint}`
+        : `没有${emptyStatePrefix} Pull Request`
+    : '登录 GitHub CLI（gh auth login）后可查看 PR';
+  const issueEmptyText = data.authenticated
+    ? searchActive
+      ? `已加载的条目中没有匹配的 Issue${issueMoreHint}`
+      : normalizedIssueFilter !== 'all'
+        ? `已加载的条目中没有符合「${githubIssueFilterLabel(normalizedIssueFilter)}」筛选的 Issue${issueMoreHint}`
+        : `没有${emptyStatePrefix} Issue`
+    : '登录 GitHub CLI（gh auth login）后可查看 Issue';
+  const runEmptyText = data.authenticated
+    ? searchActive
+      ? `已加载的条目中没有匹配的工作流运行记录${runMoreHint}`
+      : '没有工作流运行记录'
+    : '登录 GitHub CLI（gh auth login）后可查看 Actions 运行';
   const prHtml = prs.length
     ? prs
         .map((pr) => {
@@ -8434,7 +8468,7 @@ function renderGithubProjectData(data, { commits = [], commitsError = '', action
         </button>`;
         })
         .join('')
-    : `<div class="project-empty">${data.authenticated ? '没有打开的 Pull Request' : '登录 GitHub CLI（gh auth login）后可查看 PR'}</div>`;
+    : `<div class="project-empty">${esc(prEmptyText)}</div>`;
   const issueHtml = issues.length
     ? issues
         .map((issue) => {
@@ -8450,7 +8484,7 @@ function renderGithubProjectData(data, { commits = [], commitsError = '', action
         </button>`;
         })
         .join('')
-    : `<div class="project-empty">${data.authenticated ? '没有打开的 Issue' : '登录 GitHub CLI（gh auth login）后可查看 Issue'}</div>`;
+    : `<div class="project-empty">${esc(issueEmptyText)}</div>`;
   const runHtml = runs.length
     ? runs
         .map(
@@ -8465,7 +8499,7 @@ function renderGithubProjectData(data, { commits = [], commitsError = '', action
         </button>`,
         )
         .join('')
-    : `<div class="project-empty">${data.authenticated ? '没有工作流运行记录' : '登录 GitHub CLI（gh auth login）后可查看 Actions 运行'}</div>`;
+    : `<div class="project-empty">${esc(runEmptyText)}</div>`;
   return `
     <div class="gh-repo-card">
       <div class="gh-repo-head">
@@ -8482,9 +8516,9 @@ function renderGithubProjectData(data, { commits = [], commitsError = '', action
         <div class="gh-meta-item"><span>默认分支 / 权限</span><strong>${esc(repo.defaultBranch || '—')}${repo.viewerPermission ? ` · ${esc(repo.viewerPermission)}` : ''}</strong></div>
       </div>
       <div class="gh-dashboard-stats" aria-label="GitHub 工程摘要">
-        <button class="gh-stat-card" type="button" data-gh-stat-target="prs" title="查看 Pull Request 列表"><span class="gh-stat-label">Pull Request</span><strong>${dashboardStats.prs}</strong><span class="gh-stat-meta">打开</span></button>
-        <button class="gh-stat-card" type="button" data-gh-stat-target="issues" title="查看 Issue 列表"><span class="gh-stat-label">Issue</span><strong>${dashboardStats.issues}</strong><span class="gh-stat-meta">打开</span></button>
-        <button class="gh-stat-card ${dashboardStats.failedRuns ? 'is-danger' : dashboardStats.runningRuns ? 'is-running' : ''}" type="button" data-gh-stat-target="actions" title="查看 Actions 运行"><span class="gh-stat-label">Actions</span><strong>${dashboardStats.failedRuns || dashboardStats.runningRuns || dashboardStats.runs}</strong><span class="gh-stat-meta">${dashboardStats.failedRuns ? `失败 · ${dashboardStats.runningRuns} 运行中` : dashboardStats.runningRuns ? '运行中' : '最近运行'}</span></button>
+        <button class="gh-stat-card" type="button" data-gh-stat-target="prs" title="查看 Pull Request 列表"><span class="gh-stat-label">Pull Request</span><strong>${prCountText}</strong><span class="gh-stat-meta">${stateMetaLabel}</span></button>
+        <button class="gh-stat-card" type="button" data-gh-stat-target="issues" title="查看 Issue 列表"><span class="gh-stat-label">Issue</span><strong>${issueCountText}</strong><span class="gh-stat-meta">${stateMetaLabel}</span></button>
+        <button class="gh-stat-card ${dashboardStats.failedRuns ? 'is-danger' : dashboardStats.runningRuns ? 'is-running' : ''}" type="button" data-gh-stat-target="actions" title="查看 Actions 运行"><span class="gh-stat-label">Actions</span><strong>${dashboardStats.failedRuns || dashboardStats.runningRuns || runCountText}</strong><span class="gh-stat-meta">${dashboardStats.failedRuns ? `失败 · ${dashboardStats.runningRuns} 运行中` : dashboardStats.runningRuns ? '运行中' : '最近运行'}</span></button>
         <button class="gh-stat-card ${dashboardStats.dirty ? 'is-warning' : 'is-clean'}" type="button" data-gh-stat-target="workspace" title="查看本地工作区变更"><span class="gh-stat-label">工作区</span><strong>${dashboardStats.dirty ? dashboardStats.changedFiles : '✓'}</strong><span class="gh-stat-meta">${dashboardStats.dirty ? '个文件待提交' : '干净'}</span></button>
       </div>
       ${data.authReason ? `<div class="gh-notice">${esc(data.authReason)}</div>` : ''}
@@ -8496,7 +8530,7 @@ function renderGithubProjectData(data, { commits = [], commitsError = '', action
         <span data-gh-list-state-label>打开的 Pull Request</span>
         <span class="gh-section-actions">
           <label class="gh-pr-review-wrap"><span class="sr-only">按审查状态筛选 Pull Request</span><select class="text-input gh-pr-review-select" id="gh-pr-review-filter" aria-label="Pull Request 审查状态">${GITHUB_PR_REVIEW_FILTERS.map((option) => `<option value="${esc(option.id)}"${normalizedPrReviewFilter === option.id ? ' selected' : ''}>${esc(option.label)}</option>`).join('')}</select></label>
-          ${data.authenticated ? '<button class="link-btn" type="button" data-pr-create>新建 PR</button>' : ''}<span class="gh-count">${prs.length}</span>
+          ${data.authenticated ? '<button class="link-btn" type="button" data-pr-create>新建 PR</button>' : ''}<span class="gh-count">${prCountText}</span>
         </span>
       </div>
       <div class="gh-list">${prHtml}</div>
@@ -8507,7 +8541,7 @@ function renderGithubProjectData(data, { commits = [], commitsError = '', action
         <span data-gh-list-state-label>打开的 Issue</span>
         <span class="gh-section-actions">
           <label class="gh-issue-filter-wrap"><span class="sr-only">按指派、里程碑或标签筛选 Issue</span><select class="text-input gh-issue-filter-select" id="gh-issue-filter" aria-label="Issue 快速筛选">${GITHUB_ISSUE_FILTERS.map((option) => `<option value="${esc(option.id)}"${normalizedIssueFilter === option.id ? ' selected' : ''}>${esc(option.label)}</option>`).join('')}</select></label>
-          ${data.authenticated ? '<button class="link-btn" type="button" data-issue-create>新建 Issue</button>' : ''}<span class="gh-count">${issues.length}</span>
+          ${data.authenticated ? '<button class="link-btn" type="button" data-issue-create>新建 Issue</button>' : ''}<span class="gh-count">${issueCountText}</span>
         </span>
       </div>
       <div class="gh-list">${issueHtml}</div>
@@ -8518,7 +8552,7 @@ function renderGithubProjectData(data, { commits = [], commitsError = '', action
         <span>最近 Actions 运行</span>
         <span class="gh-section-actions">
           <label class="gh-actions-status-wrap"><span class="sr-only">Actions 运行状态筛选</span><select class="text-input gh-actions-status-select" id="gh-actions-status" aria-label="Actions 运行状态">${GITHUB_ACTIONS_STATUS_OPTIONS.map((option) => `<option value="${esc(option.id)}"${normalizedActionsStatus === option.id ? ' selected' : ''}>${esc(option.label)}</option>`).join('')}</select></label>
-          <span class="gh-count">${runs.length}</span>
+          <span class="gh-count">${runCountText}</span>
         </span>
       </div>
       <div class="gh-list">${runHtml}</div>
@@ -9964,6 +9998,7 @@ function openGithubProjectModal() {
         </label>
         <div class="gh-project-toolbar-actions">
           <label class="gh-dashboard-state-wrap"><span class="sr-only">筛选 Pull Request 和 Issue 状态</span><select class="text-input" id="gh-dashboard-state" aria-label="Pull Request 和 Issue 状态"><option value="open">开放</option><option value="closed">已关闭</option><option value="all">全部</option></select></label>
+          <button class="btn btn-ghost" type="button" id="gh-dashboard-more" hidden title="加载更多 Pull Request、Issue 和 Actions 记录">加载更多</button>
           <button class="btn btn-ghost" type="button" id="gh-project-refresh" title="刷新 GitHub 数据和工作区状态">刷新</button>
           <button class="btn" type="button" id="gh-project-open" hidden>在 GitHub 打开</button>
         </div>
@@ -9987,16 +10022,29 @@ function openGithubProjectModal() {
       const changesEl = modal.querySelector('#git-changes-panel');
       const errorEl = modal.querySelector('#gh-project-error');
       const refreshBtn = modal.querySelector('#gh-project-refresh');
+      const loadMoreBtn = modal.querySelector('#gh-dashboard-more');
       const openBtn = modal.querySelector('#gh-project-open');
       const dashboardSearchEl = modal.querySelector('#gh-dashboard-search');
       const dashboardStateEl = modal.querySelector('#gh-dashboard-state');
       const dashboardContextEl = modal.querySelector('#gh-dashboard-context');
       const dashboardTabs = Array.from(modal.querySelectorAll('[data-gh-view]'));
+      const LIST_PAGE_SIZE = GITHUB_DASHBOARD_LIMIT.initial;
+      const COMMIT_PAGE_SIZE = 8;
       let dashboardView = 'all';
       let dashboardState = 'open';
       let actionsStatus = 'all';
       let prReviewFilter = 'all';
       let issueFilter = 'all';
+      let listOffsets = { prs: 0, issues: 0, runs: 0, commits: 0 };
+      let commitsHasMore = false;
+      let pendingFilterReload = false;
+      let filterSeq = 0;
+      let searchTimer = null;
+      let loadMoreToken = null;
+      const nextListToken = (result, fallback) => {
+        const token = result?.nextCursor ?? result?.nextOffset;
+        return token !== undefined && token !== null && token !== '' ? token : fallback;
+      };
       let dashboardQuery = '';
       let seq = 0;
       let lastData = null;
@@ -10007,14 +10055,41 @@ function openGithubProjectModal() {
       let activeChange = null;
       let diffSeq = 0;
       let commitDraft = '';
+      const cancelPendingLoadMore = () => {
+        if (!loadMoreToken) return;
+        loadMoreToken = null;
+        loadMoreBtn?.removeAttribute('aria-busy');
+        renderDashboardBody();
+      };
       const renderDashboardBody = () => {
         const stats = githubDashboardStats(lastData);
-        const tabCounts = { all: stats.prs + stats.issues + stats.runs + lastCommits.length, prs: stats.prs, issues: stats.issues, actions: stats.runs, commits: lastCommits.length };
+        const hasMoreBySection = {
+          prs: githubDashboardSectionHasMore(lastData, 'prs', LIST_PAGE_SIZE, stats.prs),
+          issues: githubDashboardSectionHasMore(lastData, 'issues', LIST_PAGE_SIZE, stats.issues),
+          runs: githubDashboardSectionHasMore(lastData, 'runs', LIST_PAGE_SIZE, stats.runs),
+        };
+        const hasGithubResults = Boolean(lastData?.authenticated && lastData.github);
+        const anySectionHasMore =
+          hasMoreBySection.prs || hasMoreBySection.issues || hasMoreBySection.runs || commitsHasMore;
+        const activeSectionHasMore =
+          githubDashboardLoadMoreKinds(dashboardView, hasMoreBySection, commitsHasMore, hasGithubResults).length > 0;
+        const prCountText = formatGithubDashboardCount(stats.prs, hasMoreBySection.prs);
+        const issueCountText = formatGithubDashboardCount(stats.issues, hasMoreBySection.issues);
+        const runCountText = formatGithubDashboardCount(stats.runs, hasMoreBySection.runs);
+        const commitCountText = formatGithubDashboardCount(lastCommits.length, commitsHasMore);
+        const allCountText = formatGithubDashboardCount(
+          stats.prs + stats.issues + stats.runs + lastCommits.length,
+          anySectionHasMore,
+        );
+        const tabCounts = {
+          all: allCountText,
+          prs: prCountText,
+          issues: issueCountText,
+          actions: runCountText,
+          commits: commitCountText,
+        };
         const normalizedPrReviewFilter = normalizeGithubPrReviewFilter(prReviewFilter);
         const normalizedIssueFilter = normalizeGithubIssueFilter(issueFilter);
-        const issuesByNumber = new Map(
-          (Array.isArray(lastData?.issues) ? lastData.issues : []).map((issue) => [String(issue.number), issue]),
-        );
         const stateLabel = githubDashboardStateLabel(dashboardState);
         for (const section of bodyEl.querySelectorAll('[data-gh-list-state-label]')) {
           section.textContent = `${stateLabel} ${section.closest('[data-gh-dashboard-section]')?.dataset.ghDashboardSection === 'issues' ? 'Issue' : 'Pull Request'}`;
@@ -10025,82 +10100,80 @@ function openGithubProjectModal() {
           tab.classList.toggle('is-active', active);
           tab.setAttribute('aria-selected', active ? 'true' : 'false');
           tab.tabIndex = active ? 0 : -1;
-          tab.dataset.count = String(tabCounts[tab.dataset.ghView] || 0);
+          tab.dataset.count = String(tabCounts[tab.dataset.ghView] ?? 0);
         }
         changesEl.hidden = !lastChanges?.isGit || dashboardView !== 'all';
         const sections = Array.from(bodyEl.querySelectorAll('[data-gh-dashboard-section]'));
-        const emptyEl = bodyEl.querySelector('[data-gh-dashboard-empty]');
-        const needle = dashboardQuery.trim();
         let visibleRows = 0;
         for (const section of sections) {
           const sectionName = section.dataset.ghDashboardSection;
           const viewMatches = dashboardView === 'all' || dashboardView === sectionName;
-          const rows = Array.from(section.querySelectorAll('.gh-row'));
-          let sectionVisible = false;
-          for (const row of rows) {
-            const searchable = [row.textContent, row.getAttribute('title'), ...Array.from(row.attributes).filter((attr) => attr.name.startsWith('data-')).map((attr) => attr.value)].join(' ');
-            const searchMatches = !needle || githubDashboardItemMatches({ title: searchable }, needle);
-            const reviewMatches =
-              sectionName !== 'prs' ||
-              githubPullRequestMatchesFilter(
-                {
-                  draft: row.dataset.prDraft === '1',
-                  reviewDecision: row.dataset.prReviewDecision || '',
-                  mergeable: row.dataset.prMergeable || '',
-                },
-                normalizedPrReviewFilter,
-              );
-            const issueMatches =
-              sectionName !== 'issues' ||
-              githubIssueMatchesFilter(issuesByNumber.get(row.dataset.issueNumber), normalizedIssueFilter);
-            const matches = searchMatches && reviewMatches && issueMatches;
-            row.hidden = !matches;
-            if (matches) {
-              sectionVisible = true;
-              if (viewMatches) visibleRows += 1;
-            }
-          }
-          section.hidden = !viewMatches || (Boolean(needle) && rows.length > 0 && !sectionVisible);
-          const projectEmpty = section.querySelector('.project-empty:not([data-gh-pr-empty]):not([data-gh-issue-empty])');
-          if (projectEmpty) {
-            const defaultText = projectEmpty.dataset.defaultText || projectEmpty.textContent.trim();
-            projectEmpty.dataset.defaultText = defaultText;
-            projectEmpty.textContent = needle && !sectionVisible ? '没有符合搜索条件的条目' : defaultText;
-            projectEmpty.hidden = !viewMatches || (Boolean(needle) && sectionVisible);
-          }
-          if (sectionName === 'prs' || sectionName === 'issues') {
-            const isPrs = sectionName === 'prs';
-            const subfilter = isPrs ? normalizedPrReviewFilter : normalizedIssueFilter;
-            const emptyEl = section.querySelector(isPrs ? '[data-gh-pr-empty]' : '[data-gh-issue-empty]');
-            if (emptyEl) {
-              emptyEl.textContent = needle
-                ? `没有符合搜索条件的 ${isPrs ? 'Pull Request' : 'Issue'}`
-                : isPrs
-                  ? '没有符合审查筛选的 Pull Request'
-                  : '没有符合筛选条件的 Issue';
-              emptyEl.hidden = !(rows.length > 0 && !sectionVisible && (subfilter !== 'all' || Boolean(needle)));
-            }
+          section.hidden = !viewMatches;
+          if (!viewMatches) continue;
+          visibleRows += section.querySelectorAll('.gh-row').length;
+          if (sectionName === 'prs') {
             const countEl = section.querySelector('.gh-count');
-            if (countEl) {
-              const visibleCount = rows.filter((row) => !row.hidden).length;
-              countEl.textContent =
-                subfilter === 'all' || rows.length === 0 ? String(rows.length) : `${visibleCount} / ${rows.length}`;
+            if (countEl) countEl.textContent = prCountText;
+          } else if (sectionName === 'issues') {
+            const countEl = section.querySelector('.gh-count');
+            if (countEl) countEl.textContent = issueCountText;
+          } else if (sectionName === 'actions') {
+            const countEl = section.querySelector('.gh-count');
+            if (countEl) countEl.textContent = runCountText;
+          } else if (sectionName === 'commits') {
+            const countEl = section.querySelector('.gh-count');
+            if (countEl) countEl.textContent = commitCountText;
+          }
+          const overlayEmpty = section.querySelector('[data-gh-pr-empty], [data-gh-issue-empty]');
+          if (overlayEmpty) overlayEmpty.hidden = true;
+        }
+        const globalEmptyEl = bodyEl.querySelector('[data-gh-dashboard-empty]');
+        if (globalEmptyEl) globalEmptyEl.hidden = true;
+        if (loadMoreBtn) {
+          if (loadMoreToken) {
+            loadMoreBtn.hidden = false;
+            loadMoreBtn.disabled = true;
+          } else {
+            loadMoreBtn.hidden = !activeSectionHasMore;
+            loadMoreBtn.disabled = !activeSectionHasMore;
+            if (activeSectionHasMore) {
+              const viewLabel =
+                dashboardView === 'prs'
+                  ? 'PR'
+                  : dashboardView === 'issues'
+                    ? 'Issue'
+                    : dashboardView === 'actions'
+                      ? 'Actions'
+                      : dashboardView === 'commits'
+                        ? '提交记录'
+                        : '';
+              loadMoreBtn.textContent = `加载更多${viewLabel ? ` ${viewLabel}` : ''}`;
+              loadMoreBtn.title = viewLabel
+                ? `继续加载下一批 ${viewLabel}`
+                : '继续加载下一批 PR、Issue、Actions 与提交';
+            } else {
+              loadMoreBtn.textContent = '加载更多';
+              loadMoreBtn.title = '加载更多 Pull Request、Issue、Actions 与提交';
             }
           }
         }
-        for (const row of bodyEl.querySelectorAll('.gh-row')) {
-          if (row.closest('[data-gh-dashboard-section]')) continue;
-          row.hidden = Boolean(needle) && !githubDashboardItemMatches({ title: row.textContent }, needle);
-        }
-        if (emptyEl) emptyEl.hidden = !needle || visibleRows > 0;
         bodyEl.classList.toggle(
           'is-filtering',
-          dashboardView !== 'all' || Boolean(needle) || normalizedPrReviewFilter !== 'all' || normalizedIssueFilter !== 'all',
+          dashboardView !== 'all' ||
+            Boolean(dashboardQuery.trim()) ||
+            normalizedPrReviewFilter !== 'all' ||
+            normalizedIssueFilter !== 'all',
         );
         if (dashboardContextEl) {
-          const hasResults = lastData?.authenticated && lastData.github;
-          dashboardContextEl.textContent = hasResults
-            ? `${stats.prs} PR · ${stats.issues} Issue · ${stats.runningRuns} 运行中 · ${stats.failedRuns} 失败${actionsStatus !== 'all' ? ` · Actions ${githubActionsStatusLabel(actionsStatus)}` : ''}${normalizedPrReviewFilter !== 'all' ? ` · PR ${githubPrReviewFilterLabel(normalizedPrReviewFilter)}` : ''}${normalizedIssueFilter !== 'all' ? ` · Issue ${githubIssueFilterLabel(normalizedIssueFilter)}` : ''}${needle || dashboardView !== 'all' ? ` · 当前显示 ${visibleRows} 项` : ''}`
+          const queryText = dashboardQuery.trim();
+          const searchNote = queryText ? ` · 搜索「${queryText}」` : '';
+          const scanNote =
+            queryText && lastData?.scanLimited
+              ? ` · Actions 搜索仅覆盖前 ${lastData.scanLimit || 500} 条`
+              : '';
+          const viewNote = dashboardView !== 'all' ? ` · 当前显示 ${visibleRows} 项` : '';
+          dashboardContextEl.textContent = hasGithubResults
+            ? `${prCountText} PR · ${issueCountText} Issue · ${stats.runningRuns} 运行中 · ${stats.failedRuns} 失败${actionsStatus !== 'all' ? ` · Actions ${githubActionsStatusLabel(actionsStatus)}` : ''}${normalizedPrReviewFilter !== 'all' ? ` · PR ${githubPrReviewFilterLabel(normalizedPrReviewFilter)}` : ''}${normalizedIssueFilter !== 'all' ? ` · Issue ${githubIssueFilterLabel(normalizedIssueFilter)}` : ''}${searchNote}${scanNote}${viewNote}`
             : lastData?.authenticated === false
               ? '登录 GitHub CLI 后显示完整项目数据'
               : '本地 Git 状态与提交历史';
@@ -10522,22 +10595,26 @@ function openGithubProjectModal() {
       });
       const load = async (refresh = false) => {
         const current = ++seq;
+        filterSeq += 1;
         refreshBtn.disabled = true;
         setError('');
         if (!lastData) bodyEl.innerHTML = '<div class="project-empty">正在读取 GitHub 工程信息…</div>';
         const [projectResult, changesResult, commitsResult, stashesResult] = await Promise.allSettled([
-          apiFetch(`/api/github/project?path=${encodeURIComponent(projectPath)}&limit=20&state=${dashboardState}&runStatus=${actionsStatus}${refresh ? '&refresh=1' : ''}`),
+          apiFetch(`/api/github/project?path=${encodeURIComponent(projectPath)}&limit=${LIST_PAGE_SIZE}&state=${dashboardState}&runStatus=${actionsStatus}&probe=1${refresh ? '&refresh=1' : ''}`),
           apiFetch(`/api/git/changes?path=${encodeURIComponent(projectPath)}`),
-          apiFetch(`/api/git/commits?path=${encodeURIComponent(projectPath)}&limit=8`),
+          apiFetch(`/api/git/commits?path=${encodeURIComponent(projectPath)}&limit=${COMMIT_PAGE_SIZE}`),
           apiFetch(`/api/git/stashes?path=${encodeURIComponent(projectPath)}`),
         ]);
-        if (current !== seq || !modal.isConnected) return;
+        if (current !== seq || !modal.isConnected) return 'stale';
+        let outcome = 'error';
         try {
           if (commitsResult.status === 'fulfilled') {
             lastCommits = Array.isArray(commitsResult.value?.commits) ? commitsResult.value.commits : [];
+            commitsHasMore = Boolean(commitsResult.value?.hasMore);
             commitsError = '';
           } else {
             lastCommits = [];
+            commitsHasMore = false;
             commitsError = commitsResult.reason?.message || '读取提交历史失败';
           }
           lastStashes =
@@ -10546,6 +10623,13 @@ function openGithubProjectModal() {
               : [];
           if (projectResult.status === 'fulfilled') {
             lastData = projectResult.value;
+            const initialCursors = lastData.cursors && typeof lastData.cursors === 'object' ? lastData.cursors : {};
+            listOffsets = {
+              prs: initialCursors.prs || (Array.isArray(lastData.prs) ? lastData.prs.length : 0),
+              issues: initialCursors.issues || (Array.isArray(lastData.issues) ? lastData.issues.length : 0),
+              runs: initialCursors.runs || (Array.isArray(lastData.runs) ? lastData.runs.length : 0),
+              commits: nextListToken(commitsResult.value, lastCommits.length),
+            };
             openBtn.hidden = !(lastData?.github && lastData?.repo?.url);
             bodyEl.innerHTML = renderGithubProjectData(lastData, {
               commits: lastCommits,
@@ -10553,8 +10637,17 @@ function openGithubProjectModal() {
               actionsStatus,
               prReviewFilter,
               issueFilter,
+              dashboardState,
+              dashboardLimit: LIST_PAGE_SIZE,
+              searchQuery: '',
+              commitsHasMore,
             });
             renderDashboardBody();
+            outcome = 'ok';
+            if (pendingFilterReload) {
+              pendingFilterReload = false;
+              reloadFilteredLists();
+            }
           } else {
             const message = projectResult.reason?.message || '无法读取 GitHub 工程信息';
             if (!lastData) {
@@ -10577,36 +10670,329 @@ function openGithubProjectModal() {
         } finally {
           if (current === seq && modal.isConnected) refreshBtn.disabled = false;
         }
+        return outcome;
+      };
+      const reloadFilteredLists = async ({ refresh = false } = {}) => {
+        if (!lastData) {
+          pendingFilterReload = true;
+          return 'ok';
+        }
+        if (!lastData.isGit) return 'ok';
+        const githubAvailable = Boolean(lastData.github);
+        pendingFilterReload = false;
+        cancelPendingLoadMore();
+        seq += 1;
+        const current = ++filterSeq;
+        refreshBtn.disabled = true;
+        const queryText = dashboardQuery.trim();
+        const listParams = (kind) => {
+          const params = new URLSearchParams({
+            path: projectPath,
+            kind,
+            limit: String(LIST_PAGE_SIZE),
+            offset: '0',
+            state: dashboardState,
+            runStatus: actionsStatus,
+            search: queryText,
+          });
+          if (kind === 'prs') params.set('filter', normalizeGithubPrReviewFilter(prReviewFilter));
+          if (kind === 'issues') params.set('filter', normalizeGithubIssueFilter(issueFilter));
+          if (refresh) params.set('refresh', '1');
+          return params;
+        };
+        const commitParams = new URLSearchParams({
+          path: projectPath,
+          limit: String(COMMIT_PAGE_SIZE),
+          offset: '0',
+        });
+        if (queryText) commitParams.set('search', queryText);
+        const results = await Promise.allSettled([
+          ...(githubAvailable
+            ? [
+                apiFetch(`/api/github/list?${listParams('prs')}`),
+                apiFetch(`/api/github/list?${listParams('issues')}`),
+                apiFetch(`/api/github/list?${listParams('runs')}`),
+              ]
+            : []),
+          apiFetch(`/api/git/commits?${commitParams.toString()}`),
+        ]);
+        if (current !== filterSeq || !modal.isConnected) return 'stale';
+        const failure = results.find((result) => result.status === 'rejected');
+        if (failure) {
+          setError(failure.reason?.message || '刷新列表失败');
+          refreshBtn.disabled = false;
+          renderDashboardBody();
+          return 'error';
+        }
+        const values = results.map((result) => result.value);
+        const prResult = githubAvailable ? values[0] : null;
+        const issueResult = githubAvailable ? values[1] : null;
+        const runResult = githubAvailable ? values[2] : null;
+        const commitResult = values[values.length - 1];
+        const prs = Array.isArray(prResult?.items) ? prResult.items : [];
+        const issues = Array.isArray(issueResult?.items) ? issueResult.items : [];
+        const runs = Array.isArray(runResult?.items) ? runResult.items : [];
+        const commitList = Array.isArray(commitResult.commits) ? commitResult.commits : [];
+        lastData = githubAvailable
+          ? {
+              ...lastData,
+              prs,
+              issues,
+              runs,
+              hasMore: {
+                prs: Boolean(prResult.hasMore),
+                issues: Boolean(issueResult.hasMore),
+                runs: Boolean(runResult.hasMore),
+              },
+              scanLimited: Boolean(runResult.scanLimited),
+              scanLimit: Number.isFinite(runResult.scanLimit) ? runResult.scanLimit : 500,
+            }
+          : { ...lastData };
+        listOffsets = githubAvailable
+          ? {
+              prs: nextListToken(prResult, prs.length),
+              issues: nextListToken(issueResult, issues.length),
+              runs: nextListToken(runResult, runs.length),
+              commits: nextListToken(commitResult, commitList.length),
+            }
+          : {
+              ...listOffsets,
+              commits: nextListToken(commitResult, commitList.length),
+            };
+        commitsHasMore = Boolean(commitResult.hasMore);
+        lastCommits = commitList;
+        commitsError = '';
+        bodyEl.innerHTML = renderGithubProjectData(lastData, {
+          commits: lastCommits,
+          commitsError,
+          actionsStatus,
+          prReviewFilter,
+          issueFilter,
+          dashboardState,
+          dashboardLimit: LIST_PAGE_SIZE,
+          searchQuery: queryText,
+          commitsHasMore,
+        });
+        renderDashboardBody();
+        setError('');
+        refreshBtn.disabled = false;
+        return 'ok';
+      };
+      const scheduleFilteredReload = (delay = 250) => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => {
+          searchTimer = null;
+          reloadFilteredLists();
+        }, delay);
       };
       dashboardSearchEl.addEventListener('input', () => {
         dashboardQuery = dashboardSearchEl.value;
-        renderDashboardBody();
+        scheduleFilteredReload();
       });
-      dashboardStateEl.addEventListener('change', () => {
-        dashboardState = normalizeGithubDashboardState(dashboardStateEl.value);
-        dashboardStateEl.value = dashboardState;
-        load(true);
+      const sectionHasMoreFor = (kind) =>
+        kind === 'commits'
+          ? commitsHasMore
+          : githubDashboardSectionHasMore(
+              lastData,
+              kind,
+              LIST_PAGE_SIZE,
+              Array.isArray(lastData?.[kind]) ? lastData[kind].length : 0,
+            );
+      dashboardStateEl.addEventListener('change', async () => {
+        const previousState = dashboardState;
+        const nextState = normalizeGithubDashboardState(dashboardStateEl.value);
+        if (nextState === previousState) {
+          dashboardStateEl.value = previousState;
+          return;
+        }
+        cancelPendingLoadMore();
+        dashboardState = nextState;
+        dashboardStateEl.value = nextState;
+        const outcome = await reloadFilteredLists();
+        if (!modal.isConnected || outcome === 'stale') return;
+        if (outcome === 'error') {
+          dashboardState = previousState;
+          dashboardStateEl.value = previousState;
+          renderDashboardBody();
+          dashboardStateEl.focus({ preventScroll: true });
+        }
+      });
+      loadMoreBtn?.addEventListener('click', async () => {
+        if (loadMoreToken || refreshBtn.disabled || !lastData) return;
+        const view = dashboardView;
+        const kinds = githubDashboardLoadMoreKinds(
+          view,
+          {
+            prs: sectionHasMoreFor('prs'),
+            issues: sectionHasMoreFor('issues'),
+            runs: sectionHasMoreFor('runs'),
+          },
+          commitsHasMore,
+          Boolean(lastData.authenticated && lastData.github),
+        );
+        if (!kinds.length) return;
+        const token = { kinds };
+        loadMoreToken = token;
+        loadMoreBtn.hidden = false;
+        loadMoreBtn.disabled = true;
+        loadMoreBtn.setAttribute('aria-busy', 'true');
+        const viewLabel =
+          view === 'prs' ? 'PR' : view === 'issues' ? 'Issue' : view === 'actions' ? 'Actions' : view === 'commits' ? '提交记录' : '';
+        loadMoreBtn.textContent = `正在加载${viewLabel ? ` ${viewLabel}` : ''}…`;
+        const queryText = dashboardQuery.trim();
+        const requests = kinds.map((kind) => {
+          if (kind === 'commits') {
+            const params = new URLSearchParams({
+              path: projectPath,
+              limit: String(COMMIT_PAGE_SIZE),
+              offset: String(listOffsets.commits || 0),
+            });
+            if (queryText) params.set('search', queryText);
+            return apiFetch(`/api/git/commits?${params.toString()}`);
+          }
+          const params = new URLSearchParams({
+            path: projectPath,
+            kind,
+            limit: String(LIST_PAGE_SIZE),
+            state: dashboardState,
+            runStatus: actionsStatus,
+            search: queryText,
+          });
+          const listToken = listOffsets[kind];
+          if (typeof listToken === 'string' && listToken) params.set('cursor', listToken);
+          else params.set('offset', String(listToken || 0));
+          if (kind === 'prs') params.set('filter', normalizeGithubPrReviewFilter(prReviewFilter));
+          if (kind === 'issues') params.set('filter', normalizeGithubIssueFilter(issueFilter));
+          return apiFetch(`/api/github/list?${params.toString()}`);
+        });
+        const results = await Promise.allSettled(requests);
+        if (!modal.isConnected || loadMoreToken !== token) return;
+        loadMoreToken = null;
+        loadMoreBtn.removeAttribute('aria-busy');
+        const failure = results.find((result) => result.status === 'rejected');
+        if (failure) {
+          setError(failure.reason?.message || '加载更多失败');
+          renderDashboardBody();
+          refreshBtn.focus({ preventScroll: true });
+          return;
+        }
+        const nextData = {
+          ...lastData,
+          prs: Array.isArray(lastData.prs) ? lastData.prs.slice() : [],
+          issues: Array.isArray(lastData.issues) ? lastData.issues.slice() : [],
+          runs: Array.isArray(lastData.runs) ? lastData.runs.slice() : [],
+          hasMore: { ...(lastData.hasMore || {}) },
+        };
+        const nextOffsets = { ...listOffsets };
+        let nextCommits = lastCommits.slice();
+        let nextCommitsHasMore = commitsHasMore;
+        let nextScanLimited = Boolean(lastData.scanLimited);
+        let nextScanLimit = Number.isFinite(lastData.scanLimit) ? lastData.scanLimit : 500;
+        results.forEach((result, index) => {
+          const kind = kinds[index];
+          const value = result.value;
+          if (kind === 'commits') {
+            const commits = Array.isArray(value.commits) ? value.commits : [];
+            nextCommits = nextCommits.concat(commits);
+            nextCommitsHasMore = Boolean(value.hasMore);
+            nextOffsets.commits = nextListToken(value, nextCommits.length);
+          } else {
+            const items = Array.isArray(value.items) ? value.items : [];
+            nextData[kind] = nextData[kind].concat(items);
+            nextData.hasMore[kind] = Boolean(value.hasMore);
+            nextOffsets[kind] = nextListToken(value, nextData[kind].length);
+            if (kind === 'runs' && value.scanLimited) nextScanLimited = true;
+            if (kind === 'runs' && Number.isFinite(value.scanLimit)) nextScanLimit = value.scanLimit;
+          }
+        });
+        lastData = { ...nextData, scanLimited: nextScanLimited, scanLimit: nextScanLimit };
+        lastCommits = nextCommits;
+        commitsHasMore = nextCommitsHasMore;
+        listOffsets = nextOffsets;
+        bodyEl.innerHTML = renderGithubProjectData(lastData, {
+          commits: lastCommits,
+          commitsError,
+          actionsStatus,
+          prReviewFilter,
+          issueFilter,
+          dashboardState,
+          dashboardLimit: LIST_PAGE_SIZE,
+          searchQuery: queryText,
+          commitsHasMore,
+        });
+        renderDashboardBody();
+        setError('');
+        (loadMoreBtn.hidden ? refreshBtn : loadMoreBtn).focus({ preventScroll: true });
       });
       bodyEl.addEventListener('change', async (event) => {
         const issueFilterSelect = event.target.closest('#gh-issue-filter');
         if (issueFilterSelect) {
-          issueFilter = normalizeGithubIssueFilter(issueFilterSelect.value);
-          issueFilterSelect.value = issueFilter;
-          renderDashboardBody();
+          const previousFilter = issueFilter;
+          const nextFilter = normalizeGithubIssueFilter(issueFilterSelect.value);
+          if (nextFilter === previousFilter) {
+            issueFilterSelect.value = previousFilter;
+            return;
+          }
+          cancelPendingLoadMore();
+          issueFilter = nextFilter;
+          issueFilterSelect.value = nextFilter;
+          const outcome = await reloadFilteredLists();
+          if (!modal.isConnected || outcome === 'stale') return;
+          if (outcome === 'error') {
+            issueFilter = previousFilter;
+            issueFilterSelect.value = previousFilter;
+            renderDashboardBody();
+          } else {
+            bodyEl.querySelector('#gh-issue-filter')?.focus({ preventScroll: true });
+          }
           return;
         }
         const prFilterSelect = event.target.closest('#gh-pr-review-filter');
         if (prFilterSelect) {
-          prReviewFilter = normalizeGithubPrReviewFilter(prFilterSelect.value);
-          prFilterSelect.value = prReviewFilter;
-          renderDashboardBody();
+          const previousFilter = prReviewFilter;
+          const nextFilter = normalizeGithubPrReviewFilter(prFilterSelect.value);
+          if (nextFilter === previousFilter) {
+            prFilterSelect.value = previousFilter;
+            return;
+          }
+          cancelPendingLoadMore();
+          prReviewFilter = nextFilter;
+          prFilterSelect.value = nextFilter;
+          const outcome = await reloadFilteredLists();
+          if (!modal.isConnected || outcome === 'stale') return;
+          if (outcome === 'error') {
+            prReviewFilter = previousFilter;
+            prFilterSelect.value = previousFilter;
+            renderDashboardBody();
+          } else {
+            bodyEl.querySelector('#gh-pr-review-filter')?.focus({ preventScroll: true });
+          }
           return;
         }
         const statusSelect = event.target.closest('#gh-actions-status');
         if (!statusSelect) return;
-        actionsStatus = normalizeGithubActionsStatus(statusSelect.value);
-        await load(true);
-        if (modal.isConnected) bodyEl.querySelector('#gh-actions-status')?.focus({ preventScroll: true });
+        const previousStatus = actionsStatus;
+        const nextStatus = normalizeGithubActionsStatus(statusSelect.value);
+        if (nextStatus === previousStatus) {
+          statusSelect.value = previousStatus;
+          return;
+        }
+        cancelPendingLoadMore();
+        actionsStatus = nextStatus;
+        statusSelect.value = nextStatus;
+        const outcome = await reloadFilteredLists();
+        if (!modal.isConnected || outcome === 'stale') return;
+        if (outcome === 'error') {
+          actionsStatus = previousStatus;
+          renderDashboardBody();
+          const restoredSelect = bodyEl.querySelector('#gh-actions-status');
+          if (restoredSelect) {
+            restoredSelect.value = previousStatus;
+            restoredSelect.focus({ preventScroll: true });
+          }
+          return;
+        }
+        bodyEl.querySelector('#gh-actions-status')?.focus({ preventScroll: true });
       });
       dashboardTabs.forEach((tab) => {
         tab.addEventListener('click', () => {
@@ -10631,12 +11017,24 @@ function openGithubProjectModal() {
         }
         if (event.key === 'Escape' && document.activeElement === dashboardSearchEl && dashboardSearchEl.value) {
           event.stopPropagation();
+          clearTimeout(searchTimer);
+          searchTimer = null;
           dashboardSearchEl.value = '';
           dashboardQuery = '';
-          renderDashboardBody();
+          reloadFilteredLists();
         }
       });
-      refreshBtn.addEventListener('click', () => load(true));
+      refreshBtn.addEventListener('click', async () => {
+        const outcome = await load(true);
+        if (!modal.isConnected || outcome !== 'ok') return;
+        if (
+          dashboardQuery.trim() ||
+          normalizeGithubPrReviewFilter(prReviewFilter) !== 'all' ||
+          normalizeGithubIssueFilter(issueFilter) !== 'all'
+        ) {
+          await reloadFilteredLists({ refresh: true });
+        }
+      });
       openBtn.addEventListener('click', () => {
         const repoUrl = lastData?.repo?.url;
         if (repoUrl && /^https:\/\//i.test(repoUrl)) openExternal(repoUrl);
@@ -10744,6 +11142,7 @@ function openCommitHistoryModal(projectPath, { file = '' } = {}) {
         </div>
       </div>
       <div id="commit-history-list"><div class="project-empty">正在读取提交历史…</div></div>
+      <div class="commit-filter-actions"><button class="btn btn-ghost btn-mini" type="button" id="commit-history-more" hidden>加载更多提交</button></div>
     </div>
     <div class="modal-foot">
       <span class="foot-spacer"></span>
@@ -10760,40 +11159,96 @@ function openCommitHistoryModal(projectPath, { file = '' } = {}) {
       const untilEl = modal.querySelector('#commit-filter-until');
       const applyBtn = modal.querySelector('#commit-filter-apply');
       const clearBtn = modal.querySelector('#commit-filter-clear');
+      const moreBtn = modal.querySelector('#commit-history-more');
       let seq = 0;
+      let loadedCommits = [];
+      let nextOffset = 0;
+      let hasMore = false;
+      let emptyText = '没有提交记录';
+      let lastParams = null;
+      const renderLoaded = () => {
+        listEl.innerHTML = loadedCommits.length
+          ? `<div class="gh-list">${commitRowsHtml(loadedCommits)}</div>`
+          : `<div class="project-empty">${esc(emptyText)}</div>`;
+        moreBtn.hidden = !hasMore;
+        moreBtn.disabled = false;
+        moreBtn.textContent = '加载更多提交';
+      };
+      const buildParams = () => {
+        const params = new URLSearchParams({ path: projectPath, limit: '30' });
+        if (file) params.set('file', file);
+        if (branchEl.value.trim()) params.set('branch', branchEl.value.trim());
+        if (authorEl.value.trim()) params.set('author', authorEl.value.trim());
+        // <input type="date"> yields YYYY-MM-DD; git would otherwise anchor a
+        // bare date to the current time of day instead of the day boundary.
+        if (sinceEl.value) params.set('since', `${sinceEl.value}T00:00:00`);
+        if (untilEl.value) params.set('until', `${untilEl.value}T23:59:59`);
+        return params;
+      };
       const load = async () => {
         const current = ++seq;
         refreshBtn.disabled = true;
         applyBtn.disabled = true;
+        moreBtn.disabled = true;
         listEl.innerHTML = '<div class="project-empty">正在读取提交历史…</div>';
         try {
-          const params = new URLSearchParams({ path: projectPath, limit: '30' });
-          if (file) params.set('file', file);
-          if (branchEl.value.trim()) params.set('branch', branchEl.value.trim());
-          if (authorEl.value.trim()) params.set('author', authorEl.value.trim());
-          // <input type="date"> yields YYYY-MM-DD; git would otherwise anchor a
-          // bare date to the current time of day instead of the day boundary.
-          if (sinceEl.value) params.set('since', `${sinceEl.value}T00:00:00`);
-          if (untilEl.value) params.set('until', `${untilEl.value}T23:59:59`);
+          const params = buildParams();
+          lastParams = params;
           const data = await apiFetch(`/api/git/commits?${params.toString()}`);
           if (current !== seq || !modal.isConnected) return;
           if (!data?.isGit) {
-            listEl.innerHTML = '<div class="project-empty">当前工程不是 Git 仓库</div>';
+            loadedCommits = [];
+            hasMore = false;
+            nextOffset = 0;
+            emptyText = '当前工程不是 Git 仓库';
+            renderLoaded();
             return;
           }
-          const commits = Array.isArray(data.commits) ? data.commits : [];
-          listEl.innerHTML = commits.length
-            ? `<div class="gh-list">${commitRowsHtml(commits)}</div>`
-            : `<div class="project-empty">${data.empty ? '仓库还没有提交' : '没有提交记录'}</div>`;
+          loadedCommits = Array.isArray(data.commits) ? data.commits : [];
+          hasMore = Boolean(data.hasMore);
+          nextOffset = Number.isFinite(data.nextOffset) ? data.nextOffset : loadedCommits.length;
+          emptyText = data.empty ? '仓库还没有提交' : '没有提交记录';
+          renderLoaded();
         } catch (err) {
           if (current === seq && modal.isConnected) {
+            loadedCommits = [];
+            hasMore = false;
+            moreBtn.hidden = true;
             listEl.innerHTML = `<div class="form-error">${esc(err?.message || '读取提交历史失败')}</div>`;
           }
         } finally {
           if (current === seq && modal.isConnected) {
             refreshBtn.disabled = false;
             applyBtn.disabled = false;
+            moreBtn.disabled = false;
           }
+        }
+      };
+      const loadMore = async () => {
+        if (!hasMore || moreBtn.disabled || !lastParams) return;
+        const current = seq;
+        const params = new URLSearchParams(lastParams);
+        params.set('offset', String(nextOffset));
+        moreBtn.disabled = true;
+        moreBtn.textContent = '正在加载…';
+        try {
+          const data = await apiFetch(`/api/git/commits?${params.toString()}`);
+          if (current !== seq || !modal.isConnected) return;
+          if (!data?.isGit) return;
+          const more = Array.isArray(data.commits) ? data.commits : [];
+          loadedCommits = loadedCommits.concat(more);
+          hasMore = Boolean(data.hasMore);
+          nextOffset = Number.isFinite(data.nextOffset) ? data.nextOffset : loadedCommits.length;
+          renderLoaded();
+          if (!moreBtn.hidden) moreBtn.focus({ preventScroll: true });
+        } catch (err) {
+          if (current === seq && modal.isConnected) {
+            moreBtn.disabled = false;
+            moreBtn.textContent = '加载更多提交';
+            showToast({ tone: 'error', title: '读取提交历史失败', text: err?.message || '无法加载更多提交' });
+          }
+        } finally {
+          if (current === seq && modal.isConnected && moreBtn.disabled) moreBtn.disabled = false;
         }
       };
       listEl.addEventListener('click', (event) => {
@@ -10802,6 +11257,7 @@ function openCommitHistoryModal(projectPath, { file = '' } = {}) {
       });
       refreshBtn.addEventListener('click', load);
       applyBtn.addEventListener('click', load);
+      moreBtn.addEventListener('click', loadMore);
       clearBtn.addEventListener('click', () => {
         branchEl.value = '';
         authorEl.value = '';

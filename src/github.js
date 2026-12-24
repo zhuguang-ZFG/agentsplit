@@ -726,6 +726,13 @@ function normalizeWorkflowRun(item) {
   };
 }
 
+export const GITHUB_PROJECT_LIST_MAX_LIMIT = 50;
+export const GITHUB_PAGED_LIST_MAX_PAGE = 50;
+export const GITHUB_PAGED_LIST_SCAN_MAX = 500;
+const GITHUB_GRAPHQL_MAX_PAGE_SIZE = 100;
+const GITHUB_GRAPHQL_PAGES_PER_LIST = 5;
+const RUN_PAGE_CURSOR_PREFIX = 'runpage:';
+const RUN_SEARCH_CURSOR_PREFIX = 'runsearch:';
 export const GITHUB_RUN_STATUS_FILTERS = Object.freeze(['all', 'success', 'failure', 'in_progress', 'cancelled']);
 
 export function normalizeGithubRunStatus(value) {
@@ -737,7 +744,7 @@ export function normalizeGithubRunStatus(value) {
  * latest commit, repository metadata, open PRs and recent Actions runs. Only GitHub
  * remotes trigger gh calls; local git info is returned even without gh login.
  */
-export async function describeProjectGithub(rawPath, { env = process.env, run = defaultRun, limit = 5, state = 'open', runStatus = 'all' } = {}) {
+export async function describeProjectGithub(rawPath, { env = process.env, run = defaultRun, limit = 5, state = 'open', runStatus = 'all', probeMore = false } = {}) {
   const projectPath = path.resolve(String(rawPath || '.').trim() || '.');
   let stat;
   try {
@@ -763,7 +770,8 @@ export async function describeProjectGithub(rawPath, { env = process.env, run = 
 
   const git = gitCommand(env);
   const gh = ghCommand(env);
-  const count = Math.max(1, Math.min(20, Number(limit) || 5));
+  const count = Math.max(1, Math.min(GITHUB_PROJECT_LIST_MAX_LIMIT, Math.floor(Number(limit) || 5)));
+  const fetchCount = probeMore ? Math.min(GITHUB_PROJECT_LIST_MAX_LIMIT + 1, count + 1) : count;
   const listState = ['open', 'closed', 'all'].includes(state) ? state : 'open';
   const actionStatus = normalizeGithubRunStatus(runStatus);
 
@@ -831,6 +839,8 @@ export async function describeProjectGithub(rawPath, { env = process.env, run = 
     prs: [],
     issues: [],
     runs: [],
+    hasMore: { prs: false, issues: false, runs: false },
+    cursors: { prs: null, issues: null, runs: null },
     error: null,
     checkedAt: Date.now(),
   };
@@ -843,6 +853,21 @@ export async function describeProjectGithub(rawPath, { env = process.env, run = 
   result.authenticated = true;
 
   const ghOptions = { env, cwd: gitRoot, timeout: 20000 };
+  let cursorLists = null;
+  try {
+    cursorLists = await fetchProjectGithubListsCursor(parsed, {
+      count,
+      listState,
+      actionStatus,
+      env,
+      run,
+      cwd: gitRoot,
+      gh,
+    });
+  } catch {
+    cursorLists = null;
+  }
+  const legacyListPromise = { stdout: '[]' };
   const [repoRes, prRes, issueRes, runRes] = await Promise.allSettled([
     run(
       gh,
@@ -855,54 +880,60 @@ export async function describeProjectGithub(rawPath, { env = process.env, run = 
       ],
       ghOptions,
     ),
-    run(
-      gh,
-      [
-        'pr',
-        'list',
-        '-R',
-        parsed.fullName,
-        '--state',
-        listState,
-        '--limit',
-        String(count),
-        '--json',
-        'number,title,url,isDraft,author,headRefName,updatedAt,labels,reviewDecision,additions,deletions,changedFiles,mergeable',
-      ],
-      ghOptions,
-    ),
-    run(
-      gh,
-      [
-        'issue',
-        'list',
-        '-R',
-        parsed.fullName,
-        '--state',
-        listState,
-        '--limit',
-        String(count),
-        '--json',
-        'number,title,url,author,labels,assignees,milestone,updatedAt',
-      ],
-      ghOptions,
-    ),
-     run(
-       gh,
-       [
-         'run',
-         'list',
-         '-R',
-         parsed.fullName,
-         ...(actionStatus === 'all' ? [] : ['--status', actionStatus]),
-         '--limit',
-         String(count),
-         '--json',
-         'databaseId,workflowName,displayTitle,status,conclusion,headBranch,event,createdAt,url',
-       ],
-       ghOptions,
-     ),
-   ]);
+    cursorLists
+      ? Promise.resolve(legacyListPromise)
+      : run(
+          gh,
+          [
+            'pr',
+            'list',
+            '-R',
+            parsed.fullName,
+            '--state',
+            listState,
+            '--limit',
+            String(fetchCount),
+            '--json',
+            'number,title,url,isDraft,author,headRefName,updatedAt,labels,reviewDecision,additions,deletions,changedFiles,mergeable',
+          ],
+          ghOptions,
+        ),
+    cursorLists
+      ? Promise.resolve(legacyListPromise)
+      : run(
+          gh,
+          [
+            'issue',
+            'list',
+            '-R',
+            parsed.fullName,
+            '--state',
+            listState,
+            '--limit',
+            String(fetchCount),
+            '--json',
+            'number,title,url,author,labels,assignees,milestone,updatedAt',
+          ],
+          ghOptions,
+        ),
+    cursorLists
+      ? Promise.resolve(legacyListPromise)
+      : run(
+          gh,
+          [
+            'run',
+            'list',
+            '-R',
+            parsed.fullName,
+            ...(actionStatus === 'all' ? [] : ['--status', actionStatus]),
+            '--limit',
+            String(fetchCount),
+            '--json',
+            'databaseId,workflowName,displayTitle,status,conclusion,headBranch,event,createdAt,url',
+          ],
+          ghOptions,
+        ),
+  ]);
 
   const errors = [];
 
@@ -930,7 +961,9 @@ export async function describeProjectGithub(rawPath, { env = process.env, run = 
   if (prRes.status === 'fulfilled') {
     try {
       const list = JSON.parse(prRes.value.stdout || '[]');
-      result.prs = (Array.isArray(list) ? list : []).map(normalizePullRequest).filter(Boolean);
+      const raw = Array.isArray(list) ? list : [];
+      result.hasMore.prs = probeMore && raw.length > count;
+      result.prs = raw.slice(0, count).map(normalizePullRequest).filter(Boolean);
     } catch {
       errors.push('无法解析 PR 列表');
     }
@@ -941,7 +974,9 @@ export async function describeProjectGithub(rawPath, { env = process.env, run = 
    if (issueRes.status === 'fulfilled') {
      try {
        const list = JSON.parse(issueRes.value.stdout || '[]');
-       result.issues = (Array.isArray(list) ? list : []).map(normalizeIssue).filter(Boolean);
+       const raw = Array.isArray(list) ? list : [];
+       result.hasMore.issues = probeMore && raw.length > count;
+       result.issues = raw.slice(0, count).map(normalizeIssue).filter(Boolean);
      } catch {
        errors.push('无法解析 Issue 列表');
      }
@@ -949,19 +984,679 @@ export async function describeProjectGithub(rawPath, { env = process.env, run = 
      errors.push(`读取 Issue 失败：${commandFailure(issueRes.reason)}`);
    }
 
-   if (runRes.status === 'fulfilled') {
-     try {
-       const list = JSON.parse(runRes.value.stdout || '[]');
-       result.runs = (Array.isArray(list) ? list : []).map(normalizeWorkflowRun).filter(Boolean);
-     } catch {
-       errors.push('无法解析 Actions 运行记录');
+    if (runRes.status === 'fulfilled') {
+      try {
+        const list = JSON.parse(runRes.value.stdout || '[]');
+        const raw = Array.isArray(list) ? list : [];
+        result.hasMore.runs = probeMore && raw.length > count;
+        result.runs = raw.slice(0, count).map(normalizeWorkflowRun).filter(Boolean);
+      } catch {
+        errors.push('无法解析 Actions 运行记录');
      }
    } else {
      errors.push(`读取 Actions 运行记录失败：${commandFailure(runRes.reason)}`);
    }
 
+  if (cursorLists) {
+    result.prs = cursorLists.prs;
+    result.issues = cursorLists.issues;
+    result.runs = cursorLists.runs;
+    result.hasMore = cursorLists.hasMore;
+    result.cursors = cursorLists.cursors;
+  }
   if (errors.length) result.error = errors.join('；');
   return result;
+}
+
+const GITHUB_PR_REVIEW_FILTERS = new Set(['all', 'review_required', 'changes_requested', 'approved', 'draft', 'conflicting']);
+const GITHUB_ISSUE_QUICK_FILTERS = new Set(['all', 'assigned', 'unassigned', 'milestone', 'labeled', 'unlabeled']);
+
+function normalizeGithubListKind(value) {
+  if (!['prs', 'issues', 'runs'].includes(value)) {
+    throw httpError(400, '列表类型不合法', 'INVALID_LIST_KIND');
+  }
+  return value;
+}
+
+function cleanGithubListSearch(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  if (text.length > 200 || /[\u0000-\u001f\u007f]/.test(text)) {
+    throw httpError(400, '搜索内容不合法', 'INVALID_SEARCH');
+  }
+  return text;
+}
+
+function normalizeGithubListPaging(offset, limit) {
+  const pageLimit = Math.max(1, Math.min(GITHUB_PAGED_LIST_MAX_PAGE, Math.floor(Number(limit) || 20)));
+  const start = Math.max(0, Math.min(GITHUB_PAGED_LIST_SCAN_MAX, Math.floor(Number(offset) || 0)));
+  return { pageLimit, start };
+}
+
+function githubPullRequestMatchesReviewFilter(pr, filter) {
+  if (filter === 'all') return true;
+  if (!pr) return false;
+  if (filter === 'draft') return Boolean(pr.draft);
+  if (filter === 'conflicting') return String(pr.mergeable || '').trim().toLowerCase() === 'conflicting';
+  return String(pr.reviewDecision || '').trim().toLowerCase() === filter;
+}
+
+function githubIssueMatchesQuickFilter(issue, filter) {
+  if (filter === 'all') return true;
+  if (!issue) return false;
+  const hasAssignees = Array.isArray(issue.assignees) && issue.assignees.length > 0;
+  const hasLabels = Array.isArray(issue.labels) && issue.labels.length > 0;
+  const hasMilestone = Boolean(String(issue.milestone || '').trim());
+  if (filter === 'assigned') return hasAssignees;
+  if (filter === 'unassigned') return !hasAssignees;
+  if (filter === 'milestone') return hasMilestone;
+  if (filter === 'labeled') return hasLabels;
+  if (filter === 'unlabeled') return !hasLabels;
+  return true;
+}
+
+function githubRunMatchesSearch(run, searchText) {
+  const needle = searchText.toLocaleLowerCase();
+  const haystack = [run.title, run.workflow, run.branch, run.id, run.status, run.conclusion, run.url]
+    .filter((part) => part !== null && part !== undefined && String(part).trim())
+    .join(' ')
+    .toLocaleLowerCase();
+  return haystack.includes(needle);
+}
+
+function runGithubGraphql(gh, query, variables, { env, run, cwd }) {
+  const args = ['api', 'graphql', '-f', `query=${query}`];
+  for (const [key, value] of Object.entries(variables || {})) {
+    if (value === undefined || value === null || value === '') continue;
+    args.push(typeof value === 'number' || typeof value === 'boolean' ? '-F' : '-f', `${key}=${value}`);
+  }
+  return run(gh, args, { env, cwd, timeout: 20000 }).then((res) => {
+    let parsed;
+    try {
+      parsed = JSON.parse(res.stdout || '{}');
+    } catch {
+      throw new Error('无法解析 GraphQL 响应');
+    }
+    if (Array.isArray(parsed.errors) && parsed.errors.length) {
+      const message = parsed.errors
+        .map((error) => String(error?.message || '').trim())
+        .filter(Boolean)
+        .join('；');
+      throw new Error(message || 'GraphQL 请求失败');
+    }
+    if (!parsed.data) throw new Error('GraphQL 响应缺少 data');
+    return parsed.data;
+  });
+}
+
+function githubPullRequestConnectionQuery(states) {
+  const statesArg = states ? `,states:[${states}]` : '';
+  return `query($owner:String!,$name:String!,$first:Int!,$after:String){repository(owner:$owner,name:$name){pullRequests(first:$first,after:$after${statesArg},orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} edges{cursor node{__typename number title url isDraft author{login} headRefName updatedAt labels(first:20){nodes{name}} reviewDecision additions deletions changedFiles mergeable}}}}}`;
+}
+
+function githubIssueConnectionQuery(states) {
+  const statesArg = states ? `,states:[${states}]` : '';
+  return `query($owner:String!,$name:String!,$first:Int!,$after:String){repository(owner:$owner,name:$name){issues(first:$first,after:$after${statesArg},orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} edges{cursor node{__typename number title url author{login} labels(first:20){nodes{name}} assignees(first:20){nodes{login}} milestone{title} updatedAt}}}}}`;
+}
+
+const GITHUB_PULL_REQUEST_SEARCH_QUERY =
+  'query($q:String!,$first:Int!,$after:String){search(query:$q,type:ISSUE,first:$first,after:$after){pageInfo{hasNextPage endCursor} edges{cursor node{... on PullRequest{__typename number title url isDraft author{login} headRefName updatedAt labels(first:20){nodes{name}} reviewDecision additions deletions changedFiles mergeable}}}}}';
+
+const GITHUB_ISSUE_SEARCH_QUERY =
+  'query($q:String!,$first:Int!,$after:String){search(query:$q,type:ISSUE,first:$first,after:$after){pageInfo{hasNextPage endCursor} edges{cursor node{... on Issue{__typename number title url author{login} labels(first:20){nodes{name}} assignees(first:20){nodes{login}} milestone{title} updatedAt}}}}}';
+
+function normalizeGraphqlPullRequest(node) {
+  if (!node || node.__typename !== 'PullRequest') return null;
+  return normalizePullRequest({
+    ...node,
+    labels: Array.isArray(node.labels?.nodes) ? node.labels.nodes.map((label) => label?.name).filter(Boolean) : [],
+  });
+}
+
+function normalizeGraphqlIssue(node) {
+  if (!node || node.__typename !== 'Issue') return null;
+  return normalizeIssue({
+    ...node,
+    labels: Array.isArray(node.labels?.nodes) ? node.labels.nodes.map((label) => label?.name).filter(Boolean) : [],
+    assignees: Array.isArray(node.assignees?.nodes) ? node.assignees.nodes.map((person) => person?.login).filter(Boolean) : [],
+  });
+}
+
+async function fetchGithubGraphqlConnection(listKind, repo, { cursor, first, state, search, env, run, cwd, gh }) {
+  const [owner, name] = String(repo.fullName || '').split('/');
+  if (!owner || !name) throw new Error('仓库名不合法');
+  const after = cursor || null;
+  if (search) {
+    const stateQualifier = state === 'closed' ? ' is:closed' : state === 'all' ? '' : ' is:open';
+    const q = `repo:${repo.fullName} is:${listKind === 'prs' ? 'pr' : 'issue'}${stateQualifier} ${search}`.trim();
+    const query = listKind === 'prs' ? GITHUB_PULL_REQUEST_SEARCH_QUERY : GITHUB_ISSUE_SEARCH_QUERY;
+    const data = await runGithubGraphql(gh, query, { q, first, after }, { env, run, cwd });
+    const connection = data.search;
+    if (!connection || !Array.isArray(connection.edges)) throw new Error('无效的 GraphQL 搜索响应');
+    return connection;
+  }
+  if (listKind === 'prs') {
+    const states = state === 'closed' ? 'CLOSED,MERGED' : state === 'all' ? '' : 'OPEN';
+    const data = await runGithubGraphql(
+      gh,
+      githubPullRequestConnectionQuery(states),
+      { owner, name, first, after },
+      { env, run, cwd },
+    );
+    const connection = data.repository?.pullRequests;
+    if (!connection || !Array.isArray(connection.edges)) throw new Error('无效的 GraphQL PR 响应');
+    return connection;
+  }
+  const states = state === 'closed' ? 'CLOSED' : state === 'all' ? '' : 'OPEN';
+  const data = await runGithubGraphql(
+    gh,
+    githubIssueConnectionQuery(states),
+    { owner, name, first, after },
+    { env, run, cwd },
+  );
+  const connection = data.repository?.issues;
+  if (!connection || !Array.isArray(connection.edges)) throw new Error('无效的 GraphQL Issue 响应');
+  return connection;
+}
+
+async function listGithubGraphqlItems(
+  listKind,
+  repo,
+  { pageLimit, start = 0, cursor = '', state = 'open', search = '', filter = 'all', env, run, cwd, gh },
+) {
+  const filterActive =
+    (listKind === 'prs' && filter !== 'all') || (listKind === 'issues' && filter !== 'all');
+  const requestSize = filterActive ? GITHUB_GRAPHQL_MAX_PAGE_SIZE : pageLimit;
+  let after = cursor || null;
+  let skip = after ? 0 : Math.max(0, Math.floor(Number(start) || 0));
+  let first = requestSize;
+  if (!after && skip > 0) {
+    if (filterActive) {
+      first = GITHUB_GRAPHQL_MAX_PAGE_SIZE;
+    } else {
+      if (skip + pageLimit > GITHUB_GRAPHQL_MAX_PAGE_SIZE) throw new Error('offset 超出游标引导范围');
+      first = skip + pageLimit;
+    }
+  }
+  const items = [];
+  let scanned = 0;
+  let pages = 0;
+  while (pages < GITHUB_GRAPHQL_PAGES_PER_LIST) {
+    const connection = await fetchGithubGraphqlConnection(listKind, repo, {
+      cursor: after,
+      first,
+      state,
+      search,
+      env,
+      run,
+      cwd,
+      gh,
+    });
+    const edges = Array.isArray(connection.edges) ? connection.edges : [];
+    const pageInfo = connection.pageInfo || {};
+    scanned += edges.length;
+    for (let index = 0; index < edges.length; index += 1) {
+      if (skip > 0) {
+        skip -= 1;
+        continue;
+      }
+      const edge = edges[index];
+      const item =
+        listKind === 'prs' ? normalizeGraphqlPullRequest(edge?.node) : normalizeGraphqlIssue(edge?.node);
+      if (!item) continue;
+      if (listKind === 'prs' && !githubPullRequestMatchesReviewFilter(item, filter)) continue;
+      if (listKind === 'issues' && !githubIssueMatchesQuickFilter(item, filter)) continue;
+      items.push(item);
+      if (items.length >= pageLimit) {
+        const remaining = index < edges.length - 1 || Boolean(pageInfo.hasNextPage);
+        const nextCursor = remaining ? edge?.cursor || pageInfo.endCursor || null : null;
+        if (remaining && !nextCursor) throw new Error('GraphQL 响应缺少游标');
+        return { items, hasMore: Boolean(remaining && nextCursor), nextCursor, scanned };
+      }
+    }
+    const nextAfter = pageInfo.endCursor || '';
+    if (pageInfo.hasNextPage && nextAfter && nextAfter !== after) {
+      after = nextAfter;
+      pages += 1;
+      first = requestSize;
+      if (pages >= GITHUB_GRAPHQL_PAGES_PER_LIST) {
+        return { items, hasMore: true, nextCursor: after, scanned };
+      }
+      continue;
+    }
+    return { items, hasMore: false, nextCursor: null, scanned };
+  }
+  return { items, hasMore: false, nextCursor: null, scanned };
+}
+
+function normalizeRestWorkflowRun(item) {
+  if (!item || typeof item !== 'object') return null;
+  return normalizeWorkflowRun({
+    databaseId: item.id,
+    workflowName: item.name,
+    displayTitle: item.display_title,
+    status: item.status,
+    conclusion: item.conclusion,
+    headBranch: item.head_branch,
+    event: item.event,
+    createdAt: item.created_at,
+    url: item.html_url,
+  });
+}
+
+function encodeRunPageCursor(page) {
+  return `${RUN_PAGE_CURSOR_PREFIX}${page}`;
+}
+
+function encodeRunSearchCursor(page, index) {
+  return `${RUN_SEARCH_CURSOR_PREFIX}${Buffer.from(JSON.stringify({ page, index }), 'utf8').toString('base64url')}`;
+}
+
+function decodeRunCursor(cursor) {
+  const text = String(cursor || '');
+  if (text.startsWith(RUN_PAGE_CURSOR_PREFIX)) {
+    const page = Math.floor(Number(text.slice(RUN_PAGE_CURSOR_PREFIX.length)));
+    return Number.isFinite(page) && page > 0 ? { mode: 'page', page, index: 0 } : null;
+  }
+  if (text.startsWith(RUN_SEARCH_CURSOR_PREFIX)) {
+    try {
+      const value = JSON.parse(Buffer.from(text.slice(RUN_SEARCH_CURSOR_PREFIX.length), 'base64url').toString('utf8'));
+      const page = Math.floor(Number(value?.page));
+      const index = Math.floor(Number(value?.index));
+      if (Number.isFinite(page) && page > 0 && Number.isFinite(index) && index >= 0) {
+        return { mode: 'search', page, index };
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+async function fetchGithubActionsRestPage(repo, { page, perPage, actionStatus, env, run, cwd, gh }) {
+  const params = new URLSearchParams({
+    per_page: String(perPage),
+    page: String(page),
+  });
+  if (actionStatus !== 'all') params.set('status', actionStatus);
+  const endpoint = `repos/${repo.fullName}/actions/runs?${params.toString()}`;
+  const res = await run(gh, ['api', endpoint], { env, cwd, timeout: 20000 });
+  let parsed;
+  try {
+    parsed = JSON.parse(res.stdout || '{}');
+  } catch {
+    throw new Error('无法解析 Actions REST 响应');
+  }
+  if (!parsed || !Array.isArray(parsed.workflow_runs)) throw new Error('无效的 Actions REST 响应');
+  return {
+    runs: parsed.workflow_runs.map(normalizeRestWorkflowRun).filter(Boolean),
+    rawCount: parsed.workflow_runs.length,
+    total: Math.max(0, Number(parsed.total_count) || 0),
+  };
+}
+
+async function listGithubActionsRest(
+  repo,
+  { pageLimit, start = 0, cursor = '', runStatus = 'all', search = '', env, run, cwd, gh },
+) {
+  const actionStatus = normalizeGithubRunStatus(runStatus);
+  const searchText = String(search || '').trim();
+  const decoded = decodeRunCursor(cursor);
+  if (cursor && !decoded) throw new Error('无效的 Actions 游标');
+  if (!searchText) {
+    let page = decoded?.mode === 'page' ? decoded.page : 1;
+    if (!decoded && start > 0) page = Math.floor(start / pageLimit) + 1;
+    const data = await fetchGithubActionsRestPage(repo, {
+      page,
+      perPage: pageLimit,
+      actionStatus,
+      env,
+      run,
+      cwd,
+      gh,
+    });
+    const items = data.runs.slice(0, pageLimit);
+    const hasMore = page * pageLimit < data.total;
+    return {
+      items,
+      hasMore,
+      nextCursor: hasMore ? encodeRunPageCursor(page + 1) : null,
+      scanned: data.rawCount,
+      total: data.total,
+    };
+  }
+  let page = decoded?.mode === 'search' ? decoded.page : 1;
+  let index = decoded?.mode === 'search' ? decoded.index : 0;
+  if (!decoded && start > 0) {
+    page = Math.floor(start / GITHUB_GRAPHQL_MAX_PAGE_SIZE) + 1;
+    index = start % GITHUB_GRAPHQL_MAX_PAGE_SIZE;
+  }
+  const items = [];
+  let scanned = 0;
+  let pages = 0;
+  while (pages < GITHUB_GRAPHQL_PAGES_PER_LIST) {
+    const data = await fetchGithubActionsRestPage(repo, {
+      page,
+      perPage: GITHUB_GRAPHQL_MAX_PAGE_SIZE,
+      actionStatus,
+      env,
+      run,
+      cwd,
+      gh,
+    });
+    scanned += data.rawCount;
+    for (let cursorIndex = index; cursorIndex < data.runs.length; cursorIndex += 1) {
+      const item = data.runs[cursorIndex];
+      if (!githubRunMatchesSearch(item, searchText)) continue;
+      items.push(item);
+      if (items.length >= pageLimit) {
+        const nextIndex = cursorIndex + 1;
+        const hasMore = nextIndex < data.runs.length || page * GITHUB_GRAPHQL_MAX_PAGE_SIZE < data.total;
+        return {
+          items,
+          hasMore,
+          nextCursor: hasMore ? encodeRunSearchCursor(page, nextIndex) : null,
+          scanned,
+          total: data.total,
+        };
+      }
+    }
+    const morePages = page * GITHUB_GRAPHQL_MAX_PAGE_SIZE < data.total && data.rawCount > 0;
+    page += 1;
+    index = 0;
+    pages += 1;
+    if (!morePages) return { items, hasMore: false, nextCursor: null, scanned, total: data.total };
+    if (pages >= GITHUB_GRAPHQL_PAGES_PER_LIST) {
+      return {
+        items,
+        hasMore: true,
+        nextCursor: encodeRunSearchCursor(page, 0),
+        scanned,
+        total: data.total,
+      };
+    }
+  }
+  return { items, hasMore: false, nextCursor: null, scanned };
+}
+
+async function fetchProjectGithubListsCursor(
+  repo,
+  { count, listState, actionStatus, env, run, cwd, gh },
+) {
+  const [prs, issues, runs] = await Promise.all([
+    listGithubGraphqlItems('prs', repo, {
+      pageLimit: count,
+      start: 0,
+      cursor: '',
+      state: listState,
+      search: '',
+      filter: 'all',
+      env,
+      run,
+      cwd,
+      gh,
+    }),
+    listGithubGraphqlItems('issues', repo, {
+      pageLimit: count,
+      start: 0,
+      cursor: '',
+      state: listState,
+      search: '',
+      filter: 'all',
+      env,
+      run,
+      cwd,
+      gh,
+    }),
+    listGithubActionsRest(repo, {
+      pageLimit: count,
+      start: 0,
+      cursor: '',
+      runStatus: actionStatus,
+      search: '',
+      env,
+      run,
+      cwd,
+      gh,
+    }),
+  ]);
+  return {
+    prs: prs.items,
+    issues: issues.items,
+    runs: runs.items,
+    hasMore: { prs: prs.hasMore, issues: issues.hasMore, runs: runs.hasMore },
+    cursors: { prs: prs.nextCursor, issues: issues.nextCursor, runs: runs.nextCursor },
+  };
+}
+
+/**
+ * Cursor-paginated PR / Issue / Actions queries with server-side text search and
+ * dashboard quick filters. GraphQL cursors are used for PR / Issue and REST page
+ * cursors for Actions; CLI offset paging remains as a fallback when GraphQL/REST
+ * is unavailable.
+ */
+export async function listProjectGithubItems(
+  kind,
+  rawPath,
+  {
+    env = process.env,
+    run = defaultRun,
+    limit = 20,
+    offset = 0,
+    cursor = '',
+    state = 'open',
+    runStatus = 'all',
+    search = '',
+    filter = 'all',
+  } = {},
+) {
+  const listKind = normalizeGithubListKind(kind);
+  const searchText = cleanGithubListSearch(search);
+  const { pageLimit, start } = normalizeGithubListPaging(offset, limit);
+  const listState = ['open', 'closed', 'all'].includes(state) ? state : 'open';
+  const actionStatus = normalizeGithubRunStatus(runStatus);
+  const filterValue =
+    listKind === 'prs'
+      ? GITHUB_PR_REVIEW_FILTERS.has(filter)
+        ? filter
+        : 'all'
+      : listKind === 'issues'
+        ? GITHUB_ISSUE_QUICK_FILTERS.has(filter)
+          ? filter
+          : 'all'
+        : 'all';
+  const { gitRoot, repo } = await projectGithubContext(rawPath, env, run);
+  const gh = ghCommand(env);
+  const auth = await checkGhAuth({ env, run, gh });
+  if (!auth.authenticated) {
+    throw httpError(401, auth.reason || '未登录 GitHub CLI', 'GH_AUTH_REQUIRED');
+  }
+  const cursorText = String(cursor || '').trim();
+  if (cursorText || start + pageLimit <= GITHUB_GRAPHQL_MAX_PAGE_SIZE) {
+    try {
+      const cursorPage =
+        listKind === 'runs'
+          ? await listGithubActionsRest(repo, {
+              pageLimit,
+              start,
+              cursor: cursorText,
+              runStatus: actionStatus,
+              search: searchText,
+              env,
+              run,
+              cwd: gitRoot,
+              gh,
+            })
+          : await listGithubGraphqlItems(listKind, repo, {
+              pageLimit,
+              start,
+              cursor: cursorText,
+              state: listState,
+              search: searchText,
+              filter: filterValue,
+              env,
+              run,
+              cwd: gitRoot,
+              gh,
+            });
+      return {
+        kind: listKind,
+        items: cursorPage.items,
+        offset: start,
+        limit: pageLimit,
+        nextOffset: cursorPage.nextCursor,
+        nextCursor: cursorPage.nextCursor,
+        hasMore: cursorPage.hasMore,
+        scanned: cursorPage.scanned,
+        scanLimit: null,
+        scanLimited: false,
+        search: searchText,
+        filter: filterValue,
+      };
+    } catch (err) {
+      if (cursorText) {
+        throw httpError(502, `读取列表失败：${commandFailure(err)}`, 'GITHUB_LIST_FAILED');
+      }
+    }
+  }
+  const scanMax = GITHUB_PAGED_LIST_SCAN_MAX;
+  const emptyResult = (scanLimited = false) => ({
+    kind: listKind,
+    items: [],
+    offset: start,
+    limit: pageLimit,
+    nextOffset: start,
+    hasMore: false,
+    scanned: 0,
+    scanLimit: scanMax,
+    scanLimited,
+    search: searchText,
+    filter: filterValue,
+  });
+  if (start >= scanMax) return emptyResult(false);
+
+  const fetchList = async (args, label) => {
+    let res;
+    try {
+      res = await run(gh, args, { env, cwd: gitRoot, timeout: 20000 });
+    } catch (err) {
+      throw httpError(502, `读取${label}失败：${commandFailure(err)}`, 'GITHUB_LIST_FAILED');
+    }
+    try {
+      const parsed = JSON.parse(res.stdout || '[]');
+      if (!Array.isArray(parsed)) throw new Error('not an array');
+      return parsed;
+    } catch {
+      throw httpError(502, `无法解析${label}`, 'GITHUB_LIST_FAILED');
+    }
+  };
+
+  if (listKind === 'runs' && searchText) {
+    const raw = await fetchList(
+      [
+        'run',
+        'list',
+        '-R',
+        repo.fullName,
+        ...(actionStatus === 'all' ? [] : ['--status', actionStatus]),
+        '--limit',
+        String(scanMax),
+        '--json',
+        'databaseId,workflowName,displayTitle,status,conclusion,headBranch,event,createdAt,url',
+      ],
+      ' Actions 运行记录',
+    );
+    const normalized = raw.map(normalizeWorkflowRun).filter(Boolean);
+    const matched = normalized.filter((item) => githubRunMatchesSearch(item, searchText));
+    const items = matched.slice(start, start + pageLimit);
+    const end = start + pageLimit;
+    const hasMore = matched.length > end;
+    return {
+      kind: listKind,
+      items,
+      offset: start,
+      limit: pageLimit,
+      nextOffset: hasMore ? end : start + items.length,
+      hasMore,
+      scanned: normalized.length,
+      scanLimit: scanMax,
+      scanLimited: normalized.length >= scanMax,
+      search: searchText,
+      filter: 'all',
+    };
+  }
+
+  const fetchLimit = Math.min(scanMax, start + pageLimit + 1);
+  const args =
+    listKind === 'prs'
+      ? [
+          'pr',
+          'list',
+          '-R',
+          repo.fullName,
+          '--state',
+          listState,
+          ...(searchText ? ['--search', searchText] : []),
+          '--limit',
+          String(fetchLimit),
+          '--json',
+          'number,title,url,isDraft,author,headRefName,updatedAt,labels,reviewDecision,additions,deletions,changedFiles,mergeable',
+        ]
+      : listKind === 'issues'
+        ? [
+            'issue',
+            'list',
+            '-R',
+            repo.fullName,
+            '--state',
+            listState,
+            ...(searchText ? ['--search', searchText] : []),
+            '--limit',
+            String(fetchLimit),
+            '--json',
+            'number,title,url,author,labels,assignees,milestone,updatedAt',
+          ]
+        : [
+            'run',
+            'list',
+            '-R',
+            repo.fullName,
+            ...(actionStatus === 'all' ? [] : ['--status', actionStatus]),
+            '--limit',
+            String(fetchLimit),
+            '--json',
+            'databaseId,workflowName,displayTitle,status,conclusion,headBranch,event,createdAt,url',
+          ];
+  const raw = await fetchList(args, listKind === 'prs' ? ' PR 列表' : listKind === 'issues' ? ' Issue 列表' : ' Actions 运行记录');
+  const normalized =
+    listKind === 'prs'
+      ? raw.map(normalizePullRequest).filter(Boolean)
+      : listKind === 'issues'
+        ? raw.map(normalizeIssue).filter(Boolean)
+        : raw.map(normalizeWorkflowRun).filter(Boolean);
+  const windowItems = normalized.slice(start, start + pageLimit);
+  const filteredWindow =
+    listKind === 'prs'
+      ? windowItems.filter((item) => githubPullRequestMatchesReviewFilter(item, filterValue))
+      : listKind === 'issues'
+        ? windowItems.filter((item) => githubIssueMatchesQuickFilter(item, filterValue))
+        : windowItems;
+  const consumed = Math.max(0, Math.min(pageLimit, normalized.length - start));
+  const end = start + pageLimit;
+  const hasMore = end < scanMax && normalized.length > end;
+  return {
+    kind: listKind,
+    items: filteredWindow,
+    offset: start,
+    limit: pageLimit,
+    nextOffset: hasMore ? end : Math.min(scanMax, start + consumed),
+    hasMore,
+    scanned: normalized.length,
+    scanLimit: scanMax,
+    scanLimited: false,
+    search: searchText,
+    filter: filterValue,
+  };
 }
 
 function validatePrNumber(value) {

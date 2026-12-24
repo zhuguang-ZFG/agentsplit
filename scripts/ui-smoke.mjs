@@ -638,6 +638,238 @@ async function main() {
     await evaluate(cdp, `window.fetch = window.__gitReviewFetch; document.querySelector('.modal-foot [data-modal-close]').click()`);
     await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'Git review modal closed');
 
+    // Mock the GitHub dashboard APIs to cover cursor forwarding, server-side search/filter, rollback and focus.
+    await evaluate(
+      cdp,
+      `(() => {
+        window.__ghFetch = window.fetch;
+        window.__ghCalls = [];
+        window.__ghFailIssues = false;
+        const mkPr = (number, title, decision) => ({ number, title, url: 'https://github.com/octocat/demo/pull/' + number, draft: false, author: 'alice', headBranch: 'branch-' + number, labels: [], reviewDecision: decision || 'review_required', additions: 1, deletions: 0, changedFiles: 1, mergeable: 'mergeable', updatedAt: '2026-01-02T00:00:00Z' });
+        const mkIssue = (number, title) => ({ number, title, url: 'https://github.com/octocat/demo/issues/' + number, author: 'bob', labels: [], assignees: [], milestone: '', updatedAt: '2026-01-02T00:00:00Z' });
+        const pr1 = mkPr(1, 'PR one');
+        const pr2 = mkPr(2, 'PR two', 'approved');
+        const pr3 = mkPr(3, 'PR three');
+        const prNeedle = mkPr(9, 'PR Needle');
+        const issue1 = mkIssue(1, 'Issue one');
+        const issue2 = mkIssue(2, 'Issue two');
+        const issueNeedle = mkIssue(9, 'Issue Needle');
+        const commit1 = { hash: 'a'.repeat(40), shortHash: 'aaaaaaa', author: 'Alice', date: '2026-01-02T00:00:00Z', refs: ['HEAD -> main'], subject: 'Commit one' };
+        const commitNeedle = { hash: 'b'.repeat(40), shortHash: 'bbbbbbb', author: 'Alice', date: '2026-01-02T00:00:00Z', refs: [], subject: 'Commit Needle' };
+        const project = {
+          projectPath: 'D:\\\\Users\\\\cmd',
+          gitRoot: 'D:\\\\Users\\\\cmd',
+          isGit: true,
+          github: true,
+          authenticated: true,
+          error: null,
+          remoteUrl: 'https://github.com/octocat/demo',
+          repo: { fullName: 'octocat/demo', url: 'https://github.com/octocat/demo', description: 'demo', private: false, archived: false, defaultBranch: 'main', viewerPermission: 'ADMIN' },
+          branch: { name: 'main', ahead: 0, behind: 0, dirty: false, changedFiles: 0 },
+          latestCommit: { shortHash: 'aaaaaaa', subject: 'Commit one', author: 'Alice', date: '2026-01-02T00:00:00Z' },
+          prs: [pr1, pr2],
+          issues: [issue1],
+          runs: [],
+          hasMore: { prs: true, issues: true, runs: false },
+          cursors: { prs: 'cursor-prs-1', issues: 'cursor-issues-1', runs: null },
+        };
+        const respond = (data, status = 200) => Promise.resolve(new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } }));
+        window.fetch = (url, options) => {
+          const text = String(url);
+          window.__ghCalls.push(text);
+          const parsedUrl = new URL(text, location.origin);
+          const route = parsedUrl.pathname;
+          const params = parsedUrl.searchParams;
+          if (route === '/api/github/project') return respond(project);
+          if (route === '/api/github/list') {
+            const kind = params.get('kind');
+            const search = params.get('search') || '';
+            const filter = params.get('filter') || 'all';
+            const cursor = params.get('cursor') || '';
+            if (search === 'needle') {
+              return respond({ kind, items: kind === 'prs' ? [prNeedle] : kind === 'issues' ? [issueNeedle] : [], offset: 0, limit: 20, nextCursor: null, nextOffset: null, hasMore: false, scanned: 1, scanLimited: false, search, filter });
+            }
+            if (kind === 'prs') {
+              if (filter === 'approved') return respond({ kind, items: [pr2], offset: 0, limit: 20, nextCursor: null, nextOffset: null, hasMore: false, scanned: 1, scanLimited: false, search, filter });
+              if (cursor === 'cursor-prs-1') return respond({ kind, items: [pr3], offset: 0, limit: 20, nextCursor: null, nextOffset: null, hasMore: false, scanned: 1, scanLimited: false, search, filter });
+              return respond({ kind, items: [pr1, pr2], offset: 0, limit: 20, nextCursor: 'cursor-prs-1', nextOffset: 'cursor-prs-1', hasMore: true, scanned: 2, scanLimited: false, search, filter });
+            }
+            if (kind === 'issues') {
+              if (cursor === 'cursor-issues-1') {
+                if (window.__ghFailIssues) return respond({ error: 'mock issue page failure' }, 500);
+                return respond({ kind, items: [issue2], offset: 0, limit: 20, nextCursor: null, nextOffset: null, hasMore: false, scanned: 1, scanLimited: false, search, filter });
+              }
+              return respond({ kind, items: [issue1], offset: 0, limit: 20, nextCursor: 'cursor-issues-1', nextOffset: 'cursor-issues-1', hasMore: true, scanned: 1, scanLimited: false, search, filter });
+            }
+            return respond({ kind, items: [], offset: 0, limit: 20, nextCursor: null, nextOffset: null, hasMore: false, scanned: 0, scanLimited: false, search, filter });
+          }
+          if (route === '/api/git/commits') {
+            const search = params.get('search') || '';
+            const list = search === 'needle' ? [commitNeedle] : [commit1];
+            return respond({ isGit: true, commits: list, offset: 0, limit: 8, hasMore: search === 'needle' ? false : true, nextOffset: list.length });
+          }
+          if (route === '/api/git/changes') return respond({ isGit: true, changes: [], counts: { total: 0, staged: 0, unstaged: 0, untracked: 0 } });
+          if (route === '/api/git/stashes') return respond({ isGit: true, stashes: [] });
+          return window.__ghFetch(url, options);
+        };
+        document.getElementById('app-menu-btn').click();
+      })()`,
+    );
+    await evaluate(cdp, `document.querySelector('[data-app-action="github-project"]')?.click()`);
+    await waitForEval(
+      cdp,
+      `document.querySelectorAll('[data-gh-dashboard-section="prs"] .gh-row').length`,
+      (n) => n === 2,
+      5000,
+      'GitHub dashboard fixture loaded',
+    );
+    await waitForEval(
+      cdp,
+      `document.querySelector('#gh-dashboard-tab-prs')?.dataset.count || ''`,
+      (count) => count === '2+',
+      3000,
+      'GitHub pagination count indicator',
+    );
+    await evaluate(cdp, `document.querySelector('#gh-dashboard-tab-prs').click()`);
+    await waitForEval(
+      cdp,
+      `document.querySelector('#gh-dashboard-more')?.textContent || ''`,
+      (text) => text.includes('加载更多 PR'),
+      3000,
+      'view-aware PR load-more label',
+    );
+    await evaluate(cdp, `document.querySelector('#gh-dashboard-more').click()`);
+    await waitForEval(
+      cdp,
+      `document.querySelectorAll('[data-gh-dashboard-section="prs"] .gh-row').length`,
+      (n) => n === 3,
+      4000,
+      'PR cursor page appended',
+    );
+    const prCursorSent = await evaluate(
+      cdp,
+      `window.__ghCalls.some((url) => url.includes('/api/github/list?') && url.includes('kind=prs') && url.includes('cursor=cursor-prs-1'))`,
+    );
+    if (!prCursorSent) throw new Error('load more did not forward the opaque PR cursor');
+    await waitForEval(
+      cdp,
+      `document.activeElement?.id || ''`,
+      (id) => id === 'gh-project-refresh',
+      3000,
+      'focus moves to refresh when PR list is exhausted',
+    );
+
+    await evaluate(cdp, `document.querySelector('#gh-dashboard-tab-issues').click()`);
+    await waitForEval(
+      cdp,
+      `document.querySelector('#gh-dashboard-more')?.textContent || ''`,
+      (text) => text.includes('加载更多 Issue'),
+      3000,
+      'Issue load-more label',
+    );
+    await evaluate(cdp, `window.__ghFailIssues = true; document.querySelector('#gh-dashboard-more').click()`);
+    await waitForEval(
+      cdp,
+      `document.getElementById('gh-project-error')?.textContent || ''`,
+      (text) => text.includes('mock issue page failure'),
+      4000,
+      'load-more failure shown',
+    );
+    await waitForEval(
+      cdp,
+      `!document.querySelector('#gh-dashboard-more')?.disabled && document.querySelector('#gh-dashboard-more')?.textContent.includes('加载更多 Issue')`,
+      Boolean,
+      3000,
+      'load-more button restored after failure',
+    );
+    await waitForEval(
+      cdp,
+      `document.activeElement?.id || ''`,
+      (id) => id === 'gh-project-refresh',
+      3000,
+      'focus moves to refresh after load-more failure',
+    );
+    const issueOffsetUnchanged = await evaluate(
+      cdp,
+      `window.__ghCalls.filter((url) => url.includes('kind=issues') && url.includes('cursor=cursor-issues-1')).length === 1`,
+    );
+    if (!issueOffsetUnchanged) throw new Error('failed load more reissued or skipped cursor request');
+    await evaluate(cdp, `window.__ghFailIssues = false; document.querySelector('#gh-dashboard-more').click()`);
+    await waitForEval(
+      cdp,
+      `document.querySelectorAll('[data-gh-dashboard-section="issues"] .gh-row').length`,
+      (n) => n === 2,
+      4000,
+      'Issue cursor page retried successfully',
+    );
+
+    await evaluate(
+      cdp,
+      `(() => {
+        const input = document.getElementById('gh-dashboard-search');
+        input.value = 'needle';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`,
+    );
+    await waitForEval(
+      cdp,
+      `window.__ghCalls.filter((url) => url.includes('search=needle')).length`,
+      (n) => n >= 4,
+      5000,
+      'server-side search requested for GitHub lists and commits',
+    );
+    await waitForEval(
+      cdp,
+      `document.querySelector('[data-gh-dashboard-section="commits"] .gh-row-title')?.textContent || ''`,
+      (text) => text.includes('Commit Needle'),
+      4000,
+      'server-side commit search rendered',
+    );
+    await evaluate(
+      cdp,
+      `(() => {
+        const input = document.getElementById('gh-dashboard-search');
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`,
+    );
+    await wait(450);
+    await waitForEval(
+      cdp,
+      `window.__ghCalls.filter((url) => url.includes('/api/github/list?') && url.includes('search=&')).length`,
+      (n) => n >= 3,
+      5000,
+      'clearing search reloads unfiltered lists',
+    );
+    await evaluate(cdp, `document.querySelector('#gh-dashboard-tab-prs').click()`);
+    await evaluate(
+      cdp,
+      `(() => {
+        const select = document.getElementById('gh-pr-review-filter');
+        select.value = 'approved';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`,
+    );
+    await waitForEval(
+      cdp,
+      `window.__ghCalls.some((url) => url.includes('/api/github/list?') && url.includes('kind=prs') && url.includes('filter=approved'))`,
+      Boolean,
+      4000,
+      'PR review filter requested from server',
+    );
+    await waitForEval(
+      cdp,
+      `[...document.querySelectorAll('[data-gh-dashboard-section="prs"] .gh-row')].map((row) => row.textContent).join('|')`,
+      (text) => text.includes('PR two') && !text.includes('PR one'),
+      4000,
+      'server-filtered PR rows rendered',
+    );
+    await evaluate(cdp, `window.fetch = window.__ghFetch; document.querySelector('.modal-foot [data-modal-close]').click()`);
+    await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'GitHub pagination modal closed');
+
     // Multiline clipboard paste must open the confirmation modal, then cancel safely.
     await evaluate(cdp, `window.agentsplitDesktop?.writeClipboard('echo ui-smoke-1\\necho ui-smoke-2')`);
     await wait(120);
@@ -765,7 +997,7 @@ async function main() {
     }
 
     if (cdp.errors.length) throw new Error(`page exceptions: ${cdp.errors.slice(0, 3).join(' | ')}`);
-    console.log(`UI smoke passed: boot, modal guard, Quick Open, client modules, workspace prefs, settings persistence, Magpie logs, snippets, live project panes, project switching, file editor guard, multiline paste, reconnect queue=${wentOffline ? 'verified' : 'offline-emulation-unavailable'}, no page exceptions.`);
+    console.log(`UI smoke passed: boot, modal guard, Quick Open, client modules, workspace prefs, settings persistence, Magpie logs, snippets, live project panes, project switching, file editor guard, GitHub pagination/search/filter rollback, multiline paste, reconnect queue=${wentOffline ? 'verified' : 'offline-emulation-unavailable'}, no page exceptions.`);
   } finally {
     try {
       cdp?.ws?.close();

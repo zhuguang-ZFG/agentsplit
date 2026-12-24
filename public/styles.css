@@ -792,8 +792,13 @@ button {
     min-height: 34px;
   }
 
-  .gh-project-toolbar-primary .gh-project-toolbar-actions .btn:not(#gh-project-refresh) {
+  .gh-project-toolbar-primary .gh-project-toolbar-actions .btn:not(#gh-project-refresh):not(#gh-dashboard-more) {
     display: none;
+  }
+
+  .gh-project-toolbar-primary #gh-dashboard-more {
+    padding: 0 8px;
+    font-size: 10.5px;
   }
 
   .gh-dashboard-stats {

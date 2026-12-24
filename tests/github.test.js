@@ -398,7 +398,7 @@ test('describeProjectGithub summarizes git status, commit, repo info, PRs and Ac
     throw new Error(`unexpected command: ${command} ${args.join(' ')}`);
   };
   try {
-    const result = await describeProjectGithub(subDir, { env: {}, run, limit: 20, state: 'closed', runStatus: 'failure' });
+    const result = await describeProjectGithub(subDir, { env: {}, run, limit: 99, state: 'closed', runStatus: 'failure' });
     assert.equal(result.isGit, true);
     assert.equal(result.github, true);
     assert.equal(result.gitRoot, repoDir);
@@ -475,7 +475,7 @@ test('describeProjectGithub summarizes git status, commit, repo info, PRs and Ac
       ghCalls.filter((call) => ['pr', 'issue'].includes(call.args[0])).every((call) => {
         const limitIndex = call.args.indexOf('--limit');
         const stateIndex = call.args.indexOf('--state');
-        return limitIndex >= 0 && call.args[limitIndex + 1] === '20' && stateIndex >= 0 && call.args[stateIndex + 1] === 'closed';
+        return limitIndex >= 0 && call.args[limitIndex + 1] === '50' && stateIndex >= 0 && call.args[stateIndex + 1] === 'closed';
       }),
     );
     const prListCall = ghCalls.find((call) => call.args[0] === 'pr' && call.args[1] === 'list');
@@ -488,7 +488,7 @@ test('describeProjectGithub summarizes git status, commit, repo info, PRs and Ac
     const runListCall = ghCalls.find((call) => call.args[0] === 'run' && call.args[1] === 'list');
     const runStatusIndex = runListCall.args.indexOf('--status');
     assert.ok(runStatusIndex >= 0 && runListCall.args[runStatusIndex + 1] === 'failure');
-    assert.equal(runListCall.args[runListCall.args.indexOf('--limit') + 1], '20');
+    assert.equal(runListCall.args[runListCall.args.indexOf('--limit') + 1], '50');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

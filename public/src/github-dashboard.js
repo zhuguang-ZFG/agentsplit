@@ -7,6 +7,55 @@ const VIEWS = Object.freeze([
 ]);
 
 export const GITHUB_DASHBOARD_VIEWS = VIEWS;
+export const GITHUB_DASHBOARD_LIMIT = Object.freeze({ initial: 20, step: 20, max: 50 });
+
+export function normalizeGithubDashboardLimit(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return GITHUB_DASHBOARD_LIMIT.initial;
+  return Math.max(GITHUB_DASHBOARD_LIMIT.initial, Math.min(GITHUB_DASHBOARD_LIMIT.max, Math.floor(n)));
+}
+
+export function nextGithubDashboardLimit(current) {
+  return Math.min(GITHUB_DASHBOARD_LIMIT.max, normalizeGithubDashboardLimit(current) + GITHUB_DASHBOARD_LIMIT.step);
+}
+
+export function githubDashboardHasMore(current, loadedCount) {
+  const limit = normalizeGithubDashboardLimit(current);
+  const loaded = Number(loadedCount);
+  return limit < GITHUB_DASHBOARD_LIMIT.max && Number.isFinite(loaded) && loaded >= limit;
+}
+
+export function githubDashboardSectionHasMore(data, section, currentLimit, loadedCount) {
+  const metadata = data?.hasMore;
+  if (metadata && typeof metadata === 'object' && typeof metadata[section] === 'boolean') return metadata[section];
+  return githubDashboardHasMore(currentLimit, loadedCount);
+}
+
+export function formatGithubDashboardCount(loadedCount, hasMore) {
+  const n = Number(loadedCount);
+  const count = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  return hasMore ? `${count}+` : String(count);
+}
+
+export function githubDashboardLoadMoreKinds(viewValue, hasMoreBySection, commitsHasMore, githubAvailable) {
+  const view = normalizeGithubDashboardView(viewValue);
+  const more = hasMoreBySection && typeof hasMoreBySection === 'object' ? hasMoreBySection : {};
+  const kinds = [];
+  if (view === 'all') {
+    if (githubAvailable) {
+      for (const kind of ['prs', 'issues', 'runs']) {
+        if (more[kind]) kinds.push(kind);
+      }
+    }
+    if (commitsHasMore) kinds.push('commits');
+  } else if (view === 'prs' || view === 'issues' || view === 'actions') {
+    const kind = view === 'actions' ? 'runs' : view;
+    if (githubAvailable && more[kind]) kinds.push(kind);
+  } else if (view === 'commits' && commitsHasMore) {
+    kinds.push('commits');
+  }
+  return kinds;
+}
 
 export const GITHUB_ACTIONS_STATUS_OPTIONS = Object.freeze([
   { id: 'all', label: '全部状态' },

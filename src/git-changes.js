@@ -868,11 +868,24 @@ function cleanHistoryFilter(value, label, maxLength = 120) {
 
 export async function listCommits(
   rawPath,
-  { file = '', limit = 20, author = '', since = '', until = '', branch = '', env = process.env, run = defaultRun } = {},
+  {
+    file = '',
+    limit = 20,
+    offset = 0,
+    search = '',
+    author = '',
+    since = '',
+    until = '',
+    branch = '',
+    env = process.env,
+    run = defaultRun,
+  } = {},
 ) {
   const projectPath = await requireDirectory(rawPath);
   const gitRoot = findGitRootUp(projectPath);
-  const max = Math.max(1, Math.min(100, Number(limit) || 20));
+  const max = Math.max(1, Math.min(100, Math.floor(Number(limit) || 20)));
+  const start = Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.floor(Number(offset) || 0)));
+  const cleanSearch = cleanHistoryFilter(search, '搜索', 200);
   const cleanAuthor = cleanHistoryFilter(author, '作者', 100);
   const cleanSince = cleanHistoryFilter(since, '起始时间', 64);
   const cleanUntil = cleanHistoryFilter(until, '结束时间', 64);
@@ -881,11 +894,13 @@ export async function listCommits(
     throw httpError(400, '分支名不合法', 'INVALID_BRANCH');
   }
   if (!gitRoot) {
-    return { projectPath, gitRoot: null, isGit: false, file: null, commits: [], filters: null };
+    return { projectPath, gitRoot: null, isGit: false, file: null, offset: start, limit: max, hasMore: false, nextOffset: start, commits: [], filters: null };
   }
   const filePath = String(file ?? '');
   const rel = filePath ? (await normalizeRelativeFile(gitRoot, filePath, { env, run })).rel : null;
-  const args = ['log', '-n', String(max), '--format=%H%x00%h%x00%an%x00%aI%x00%D%x00%s%x1e'];
+  const args = ['log', '-n', String(max + 1), '--format=%H%x00%h%x00%an%x00%aI%x00%D%x00%s%x1e'];
+  if (start > 0) args.push(`--skip=${start}`);
+  if (cleanSearch) args.push('--fixed-strings', '--regexp-ignore-case', `--grep=${cleanSearch}`);
   if (cleanAuthor) args.push(`--author=${cleanAuthor}`);
   if (cleanSince) args.push(`--since=${cleanSince}`);
   if (cleanUntil) args.push(`--until=${cleanUntil}`);
@@ -902,17 +917,24 @@ export async function listCommits(
   } catch (err) {
     const detail = commandFailure(err);
     if (/does not have any commits yet|unknown revision|bad default revision|bad revision/i.test(detail)) {
-      return { projectPath, gitRoot, isGit: true, file: rel, commits: [], empty: true };
+      return { projectPath, gitRoot, isGit: true, file: rel, offset: start, limit: max, hasMore: false, nextOffset: start, commits: [], empty: true };
     }
     throw httpError(502, `读取提交历史失败：${detail}`, 'GIT_LOG_FAILED');
   }
+  const parsed = parseCommitRecords(stdout);
+  const commits = parsed.slice(0, max);
+  const hasMore = parsed.length > max;
   return {
     projectPath,
     gitRoot,
     isGit: true,
     file: rel,
-    filters: { author: cleanAuthor, since: cleanSince, until: cleanUntil, branch: cleanBranch },
-    commits: parseCommitRecords(stdout).slice(0, max),
+    filters: { search: cleanSearch, author: cleanAuthor, since: cleanSince, until: cleanUntil, branch: cleanBranch },
+    offset: start,
+    limit: max,
+    hasMore,
+    nextOffset: start + commits.length,
+    commits,
   };
 }
 

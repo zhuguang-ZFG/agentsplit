@@ -182,6 +182,8 @@ export async function handleGitApiRoute({
       const data = await listCommits(target, {
         file: url.searchParams.get('file') || '',
         limit: url.searchParams.get('limit') || 20,
+        offset: url.searchParams.get('offset') || 0,
+        search: url.searchParams.get('search') || '',
         author: url.searchParams.get('author') || '',
         since: url.searchParams.get('since') || '',
         until: url.searchParams.get('until') || '',

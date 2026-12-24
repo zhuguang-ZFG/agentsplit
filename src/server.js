@@ -18,7 +18,11 @@ import {
   listGithubRepos,
   searchGithubRepos,
   cloneGithubRepo,
+  GITHUB_PROJECT_LIST_MAX_LIMIT,
+  GITHUB_PAGED_LIST_MAX_PAGE,
+  GITHUB_PAGED_LIST_SCAN_MAX,
   describeProjectGithub,
+  listProjectGithubItems,
   normalizeGithubRunStatus,
   getPullRequestDetails,
   createPullRequest,
@@ -1301,6 +1305,78 @@ export async function startServer(options = {}) {
           });
           return;
         }
+        if (pathname === '/api/github/list') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          try {
+            const kind = url.searchParams.get('kind') || 'prs';
+            if (!['prs', 'issues', 'runs'].includes(kind)) {
+              sendJson(res, 400, { error: '列表类型不合法', code: 'INVALID_LIST_KIND' });
+              return;
+            }
+            const target = resolveWorkingDirectory(
+              url.searchParams.get('path') || manager.defaultCwd,
+              manager.defaultCwd,
+            );
+            const requestedLimit = Number(url.searchParams.get('limit'));
+            const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
+              ? Math.max(1, Math.min(GITHUB_PAGED_LIST_MAX_PAGE, Math.floor(requestedLimit)))
+              : 20;
+            const requestedOffset = Number(url.searchParams.get('offset'));
+            const offset = Number.isFinite(requestedOffset) && requestedOffset > 0
+              ? Math.min(GITHUB_PAGED_LIST_SCAN_MAX, Math.floor(requestedOffset))
+              : 0;
+            const cursor = url.searchParams.get('cursor') || '';
+            if (cursor.length > 4096) {
+              sendJson(res, 400, { error: '分页游标不合法', code: 'INVALID_CURSOR' });
+              return;
+            }
+            const requestedState = url.searchParams.get('state');
+            const listState = requestedState === 'closed' || requestedState === 'all' ? requestedState : 'open';
+            const actionStatus = normalizeGithubRunStatus(url.searchParams.get('runStatus'));
+            const search = url.searchParams.get('search') || '';
+            const filter = url.searchParams.get('filter') || 'all';
+            const refresh = url.searchParams.get('refresh') === '1';
+            const cacheKey = `list|${JSON.stringify([
+              process.platform === 'win32' ? target.toLowerCase() : target,
+              kind,
+              limit,
+              offset,
+              cursor,
+              listState,
+              actionStatus,
+              search.trim(),
+              filter,
+            ])}`;
+            const cached = githubProjectCache.get(cacheKey);
+            if (!refresh && cached && Date.now() - cached.at < 30000) {
+              sendJson(res, 200, cached.data);
+              return;
+            }
+            const data = await listProjectGithubItems(kind, target, {
+              env,
+              run: options.githubRun,
+              limit,
+              offset,
+              cursor,
+              state: listState,
+              runStatus: actionStatus,
+              search,
+              filter,
+            });
+            if (githubProjectCache.size > 24) githubProjectCache.clear();
+            githubProjectCache.set(cacheKey, { at: Date.now(), data });
+            sendJson(res, 200, data);
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, {
+              error: err?.message || '无法读取 GitHub 列表',
+              code: err?.code,
+            });
+          }
+          return;
+        }
         if (pathname === '/api/github/project') {
           if (method !== 'GET') {
             sendJson(res, 405, { error: '不支持的请求方法' });
@@ -1314,18 +1390,19 @@ export async function startServer(options = {}) {
             const refresh = url.searchParams.get('refresh') === '1';
             const requestedLimit = Number(url.searchParams.get('limit'));
             const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
-              ? Math.max(1, Math.min(20, Math.floor(requestedLimit)))
+              ? Math.max(1, Math.min(GITHUB_PROJECT_LIST_MAX_LIMIT, Math.floor(requestedLimit)))
               : 5;
             const requestedState = url.searchParams.get('state');
             const listState = requestedState === 'closed' || requestedState === 'all' ? requestedState : 'open';
             const actionStatus = normalizeGithubRunStatus(url.searchParams.get('runStatus'));
-            const cacheKey = `${process.platform === 'win32' ? target.toLowerCase() : target}|${limit}|${listState}|${actionStatus}`;
+            const probeMore = url.searchParams.get('probe') === '1';
+            const cacheKey = `${process.platform === 'win32' ? target.toLowerCase() : target}|${limit}|${listState}|${actionStatus}|${probeMore ? 'probe' : 'plain'}`;
             const cached = githubProjectCache.get(cacheKey);
             if (!refresh && cached && Date.now() - cached.at < 30000) {
               sendJson(res, 200, cached.data);
               return;
             }
-            const data = await describeProjectGithub(target, { env, run: options.githubRun, limit, state: listState, runStatus: actionStatus });
+            const data = await describeProjectGithub(target, { env, run: options.githubRun, limit, state: listState, runStatus: actionStatus, probeMore });
             if (githubProjectCache.size > 24) githubProjectCache.clear();
             githubProjectCache.set(cacheKey, { at: Date.now(), data });
             sendJson(res, 200, data);
