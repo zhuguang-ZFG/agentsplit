@@ -659,6 +659,7 @@ test('token auth protects REST and WebSocket; healthz stays public', { timeout: 
 test('GitHub repository endpoints list via gh and clone into a new project directory', { timeout: 20000 }, async () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-gh-it-'));
   const cloneDir = path.join(tempRoot, 'projects');
+  const requestedOverviewFilters = [];
   const githubRun = async (command, args) => {
     if (args[0] === 'auth') return { stdout: 'Logged in', stderr: '' };
     if (args[0] === 'repo' && args[1] === 'list') {
@@ -705,6 +706,11 @@ test('GitHub repository endpoints list via gh and clone into a new project direc
         }),
         stderr: '',
       };
+    }
+    if (['pr', 'issue', 'run'].includes(args[0]) && args[1] === 'list') {
+      const limitIndex = args.indexOf('--limit');
+      const stateIndex = args.indexOf('--state');
+      requestedOverviewFilters.push({ limit: limitIndex >= 0 ? args[limitIndex + 1] : '', state: stateIndex >= 0 ? args[stateIndex + 1] : '' });
     }
     if (args[0] === 'pr' && args[1] === 'list') {
       return {
@@ -823,7 +829,7 @@ test('GitHub repository endpoints list via gh and clone into a new project direc
     assert.equal(existingBody.existingPath, path.join(cloneDir, 'hello'));
 
     const projectResponse = await fetch(
-      `${handle.baseUrl}/api/github/project?path=${encodeURIComponent(cloned.project.path)}&refresh=1`,
+      `${handle.baseUrl}/api/github/project?path=${encodeURIComponent(cloned.project.path)}&limit=20&state=open&refresh=1`,
       { headers: authHeaders },
     );
     assert.equal(projectResponse.status, 200);
@@ -847,6 +853,41 @@ test('GitHub repository endpoints list via gh and clone into a new project direc
     assert.equal(project.runs[0].id, 42);
     assert.equal(project.runs[0].conclusion, 'success');
     assert.equal(project.error, null);
+    assert.deepEqual(requestedOverviewFilters.slice(0, 3), [
+      { limit: '20', state: 'open' },
+      { limit: '20', state: 'open' },
+      { limit: '20', state: '' },
+    ]);
+    const closedItems = await fetch(
+      `${handle.baseUrl}/api/github/project?path=${encodeURIComponent(cloned.project.path)}&limit=1&state=closed&refresh=1`,
+      { headers: authHeaders },
+    );
+    assert.equal(closedItems.status, 200);
+    assert.deepEqual(requestedOverviewFilters.slice(-3), [
+      { limit: '1', state: 'closed' },
+      { limit: '1', state: 'closed' },
+      { limit: '1', state: '' },
+    ]);
+    const allItems = await fetch(
+      `${handle.baseUrl}/api/github/project?path=${encodeURIComponent(cloned.project.path)}&limit=99&state=all&refresh=1`,
+      { headers: authHeaders },
+    );
+    assert.equal(allItems.status, 200);
+    assert.deepEqual(requestedOverviewFilters.slice(-3), [
+      { limit: '20', state: 'all' },
+      { limit: '20', state: 'all' },
+      { limit: '20', state: '' },
+    ]);
+    const lowerLimit = await fetch(
+      `${handle.baseUrl}/api/github/project?path=${encodeURIComponent(cloned.project.path)}&limit=1`,
+      { headers: authHeaders },
+    );
+    assert.equal(lowerLimit.status, 200);
+    assert.deepEqual(requestedOverviewFilters.slice(-3), [
+      { limit: '1', state: 'open' },
+      { limit: '1', state: 'open' },
+      { limit: '1', state: '' },
+    ]);
     const projectMethod = await fetch(`${handle.baseUrl}/api/github/project`, {
       method: 'POST',
       headers: repoHeaders,

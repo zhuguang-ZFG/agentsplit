@@ -495,6 +495,298 @@ button {
   flex: 0 0 auto;
 }
 
+.gh-dashboard-state-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.gh-dashboard-state-wrap .text-input {
+  width: auto;
+  min-width: 88px;
+  height: 34px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 11px;
+}
+
+.gh-project-toolbar-primary {
+  position: sticky;
+  top: -1px;
+  z-index: 5;
+  margin: -1px -2px 0;
+  padding: 4px 2px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.gh-project-search-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text-faint);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+}
+
+.gh-project-search-wrap:focus-within {
+  border-color: var(--accent);
+  background: var(--bg-elevated);
+  box-shadow: var(--focus-ring);
+}
+
+.gh-project-search-wrap .text-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.gh-project-search-wrap .text-input:focus-visible {
+  outline: none;
+}
+
+.gh-project-search-icon {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-size: 20px;
+  line-height: 1;
+}
+
+.gh-project-search-kbd {
+  flex: 0 0 auto;
+  padding-inline: 5px;
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.gh-project-context {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  margin: 10px 1px 8px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+}
+
+.gh-project-context .gh-project-path {
+  flex: 0 1 auto;
+  max-width: 42%;
+}
+
+.gh-project-context-sep {
+  flex: 0 0 auto;
+  opacity: 0.55;
+}
+
+.gh-project-context #gh-dashboard-context {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.gh-project-context-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.gh-dashboard-tabs {
+  position: sticky;
+  top: 48px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 -2px 11px;
+  padding: 5px 2px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+  scrollbar-width: none;
+}
+
+.gh-dashboard-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.gh-dashboard-tab {
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  font-weight: 600;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.gh-dashboard-tab:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.gh-dashboard-tab.is-active {
+  border-color: color-mix(in srgb, var(--accent) 24%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.gh-dashboard-tab[data-count]:not([data-count=''])::after {
+  content: attr(data-count);
+  display: inline-flex;
+  min-width: 17px;
+  height: 17px;
+  align-items: center;
+  justify-content: center;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gh-dashboard-tab.is-active[data-count]:not([data-count=''])::after {
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-elevated));
+  color: var(--accent-strong);
+}
+
+.gh-dashboard-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.gh-stat-card {
+  min-width: 0;
+  min-height: 74px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  row-gap: 2px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: linear-gradient(145deg, var(--surface), color-mix(in srgb, var(--accent-soft) 35%, var(--bg-elevated)));
+}
+
+.gh-stat-label,
+.gh-stat-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gh-stat-label {
+  color: var(--text-faint);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.gh-stat-card strong {
+  color: var(--text);
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.gh-stat-meta {
+  color: var(--text-faint);
+  font-size: 9.5px;
+}
+
+.gh-stat-card.is-running strong {
+  color: var(--accent-strong);
+}
+
+.gh-stat-card.is-danger strong {
+  color: var(--danger);
+}
+
+.gh-stat-card.is-warning strong {
+  color: var(--warning);
+}
+
+.gh-stat-card.is-clean strong {
+  color: var(--success);
+}
+
+#gh-project-body.is-filtering .gh-section {
+  animation: gh-section-in 0.16s ease-out;
+}
+
+@keyframes gh-section-in {
+  from { opacity: 0.65; transform: translateY(2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (max-width: 760px) {
+  .gh-project-toolbar-primary {
+    align-items: stretch;
+  }
+
+  .gh-project-search-wrap {
+    min-height: 34px;
+  }
+
+  .gh-project-toolbar-primary .gh-project-toolbar-actions .btn:not(#gh-project-refresh) {
+    display: none;
+  }
+
+  .gh-dashboard-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #gh-project-body.is-filtering .gh-section {
+    animation: none;
+  }
+}
+
+.gh-dashboard-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.gh-dashboard-empty {
+  margin-top: 12px;
+  padding: 18px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text-faint);
+  text-align: center;
+  font-size: 12px;
+}
+
+.gh-dashboard-empty[hidden] {
+  display: none;
+}
+
 .gh-empty-card {
   padding: 14px;
   border: 1px solid var(--border);

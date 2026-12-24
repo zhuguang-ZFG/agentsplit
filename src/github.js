@@ -702,7 +702,7 @@ function normalizeWorkflowRun(item) {
  * latest commit, repository metadata, open PRs and recent Actions runs. Only GitHub
  * remotes trigger gh calls; local git info is returned even without gh login.
  */
-export async function describeProjectGithub(rawPath, { env = process.env, run = defaultRun, limit = 5 } = {}) {
+export async function describeProjectGithub(rawPath, { env = process.env, run = defaultRun, limit = 5, state = 'open' } = {}) {
   const projectPath = path.resolve(String(rawPath || '.').trim() || '.');
   let stat;
   try {
@@ -729,6 +729,7 @@ export async function describeProjectGithub(rawPath, { env = process.env, run = 
   const git = gitCommand(env);
   const gh = ghCommand(env);
   const count = Math.max(1, Math.min(20, Number(limit) || 5));
+  const listState = ['open', 'closed', 'all'].includes(state) ? state : 'open';
 
   const [remoteRes, statusRes, logRes] = await Promise.allSettled([
     run(git, ['remote', 'get-url', 'origin'], { env, cwd: gitRoot, timeout: 10000 }),
@@ -826,7 +827,7 @@ export async function describeProjectGithub(rawPath, { env = process.env, run = 
         '-R',
         parsed.fullName,
         '--state',
-        'open',
+        listState,
         '--limit',
         String(count),
         '--json',
@@ -834,22 +835,22 @@ export async function describeProjectGithub(rawPath, { env = process.env, run = 
       ],
       ghOptions,
     ),
-     run(
-       gh,
-       [
-         'issue',
-         'list',
-         '-R',
-         parsed.fullName,
-         '--state',
-         'open',
-         '--limit',
-         String(count),
-         '--json',
-         'number,title,url,author,labels,updatedAt',
-       ],
-       ghOptions,
-     ),
+    run(
+      gh,
+      [
+        'issue',
+        'list',
+        '-R',
+        parsed.fullName,
+        '--state',
+        listState,
+        '--limit',
+        String(count),
+        '--json',
+        'number,title,url,author,labels,updatedAt',
+      ],
+      ghOptions,
+    ),
      run(
        gh,
        [

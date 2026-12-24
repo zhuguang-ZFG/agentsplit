@@ -1311,13 +1311,19 @@ export async function startServer(options = {}) {
               manager.defaultCwd,
             );
             const refresh = url.searchParams.get('refresh') === '1';
-            const cacheKey = process.platform === 'win32' ? target.toLowerCase() : target;
+            const requestedLimit = Number(url.searchParams.get('limit'));
+            const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
+              ? Math.max(1, Math.min(20, Math.floor(requestedLimit)))
+              : 5;
+            const requestedState = url.searchParams.get('state');
+            const listState = requestedState === 'closed' || requestedState === 'all' ? requestedState : 'open';
+            const cacheKey = `${process.platform === 'win32' ? target.toLowerCase() : target}|${limit}|${listState}`;
             const cached = githubProjectCache.get(cacheKey);
             if (!refresh && cached && Date.now() - cached.at < 30000) {
               sendJson(res, 200, cached.data);
               return;
             }
-            const data = await describeProjectGithub(target, { env, run: options.githubRun });
+            const data = await describeProjectGithub(target, { env, run: options.githubRun, limit, state: listState });
             if (githubProjectCache.size > 24) githubProjectCache.clear();
             githubProjectCache.set(cacheKey, { at: Date.now(), data });
             sendJson(res, 200, data);

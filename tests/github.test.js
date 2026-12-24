@@ -389,7 +389,7 @@ test('describeProjectGithub summarizes git status, commit, repo info, PRs and Ac
     throw new Error(`unexpected command: ${command} ${args.join(' ')}`);
   };
   try {
-    const result = await describeProjectGithub(subDir, { env: {}, run });
+    const result = await describeProjectGithub(subDir, { env: {}, run, limit: 20, state: 'closed' });
     assert.equal(result.isGit, true);
     assert.equal(result.github, true);
     assert.equal(result.gitRoot, repoDir);
@@ -453,6 +453,13 @@ test('describeProjectGithub summarizes git status, commit, repo info, PRs and Ac
     assert.ok(ghCalls.every((call) => call.cwd === repoDir));
     assert.ok(
       ghCalls.some((call) => call.args.includes('-R') && call.args.includes('octocat/Hello-World')),
+    );
+    assert.ok(
+      ghCalls.filter((call) => ['pr', 'issue'].includes(call.args[0])).every((call) => {
+        const limitIndex = call.args.indexOf('--limit');
+        const stateIndex = call.args.indexOf('--state');
+        return limitIndex >= 0 && call.args[limitIndex + 1] === '20' && stateIndex >= 0 && call.args[stateIndex + 1] === 'closed';
+      }),
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

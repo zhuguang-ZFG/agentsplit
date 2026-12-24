@@ -74,6 +74,14 @@ import {
   githubUrlFromInput,
 } from '/src/github-format.js';
 import {
+  GITHUB_DASHBOARD_VIEWS,
+  githubDashboardItemMatches,
+  githubDashboardStats,
+  moveGithubDashboardView,
+  normalizeGithubDashboardState,
+  normalizeGithubDashboardView,
+} from '/src/github-dashboard.js';
+import {
   commandCompletionDecision,
   commandMarkCurrentDuration,
   commandMarkEndLine,
@@ -8353,7 +8361,7 @@ function renderGithubProjectData(data, { commits = [], commitsError = '' } = {})
     ? commitRowsHtml(commitList)
     : `<div class="project-empty">${commitsError ? esc(commitsError) : '暂无提交'}</div>`;
   const commitsSection = `
-    <div class="gh-section">
+    <div class="gh-section" data-gh-dashboard-section="commits">
       <div class="gh-section-head">
         <span>最近提交</span>
         <span class="gh-section-actions"><button class="link-btn" type="button" data-git-history>全部历史</button><span class="gh-count">${commitList.length}</span></span>
@@ -8367,6 +8375,7 @@ function renderGithubProjectData(data, { commits = [], commitsError = '' } = {})
   const repo = data.repo || {};
   const branch = data.branch;
   const commit = data.latestCommit;
+  const dashboardStats = githubDashboardStats(data);
   const tracking = branch
     ? `${branch.ahead ? `领先 ${branch.ahead}` : ''}${branch.ahead && branch.behind ? ' · ' : ''}${branch.behind ? `落后 ${branch.behind}` : ''}`
     : '';
@@ -8439,25 +8448,32 @@ function renderGithubProjectData(data, { commits = [], commitsError = '' } = {})
         <div class="gh-meta-item"><span>最近提交</span>${commit ? `<strong>${esc(commit.shortHash)} ${esc(commit.subject)}</strong><span class="gh-meta-sub">${esc(commit.author)}${commit.date ? ` · ${esc(formatRelativeTime(commit.date))}` : ''}</span>` : '<strong>暂无提交</strong>'}</div>
         <div class="gh-meta-item"><span>默认分支 / 权限</span><strong>${esc(repo.defaultBranch || '—')}${repo.viewerPermission ? ` · ${esc(repo.viewerPermission)}` : ''}</strong></div>
       </div>
+      <div class="gh-dashboard-stats" aria-label="GitHub 工程摘要">
+        <div class="gh-stat-card"><span class="gh-stat-label">Pull Request</span><strong>${dashboardStats.prs}</strong><span class="gh-stat-meta">打开</span></div>
+        <div class="gh-stat-card"><span class="gh-stat-label">Issue</span><strong>${dashboardStats.issues}</strong><span class="gh-stat-meta">打开</span></div>
+        <div class="gh-stat-card ${dashboardStats.failedRuns ? 'is-danger' : dashboardStats.runningRuns ? 'is-running' : ''}"><span class="gh-stat-label">Actions</span><strong>${dashboardStats.failedRuns || dashboardStats.runningRuns || dashboardStats.runs}</strong><span class="gh-stat-meta">${dashboardStats.failedRuns ? `失败 · ${dashboardStats.runningRuns} 运行中` : dashboardStats.runningRuns ? '运行中' : '最近运行'}</span></div>
+        <div class="gh-stat-card ${dashboardStats.dirty ? 'is-warning' : 'is-clean'}"><span class="gh-stat-label">工作区</span><strong>${dashboardStats.dirty ? dashboardStats.changedFiles : '✓'}</strong><span class="gh-stat-meta">${dashboardStats.dirty ? '个文件待提交' : '干净'}</span></div>
+      </div>
       ${data.authReason ? `<div class="gh-notice">${esc(data.authReason)}</div>` : ''}
       ${data.error ? `<div class="gh-notice is-error">${esc(data.error)}</div>` : ''}
     </div>
     ${commitsSection}
-    <div class="gh-section">
+    <div class="gh-section" data-gh-dashboard-section="prs">
       <div class="gh-section-head"><span>打开的 Pull Request</span><span class="gh-section-actions">${data.authenticated ? '<button class="link-btn" type="button" data-pr-create>新建 PR</button>' : ''}<span class="gh-count">${prs.length}</span></span></div>
       <div class="gh-list">${prHtml}</div>
     </div>
-    <div class="gh-section">
+    <div class="gh-section" data-gh-dashboard-section="issues">
       <div class="gh-section-head">
         <span>打开的 Issue</span>
         <span class="gh-section-actions">${data.authenticated ? '<button class="link-btn" type="button" data-issue-create>新建 Issue</button>' : ''}<span class="gh-count">${issues.length}</span></span>
       </div>
       <div class="gh-list">${issueHtml}</div>
     </div>
-    <div class="gh-section">
+    <div class="gh-section" data-gh-dashboard-section="actions">
       <div class="gh-section-head"><span>最近 Actions 运行</span><span class="gh-count">${runs.length}</span></div>
       <div class="gh-list">${runHtml}</div>
-    </div>`;
+    </div>
+    <div class="gh-dashboard-empty" data-gh-dashboard-empty hidden>没有符合搜索条件的结果</div>`;
 }
 
 const GIT_CHANGE_STATUS_TEXT = {
@@ -9890,16 +9906,25 @@ function openGithubProjectModal() {
   const html = `
     ${modalHeader('GitHub 工程', `当前工程：${projectNameOf(projectPath)}`)}
     <div class="modal-body">
-      <div class="gh-project-toolbar">
-        <div class="gh-project-path" title="${esc(projectPath)}">${esc(projectPath)}</div>
+      <div class="gh-project-toolbar gh-project-toolbar-primary">
+        <label class="gh-project-search-wrap" for="gh-dashboard-search">
+          <span class="gh-project-search-icon" aria-hidden="true">⌕</span>
+          <input class="text-input" id="gh-dashboard-search" type="search" placeholder="搜索 PR、Issue、Actions、提交…" autocomplete="off" spellcheck="false" />
+          <kbd class="gh-project-search-kbd">/</kbd>
+        </label>
         <div class="gh-project-toolbar-actions">
-          <button class="btn btn-ghost" type="button" id="gh-project-refresh">刷新</button>
+          <label class="gh-dashboard-state-wrap"><span class="sr-only">筛选 Pull Request 和 Issue 状态</span><select class="text-input" id="gh-dashboard-state" aria-label="Pull Request 和 Issue 状态"><option value="open">开放</option><option value="closed">已关闭</option><option value="all">全部</option></select></label>
+          <button class="btn btn-ghost" type="button" id="gh-project-refresh" title="刷新 GitHub 数据和工作区状态">刷新</button>
           <button class="btn" type="button" id="gh-project-open" hidden>在 GitHub 打开</button>
         </div>
       </div>
+      <div class="gh-project-context"><span class="gh-project-context-dot" aria-hidden="true"></span><span class="gh-project-path" title="${esc(projectPath)}">${esc(projectPath)}</span><span class="gh-project-context-sep" aria-hidden="true">·</span><span id="gh-dashboard-context">正在同步 GitHub 与本地状态</span></div>
+      <div class="gh-dashboard-tabs" role="tablist" aria-label="GitHub 工程视图">
+        ${GITHUB_DASHBOARD_VIEWS.map((view, index) => `<button id="gh-dashboard-tab-${view.id}" class="gh-dashboard-tab${index === 0 ? ' is-active' : ''}" type="button" role="tab" aria-selected="${index === 0 ? 'true' : 'false'}" tabindex="${index === 0 ? '0' : '-1'}" aria-controls="gh-project-body" data-gh-view="${view.id}">${view.label}</button>`).join('')}
+      </div>
       <div class="form-error" id="gh-project-error" hidden></div>
+      <div id="gh-project-body" role="tabpanel" aria-labelledby="gh-dashboard-tab-all"><div class="project-empty">正在读取 GitHub 工程信息…</div></div>
       <div id="git-changes-panel" hidden></div>
-      <div id="gh-project-body"><div class="project-empty">正在读取 GitHub 工程信息…</div></div>
     </div>
     <div class="modal-foot">
       <span class="foot-spacer"></span>
@@ -9913,6 +9938,13 @@ function openGithubProjectModal() {
       const errorEl = modal.querySelector('#gh-project-error');
       const refreshBtn = modal.querySelector('#gh-project-refresh');
       const openBtn = modal.querySelector('#gh-project-open');
+      const dashboardSearchEl = modal.querySelector('#gh-dashboard-search');
+      const dashboardStateEl = modal.querySelector('#gh-dashboard-state');
+      const dashboardContextEl = modal.querySelector('#gh-dashboard-context');
+      const dashboardTabs = Array.from(modal.querySelectorAll('[data-gh-view]'));
+      let dashboardView = 'all';
+      let dashboardState = 'open';
+      let dashboardQuery = '';
       let seq = 0;
       let lastData = null;
       let lastChanges = null;
@@ -9922,6 +9954,61 @@ function openGithubProjectModal() {
       let activeChange = null;
       let diffSeq = 0;
       let commitDraft = '';
+      const renderDashboardBody = () => {
+        const stats = githubDashboardStats(lastData);
+        const tabCounts = { all: stats.prs + stats.issues + stats.runs + lastCommits.length, prs: stats.prs, issues: stats.issues, actions: stats.runs, commits: lastCommits.length };
+        bodyEl.setAttribute('aria-labelledby', `gh-dashboard-tab-${dashboardView}`);
+        for (const tab of dashboardTabs) {
+          const active = tab.dataset.ghView === dashboardView;
+          tab.classList.toggle('is-active', active);
+          tab.setAttribute('aria-selected', active ? 'true' : 'false');
+          tab.tabIndex = active ? 0 : -1;
+          tab.dataset.count = String(tabCounts[tab.dataset.ghView] || 0);
+        }
+        changesEl.hidden = !lastChanges?.isGit || dashboardView !== 'all';
+        const sections = Array.from(bodyEl.querySelectorAll('[data-gh-dashboard-section]'));
+        const emptyEl = bodyEl.querySelector('[data-gh-dashboard-empty]');
+        const needle = dashboardQuery.trim();
+        let visibleRows = 0;
+        for (const section of sections) {
+          const sectionName = section.dataset.ghDashboardSection;
+          const viewMatches = dashboardView === 'all' || dashboardView === sectionName;
+          const rows = Array.from(section.querySelectorAll('.gh-row'));
+          let sectionVisible = false;
+          for (const row of rows) {
+            const searchable = [row.textContent, row.getAttribute('title'), ...Array.from(row.attributes).filter((attr) => attr.name.startsWith('data-')).map((attr) => attr.value)].join(' ');
+            const matches = !needle || githubDashboardItemMatches({ title: searchable }, needle);
+            row.hidden = !matches;
+            if (matches) {
+              sectionVisible = true;
+              if (viewMatches) visibleRows += 1;
+            }
+          }
+          const hasExplicitFilter = dashboardView !== 'all' || Boolean(needle);
+          section.hidden = !viewMatches || (hasExplicitFilter && rows.length > 0 && !sectionVisible);
+          const projectEmpty = section.querySelector('.project-empty');
+          if (projectEmpty) {
+            const defaultText = projectEmpty.dataset.defaultText || projectEmpty.textContent.trim();
+            projectEmpty.dataset.defaultText = defaultText;
+            projectEmpty.textContent = needle && !sectionVisible ? '没有符合搜索条件的条目' : defaultText;
+            projectEmpty.hidden = !viewMatches || (Boolean(needle) && sectionVisible);
+          }
+        }
+        for (const row of bodyEl.querySelectorAll('.gh-row')) {
+          if (row.closest('[data-gh-dashboard-section]')) continue;
+          row.hidden = Boolean(needle) && !githubDashboardItemMatches({ title: row.textContent }, needle);
+        }
+        if (emptyEl) emptyEl.hidden = !needle || visibleRows > 0;
+        bodyEl.classList.toggle('is-filtering', dashboardView !== 'all' || Boolean(needle));
+        if (dashboardContextEl) {
+          const hasResults = lastData?.authenticated && lastData.github;
+          dashboardContextEl.textContent = hasResults
+            ? `${stats.prs} PR · ${stats.issues} Issue · ${stats.runningRuns} 运行中 · ${stats.failedRuns} 失败${needle || dashboardView !== 'all' ? ` · 当前显示 ${visibleRows} 项` : ''}`
+            : lastData?.authenticated === false
+              ? '登录 GitHub CLI 后显示完整项目数据'
+              : '本地 Git 状态与提交历史';
+        }
+      };
       const renderChangesHtml = () =>
         lastChanges?.isGit
           ? renderGitChangesSection(lastChanges, {
@@ -10342,7 +10429,7 @@ function openGithubProjectModal() {
         setError('');
         if (!lastData) bodyEl.innerHTML = '<div class="project-empty">正在读取 GitHub 工程信息…</div>';
         const [projectResult, changesResult, commitsResult, stashesResult] = await Promise.allSettled([
-          apiFetch(`/api/github/project?path=${encodeURIComponent(projectPath)}${refresh ? '&refresh=1' : ''}`),
+          apiFetch(`/api/github/project?path=${encodeURIComponent(projectPath)}&limit=20&state=${dashboardState}${refresh ? '&refresh=1' : ''}`),
           apiFetch(`/api/git/changes?path=${encodeURIComponent(projectPath)}`),
           apiFetch(`/api/git/commits?path=${encodeURIComponent(projectPath)}&limit=8`),
           apiFetch(`/api/git/stashes?path=${encodeURIComponent(projectPath)}`),
@@ -10367,6 +10454,7 @@ function openGithubProjectModal() {
               commits: lastCommits,
               commitsError,
             });
+            renderDashboardBody();
           } else {
             lastData = null;
             openBtn.hidden = true;
@@ -10375,19 +10463,56 @@ function openGithubProjectModal() {
           }
           if (changesResult.status === 'fulfilled') {
             lastChanges = changesResult.value;
-            changesEl.hidden = !lastChanges?.isGit;
+            changesEl.hidden = !lastChanges?.isGit || dashboardView !== 'all';
             changesEl.innerHTML = renderChangesHtml();
             diffSeq++;
             activeChange = null;
           } else {
             lastChanges = null;
-            changesEl.hidden = false;
+            changesEl.hidden = dashboardView !== 'all';
             changesEl.innerHTML = `<div class="gh-section"><div class="gh-section-head"><span>工作区变更</span></div><div class="gh-notice is-error">${esc(changesResult.reason?.message || '无法读取 Git 变更')}</div></div>`;
           }
         } finally {
           if (current === seq && modal.isConnected) refreshBtn.disabled = false;
         }
       };
+      dashboardSearchEl.addEventListener('input', () => {
+        dashboardQuery = dashboardSearchEl.value;
+        renderDashboardBody();
+      });
+      dashboardStateEl.addEventListener('change', () => {
+        dashboardState = normalizeGithubDashboardState(dashboardStateEl.value);
+        dashboardStateEl.value = dashboardState;
+        load(true);
+      });
+      dashboardTabs.forEach((tab) => {
+        tab.addEventListener('click', () => {
+          dashboardView = normalizeGithubDashboardView(tab.dataset.ghView);
+          renderDashboardBody();
+        });
+        tab.addEventListener('keydown', (event) => {
+          const next = moveGithubDashboardView(tab.dataset.ghView, event.key);
+          if (next === tab.dataset.ghView) return;
+          event.preventDefault();
+          dashboardView = next;
+          renderDashboardBody();
+          dashboardTabs.find((item) => item.dataset.ghView === next)?.focus();
+        });
+      });
+      modal.addEventListener('keydown', (event) => {
+        if (event.key === '/' && !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          const target = event.target;
+          if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable) return;
+          event.preventDefault();
+          dashboardSearchEl.focus();
+        }
+        if (event.key === 'Escape' && document.activeElement === dashboardSearchEl && dashboardSearchEl.value) {
+          event.stopPropagation();
+          dashboardSearchEl.value = '';
+          dashboardQuery = '';
+          renderDashboardBody();
+        }
+      });
       refreshBtn.addEventListener('click', () => load(true));
       openBtn.addEventListener('click', () => {
         const repoUrl = lastData?.repo?.url;
