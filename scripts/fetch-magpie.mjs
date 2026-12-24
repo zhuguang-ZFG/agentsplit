@@ -7,7 +7,34 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const metaFile = path.join(ROOT, 'assets', 'magpie', 'version.json');
 const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
-const platformKey = `${process.platform}-${process.arch}`;
+
+function parseTarget() {
+  const args = process.argv.slice(2);
+  const read = (name) => {
+    const inline = args.find((item) => item.startsWith(`--${name}=`));
+    if (inline) return inline.slice(name.length + 3);
+    const index = args.indexOf(`--${name}`);
+    return index >= 0 ? args[index + 1] || '' : '';
+  };
+  const platform = String(
+    read('platform') || process.env.AGENTSPLIT_MAGPIE_PLATFORM || process.platform,
+  ).trim();
+  const arch = String(read('arch') || process.env.AGENTSPLIT_MAGPIE_ARCH || process.arch).trim();
+  const validPlatforms = ['win32', 'darwin', 'linux'];
+  const validArchs = ['x64', 'arm64'];
+  if (!validPlatforms.includes(platform)) {
+    console.error(`Unsupported Magpie target platform: ${platform} (expected win32/darwin/linux)`);
+    process.exit(1);
+  }
+  if (!validArchs.includes(arch)) {
+    console.error(`Unsupported Magpie target arch: ${arch} (expected x64/arm64)`);
+    process.exit(1);
+  }
+  return { platform, arch };
+}
+
+const { platform: targetPlatform, arch: targetArch } = parseTarget();
+const platformKey = `${targetPlatform}-${targetArch}`;
 const relativeBinary = meta.binaries?.[platformKey];
 if (!relativeBinary) {
   console.error(`Magpie binary is not bundled for ${platformKey} in assets/magpie/version.json`);
@@ -55,6 +82,6 @@ if (actual !== expected) {
 fs.mkdirSync(path.dirname(target), { recursive: true });
 const tmp = `${target}.download`;
 fs.writeFileSync(tmp, buffer);
-if (process.platform !== 'win32') fs.chmodSync(tmp, 0o755);
+if (targetPlatform !== 'win32') fs.chmodSync(tmp, 0o755);
 fs.renameSync(tmp, target);
-console.log(`Saved Magpie ${meta.version} to ${target}`);
+console.log(`Saved Magpie ${meta.version} (${platformKey}) to ${target}`);

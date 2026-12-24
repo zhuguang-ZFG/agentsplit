@@ -1,5 +1,7 @@
 import fsp from 'node:fs/promises';
 import { serializeFileMutation, writeFileAtomic } from './file-store.js';
+import { normalizeWebhookFormat, validateWebhookUrl } from './webhook.js';
+import { normalizeRemoteTarget } from './remote-terminals.js';
 
 export const DEFAULT_SHORTCUTS = Object.freeze({
   commandPalette: 'Ctrl+Shift+P',
@@ -207,6 +209,46 @@ function normalizeCommandNotifyThresholdMs(value) {
   return Number.isFinite(n) ? Math.max(1000, Math.min(3600000, Math.round(n))) : 10000;
 }
 
+export const MAX_SSH_HOSTS = 30;
+
+function normalizeSshHosts(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  const result = [];
+  const seen = new Set();
+  for (const item of list.slice(0, MAX_SSH_HOSTS * 2)) {
+    if (result.length >= MAX_SSH_HOSTS) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    let target;
+    try {
+      target = normalizeRemoteTarget({
+        kind: 'ssh',
+        host: item.host,
+        user: item.user,
+        port: item.port,
+        identityFile: item.identityFile,
+      });
+    } catch {
+      continue;
+    }
+    const id = `${target.user ? `${target.user}@` : ''}${target.host}${target.port ? `:${target.port}` : ''}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const name =
+      typeof item.name === 'string'
+        ? item.name.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 60)
+        : '';
+    result.push({
+      id,
+      name: name || id,
+      host: target.host,
+      user: target.user,
+      port: target.port,
+      identityFile: target.identityFile,
+    });
+  }
+  return result;
+}
+
 export const DEFAULT_SETTINGS = Object.freeze({
   uiTheme: 'light',
   notificationsEnabled: true,
@@ -214,6 +256,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   notificationSound: true,
   commandNotifyEnabled: true,
   commandNotifyThresholdMs: 10000,
+  webhookEnabled: false,
+  webhookUrl: '',
+  webhookFormat: 'auto',
   restorePaneHistory: false,
   terminalFontSize: 13,
   terminalFontFamily: '',
@@ -234,6 +279,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   autoRestartPanes: false,
   shortcuts: DEFAULT_SHORTCUTS,
   embitDefault: DEFAULT_EMBIT_DEFAULT,
+  sshHosts: [],
 });
 
 export function normalizeSettings(raw) {
@@ -243,6 +289,7 @@ export function normalizeSettings(raw) {
   const customTheme = normalizeCustomTerminalTheme(input.terminalCustomTheme);
   const themeInput = TERMINAL_THEMES.has(input.terminalTheme) ? input.terminalTheme : DEFAULT_SETTINGS.terminalTheme;
   const terminalTheme = themeInput === 'custom' && !customTheme ? DEFAULT_SETTINGS.terminalTheme : themeInput;
+  const webhookCheck = validateWebhookUrl(input.webhookUrl);
   return {
     uiTheme: UI_THEMES.has(input.uiTheme) ? input.uiTheme : DEFAULT_SETTINGS.uiTheme,
     notificationsEnabled:
@@ -260,6 +307,11 @@ export function normalizeSettings(raw) {
         ? DEFAULT_SETTINGS.commandNotifyEnabled
         : Boolean(input.commandNotifyEnabled),
     commandNotifyThresholdMs: normalizeCommandNotifyThresholdMs(input.commandNotifyThresholdMs),
+    webhookEnabled:
+      input.webhookEnabled === undefined ? DEFAULT_SETTINGS.webhookEnabled : Boolean(input.webhookEnabled),
+    webhookUrl: webhookCheck.ok ? webhookCheck.url : '',
+    webhookFormat: normalizeWebhookFormat(input.webhookFormat),
+    sshHosts: normalizeSshHosts(input.sshHosts),
     restorePaneHistory:
       input.restorePaneHistory === undefined
         ? DEFAULT_SETTINGS.restorePaneHistory
@@ -321,6 +373,7 @@ function defaultSettings() {
     ...DEFAULT_SETTINGS,
     shortcuts: { ...DEFAULT_SHORTCUTS },
     embitDefault: { ...DEFAULT_EMBIT_DEFAULT },
+    sshHosts: [],
   };
 }
 

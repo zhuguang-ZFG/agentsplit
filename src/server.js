@@ -49,7 +49,7 @@ import {
 import { handleGitApiRoute } from './routes-git.js';
 import { saveClipboardImage } from './clipboard-image.js';
 import { openFileLocation, revealFileLocation } from './open-file.js';
-import { listTemplates, saveTemplate, deleteTemplate } from './templates.js';
+import { listTemplates, saveTemplate, deleteTemplate, importTemplates } from './templates.js';
 import {
   createMagpieManager,
   resolveMagpieUrl,
@@ -101,7 +101,9 @@ import { resolveWorkingDirectory } from './shell.js';
 import { listProjectTree, readProjectFile, searchProjectFiles, writeProjectFile } from './project-files.js';
 import { readProjectScripts, resolveProjectScript } from './project-scripts.js';
 import { listListeningPorts } from './ports.js';
-import { deleteSnippet, readSnippets, upsertSnippet } from './snippets.js';
+import { deleteSnippet, importSnippets, readSnippets, upsertSnippet } from './snippets.js';
+import { createWebhookNotifier, sendWebhook, validateWebhookUrl } from './webhook.js';
+import { buildConfigExport, parseConfigImport } from './config-backup.js';
 import {
   deleteProjectWorkspace,
   getProjectWorkspace,
@@ -731,6 +733,33 @@ export async function startServer(options = {}) {
       resourceTimeoutMs: options.agentResourceTimeoutMs,
     });
 
+  const webhookNotifier = createWebhookNotifier({
+    getConfig: () => readSettings(settingsFile),
+    fetchImpl: options.webhookFetch,
+    logger,
+  });
+
+  const applySettingsToRuntime = (settings, patch = {}) => {
+    const has = (key) => Object.prototype.hasOwnProperty.call(patch, key);
+    if (has('shellAutoIntegration')) {
+      manager.shellAutoIntegration = settings.shellAutoIntegration === true;
+    }
+    if (has('autoRestartPanes')) {
+      manager.autoRestartPanes = settings.autoRestartPanes === true;
+    }
+    if (has('restorePaneHistory')) {
+      manager.setRestorePaneHistory?.(settings.restorePaneHistory === true);
+    }
+    if (has('terminalScrollback')) {
+      manager.setTerminalScrollback?.(settings.terminalScrollback);
+    }
+    if (has('magpieAutoStart')) {
+      const enabled = settings.magpieAutoStart !== false;
+      magpie.setAutoStart?.(enabled);
+      if (enabled) magpie.autoStart?.().catch(() => {});
+    }
+  };
+
   const getProjects = async (refresh) => {
     if (!refresh && projectsCache && Date.now() - projectsCache.scannedAt < 30000) return projectsCache;
     projectsCache = await discoverProjects({
@@ -892,25 +921,16 @@ export async function startServer(options = {}) {
           }
           if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
             const body = await readJsonBody(req);
+            if (Object.prototype.hasOwnProperty.call(body, 'webhookUrl') && body.webhookUrl) {
+              const checked = validateWebhookUrl(body.webhookUrl);
+              if (!checked.ok) {
+                sendJson(res, 400, { error: checked.reason, code: 'INVALID_WEBHOOK_URL' });
+                return;
+              }
+            }
             const apply = async () => {
               const settings = await writeSettings(settingsFile, body);
-              if (Object.prototype.hasOwnProperty.call(body, 'shellAutoIntegration')) {
-                manager.shellAutoIntegration = settings.shellAutoIntegration === true;
-              }
-              if (Object.prototype.hasOwnProperty.call(body, 'autoRestartPanes')) {
-                manager.autoRestartPanes = settings.autoRestartPanes === true;
-              }
-              if (Object.prototype.hasOwnProperty.call(body, 'restorePaneHistory')) {
-                manager.setRestorePaneHistory?.(settings.restorePaneHistory === true);
-              }
-              if (Object.prototype.hasOwnProperty.call(body, 'terminalScrollback')) {
-                manager.setTerminalScrollback?.(settings.terminalScrollback);
-              }
-              if (Object.prototype.hasOwnProperty.call(body, 'magpieAutoStart')) {
-                const enabled = settings.magpieAutoStart !== false;
-                magpie.setAutoStart?.(enabled);
-                if (enabled) magpie.autoStart?.().catch(() => {});
-              }
+              applySettingsToRuntime(settings, body);
               return settings;
             };
             const next = settingsWriteQueue.then(apply, apply);
@@ -944,6 +964,95 @@ export async function startServer(options = {}) {
             return;
           }
           sendJson(res, 405, { error: '不支持的请求方法' });
+          return;
+        }
+        if (pathname === '/api/config/export' && method === 'GET') {
+          const [settings, snippets, templates] = await Promise.all([
+            readSettings(settingsFile),
+            readSnippets(snippetsFile),
+            listTemplates(templateFile, { maxPanes: manager.maxPanes }),
+          ]);
+          sendJson(res, 200, buildConfigExport({ settings, snippets, templates }));
+          return;
+        }
+        if (pathname === '/api/config/import' && method === 'POST') {
+          const body = await readJsonBody(req, 2 * 1024 * 1024);
+          const payload =
+            body && typeof body === 'object' && body.config && typeof body.config === 'object' && !Array.isArray(body.config)
+              ? body.config
+              : body;
+          const mode = body?.mode === 'replace' ? 'replace' : 'merge';
+          const parsed = parseConfigImport(payload);
+          let settings = null;
+          if (parsed.hasSettings) {
+            const apply = async () => {
+              const next = await writeSettings(settingsFile, parsed.settings);
+              applySettingsToRuntime(next, parsed.settings);
+              return next;
+            };
+            const next = settingsWriteQueue.then(apply, apply);
+            settingsWriteQueue = next.catch(() => {});
+            settings = await next;
+          }
+          const snippetsResult = parsed.hasSnippets
+            ? await importSnippets(snippetsFile, parsed.snippets, { mode })
+            : null;
+          const templatesResult = parsed.hasTemplates
+            ? await importTemplates(templateFile, parsed.templates, { mode })
+            : null;
+          sendJson(res, 200, {
+            ok: true,
+            mode,
+            settings,
+            settingsUpdated: Boolean(settings),
+            snippets: snippetsResult
+              ? {
+                  added: snippetsResult.added,
+                  updated: snippetsResult.updated,
+                  total: snippetsResult.total,
+                  dropped: snippetsResult.dropped,
+                }
+              : null,
+            templates: templatesResult
+              ? {
+                  added: templatesResult.added,
+                  updated: templatesResult.updated,
+                  total: templatesResult.total,
+                  dropped: templatesResult.dropped,
+                }
+              : null,
+            invalidSnippets: parsed.invalidSnippets,
+            invalidTemplates: parsed.invalidTemplates,
+          });
+          return;
+        }
+        if (pathname === '/api/webhook/test' && method === 'POST') {
+          const body = await readJsonBody(req);
+          const current = await readSettings(settingsFile);
+          const candidateUrl = typeof body?.url === 'string' && body.url.trim() ? body.url : current.webhookUrl;
+          const checked = validateWebhookUrl(candidateUrl);
+          if (!checked.ok) {
+            sendJson(res, 400, { error: checked.reason, code: 'INVALID_WEBHOOK_URL' });
+            return;
+          }
+          if (!checked.url) {
+            sendJson(res, 400, { error: '请先填写 Webhook URL', code: 'WEBHOOK_URL_REQUIRED' });
+            return;
+          }
+          const result = await sendWebhook(
+            {
+              webhookEnabled: true,
+              webhookUrl: checked.url,
+              webhookFormat: body?.format || current.webhookFormat,
+            },
+            {
+              type: 'test',
+              title: 'AgentSplit 测试通知',
+              body: '这是一条来自 AgentSplit 的测试 Webhook 通知。',
+            },
+            { fetchImpl: options.webhookFetch },
+          );
+          sendJson(res, result.ok ? 200 : 502, result);
           return;
         }
         if (pathname === '/api/projects/workspaces' && method === 'GET') {
@@ -1247,6 +1356,7 @@ export async function startServer(options = {}) {
             const flag = (name) => ['1', 'true'].includes(String(url.searchParams.get(name) || '').toLowerCase());
             const data = await searchProjectFiles(target, url.searchParams.get('q') || '', {
               limit: url.searchParams.get('limit') || undefined,
+              offset: url.searchParams.get('offset') || 0,
               caseSensitive: flag('case'),
               regex: flag('regex'),
               include: url.searchParams.get('include') || '',
@@ -2542,17 +2652,33 @@ export async function startServer(options = {}) {
             shellProfileId: body.shellProfileId,
             initialCommand: body.initialCommand,
             resumeSession: body.resumeSession,
+            remote: body.remote,
             envOverrides,
           });
           sendJson(res, 201, { pane });
           return;
         }
-        const paneMatch = /^\/api\/panes\/([^/]+)(?:\/(restart))?$/.exec(pathname);
+        const paneMatch = /^\/api\/panes\/([^/]+)(?:\/(restart|input-lock))?$/.exec(pathname);
         if (paneMatch) {
           const paneId = paneMatch[1];
           const isRestart = paneMatch[2] === 'restart';
+          const isInputLock = paneMatch[2] === 'input-lock';
           if (isRestart && method === 'POST') {
             sendJson(res, 200, { pane: manager.restart(paneId) });
+            return;
+          }
+          if (isInputLock) {
+            if (method !== 'POST' && method !== 'PUT' && method !== 'PATCH') {
+              sendJson(res, 405, { error: '不支持的请求方法' });
+              return;
+            }
+            const body = await readJsonBody(req);
+            const pane = manager.setInputLock(paneId, body?.locked === true);
+            if (!pane) {
+              sendJson(res, 404, { error: '窗格不存在' });
+              return;
+            }
+            sendJson(res, 200, { pane });
             return;
           }
           if (method === 'PATCH' && !isRestart) {
@@ -2562,6 +2688,9 @@ export async function startServer(options = {}) {
             }
             if (Object.prototype.hasOwnProperty.call(body, 'title')) {
               manager.rename(paneId, body.title);
+            }
+            if (Object.prototype.hasOwnProperty.call(body, 'inputLocked')) {
+              manager.setInputLock(paneId, body.inputLocked === true);
             }
             sendJson(res, 200, { pane: manager.getMeta(paneId) });
             return;
@@ -2759,13 +2888,69 @@ export async function startServer(options = {}) {
     }
   };
 
+  const paneWebhookState = new Map();
+  const notifyPaneWebhook = (pane) => {
+    if (!pane || typeof pane !== 'object' || !pane.id) return;
+    const prev = paneWebhookState.get(pane.id) || { status: null, running: null };
+    const next = { status: pane.status || null, running: pane.running === true };
+    paneWebhookState.set(pane.id, next);
+    if (prev.status === null && prev.running === null) return;
+    const base = {
+      paneId: pane.id,
+      paneTitle: pane.title || '',
+      agent: pane.agent?.name || pane.agent?.id || null,
+      projectPath: pane.projectPath || null,
+      cwd: pane.cwd || null,
+    };
+    if (prev.running === true && next.running === false) {
+      const exitCode = Number.isInteger(pane.exitCode) ? pane.exitCode : null;
+      webhookNotifier
+        .notify({
+          type: 'pane_exited',
+          ...base,
+          exitCode,
+          title: `窗格已退出：${pane.title || pane.id}`,
+          body: exitCode === null ? '进程已退出' : `退出码 ${exitCode}`,
+        })
+        .catch(() => {});
+      return;
+    }
+    if (prev.status !== 'blocked' && next.status === 'blocked' && next.running) {
+      webhookNotifier
+        .notify({
+          type: 'waiting_input',
+          ...base,
+          title: `等待输入：${pane.title || pane.id}`,
+          body: pane.statusMessage || 'Agent 正在等待你的确认或输入',
+        })
+        .catch(() => {});
+      return;
+    }
+    if ((prev.status === 'working' || prev.status === 'blocked') && next.status === 'idle' && pane.statusVisible) {
+      webhookNotifier
+        .notify({
+          type: 'agent_idle',
+          ...base,
+          title: `任务完成：${pane.title || pane.id}`,
+          body: 'Agent 已回到空闲状态',
+        })
+        .catch(() => {});
+    }
+  };
+
   manager.on('pane', (pane) => {
     flushPendingOutput();
     broadcast({ type: 'pane', pane });
+    try {
+      notifyPaneWebhook(pane);
+    } catch {
+      // Notification failures must never affect pane updates.
+    }
   });
   manager.on('removed', ({ paneId }) => {
     flushPendingOutput();
     broadcast({ type: 'pane-removed', paneId });
+    paneWebhookState.delete(paneId);
   });
   manager.on('reset', ({ paneId }) => {
     flushPendingOutput();
@@ -2796,6 +2981,7 @@ export async function startServer(options = {}) {
     });
     ws.on('close', () => {
       clients.delete(ws);
+      manager.releaseClientOwnership?.(ws.clientId);
       if (!hasAttachedClients()) {
         clearPendingOutput();
         manager.setClientPresence?.(false);
@@ -2805,6 +2991,7 @@ export async function startServer(options = {}) {
     });
     ws.on('error', () => {
       clients.delete(ws);
+      manager.releaseClientOwnership?.(ws.clientId);
       if (!hasAttachedClients()) manager.setClientPresence?.(false);
       else broadcastPresence();
     });
@@ -2860,8 +3047,8 @@ export async function startServer(options = {}) {
         ws.lastPaneId = msg.paneId;
         ws.lastInputAt = Date.now();
         broadcastPresence();
-        if (!manager.write(msg.paneId, msg.data)) {
-          send({ type: 'input-rejected', paneId: msg.paneId });
+        if (!manager.write(msg.paneId, msg.data, { clientId: ws.clientId })) {
+          send({ type: 'input-rejected', paneId: msg.paneId, locked: manager.isInputLocked?.(msg.paneId) === true });
         }
         return;
       }
@@ -2879,7 +3066,7 @@ export async function startServer(options = {}) {
       if (msg.type === 'resize') {
         if (!ws.attached) return;
         if (typeof msg.paneId !== 'string') return;
-        manager.resize(msg.paneId, msg.cols, msg.rows);
+        manager.resize(msg.paneId, msg.cols, msg.rows, { clientId: ws.clientId });
         return;
       }
       if (msg.type === 'ping') {

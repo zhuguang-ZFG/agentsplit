@@ -229,7 +229,7 @@ async function main() {
         return true;
       })()`,
     );
-    const settingsSaved = await waitForEval(
+    await waitForEval(
       cdp,
       pageApi('/api/settings', '.then((d) => d.settings)'),
       (s) => s?.terminalFontSize === wantedFont && s?.terminalLineHeight === 1.35 && s?.terminalTheme === wantedTheme,

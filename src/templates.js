@@ -192,3 +192,42 @@ export function deleteTemplate(filePath, id, options = {}) {
     return true;
   });
 }
+
+/**
+ * Bulk import validated templates from a config backup. Merge keeps existing
+ * templates and replaces entries sharing the same id or name.
+ */
+export function importTemplates(filePath, incoming, { mode = 'merge', now = Date.now() } = {}) {
+  return serializeFileMutation(filePath, async () => {
+    const existing = mode === 'replace' ? [] : (await readTemplateStore(filePath, STORAGE_READ_OPTIONS)).templates;
+    const prepared = [];
+    for (const item of Array.isArray(incoming) ? incoming : []) {
+      if (!item || typeof item !== 'object') continue;
+      let name;
+      let layout;
+      try {
+        name = normalizeTemplateName(item.name);
+        layout = normalizeTemplateLayout(item.layout, { maxPanes: STORAGE_MAX_PANES });
+      } catch {
+        continue;
+      }
+      const id = typeof item.id === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(item.id) ? item.id : crypto.randomUUID();
+      const createdAt = Number.isFinite(Number(item.createdAt)) && Number(item.createdAt) > 0 ? Number(item.createdAt) : now;
+      const updatedAt = Number.isFinite(Number(item.updatedAt)) && Number(item.updatedAt) > 0 ? Number(item.updatedAt) : createdAt;
+      prepared.push({ id, name, layout, createdAt, updatedAt });
+    }
+    const merged = existing.filter(
+      (old) => !prepared.some((item) => item.id === old.id || item.name === old.name),
+    );
+    let updated = 0;
+    let added = 0;
+    for (const item of prepared) {
+      if (existing.some((old) => old.id === item.id || old.name === item.name)) updated += 1;
+      else added += 1;
+      merged.unshift(item);
+    }
+    const capped = merged.slice(0, MAX_TEMPLATES);
+    await writeTemplateStore(filePath, capped);
+    return { templates: capped, added, updated, total: capped.length, dropped: Math.max(0, merged.length - MAX_TEMPLATES) };
+  });
+}

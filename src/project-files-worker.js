@@ -9,6 +9,7 @@ try {
           useRg: false,
           searchTimeoutMs: 0,
           limit: workerData.limit,
+          offset: workerData.offset,
           caseSensitive: workerData.caseSensitive,
           regex: workerData.regex,
           include: workerData.include,

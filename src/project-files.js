@@ -7,10 +7,23 @@ import { Worker } from 'node:worker_threads';
 import { findExecutable } from './catalog.js';
 import { renameWithRetry, serializeFileMutation } from './file-store.js';
 import { hasLiteralBackslashPath } from './workspace.js';
+import { isIgnoredByRules, readChildIgnoreRules, readRootIgnoreRules } from './gitignore.js';
 
-const IGNORED_DIRS = new Set(['node_modules', '.git', 'release', 'dist', '.next', '.cache', '__pycache__']);
+const IGNORED_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'release',
+  'dist',
+  '.next',
+  '.cache',
+  '__pycache__',
+  'coverage',
+  'target',
+  '.venv',
+  'venv',
+]);
 const MAX_ENTRIES = 200;
-const MAX_FILES = 5000;
+const MAX_FILES = 50000;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
 function httpError(status, message, code, details = null) {
@@ -222,11 +235,13 @@ export async function listProjectTree(projectPath, { dir = '', limit = MAX_ENTRI
 
 async function collectTextFiles(root) {
   const files = [];
-  const stack = [''];
+  const rootRules = await readRootIgnoreRules(root, fsp);
+  const stack = [{ relDir: '', rules: rootRules }];
   let truncated = false;
   const rootReal = await fsp.realpath(root).catch(() => path.resolve(root));
   while (stack.length) {
-    const relDir = stack.pop();
+    const item = stack.pop();
+    const { relDir } = item;
     const dirPath = relDir ? path.join(root, relDir) : root;
     if (relDir) {
       try {
@@ -236,6 +251,11 @@ async function collectTextFiles(root) {
       } catch {
         continue;
       }
+    }
+    let rules = item.rules;
+    if (relDir) {
+      const localRules = await readChildIgnoreRules(dirPath, fsp);
+      if (localRules.length) rules = rules.concat(localRules);
     }
     let dirents;
     try {
@@ -247,10 +267,11 @@ async function collectTextFiles(root) {
     const localFiles = [];
     for (const dirent of dirents) {
       if (dirent.isSymbolicLink()) continue;
+      const childRel = relDir ? toPosix(path.join(relDir, dirent.name)) : dirent.name;
       if (dirent.isDirectory()) {
-        if (!isIgnoredDir(dirent.name)) dirs.push(dirent.name);
+        if (!isIgnoredDir(dirent.name) && !isIgnoredByRules(rules, childRel, true)) dirs.push(dirent.name);
       } else if (dirent.isFile()) {
-        localFiles.push(dirent.name);
+        if (!isIgnoredByRules(rules, childRel, false)) localFiles.push(dirent.name);
       }
     }
     localFiles.sort();
@@ -271,7 +292,7 @@ async function collectTextFiles(root) {
     }
     if (files.length >= MAX_FILES) break;
     dirs.sort().reverse();
-    for (const dir of dirs) stack.push(relDir ? path.join(relDir, dir) : dir);
+    for (const dir of dirs) stack.push({ relDir: relDir ? path.join(relDir, dir) : dir, rules });
   }
   return { files, truncated };
 }
@@ -380,13 +401,23 @@ function execRg(rgPath, args, { cwd, env, timeout = 15000, signal } = {}) {
         timeout,
         signal,
         windowsHide: true,
-        maxBuffer: 4 * 1024 * 1024,
+        maxBuffer: 32 * 1024 * 1024,
         encoding: 'utf8',
       },
       (err, stdout, stderr) => {
         if (err) {
           if (err.code === 1 && !err.killed) {
             resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+            return;
+          }
+          // Keep partial matches when output hits the buffer cap instead of
+          // silently falling back to a narrower filesystem walk.
+          if (err.code === 'ENOBUFS' || /maxBuffer/i.test(String(err.message || ''))) {
+            resolve({
+              stdout: String(stdout || ''),
+              stderr: String(stderr || ''),
+              bufferLimited: true,
+            });
             return;
           }
           reject(err);
@@ -398,24 +429,32 @@ function execRg(rgPath, args, { cwd, env, timeout = 15000, signal } = {}) {
   });
 }
 
+function pageSearchMatches(allMatches, start, maxResults) {
+  const results = allMatches.slice(start, start + maxResults);
+  const hasMore = allMatches.length > start + maxResults;
+  return {
+    results,
+    hasMore,
+    truncated: hasMore,
+    nextOffset: start + results.length,
+  };
+}
+
 async function searchProjectFilesWithNode(
   root,
   cleanQuery,
   maxResults,
-  { caseSensitive = false, regex = false, filters = {}, matcher = null } = {},
+  { caseSensitive = false, regex = false, filters = {}, matcher = null, offset = 0 } = {},
 ) {
+  const start = Math.max(0, Math.min(50000, Math.floor(Number(offset) || 0)));
+  const needed = start + maxResults + 1;
   const needle = cleanQuery.toLowerCase();
   const pattern = regex ? new RegExp(cleanQuery, caseSensitive ? '' : 'i') : null;
   const rootReal = await fsp.realpath(root).catch(() => path.resolve(root));
   const { files, truncated: filesTruncated } = await collectTextFiles(root);
-  const results = [];
-  let truncated = filesTruncated;
+  const allMatches = [];
   let scanned = 0;
-  for (const file of files) {
-    if (results.length >= maxResults) {
-      truncated = true;
-      break;
-    }
+  outer: for (const file of files) {
     if (matcher && !matcher(file.rel)) continue;
     scanned += 1;
     const rel = file.rel;
@@ -426,11 +465,8 @@ async function searchProjectFilesWithNode(
         ? rel.includes(cleanQuery)
         : lowerPath.includes(needle);
     if (nameMatches) {
-      results.push({ path: rel, line: null, text: '', kind: 'filename' });
-      if (results.length >= maxResults) {
-        truncated = true;
-        break;
-      }
+      allMatches.push({ path: rel, line: null, text: '', kind: 'filename' });
+      if (allMatches.length >= needed) break outer;
     }
     let buffer = null;
     let readHandle = null;
@@ -455,23 +491,27 @@ async function searchProjectFilesWithNode(
           ? line.includes(cleanQuery)
           : line.toLowerCase().includes(needle);
       if (!lineMatches) continue;
-      results.push({
+      allMatches.push({
         path: rel,
         line: i + 1,
         text: line.trim().slice(0, 240),
         kind: 'content',
       });
-      if (results.length >= maxResults) {
-        truncated = true;
-        break;
-      }
+      if (allMatches.length >= needed) break outer;
     }
   }
+  const paged = pageSearchMatches(allMatches, start, maxResults);
+  // If file collection hit its own cap, further pages may still have unseen matches.
+  const cappedByFiles = filesTruncated && start + paged.results.length >= allMatches.length;
   return {
     projectPath: root,
     query: cleanQuery,
-    results,
-    truncated,
+    results: paged.results,
+    hasMore: paged.hasMore || cappedByFiles,
+    truncated: paged.truncated || cappedByFiles,
+    nextOffset: paged.nextOffset,
+    offset: start,
+    limit: maxResults,
     filesScanned: scanned,
     engine: 'node',
     filters,
@@ -608,6 +648,8 @@ async function writeProjectFileUnlocked(
   } catch (err) {
     await fsp.rm(tempFile, { force: true }).catch(() => {});
     if (['EPERM', 'EEXIST', 'EBUSY', 'EACCES'].includes(err?.code)) {
+      // Direct fallback cannot be atomic: keep handle identity verification,
+      // write with sync, and roll back original bytes if writing fails midway.
       let writeHandle = null;
       try {
         const opened = await openVerifiedRegularFile(abs, {
@@ -616,10 +658,20 @@ async function writeProjectFileUnlocked(
           expectedIdentity: stat,
         });
         writeHandle = opened.handle;
-        await writeHandle.truncate(0);
         await writeHandle.writeFile(nextBuffer);
+        await writeHandle.truncate(nextBuffer.length);
+        await writeHandle.sync();
       } catch (writeErr) {
         if (writeErr?.status === 409) throw writeErr;
+        if (writeHandle) {
+          try {
+            await writeHandle.writeFile(currentBuffer);
+            await writeHandle.truncate(currentBuffer.length);
+            await writeHandle.sync();
+          } catch {
+            // Best-effort rollback if the storage itself is failing.
+          }
+        }
         throw httpError(500, `保存文件失败：${writeErr?.message || writeErr}`, 'WRITE_FAILED');
       } finally {
         if (writeHandle) await writeHandle.close().catch(() => {});
@@ -645,15 +697,20 @@ async function writeProjectFileUnlocked(
 }
 
 /** Apply filename matching and include/exclude/type filters to raw `rg --null` output. */
-export function filterRgOutput(nameOutput, contentOutput, { query, caseSensitive, regex, maxResults, include, exclude, types }) {
+export function filterRgOutput(
+  nameOutput,
+  contentOutput,
+  { query, caseSensitive, regex, maxResults, include, exclude, types, offset = 0 },
+) {
   const matcher = createFilterMatcher({ include, exclude, types });
-  const results = [];
-  let truncated = false;
+  const start = Math.max(0, Math.min(50000, Math.floor(Number(offset) || 0)));
+  const needed = start + maxResults + 1;
+  const allMatches = [];
+  let filesScanned = 0;
   const namePattern = regex ? new RegExp(query, caseSensitive ? '' : 'i') : null;
   const needle = query.toLowerCase();
   let nameOffset = 0;
-  let filesScanned = 0;
-  while (nameOffset < nameOutput.length) {
+  while (nameOffset < nameOutput.length && allMatches.length < needed) {
     const end = nameOutput.indexOf('\0', nameOffset);
     const file = toPosix(nameOutput.slice(nameOffset, end < 0 ? nameOutput.length : end)).replace(/^\.\//, '');
     nameOffset = end < 0 ? nameOutput.length : end + 1;
@@ -665,14 +722,10 @@ export function filterRgOutput(nameOutput, contentOutput, { query, caseSensitive
         ? file.includes(query)
         : file.toLowerCase().includes(needle);
     if (!nameMatches) continue;
-    if (results.length >= maxResults) {
-      truncated = true;
-      continue;
-    }
-    results.push({ path: file, line: null, text: '', kind: 'filename' });
+    allMatches.push({ path: file, line: null, text: '', kind: 'filename' });
   }
   let contentOffset = 0;
-  while (contentOffset < contentOutput.length) {
+  while (contentOffset < contentOutput.length && allMatches.length < needed) {
     // With --null, the path ends at NUL. Read the path before looking for
     // the newline that ends the matching line; POSIX filenames may contain
     // newlines and must not be split as output records.
@@ -684,20 +737,25 @@ export function filterRgOutput(nameOutput, contentOutput, { query, caseSensitive
     if (rawMatch.endsWith('\r')) rawMatch = rawMatch.slice(0, -1);
     contentOffset = lineEnd < 0 ? contentOutput.length : lineEnd + 1;
     if (!rawMatch) continue;
-    if (results.length >= maxResults) {
-      truncated = true;
-      break;
-    }
     const match = /^(\d+):(.*)$/.exec(rawMatch);
     if (!match || !matcher(filePath)) continue;
-    results.push({
+    allMatches.push({
       path: filePath,
       line: Number(match[1]) || 1,
       text: match[2].trim().slice(0, 240),
       kind: 'content',
     });
   }
-  return { results, truncated, filesScanned };
+  const paged = pageSearchMatches(allMatches, start, maxResults);
+  return {
+    results: paged.results,
+    truncated: paged.truncated,
+    hasMore: paged.hasMore,
+    nextOffset: paged.nextOffset,
+    offset: start,
+    limit: maxResults,
+    filesScanned,
+  };
 }
 
 function runNodeSearchWorker(root, query, maxResults, options, timeoutMs) {
@@ -752,6 +810,7 @@ export async function searchProjectFiles(
   query,
   {
     limit = 100,
+    offset = 0,
     env = process.env,
     useRg = true,
     caseSensitive = false,
@@ -780,6 +839,7 @@ export async function searchProjectFiles(
   }
   const matcher = createFilterMatcher({ include: includeList, exclude: excludeList, types: typeList });
   const maxResults = Math.max(1, Math.min(200, Number(limit) || 100));
+  const start = Math.max(0, Math.min(50000, Math.floor(Number(offset) || 0)));
   const runNodeFallback = () => {
     // Keep every Node-side search off the main event loop and enforce the
     // timeout; only the in-worker call (searchTimeoutMs=0) runs in-process.
@@ -789,6 +849,7 @@ export async function searchProjectFiles(
         cleanQuery,
         maxResults,
         {
+          offset: start,
           caseSensitive: filters.caseSensitive,
           regex: filters.regex,
           include: includeList.join('\n'),
@@ -799,6 +860,7 @@ export async function searchProjectFiles(
       );
     }
     return searchProjectFilesWithNode(root, cleanQuery, maxResults, {
+      offset: start,
       caseSensitive: filters.caseSensitive,
       regex: filters.regex,
       filters,
@@ -808,6 +870,7 @@ export async function searchProjectFiles(
   const rg = useRg ? findExecutable('rg', { env }) : null;
   if (!rg) return runNodeFallback();
   let filtered;
+  let bufferLimited = false;
   try {
     const globs = buildRgGlobs({ include: includeList, exclude: excludeList, types: typeList });
     const nameArgs = [
@@ -818,6 +881,8 @@ export async function searchProjectFiles(
       ...globs,
       '.',
     ];
+    // Do not pass --max-count here: ripgrep interprets it per file, so a
+    // handful of hot files can flood output without bounding total results.
     const contentArgs = [
       '--line-number',
       '--null',
@@ -830,8 +895,6 @@ export async function searchProjectFiles(
       caseSensitive ? '--case-sensitive' : '--ignore-case',
       '--max-filesize',
       '2M',
-      '--max-count',
-      String(maxResults + 1),
       ...globs,
       '-e',
       cleanQuery,
@@ -853,11 +916,13 @@ export async function searchProjectFiles(
       controller.abort();
       throw err;
     }
+    bufferLimited = Boolean(nameRes.bufferLimited || contentRes.bufferLimited);
     const filterOptions = {
       query: cleanQuery,
       caseSensitive: filters.caseSensitive,
       regex: filters.regex,
       maxResults,
+      offset: start,
       include: includeList,
       exclude: excludeList,
       types: typeList,
@@ -875,12 +940,17 @@ export async function searchProjectFiles(
     if (err?.code === 'SEARCH_TIMEOUT') throw err;
     return runNodeFallback();
   }
-  const { results, truncated, filesScanned } = filtered;
+  const { results, filesScanned } = filtered;
+  const hasMore = Boolean(filtered.hasMore || bufferLimited);
   return {
     projectPath: root,
     query: cleanQuery,
     results,
-    truncated,
+    truncated: hasMore,
+    hasMore,
+    nextOffset: Number.isFinite(filtered.nextOffset) ? filtered.nextOffset : start + results.length,
+    offset: start,
+    limit: maxResults,
     filesScanned,
     engine: 'rg',
     filters,

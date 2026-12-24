@@ -1092,11 +1092,16 @@ async function stopDaemonProcess() {
       // Recovery failures are already logged by the watchdog task.
     }
   }
-  const info = readDaemonInfo(infoFile);
-  if (!info) return { ok: false, error: '未检测到后台守护进程' };
   quitting = true;
   clearInterval(daemonWatchdogTimer);
   daemonWatchdogTimer = null;
+  const info = readDaemonInfo(infoFile);
+  if (!info) {
+    // The button contract is "stop daemon and quit": even if daemon.json was
+    // already removed (daemon exited or crashed earlier), the app must quit.
+    setTimeout(() => app.quit(), 100);
+    return { ok: true, alreadyStopped: true };
+  }
   const stopped = await requestDaemonShutdown(info, { clearPanes: true });
   if (!stopped) {
     if (isProcessAlive(info.pid) && (await terminateDaemonPid(info.pid))) {
@@ -1120,9 +1125,7 @@ async function stopDaemonProcess() {
     }
   }
   clearDaemonInfo(infoFile, info.pid);
-  if (usedDaemon) {
-    setTimeout(() => app.quit(), 350);
-  }
+  setTimeout(() => app.quit(), 350);
   return { ok: true };
 }
 

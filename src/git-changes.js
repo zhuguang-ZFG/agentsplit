@@ -674,6 +674,106 @@ export async function switchBranch(rawPath, name, { env = process.env, run = def
   return listBranches(projectPath, { env, run });
 }
 
+function validateRemoteName(value) {
+  const remote = String(value ?? '').trim();
+  if (!remote) return '';
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(remote)) {
+    throw httpError(400, `远程名不合法：${remote.slice(0, 40)}`, 'INVALID_REMOTE');
+  }
+  return remote;
+}
+
+export async function fetchGitRemote(
+  rawPath,
+  { remote = '', prune = true, env = process.env, run = defaultRun } = {},
+) {
+  const { projectPath, gitRoot } = await requireGitRoot(rawPath);
+  const remoteName = validateRemoteName(remote);
+  const args = ['fetch'];
+  if (prune !== false) args.push('--prune');
+  if (remoteName) args.push(remoteName);
+  let output = '';
+  try {
+    const res = await run(gitCommand(env), args, {
+      env: nonInteractiveEnv(env),
+      cwd: gitRoot,
+      timeout: 120000,
+    });
+    output = `${res?.stdout || ''}${res?.stderr || ''}`.trim().slice(0, 2000);
+  } catch (err) {
+    throw httpError(502, `获取远程更新失败：${commandFailure(err)}`, 'GIT_FETCH_FAILED');
+  }
+  const branches = await listBranches(projectPath, { env, run });
+  return { ...branches, ok: true, remote: remoteName || null, output };
+}
+
+export async function pullChanges(
+  rawPath,
+  { rebase = false, ffOnly = true, env = process.env, run = defaultRun } = {},
+) {
+  const { projectPath, gitRoot } = await requireGitRoot(rawPath);
+  const branch = await currentBranchName(projectPath, { env, run });
+  if (!branch) {
+    throw httpError(400, '当前处于游离 HEAD，无法拉取分支；请先切换到本地分支', 'DETACHED_HEAD');
+  }
+  const args = ['pull'];
+  if (rebase) args.push('--rebase');
+  else if (ffOnly !== false) args.push('--ff-only');
+  let output = '';
+  try {
+    const res = await run(gitCommand(env), args, {
+      env: nonInteractiveEnv(env),
+      cwd: gitRoot,
+      timeout: 120000,
+    });
+    output = `${res?.stdout || ''}${res?.stderr || ''}`.trim().slice(0, 2000);
+  } catch (err) {
+    const detail = commandFailure(err);
+    const nonFastForward = /non-fast-forward|not possible to fast-forward|divergent|conflict/i.test(detail);
+    throw httpError(
+      nonFastForward ? 409 : 502,
+      nonFastForward
+        ? `拉取失败（分支已分叉或存在冲突，无法快进）：${detail}`
+        : `拉取失败：${detail}`,
+      nonFastForward ? 'PULL_NOT_FAST_FORWARD' : 'GIT_PULL_FAILED',
+    );
+  }
+  const branches = await listBranches(projectPath, { env, run });
+  return { ...branches, ok: true, branch, rebase: Boolean(rebase), output };
+}
+
+export async function deleteBranch(
+  rawPath,
+  name,
+  { force = false, env = process.env, run = defaultRun } = {},
+) {
+  const { projectPath, gitRoot } = await requireGitRoot(rawPath);
+  const branchName = await validateBranchName(name, env, run);
+  const current = await currentBranchName(projectPath, { env, run });
+  if (branchName === current) {
+    throw httpError(400, `不能删除当前所在分支（${branchName}），请先切换到其他分支`, 'BRANCH_IS_CURRENT');
+  }
+  try {
+    await run(gitCommand(env), ['branch', force ? '-D' : '-d', '--', branchName], {
+      env,
+      cwd: gitRoot,
+      timeout: 15000,
+    });
+  } catch (err) {
+    const detail = commandFailure(err);
+    if (!force && /not fully merged/i.test(detail)) {
+      throw httpError(
+        409,
+        `分支 ${branchName} 尚未完全合并到上游或 HEAD`,
+        'BRANCH_NOT_MERGED',
+      );
+    }
+    throw httpError(400, `删除分支失败：${detail}`, 'GIT_FAILED');
+  }
+  const branches = await listBranches(projectPath, { env, run });
+  return { ...branches, deleted: branchName, forced: Boolean(force) };
+}
+
 export async function stageFile(rawPath, file, { env = process.env, run = defaultRun } = {}) {
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
   const { rel } = await normalizeRelativeFile(gitRoot, file, { followFinal: true, env, run });

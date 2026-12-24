@@ -119,3 +119,27 @@ export function deleteSnippet(filePath, id) {
     return { deleted: cleanId, snippets: next };
   });
 }
+
+/**
+ * Bulk import snippets for config backups. `mode: 'replace'` overwrites the
+ * whole store; `merge` (default) keeps existing snippets and lets imported
+ * entries with the same id win.
+ */
+export function importSnippets(filePath, incoming, { mode = 'merge' } = {}) {
+  return serializeFileMutation(filePath, async () => {
+    const existing = mode === 'replace' ? [] : await readSnippets(filePath, { strict: true });
+    const normalized = normalizeSnippets(incoming);
+    const existingById = new Map(existing.map((item) => [item.id, item]));
+    let added = 0;
+    let updated = 0;
+    for (const snippet of normalized) {
+      if (existingById.has(snippet.id)) updated += 1;
+      else added += 1;
+      existingById.set(snippet.id, snippet);
+    }
+    const merged = [...normalized, ...existing.filter((item) => !normalized.some((s) => s.id === item.id))];
+    const capped = merged.slice(0, MAX_SNIPPETS);
+    await writeSnippets(filePath, capped);
+    return { snippets: capped, added, updated, total: capped.length, dropped: Math.max(0, merged.length - capped.length) };
+  });
+}

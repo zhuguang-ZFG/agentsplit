@@ -2,26 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { openFileLocation, revealFileLocation, isLaunchableFile, isWindowsNetworkPath } from '../src/open-file.js';
 import { parseFileUri, parseTerminalLinkUri, osc8LinkNeedsConfirm } from '../public/src/terminal-input.js';
-import { readSnippets, upsertSnippet, deleteSnippet } from '../src/snippets.js';
-import { saveTemplate, deleteTemplate, listTemplates } from '../src/templates.js';
-import { saveProjectWorkspace, deleteProjectWorkspace, readProjectWorkspaces } from '../src/project-workspaces.js';
-import {
-  setProjectProfileBinding,
-  renameProjectProfileBindings,
-  getProjectProfileBinding,
-  selectMagpieModel,
-  createMagpieManager,
-} from '../src/magpie.js';
-import { importCcsProviders, rollbackCcsImport } from '../src/ccs.js';
+import { readSnippets, upsertSnippet } from '../src/snippets.js';
+import { saveTemplate, listTemplates } from '../src/templates.js';
+import { saveProjectWorkspace, readProjectWorkspaces } from '../src/project-workspaces.js';
 import { saveClipboardImage, clipboardImageDir } from '../src/clipboard-image.js';
-import { getPullRequestDetails, getWorkflowRunDetails, listGithubNotifications } from '../src/github.js';
-import { installProcessErrorGuards, isRecoverableProcessError, startServer } from '../src/server.js';
+import { getPullRequestDetails, listGithubNotifications } from '../src/github.js';
+import { installProcessErrorGuards, isRecoverableProcessError } from '../src/server.js';
 import { resolveCliToken, writeBrowserTrampoline, browserOpenCommand, writeWebSession } from '../bin/agentsplit.js';
 
 function tempDir(prefix = 'agentsplit-fixb-') {

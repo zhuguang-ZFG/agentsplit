@@ -1832,7 +1832,7 @@ test('settings, branch, staging, PR, Magpie CLI and CCS endpoints work end to en
       }),
     });
     assert.equal(saveRes.status, 200);
-    const saved = await saveRes.json();
+    await saveRes.json();
     assert.equal(fs.readFileSync(path.join(repoDir, 'app.js'), 'utf8'), 'saved\n');
     const staleSaveRes = await fetch(`${handle.baseUrl}/api/project/file`, {
       method: 'PUT',

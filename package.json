@@ -35,6 +35,7 @@
     "test:a11y": "node scripts/ui-a11y.mjs",
     "dist": "electron-builder --win nsis --publish never",
     "dist:mac": "electron-builder --mac dmg zip --publish never",
+    "dist:mac:all": "electron-builder --mac dmg zip --x64 --arm64 --publish never",
     "dist:linux": "electron-builder --linux AppImage deb --publish never"
   },
   "engines": {
@@ -125,6 +126,7 @@
     },
     "mac": {
       "category": "public.app-category.developer-tools",
+      "artifactName": "AgentSplit-${version}-${arch}.${ext}",
       "target": [
         "dmg",
         "zip"

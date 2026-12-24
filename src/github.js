@@ -733,6 +733,7 @@ const GITHUB_GRAPHQL_MAX_PAGE_SIZE = 100;
 const GITHUB_GRAPHQL_PAGES_PER_LIST = 5;
 const RUN_PAGE_CURSOR_PREFIX = 'runpage:';
 const RUN_SEARCH_CURSOR_PREFIX = 'runsearch:';
+const RUN_OFFSET_CURSOR_PREFIX = 'runoffset:';
 export const GITHUB_RUN_STATUS_FILTERS = Object.freeze(['all', 'success', 'failure', 'in_progress', 'cancelled']);
 
 export function normalizeGithubRunStatus(value) {
@@ -1091,12 +1092,12 @@ function runGithubGraphql(gh, query, variables, { env, run, cwd }) {
 
 function githubPullRequestConnectionQuery(states) {
   const statesArg = states ? `,states:[${states}]` : '';
-  return `query($owner:String!,$name:String!,$first:Int!,$after:String){repository(owner:$owner,name:$name){pullRequests(first:$first,after:$after${statesArg},orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} edges{cursor node{__typename number title url isDraft author{login} headRefName updatedAt labels(first:20){nodes{name}} reviewDecision additions deletions changedFiles mergeable}}}}}`;
+  return `query($owner:String!,$name:String!,$first:Int!,$after:String){repository(owner:$owner,name:$name){pullRequests(first:$first,after:$after${statesArg},orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} edges{cursor node{__typename number title url isDraft author{login} headRefName updatedAt labels(first:20){nodes{name}} reviewDecision additions deletions changedFiles mergeable}}}}}`;
 }
 
 function githubIssueConnectionQuery(states) {
   const statesArg = states ? `,states:[${states}]` : '';
-  return `query($owner:String!,$name:String!,$first:Int!,$after:String){repository(owner:$owner,name:$name){issues(first:$first,after:$after${statesArg},orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} edges{cursor node{__typename number title url author{login} labels(first:20){nodes{name}} assignees(first:20){nodes{login}} milestone{title} updatedAt}}}}}`;
+  return `query($owner:String!,$name:String!,$first:Int!,$after:String){repository(owner:$owner,name:$name){issues(first:$first,after:$after${statesArg},orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} edges{cursor node{__typename number title url author{login} labels(first:20){nodes{name}} assignees(first:20){nodes{login}} milestone{title} updatedAt}}}}}`;
 }
 
 const GITHUB_PULL_REQUEST_SEARCH_QUERY =
@@ -1167,6 +1168,14 @@ async function listGithubGraphqlItems(
   const filterActive =
     (listKind === 'prs' && filter !== 'all') || (listKind === 'issues' && filter !== 'all');
   const requestSize = filterActive ? GITHUB_GRAPHQL_MAX_PAGE_SIZE : pageLimit;
+  if (
+    cursor &&
+    (String(cursor).startsWith(RUN_PAGE_CURSOR_PREFIX) ||
+      String(cursor).startsWith(RUN_SEARCH_CURSOR_PREFIX) ||
+      String(cursor).startsWith(RUN_OFFSET_CURSOR_PREFIX))
+  ) {
+    throw new Error('Actions 游标不能用于 PR / Issue 列表');
+  }
   let after = cursor || null;
   let skip = after ? 0 : Math.max(0, Math.floor(Number(start) || 0));
   let first = requestSize;
@@ -1244,16 +1253,16 @@ function normalizeRestWorkflowRun(item) {
   });
 }
 
-function encodeRunPageCursor(page) {
-  return `${RUN_PAGE_CURSOR_PREFIX}${page}`;
-}
-
 function encodeRunSearchCursor(page, index) {
   return `${RUN_SEARCH_CURSOR_PREFIX}${Buffer.from(JSON.stringify({ page, index }), 'utf8').toString('base64url')}`;
 }
 
 function decodeRunCursor(cursor) {
   const text = String(cursor || '');
+  if (text.startsWith(RUN_OFFSET_CURSOR_PREFIX)) {
+    const offset = Math.floor(Number(text.slice(RUN_OFFSET_CURSOR_PREFIX.length)));
+    return Number.isFinite(offset) && offset >= 0 ? { mode: 'offset', offset, page: 1, index: 0 } : null;
+  }
   if (text.startsWith(RUN_PAGE_CURSOR_PREFIX)) {
     const page = Math.floor(Number(text.slice(RUN_PAGE_CURSOR_PREFIX.length)));
     return Number.isFinite(page) && page > 0 ? { mode: 'page', page, index: 0 } : null;
@@ -1304,23 +1313,36 @@ async function listGithubActionsRest(
   const decoded = decodeRunCursor(cursor);
   if (cursor && !decoded) throw new Error('无效的 Actions 游标');
   if (!searchText) {
-    let page = decoded?.mode === 'page' ? decoded.page : 1;
-    if (!decoded && start > 0) page = Math.floor(start / pageLimit) + 1;
+    // Offset-based pagination always fetches fixed 100-run pages from GitHub
+    // so page boundaries never drift with the caller's `limit`; a partially
+    // consumed page is handled by skipping `offset % 100` and continuing with
+    // an exact `runoffset:` cursor. Legacy `runpage:` cursors stay supported.
+    const legacyPage = decoded?.mode === 'page' ? decoded.page : null;
+    const effectiveStart =
+      legacyPage !== null
+        ? (legacyPage - 1) * GITHUB_GRAPHQL_MAX_PAGE_SIZE
+        : decoded?.mode === 'offset'
+          ? decoded.offset
+          : start;
+    const page = legacyPage !== null ? legacyPage : Math.floor(effectiveStart / GITHUB_GRAPHQL_MAX_PAGE_SIZE) + 1;
+    const perPage = GITHUB_GRAPHQL_MAX_PAGE_SIZE;
+    const skipInPage = effectiveStart - (page - 1) * perPage;
     const data = await fetchGithubActionsRestPage(repo, {
       page,
-      perPage: pageLimit,
+      perPage,
       actionStatus,
       env,
       run,
       cwd,
       gh,
     });
-    const items = data.runs.slice(0, pageLimit);
-    const hasMore = page * pageLimit < data.total;
+    const items = data.runs.slice(skipInPage, skipInPage + pageLimit);
+    const consumedEnd = effectiveStart + items.length;
+    const hasMore = data.rawCount > 0 && consumedEnd < data.total;
     return {
       items,
       hasMore,
-      nextCursor: hasMore ? encodeRunPageCursor(page + 1) : null,
+      nextCursor: hasMore ? `${RUN_OFFSET_CURSOR_PREFIX}${consumedEnd}` : null,
       scanned: data.rawCount,
       total: data.total,
     };
@@ -1502,6 +1524,7 @@ export async function listProjectGithubItems(
       return {
         kind: listKind,
         items: cursorPage.items,
+        engine: listKind === 'runs' ? 'rest' : 'graphql',
         offset: start,
         limit: pageLimit,
         nextOffset: cursorPage.nextCursor,
@@ -1647,6 +1670,7 @@ export async function listProjectGithubItems(
   return {
     kind: listKind,
     items: filteredWindow,
+    engine: 'cli',
     offset: start,
     limit: pageLimit,
     nextOffset: hasMore ? end : Math.min(scanMax, start + consumed),

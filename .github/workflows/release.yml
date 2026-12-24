@@ -76,16 +76,27 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Fetch bundled Magpie CLI
-        run: npm run fetch:magpie
+      - name: Fetch bundled Magpie CLI (x64 + arm64)
+        run: |
+          node scripts/fetch-magpie.mjs --platform darwin --arch x64
+          node scripts/fetch-magpie.mjs --platform darwin --arch arm64
         env:
           NODE_OPTIONS: ''
 
-      - name: Build macOS installers
-        run: npm run dist:mac
+      - name: Build macOS installers (x64 + arm64)
+        run: npm run dist:mac:all
         env:
           NODE_OPTIONS: ''
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          # 可选签名/公证：配置 MAC_CSC_LINK + MAC_CSC_KEY_PASSWORD（或 MAC_CSC_NAME）
+          # 以及 APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD / APPLE_TEAM_ID。
+          # 未配置 Apple Developer 证书时会以未签名方式构建（无法自动更新校验通过）。
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          CSC_NAME: ${{ secrets.MAC_CSC_NAME }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ (secrets.MAC_CSC_LINK || secrets.MAC_CSC_NAME) && 'true' || 'false' }}
 
       - name: Upload macOS release assets
         run: gh release upload "${GITHUB_REF_NAME}" release/*.dmg release/*.zip release/latest-mac.yml --clobber
@@ -157,8 +168,10 @@ jobs:
           require_asset "latest.yml"
           require_asset "latest-mac.yml"
           require_asset "latest-linux.yml"
-          printf '%s\n' "$names" | grep -Eq '\.dmg$' || { echo "Missing macOS dmg asset" >&2; exit 1; }
-          printf '%s\n' "$names" | grep -Eq '\.zip$' || { echo "Missing macOS zip asset" >&2; exit 1; }
+          require_asset "AgentSplit-${version}-x64.dmg"
+          require_asset "AgentSplit-${version}-arm64.dmg"
+          require_asset "AgentSplit-${version}-x64.zip"
+          require_asset "AgentSplit-${version}-arm64.zip"
           printf '%s\n' "$names" | grep -Eq '\.AppImage$' || { echo "Missing Linux AppImage asset" >&2; exit 1; }
           printf '%s\n' "$names" | grep -Eq '\.deb$' || { echo "Missing Linux deb asset" >&2; exit 1; }
           draft="$(gh release view "${GITHUB_REF_NAME}" --json isDraft --jq '.isDraft')"

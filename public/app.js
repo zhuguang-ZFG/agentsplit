@@ -32,6 +32,13 @@ import {
   summarizePasteText,
 } from '/src/terminal-input.js';
 import { TerminalInputQueue, splitTerminalInput } from '/src/terminal-input-queue.js';
+import { parseGithubNotificationTarget, pickLocalProjectForRepo } from '/src/notification-target.js';
+import {
+  buildAgentContextPrompt,
+  contextItemTitle,
+  contextKindLabel,
+  sanitizeContextText,
+} from '/src/context-bridge.js';
 import { PendingOutputStore } from '/src/pending-output.js';
 import {
   DEFAULT_SHORTCUTS,
@@ -350,6 +357,10 @@ const ICON = {
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2.1" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>',
   restart:
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"></path><path d="M3 4v5h5"></path></svg>',
+  lock:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>',
+  unlock:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 7.4-2"></path></svg>',
 };
 
 const els = {};
@@ -567,10 +578,6 @@ function activePanes() {
 
 function activePaneIds() {
   return activePanes().map((meta) => meta.id);
-}
-
-function isActivePaneId(paneId) {
-  return paneBelongsToProject(state.panes.get(paneId));
 }
 
 function ensurePaneView(paneId) {
@@ -1690,6 +1697,37 @@ function identitySourceLabel(via, matched) {
   return [labels[via] || via, matched].filter(Boolean).join(' · ');
 }
 
+function openExternalResumeConfirmModal(session, resumeSession) {
+  const agentId = session?.agent?.id;
+  const isClaude = agentId === 'claude';
+  const html = `
+    ${modalHeader('继续外部会话到应用窗格', '原外部终端进程不会被关闭或修改')}
+    <div class="modal-body">
+      <div class="manual-note">
+        当前外部会话仍在运行（PID ${esc(session?.pid || '')}）。两个进程同时恢复并写入同一个会话记录文件可能导致对话分支交错。建议先在外部终端退出该会话，${isClaude ? '或对 Claude Code 使用默认的分叉会话模式' : '确认原会话已退出后再继续'}。
+      </div>
+      ${isClaude ? `<label class="settings-check" style="margin-top:10px;display:flex;gap:8px;align-items:center">
+        <input type="checkbox" id="external-resume-fork" checked />
+        <span>分叉为新会话（Claude <code>--fork-session</code>，不改动原会话文件，推荐）</span>
+      </label>` : ''}
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" type="button" data-modal-close>取消</button>
+      <button class="btn btn-primary" type="button" id="external-resume-confirm">继续</button>
+    </div>`;
+  openModal({
+    html,
+    small: true,
+    onMount(modal, close) {
+      modal.querySelector('#external-resume-confirm')?.addEventListener('click', () => {
+        const fork = Boolean(isClaude && modal.querySelector('#external-resume-fork')?.checked);
+        close({ restoreFocus: false, silent: true });
+        resumeExternalSessionPane(session, { ...resumeSession, fork });
+      });
+    },
+  });
+}
+
 async function resumeExternalSessionPane(session, resumeSession) {
   const agentId = session?.agent?.id;
   if (!agentId || !resumeSession?.id) return;
@@ -1843,7 +1881,7 @@ function openExternalSessionModal(session) {
           if (!resumeSession) return;
           resumeBtn.disabled = true;
           close({ restoreFocus: false, silent: true });
-          resumeExternalSessionPane(session, resumeSession);
+          openExternalResumeConfirmModal(session, resumeSession);
         });
       }
     },
@@ -3174,6 +3212,7 @@ function openCommandMarksModal(paneId) {
             <span class="command-mark-actions">
               <button class="btn btn-mini command-mark-action" type="button" data-command-mark-copy="${entry.id}" ${canCopy ? '' : 'disabled'} title="复制命令文本">复制</button>
               <button class="btn btn-mini command-mark-action" type="button" data-command-mark-output="${entry.id}" ${canCopyOutput ? '' : 'disabled'} title="复制该命令在回滚缓冲区中的输出">输出</button>
+              <button class="btn btn-mini command-mark-action" type="button" data-command-mark-send="${entry.id}" ${canCopyOutput ? '' : 'disabled'} title="将该命令、退出码与输出发送到 Agent 窗格">发给 Agent</button>
               <button class="btn btn-mini command-mark-action" type="button" data-command-mark-rerun="${entry.id}" ${canRerun ? '' : 'disabled'} title="在当前窗格重新执行该命令">重跑</button>
             </span>
           </div>`;
@@ -3230,6 +3269,33 @@ function openCommandMarksModal(paneId) {
               }
             })
             .catch(() => {});
+          return;
+        }
+        const sendBtn = event.target.closest('[data-command-mark-send]');
+        if (sendBtn) {
+          const entry = commandMarkEntryById(view, sendBtn.dataset.commandMarkSend);
+          if (!entry) return;
+          const output = collectCommandOutput(view, entry);
+          openContextBridgeModal(
+            [
+              {
+                kind: 'command',
+                command: entry.command || '(未捕获命令)',
+                exitCode: entry.exitCode,
+                cwd: meta.cwd || '',
+                title: entry.command || '终端命令',
+                content: output || '（回滚缓冲区中无可见输出，可能已滑出缓冲区）',
+                meta: entry.exitCode === 0 ? '执行成功（退出码 0）' : Number.isFinite(entry.exitCode) ? `执行失败（退出码 ${entry.exitCode}）` : '退出码未知',
+              },
+            ],
+            {
+              instruction:
+                entry.exitCode && entry.exitCode !== 0
+                  ? '这条命令执行失败了。请分析报错原因并给出具体的修复命令或代码修改方案。'
+                  : '请分析这条命令的输出结果，如有异常请指出并给出下一步建议。',
+              title: '发送命令记录到 Agent',
+            },
+          );
           return;
         }
         const rerunBtn = event.target.closest('[data-command-mark-rerun]');
@@ -4275,6 +4341,191 @@ function insertPathsIntoPane(paneId, filePaths) {
   return insertTextIntoPane(paneId, text);
 }
 
+function openContextBridgeModal(items, { instruction = '', preferPaneId = null, title = '发送上下文给 Agent' } = {}) {
+  const contextItems = (Array.isArray(items) ? items : [items]).filter(
+    (item) => item && typeof item === 'object',
+  );
+  if (!contextItems.length) {
+    showToast({ tone: 'info', title: '没有可发送的上下文内容' });
+    return;
+  }
+  const livePanes = activePanes().filter((meta) => meta && meta.running);
+  if (!livePanes.length) {
+    showToast({
+      tone: 'warning',
+      title: '当前工程没有运行中的窗格',
+      text: '请先打开一个 Agent 或终端窗格，再发送上下文。',
+    });
+    return;
+  }
+  const agentPanes = livePanes.filter((meta) => Boolean(meta.agent));
+  const defaultPaneId =
+    (preferPaneId && livePanes.some((m) => m.id === preferPaneId) ? preferPaneId : null) ||
+    (state.focusedPaneId && agentPanes.some((m) => m.id === state.focusedPaneId)
+      ? state.focusedPaneId
+      : null) ||
+    agentPanes[0]?.id ||
+    (state.focusedPaneId && livePanes.some((m) => m.id === state.focusedPaneId) ? state.focusedPaneId : null) ||
+    livePanes[0].id;
+  const html = `
+    ${modalHeader(title, '勾选上下文块、补充指令并预览，确认后写入目标窗格')}
+    <div class="modal-body">
+      <div class="form-error" id="ctx-error" hidden></div>
+      <label class="form-label" for="ctx-pane-select"><span>目标窗格</span><span class="hint">优先选择 Agent 窗格；普通 Shell 默认压缩为单行</span></label>
+      <select class="text-input" id="ctx-pane-select">
+        ${livePanes
+          .map((meta) => {
+            const label = `${meta.title || meta.id}${meta.agent ? `（Agent · ${meta.agent.name || meta.agent.id}）` : '（终端 Shell）'}`;
+            return `<option value="${esc(meta.id)}" ${meta.id === defaultPaneId ? 'selected' : ''}>${esc(label)}</option>`;
+          })
+          .join('')}
+      </select>
+      <label class="form-label" for="ctx-instruction"><span>补充指令（可选）</span></label>
+      <textarea class="text-input pr-textarea" id="ctx-instruction" rows="2" placeholder="例如：帮我分析报错原因并给出修复代码">${esc(instruction)}</textarea>
+      <div class="form-label"><span>上下文块（已选 <span id="ctx-selected-count">${contextItems.length}</span> / ${contextItems.length}）</span><span class="hint"><button class="link-btn" type="button" id="ctx-toggle-all">全选/清空</button></span></div>
+      <div class="branch-list">
+        ${contextItems
+          .map(
+            (item, index) =>
+              `<label class="settings-check"><input type="checkbox" data-ctx-item="${index}" checked /><span>[${esc(contextKindLabel(item.kind))}] ${esc(contextItemTitle(item))}（${sanitizeContextText(item.content).length} 字符）</span></label>`,
+          )
+          .join('')}
+      </div>
+      <label class="settings-check"><input type="checkbox" id="ctx-single-line" /><span>压缩为单行（避免在不支持多行粘贴的 Shell 中逐行执行）</span></label>
+      <pre class="paste-preview" id="ctx-preview"></pre>
+      <div class="window-hint" id="ctx-summary"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" type="button" data-modal-close>取消</button>
+      <span class="foot-spacer"></span>
+      <button class="btn" type="button" id="ctx-insert">仅插入到输入框</button>
+      <button class="btn btn-primary" type="button" id="ctx-send">发送并回车</button>
+    </div>`;
+  openModal({
+    html,
+    onMount(modal, close) {
+      const errorEl = modal.querySelector('#ctx-error');
+      const paneSelect = modal.querySelector('#ctx-pane-select');
+      const instructionEl = modal.querySelector('#ctx-instruction');
+      const selectedCountEl = modal.querySelector('#ctx-selected-count');
+      const singleLineEl = modal.querySelector('#ctx-single-line');
+      const previewEl = modal.querySelector('#ctx-preview');
+      const summaryEl = modal.querySelector('#ctx-summary');
+      const insertBtn = modal.querySelector('#ctx-insert');
+      const sendBtn = modal.querySelector('#ctx-send');
+      const toggleAllBtn = modal.querySelector('#ctx-toggle-all');
+      let singleLineTouched = false;
+      const setError = (msg = '') => {
+        errorEl.textContent = msg;
+        errorEl.hidden = !msg;
+      };
+      const syncSingleLineDefault = () => {
+        if (singleLineTouched) return;
+        const meta = state.panes.get(paneSelect.value);
+        singleLineEl.checked = !meta?.agent;
+      };
+      const buildResult = () => {
+        const selected = contextItems.filter((_, index) => {
+          const box = modal.querySelector(`[data-ctx-item="${index}"]`);
+          return box ? box.checked : false;
+        });
+        return buildAgentContextPrompt({
+          items: selected,
+          instruction: instructionEl.value,
+          singleLine: singleLineEl.checked,
+        });
+      };
+      const refreshPreview = () => {
+        const selectedCount = modal.querySelectorAll('[data-ctx-item]:checked').length;
+        if (selectedCountEl) selectedCountEl.textContent = String(selectedCount);
+        const result = buildResult();
+        previewEl.textContent = result.text;
+        summaryEl.textContent = `约 ${result.charCount} 字符 · 包含 ${result.includedCount} 块${result.omittedCount ? ` · 已因长度上限省略 ${result.omittedCount} 块` : ''}${result.truncated && !result.omittedCount ? ' · 部分超长内容已截断' : ''}`;
+        insertBtn.disabled = sendBtn.disabled = selectedCount === 0;
+      };
+      modal.querySelector('.branch-list')?.addEventListener('change', refreshPreview);
+      instructionEl.addEventListener('input', refreshPreview);
+      singleLineEl.addEventListener('change', () => {
+        singleLineTouched = true;
+        refreshPreview();
+      });
+      paneSelect.addEventListener('change', () => {
+        syncSingleLineDefault();
+        refreshPreview();
+      });
+      toggleAllBtn.addEventListener('click', () => {
+        const boxes = [...modal.querySelectorAll('[data-ctx-item]')];
+        const anyUnchecked = boxes.some((box) => !box.checked);
+        for (const box of boxes) box.checked = anyUnchecked;
+        refreshPreview();
+      });
+      const deliver = (submit) => {
+        setError('');
+        const targetId = paneSelect.value;
+        const meta = state.panes.get(targetId);
+        if (!meta || !meta.running) {
+          setError('目标窗格已退出或关闭，请重新选择运行中的窗格');
+          return;
+        }
+        const result = buildResult();
+        if (!result.includedCount || !result.text.trim()) {
+          setError('请至少勾选一个上下文块');
+          return;
+        }
+        let ok = insertTextIntoPane(targetId, result.text);
+        if (!ok && !result.text.includes('\n')) {
+          sendTerminalInput(targetId, result.text);
+          ok = true;
+        }
+        if (!ok) {
+          setError('目标窗格终端尚未就绪，无法插入；可勾选「压缩为单行」重试');
+          return;
+        }
+        if (submit) {
+          sendBtn.disabled = true;
+          insertBtn.disabled = true;
+          setTimeout(() => {
+            if (state.panes.get(targetId)?.running) sendTerminalInput(targetId, '\r');
+          }, 200);
+        }
+        close({ restoreFocus: false, silent: true });
+        focusTerminal(targetId);
+        showToast({
+          tone: 'success',
+          title: submit ? '已发送上下文到窗格' : '已插入上下文到输入框',
+          text: `${meta.title || targetId} · ${result.charCount} 字符`,
+          timeout: 2800,
+        });
+      };
+      insertBtn.addEventListener('click', () => deliver(false));
+      sendBtn.addEventListener('click', () => deliver(true));
+      syncSingleLineDefault();
+      refreshPreview();
+    },
+  });
+}
+
+function sendSearchResultToAgent(item) {
+  if (!item?.path) return;
+  const lineSuffix = item.line ? `:${item.line}` : '';
+  openContextBridgeModal(
+    [
+      {
+        kind: item.kind === 'filename' ? 'file' : 'search',
+        path: item.path,
+        line: item.line || null,
+        title: `${item.path}${lineSuffix}`,
+        content: item.kind === 'filename' ? `文件名匹配：${item.path}` : item.text || `第 ${item.line || '?'} 行匹配`,
+        meta: `项目内相对路径 ${item.path}${item.line ? `，第 ${item.line} 行` : ''}（可用读取文件工具查看完整上下文）`,
+      },
+    ],
+    {
+      instruction: '请查看这个文件位置的相关代码并分析；如果需要更多上下文请直接读取该文件。',
+      title: '发送搜索结果到 Agent',
+    },
+  );
+}
+
 function handleFileDrop(paneId, event) {
   const files = Array.from(event.dataTransfer?.files || []);
   if (!files.length) return;
@@ -4395,6 +4646,8 @@ function flushAllPendingInput() {
   for (const paneId of inputQueue.paneIds()) flushPendingInput(paneId);
 }
 
+const lockedInputNoticeAt = new Map();
+
 function sendTerminalInput(paneId, data) {
   if (!paneId || typeof data !== 'string' || !data) return;
   if (!socket || state.wsState !== 'open' || inputQueue.pending(paneId) > 0) {
@@ -4415,6 +4668,15 @@ function sendTerminalInput(paneId, data) {
 
 function onTerminalData(paneId, data) {
   if (!data) return;
+  const meta = state.panes.get(paneId);
+  if (meta?.inputLocked) {
+    const now = Date.now();
+    if (now - (lockedInputNoticeAt.get(paneId) || 0) > 1500) {
+      lockedInputNoticeAt.set(paneId, now);
+      showToast({ tone: 'warning', title: '窗格输入已锁定', text: '点击标题栏的锁图标解锁后再输入', timeout: 1800 });
+    }
+    return;
+  }
   const view = state.terminal.get(paneId);
   const userInitiated = Boolean(view && Date.now() - view.lastUserInputAt < 250);
   if (state.broadcast && userInitiated) {
@@ -5089,6 +5351,8 @@ function updatePaneUI(paneId) {
     meta.agent?.manifestVersion,
     meta.agent?.process?.pid,
     meta.shell?.label,
+    meta.inputLocked === true ? 'locked' : 'unlocked',
+    meta.remote ? `${meta.remote.kind}:${meta.remote.host || meta.remote.container || ''}` : '',
     status.cls,
     status.label,
     status.hint,
@@ -5129,6 +5393,7 @@ function updatePaneUI(paneId) {
         <span class="pane-conflict" data-role="conflict" hidden title="另一个客户端正在输入此窗格">协作中</span>
         ${commandBadge}
         <span class="status-pill ${status.cls}" title="${esc(status.hint)}"><i class="status-dot"></i><span class="status-text">${esc(status.label)}</span></span>
+        <button class="pane-btn ${meta.inputLocked ? 'is-active' : ''}" type="button" data-pane-action="toggle-input-lock" title="${meta.inputLocked ? '解锁窗格输入' : '锁定窗格输入（防止误触或多人协作时误输入）'}" aria-label="${meta.inputLocked ? '解锁窗格输入' : '锁定窗格输入'}" aria-pressed="${meta.inputLocked ? 'true' : 'false'}">${meta.inputLocked ? ICON.lock : ICON.unlock}</button>
         <button class="pane-btn" type="button" data-pane-action="split-right" title="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向右分屏'}" aria-label="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向右分屏'}" ${full ? 'disabled' : ''}>${ICON.splitRight}</button>
         <button class="pane-btn" type="button" data-pane-action="split-down" title="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向下分屏'}" aria-label="${full ? `已达 ${state.maxPanes} 个窗格上限` : '向下分屏'}" ${full ? 'disabled' : ''}>${ICON.splitDown}</button>
         <button class="pane-btn ${isMax ? 'is-active' : ''}" type="button" data-pane-action="maximize" title="${isMax ? '还原窗格' : '最大化窗格'}" aria-label="${isMax ? '还原窗格' : '最大化窗格'}" aria-pressed="${isMax ? 'true' : 'false'}">${isMax ? ICON.restore : ICON.maximize}</button>
@@ -6654,11 +6919,11 @@ function renderProjectFiles() {
     return;
   }
   if (pf.searchQuery) {
-    if (pf.searchLoading) {
+    if (pf.searchLoading && !pf.searchResults.length) {
       render('<div class="project-empty">正在搜索…</div>');
       return;
     }
-    if (pf.searchError) {
+    if (pf.searchError && !pf.searchResults.length) {
       render(`<div class="gh-notice is-error">${esc(pf.searchError)}</div>`);
       return;
     }
@@ -6666,24 +6931,27 @@ function renderProjectFiles() {
       render('<div class="project-empty">没有匹配结果</div>');
       return;
     }
-    const metaParts = [`${pf.searchResults.length} 条结果`];
+    const metaParts = [`已显示 ${pf.searchResults.length} 条结果`];
     if (pf.searchEngine) metaParts.push(pf.searchEngine === 'rg' ? 'ripgrep' : 'Node');
     if (pf.searchRegex) metaParts.push('正则 · 仅内容');
     render(
       `<div class="project-search-meta">${esc(metaParts.join(' · '))}</div>` +
       pf.searchResults
         .map(
-          (item) => `
+          (item, index) => `
         <div class="file-row-wrap">
           <button class="file-row search-result" type="button" data-file-open="${esc(item.path)}" data-file-line="${esc(item.line || 1)}" title="打开：${esc(`${item.path}${item.line ? `:${item.line}` : ''}`)}">
             <span class="search-result-path">${esc(item.path)}${item.line ? `:${item.line}` : ''}</span>
             <span class="search-result-text">${esc(item.kind === 'filename' ? '文件名匹配' : item.text || '')}</span>
           </button>
           <button class="file-row-action" type="button" data-file-insert="${esc(item.path)}" data-file-insert-line="${esc(item.line || '')}" title="${item.line ? '插入绝对路径（含行号）到当前终端' : '插入绝对路径到当前终端'}">＋</button>
+          <button class="file-row-action" type="button" data-search-send="${index}" title="将文件与匹配上下文发送到 Agent 窗格">↗</button>
         </div>`,
         )
         .join('') +
-      (pf.searchTruncated ? '<div class="window-hint">结果过多，已截断显示。</div>' : ''),
+      (pf.searchTruncated
+        ? `<button class="btn btn-mini project-search-more" type="button" data-project-search-more ${pf.searchLoadingMore ? 'disabled' : ''}>${pf.searchLoadingMore ? '正在加载…' : '加载更多结果'}</button>`
+        : ''),
     );
     return;
   }
@@ -6771,11 +7039,14 @@ function resetProjectFiles({ reload = true } = {}) {
   if (reload && state.projectPath && state.projectFilesOpen) fetchProjectTreeDir('', { force: true });
 }
 
-async function runProjectSearch(query, seq) {
+const PROJECT_SEARCH_PAGE_SIZE = 100;
+
+async function runProjectSearch(query, seq, { append = false } = {}) {
   const pf = state.projectFiles;
   const projectPath = state.projectPath;
   if (!projectPath) return;
-  const params = new URLSearchParams({ path: projectPath, q: query });
+  const offset = append ? pf.searchResults.length : 0;
+  const params = new URLSearchParams({ path: projectPath, q: query, limit: String(PROJECT_SEARCH_PAGE_SIZE), offset: String(offset) });
   if (pf.searchCaseSensitive) params.set('case', '1');
   if (pf.searchRegex) params.set('regex', '1');
   if (pf.searchInclude.trim()) params.set('include', pf.searchInclude.trim());
@@ -6784,17 +7055,32 @@ async function runProjectSearch(query, seq) {
   try {
     const data = await apiFetch(`/api/project/search?${params.toString()}`);
     if (seq !== pf.searchSeq || state.projectFiles !== pf) return;
-    pf.searchResults = Array.isArray(data?.results) ? data.results : [];
-    pf.searchTruncated = Boolean(data?.truncated);
+    const incoming = Array.isArray(data?.results) ? data.results : [];
+    if (append) {
+      const seen = new Set(pf.searchResults.map((item) => `${item.path}\u0000${item.line ?? ''}\u0000${item.kind}`));
+      for (const item of incoming) {
+        const key = `${item.path}\u0000${item.line ?? ''}\u0000${item.kind}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          pf.searchResults.push(item);
+        }
+      }
+    } else {
+      pf.searchResults = incoming;
+    }
+    pf.searchOffset = Number.isFinite(data?.nextOffset) ? data.nextOffset : pf.searchResults.length;
+    pf.searchTruncated = Boolean(data?.hasMore ?? data?.truncated);
     pf.searchEngine = String(data?.engine || '');
     pf.searchError = '';
   } catch (err) {
     if (seq !== pf.searchSeq || state.projectFiles !== pf) return;
-    pf.searchResults = [];
-    pf.searchError = err?.message || '搜索失败';
+    if (!append) pf.searchResults = [];
+    showToast({ tone: 'error', title: '搜索失败', text: err?.message || '未知错误' });
+    if (!append) pf.searchError = err?.message || '搜索失败';
   } finally {
     if (seq === pf.searchSeq && state.projectFiles === pf) {
       pf.searchLoading = false;
+      pf.searchLoadingMore = false;
       renderProjectFiles();
     }
   }
@@ -7094,6 +7380,9 @@ function handlePaneAction(action, paneId) {
       setFocus(paneId, { focusTerminal: false });
       openCommandMarksModal(paneId);
       break;
+    case 'toggle-input-lock':
+      togglePaneInputLock(paneId);
+      break;
     default:
       break;
   }
@@ -7134,6 +7423,34 @@ async function spawnSplit(dir, targetPaneId = null) {
   } catch (err) {
     clearPendingSpawn(pendingSpawn);
     showToast({ tone: 'error', title: '打开窗格失败', text: err.message });
+  }
+}
+
+async function spawnRemotePane(remote, { title } = {}) {
+  if (atPaneLimit()) {
+    showToast({ tone: 'warning', title: '已达到窗格上限', text: `最多同时打开 ${state.maxPanes} 个窗格，请先关闭一个窗格。` });
+    return null;
+  }
+  const focused = state.panes.get(state.focusedPaneId) || null;
+  const targetId = focused?.id && findLeaf(state.layout, focused.id) ? focused.id : rightmostLeaf(state.layout)?.paneId || null;
+  try {
+    const { pane } = await apiFetch('/api/panes', {
+      method: 'POST',
+      body: {
+        adapterId: 'shell',
+        cwd: state.projectPath || state.defaultCwd,
+        projectPath: state.projectPath || state.defaultCwd,
+        title: title || undefined,
+        remote,
+      },
+    });
+    if (state.panes.has(pane.id)) upsertPane(pane);
+    else insertPane(pane, { targetId, dir: 'row' });
+    if (paneBelongsToProject(pane)) focusTerminal(pane.id);
+    return pane;
+  } catch (err) {
+    showToast({ tone: 'error', title: '打开远程窗格失败', text: err?.message || '未知错误' });
+    return null;
   }
 }
 
@@ -7283,6 +7600,30 @@ async function saveRename(paneId, title) {
   }
 }
 
+async function togglePaneInputLock(paneId, lockedOverride = null) {
+  const meta = state.panes.get(paneId);
+  if (!meta) return;
+  const locked = lockedOverride === null ? !meta.inputLocked : lockedOverride === true;
+  try {
+    const { pane } = await apiFetch(`/api/panes/${encodeURIComponent(paneId)}/input-lock`, {
+      method: 'POST',
+      body: { locked },
+    });
+    if (!pane || !state.panes.has(paneId)) return;
+    state.panes.set(paneId, { ...state.panes.get(paneId), ...pane });
+    updatePaneUI(paneId);
+    renderSidebar();
+    showToast({
+      tone: locked ? 'warning' : 'success',
+      title: locked ? '已锁定窗格输入' : '已解锁窗格输入',
+      text: locked ? '键盘输入与粘贴将被忽略，协作成员仍可查看输出' : '窗格恢复接收键盘输入',
+      timeout: 2200,
+    });
+  } catch (err) {
+    showToast({ tone: 'error', title: '切换输入锁失败', text: err?.message || '未知错误' });
+  }
+}
+
 // ------------------------------------------------------------------ context menu
 
 function prepareMenuAccessibility(menu) {
@@ -7363,6 +7704,7 @@ function openContextMenu(paneId, x, y) {
   const scrolledUp = Boolean(buffer && buffer.viewportY < buffer.baseY);
   const isMax = state.maximizedPaneId === paneId;
   const isScriptPane = Boolean(state.panes.get(paneId)?.scriptCommand);
+  const isInputLocked = Boolean(state.panes.get(paneId)?.inputLocked);
   const commandMarkCount = commandMarkRecords(view).length;
   els.contextMenu.innerHTML = `
     <button class="menu-item" type="button" data-menu-action="copy" ${hasSelection ? '' : 'disabled'}>复制<span class="shortcut">Ctrl+Shift+C</span></button>
@@ -7376,6 +7718,7 @@ function openContextMenu(paneId, x, y) {
     <button class="menu-item" type="button" data-menu-action="command-history">命令记录…${commandMarkCount ? `<span class="shortcut">${commandMarkCount} 条</span>` : ''}</button>
     <div class="menu-sep"></div>
     <button class="menu-item" type="button" data-menu-action="rename">重命名窗格</button>
+    <button class="menu-item" type="button" data-menu-action="toggle-input-lock">${isInputLocked ? '解锁窗格输入' : '锁定窗格输入'}</button>
     <button class="menu-item" type="button" data-menu-action="maximize">${isMax ? '还原窗格' : '最大化窗格'}</button>
     ${activePanes().length > 1 ? '<button class="menu-item" type="button" data-menu-action="equalize-layout">等分全部窗格</button>' : ''}
     <button class="menu-item" type="button" data-menu-action="override">指定智能体…</button>
@@ -7689,6 +8032,9 @@ function handleContextMenuAction(action) {
       break;
     case 'rename':
       openRenameModal(paneId);
+      break;
+    case 'toggle-input-lock':
+      togglePaneInputLock(paneId);
       break;
     case 'maximize':
       toggleMaximize(paneId);
@@ -8870,6 +9216,39 @@ async function refreshGithubNotifications({ force = false } = {}) {
   }
 }
 
+async function openNotificationInApp(item) {
+  const url = String(item?.url || '');
+  const target = parseGithubNotificationTarget(url);
+  if (!target) {
+    if (url && /^https:\/\//i.test(url)) openExternal(url);
+    return;
+  }
+  const candidates = uniqueStrings([state.projectPath, ...state.recentCwds].filter(Boolean)).slice(0, 8);
+  const probed = await Promise.all(
+    candidates.map(async (projectPath) => {
+      try {
+        const data = await apiFetch(`/api/github/project?path=${encodeURIComponent(projectPath)}&limit=1`);
+        return { path: projectPath, fullName: data?.repo?.fullName || '' };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const projectPath = pickLocalProjectForRepo(target.fullName, probed.filter(Boolean));
+  if (!projectPath) {
+    showToast({
+      tone: 'info',
+      title: '本地未找到对应仓库的工程，已在浏览器打开',
+      text: target.fullName,
+      timeout: 3600,
+    });
+    openExternal(target.url);
+    return;
+  }
+  if (target.kind === 'pr') openPullRequestModal(projectPath, target.number);
+  else openIssueModal(projectPath, target.number);
+}
+
 function openNotificationsModal() {
   const html = `
     ${modalHeader('GitHub 通知', '未读通知与订阅更新（gh api notifications）')}
@@ -9131,8 +9510,9 @@ function openNotificationsModal() {
         }
         const row = event.target.closest('[data-notify-url]');
         if (!row) return;
-        const target = row.dataset.notifyUrl;
-        if (target && /^https:\/\//i.test(target)) openExternal(target);
+        const targetUrl = row.dataset.notifyUrl;
+        const found = (data?.notifications || []).find((n) => n.url === targetUrl) || { url: targetUrl };
+        await openNotificationInApp(found);
       });
       listEl.addEventListener('keydown', (event) => {
         if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -9140,8 +9520,9 @@ function openNotificationsModal() {
         const row = event.target.closest('.gh-notify-row[data-notify-url]');
         if (!row) return;
         event.preventDefault();
-        const target = row.dataset.notifyUrl;
-        if (target && /^https:\/\//i.test(target)) openExternal(target);
+        const targetUrl = row.dataset.notifyUrl;
+        const found = (data?.notifications || []).find((n) => n.url === targetUrl) || { url: targetUrl };
+        openNotificationInApp(found);
       });
       syncFilterOptions();
       render();
@@ -9518,6 +9899,19 @@ function buildPaletteCommands() {
           return;
         }
         restartPane(paneId);
+      },
+    },
+    {
+      id: 'toggle-input-lock',
+      title: '锁定 / 解锁当前窗格输入',
+      hint: paneId ? '锁定后忽略键盘输入，适合多人协作只读观察' : '当前没有窗格',
+      keywords: 'lock unlock input readonly 锁定 解锁 输入 只读',
+      run: () => {
+        if (!paneId) {
+          showToast({ tone: 'warning', title: '当前没有窗格', text: '先启动一个终端窗格。' });
+          return;
+        }
+        togglePaneInputLock(paneId);
       },
     },
     {
@@ -10046,6 +10440,10 @@ function openGithubProjectModal() {
         return token !== undefined && token !== null && token !== '' ? token : fallback;
       };
       let dashboardQuery = '';
+      // Query text that produced the currently displayed items/cursors. Load-more
+      // must always use this value so a failed filter/search reload cannot pair
+      // an old GraphQL cursor with a new search query.
+      let appliedQuery = '';
       let seq = 0;
       let lastData = null;
       let lastChanges = null;
@@ -10221,6 +10619,7 @@ function openGithubProjectModal() {
                     }</button>`
                   : ''
               }
+              <button class="link-btn" type="button" data-diff-send-context title="将当前文件 Diff 发送到 Agent 窗格">发给 Agent</button>
               <button class="link-btn" type="button" data-diff-history>历史</button>
               <button class="link-btn" type="button" data-diff-close>收起</button>
             </div>
@@ -10239,6 +10638,7 @@ function openGithubProjectModal() {
             diffBody.innerHTML = '<div class="project-empty">没有可显示的 Diff（文件可能未修改或已无差异）</div>';
           } else {
             activeChange.diffHash = data.diffHash;
+            activeChange.diffText = data.diff || '';
             const canHunk = !activeChange.untracked && !data.truncated;
             const diffHtml = canHunk
               ? renderDiffWithHunkActions(data.diff, { action: staged ? 'unstage' : 'stage' })
@@ -10262,6 +10662,26 @@ function openGithubProjectModal() {
       changesEl.addEventListener('click', async (event) => {
         if (event.target.closest('[data-git-history]')) {
           openCommitHistoryModal(projectPath);
+          return;
+        }
+        if (event.target.closest('[data-diff-send-context]')) {
+          if (activeChange?.path) {
+            openContextBridgeModal(
+              [
+                {
+                  kind: 'diff',
+                  path: activeChange.path,
+                  title: `${activeChange.path}（${activeChange.currentViewStaged ? '已暂存' : '未暂存'} Diff）`,
+                  content: activeChange.diffText || '',
+                  meta: activeChange.untracked ? '未跟踪新文件' : activeChange.currentViewStaged ? 'git diff --cached' : 'git diff 工作区改动',
+                },
+              ],
+              {
+                instruction: '请审查这段代码变更，指出潜在问题、边界情况或改进建议；如需修改代码请直接读取并编辑对应文件。',
+                title: '发送文件 Diff 到 Agent',
+              },
+            );
+          }
           return;
         }
         if (event.target.closest('[data-diff-history]')) {
@@ -10623,6 +11043,7 @@ function openGithubProjectModal() {
               : [];
           if (projectResult.status === 'fulfilled') {
             lastData = projectResult.value;
+            appliedQuery = '';
             const initialCursors = lastData.cursors && typeof lastData.cursors === 'object' ? lastData.cursors : {};
             listOffsets = {
               prs: initialCursors.prs || (Array.isArray(lastData.prs) ? lastData.prs.length : 0),
@@ -10719,7 +11140,13 @@ function openGithubProjectModal() {
         if (current !== filterSeq || !modal.isConnected) return 'stale';
         const failure = results.find((result) => result.status === 'rejected');
         if (failure) {
-          setError(failure.reason?.message || '刷新列表失败');
+          // Revert the search box/query to the last successfully applied query so
+          // subsequent "load more" calls never mix old cursors with new text.
+          clearTimeout(searchTimer);
+          searchTimer = null;
+          dashboardQuery = appliedQuery;
+          if (dashboardSearchEl) dashboardSearchEl.value = appliedQuery;
+          setError(`${failure.reason?.message || '刷新列表失败'}（已保留上次成功的结果）`);
           refreshBtn.disabled = false;
           renderDashboardBody();
           return 'error';
@@ -10762,6 +11189,7 @@ function openGithubProjectModal() {
         commitsHasMore = Boolean(commitResult.hasMore);
         lastCommits = commitList;
         commitsError = '';
+        appliedQuery = queryText;
         bodyEl.innerHTML = renderGithubProjectData(lastData, {
           commits: lastCommits,
           commitsError,
@@ -10819,6 +11247,11 @@ function openGithubProjectModal() {
       });
       loadMoreBtn?.addEventListener('click', async () => {
         if (loadMoreToken || refreshBtn.disabled || !lastData) return;
+        if (dashboardQuery.trim() !== appliedQuery) {
+          clearTimeout(searchTimer);
+          scheduleFilteredReload(0);
+          return;
+        }
         const view = dashboardView;
         const kinds = githubDashboardLoadMoreKinds(
           view,
@@ -10839,7 +11272,8 @@ function openGithubProjectModal() {
         const viewLabel =
           view === 'prs' ? 'PR' : view === 'issues' ? 'Issue' : view === 'actions' ? 'Actions' : view === 'commits' ? '提交记录' : '';
         loadMoreBtn.textContent = `正在加载${viewLabel ? ` ${viewLabel}` : ''}…`;
-        const queryText = dashboardQuery.trim();
+        // Load-more always matches the query that produced the current cursors.
+        const queryText = appliedQuery;
         const requests = kinds.map((kind) => {
           if (kind === 'commits') {
             const params = new URLSearchParams({
@@ -11689,6 +12123,11 @@ function openBranchesModal(projectPath) {
       <div class="form-error" id="branches-error" hidden></div>
       <div class="branch-current" id="branch-current">正在读取分支…</div>
       <div class="branch-create-row">
+        <button class="btn btn-mini" type="button" id="branch-fetch" title="git fetch --prune：更新远程跟踪分支并清理已删除引用">获取 Fetch</button>
+        <button class="btn btn-mini" type="button" id="branch-pull" title="git pull --ff-only：快进拉取当前分支">拉取 Pull</button>
+        <button class="btn btn-mini" type="button" id="branch-pull-rebase" title="git pull --rebase：以变基方式拉取当前分支">Rebase 拉取</button>
+      </div>
+      <div class="branch-create-row">
         <input class="text-input" id="branch-new-name" type="text" placeholder="新分支名，例如 feature/login" spellcheck="false" autocomplete="off" />
         <button class="btn btn-primary btn-mini" type="button" id="branch-create">新建并切换</button>
       </div>
@@ -11708,14 +12147,29 @@ function openBranchesModal(projectPath) {
       const currentEl = modal.querySelector('#branch-current');
       const newInput = modal.querySelector('#branch-new-name');
       const createBtn = modal.querySelector('#branch-create');
+      const fetchBtn = modal.querySelector('#branch-fetch');
+      const pullBtn = modal.querySelector('#branch-pull');
+      const pullRebaseBtn = modal.querySelector('#branch-pull-rebase');
       const localEl = modal.querySelector('#branch-local-list');
       const remoteEl = modal.querySelector('#branch-remote-list');
       const remoteCountEl = modal.querySelector('#branch-remote-count');
       const refreshBtn = modal.querySelector('#branches-refresh');
       let info = null;
+      let busy = false;
+      let deleteArm = null; // { name, force, timer }
       const setError = (message = '') => {
         errorEl.textContent = message;
         errorEl.hidden = !message;
+      };
+      const clearDeleteArm = () => {
+        if (deleteArm?.timer) clearTimeout(deleteArm.timer);
+        deleteArm = null;
+      };
+      const syncBusy = (isBusy) => {
+        busy = isBusy;
+        for (const btn of [fetchBtn, pullBtn, pullRebaseBtn, createBtn, refreshBtn]) {
+          if (btn) btn.disabled = isBusy;
+        }
       };
       const render = () => {
         if (!modal.isConnected) return;
@@ -11726,17 +12180,26 @@ function openBranchesModal(projectPath) {
           return;
         }
         if (info.error) setError(info.error);
-        currentEl.textContent = info.detached ? '当前处于游离 HEAD' : `当前分支：${info.current || '—'}`;
+        currentEl.textContent = info.detached ? '当前处于游离 HEAD（拉取不可用）' : `当前分支：${info.current || '—'}`;
+        pullBtn.disabled = busy || Boolean(info.detached);
+        pullRebaseBtn.disabled = busy || Boolean(info.detached);
         localEl.innerHTML = info.local?.length
           ? info.local
-              .map(
-                (branch) => `
+              .map((branch) => {
+                const armed = deleteArm && deleteArm.name === branch.name && !branch.current;
+                const deleteLabel = armed
+                  ? deleteArm.force
+                    ? '确认强制删除'
+                    : '确认删除'
+                  : '删除';
+                return `
               <div class="branch-row ${branch.current ? 'is-current' : ''}">
                 <span class="branch-name">${esc(branch.name)}</span>
                 <span class="branch-meta">${branch.current ? '当前' : ''}${branch.ahead ? ` · 领先 ${branch.ahead}` : ''}${branch.behind ? ` · 落后 ${branch.behind}` : ''}${branch.gone ? ' · 上游已删除' : ''}${branch.upstream ? ` · ${esc(branch.upstream)}` : ''}</span>
                 ${branch.current ? '' : `<button class="btn btn-mini" type="button" data-branch-switch="${esc(branch.name)}">切换</button>`}
-              </div>`,
-              )
+                ${branch.current ? '' : `<button class="btn btn-mini ${armed ? 'btn-danger' : ''}" type="button" data-branch-delete="${esc(branch.name)}" data-force="${armed && deleteArm.force ? '1' : '0'}" ${busy ? 'disabled' : ''}>${deleteLabel}</button>`}
+              </div>`;
+              })
               .join('')
           : '<div class="project-empty">没有本地分支</div>';
         remoteEl.innerHTML = info.remote?.length
@@ -11766,6 +12229,8 @@ function openBranchesModal(projectPath) {
         }
       };
       const switchTo = async (name) => {
+        if (busy) return;
+        clearDeleteArm();
         setError('');
         try {
           const data = await apiFetch('/api/git/switch', { method: 'POST', body: { path: projectPath, name } });
@@ -11779,14 +12244,16 @@ function openBranchesModal(projectPath) {
         }
       };
       const create = async () => {
+        if (busy) return;
         const name = newInput.value.trim();
         if (!name) {
           setError('请输入新分支名');
           newInput.focus();
           return;
         }
+        clearDeleteArm();
         setError('');
-        createBtn.disabled = true;
+        syncBusy(true);
         try {
           const data = await apiFetch('/api/git/branch', { method: 'POST', body: { path: projectPath, name } });
           if (!modal.isConnected) return;
@@ -11797,13 +12264,101 @@ function openBranchesModal(projectPath) {
         } catch (err) {
           setError(err?.message || '创建分支失败');
         } finally {
-          createBtn.disabled = false;
+          syncBusy(false);
+          if (modal.isConnected) render();
+        }
+      };
+      const runRemoteSync = async (kind) => {
+        if (busy) return;
+        clearDeleteArm();
+        setError('');
+        syncBusy(true);
+        currentEl.textContent = kind === 'fetch' ? '正在获取远程更新…' : '正在拉取远程更新…';
+        try {
+          const endpoint = kind === 'fetch' ? '/api/git/fetch' : '/api/git/pull';
+          const body = kind === 'fetch' ? { path: projectPath } : { path: projectPath, rebase: kind === 'rebase' };
+          const data = await apiFetch(endpoint, { method: 'POST', body });
+          if (!modal.isConnected) return;
+          info = data;
+          showToast({
+            tone: 'success',
+            title: kind === 'fetch' ? '已获取远程更新' : kind === 'rebase' ? 'Rebase 拉取完成' : '拉取完成',
+            text: data.output || (data.branch ? `当前分支：${data.branch}` : ''),
+            timeout: 3000,
+          });
+          scheduleSessionsRefresh(300);
+        } catch (err) {
+          setError(err?.message || '远程同步失败');
+        } finally {
+          syncBusy(false);
+          if (modal.isConnected && info) render();
+          else if (modal.isConnected) load();
+        }
+      };
+      const removeBranch = async (name, force) => {
+        if (busy) return;
+        setError('');
+        syncBusy(true);
+        try {
+          const data = await apiFetch('/api/git/branch/delete', {
+            method: 'POST',
+            body: { path: projectPath, name, force: Boolean(force) },
+          });
+          if (!modal.isConnected) return;
+          clearDeleteArm();
+          info = data;
+          showToast({
+            tone: 'success',
+            title: '已删除分支',
+            text: `${name}${data.forced ? '（强制删除）' : ''}`,
+            timeout: 2600,
+          });
+          scheduleSessionsRefresh(300);
+        } catch (err) {
+          if (err?.code === 'BRANCH_NOT_MERGED' && modal.isConnected) {
+            if (deleteArm?.timer) clearTimeout(deleteArm.timer);
+            deleteArm = {
+              name,
+              force: true,
+              timer: setTimeout(() => {
+                clearDeleteArm();
+                if (modal.isConnected) render();
+              }, 8000),
+            };
+          }
+          setError(`${err?.message || '删除分支失败'}${err?.code === 'BRANCH_NOT_MERGED' ? '；再次点击红色按钮可强制删除（-D）' : ''}`);
+        } finally {
+          syncBusy(false);
+          if (modal.isConnected) render();
         }
       };
       modal.querySelector('.modal-body').addEventListener('click', (event) => {
+        const delBtn = event.target.closest('[data-branch-delete]');
+        if (delBtn) {
+          const name = delBtn.dataset.branchDelete;
+          const force = delBtn.dataset.force === '1';
+          if (deleteArm && deleteArm.name === name && deleteArm.force === force) {
+            removeBranch(name, force);
+          } else {
+            if (deleteArm?.timer) clearTimeout(deleteArm.timer);
+            deleteArm = {
+              name,
+              force,
+              timer: setTimeout(() => {
+                clearDeleteArm();
+                if (modal.isConnected) render();
+              }, 5000),
+            };
+            render();
+          }
+          return;
+        }
         const btn = event.target.closest('[data-branch-switch]');
         if (btn) switchTo(btn.dataset.branchSwitch);
       });
+      fetchBtn.addEventListener('click', () => runRemoteSync('fetch'));
+      pullBtn.addEventListener('click', () => runRemoteSync('pull'));
+      pullRebaseBtn.addEventListener('click', () => runRemoteSync('rebase'));
       createBtn.addEventListener('click', create);
       newInput.addEventListener('keydown', (event) => {
         if (event.key === 'Enter') {
@@ -11902,6 +12457,7 @@ function openPullRequestModal(projectPath, number) {
     ${modalHeader(`Pull Request #${number}`, `仓库：${projectNameOf(projectPath)}`)}
     <div class="modal-body" id="pr-detail-body"><div class="project-empty">正在读取 Pull Request…</div></div>
     <div class="modal-foot">
+      <button class="btn btn-ghost" type="button" id="pr-send-context" title="将 PR 描述、未解决审阅意见与 Diff 发送到 Agent 窗格">发给 Agent</button>
       <button class="btn btn-ghost" type="button" id="pr-open-external" hidden>在 GitHub 打开</button>
       <span class="foot-spacer"></span>
       <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
@@ -11981,6 +12537,59 @@ function openPullRequestModal(projectPath, number) {
       };
       openExternalBtn.addEventListener('click', () => {
         if (data?.pr?.url && /^https:\/\//i.test(data.pr.url)) openExternal(data.pr.url);
+      });
+      modal.querySelector('#pr-send-context')?.addEventListener('click', () => {
+        if (!data?.pr) {
+          showToast({ tone: 'info', title: 'PR 详情仍在加载中，请稍候' });
+          return;
+        }
+        const pr = data.pr;
+        const labels = Array.isArray(pr.labels) ? pr.labels.map((l) => l.name || l).filter(Boolean) : [];
+        const metaLines = [
+          `状态：${pr.state || '未知'}${pr.isDraft || pr.draft ? '（草稿）' : ''}${pr.reviewDecision ? ` · 审阅结论 ${pr.reviewDecision}` : ''}`,
+          pr.author ? `作者：${typeof pr.author === 'string' ? pr.author : pr.author.login || ''}` : '',
+          pr.headBranch ? `分支：${pr.headBranch}${pr.baseBranch || pr.base ? ` → ${pr.baseBranch || pr.base}` : ''}` : '',
+          labels.length ? `标签：${labels.join('、')}` : '',
+        ].filter(Boolean);
+        const items = [
+          {
+            kind: 'pr',
+            title: `PR #${pr.number || number} ${pr.title || ''}`,
+            url: pr.url || '',
+            meta: metaLines,
+            content: pr.body || '（无描述正文）',
+          },
+        ];
+        const reviewThreads = Array.isArray(data.reviewThreads)
+          ? data.reviewThreads.filter((t) => !t.resolved)
+          : [];
+        const threadLines = reviewThreads.map((t) => {
+          const first = (t.comments || [])[0] || {};
+          const loc = t.path ? `${t.path}${t.line ? `:${t.line}` : ''}` : '常规评论';
+          return `- [${loc}] @${first.author || '未知'}: ${sanitizeContextText(first.body || '').replace(/\n+/g, ' ').slice(0, 600)}`;
+        });
+        const plainComments = [
+          ...(Array.isArray(pr.reviews) ? pr.reviews : []),
+          ...(Array.isArray(pr.comments) ? pr.comments : []),
+        ].slice(0, 20).map((c) => `- @${c.author || '未知'}: ${sanitizeContextText(c.body || '').slice(0, 600)}`);
+        if (threadLines.length || plainComments.length) {
+          items.push({
+            kind: 'comment',
+            title: `PR #${pr.number || number} 未解决审阅意见与评论`,
+            content: [...threadLines, ...plainComments].join('\n'),
+          });
+        }
+        if (data.diff) {
+          items.push({
+            kind: 'diff',
+            title: `PR #${pr.number || number} Diff`,
+            content: data.diff,
+          });
+        }
+        openContextBridgeModal(items, {
+          instruction: '请重点处理上面未解决的 PR 审阅意见和评论；先读取相关代码确认问题，再给出或实施修复方案。',
+          title: '发送 PR 上下文到 Agent',
+        });
       });
       bodyEl.addEventListener('change', (event) => {
         const viewedToggle = event.target.closest('input[data-pr-file-viewed]');
@@ -12975,6 +13584,7 @@ function openIssueModal(projectPath, number) {
     ${modalHeader(`Issue #${number}`, `仓库：${projectNameOf(projectPath)}`)}
     <div class="modal-body" id="issue-detail-body"><div class="project-empty">正在读取 Issue…</div></div>
     <div class="modal-foot">
+      <button class="btn btn-ghost" type="button" id="issue-send-context" title="将 Issue 正文与评论发送到 Agent 窗格">发给 Agent</button>
       <button class="btn btn-ghost" type="button" id="issue-open-external" hidden>在 GitHub 打开</button>
       <span class="foot-spacer"></span>
       <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
@@ -13013,6 +13623,35 @@ function openIssueModal(projectPath, number) {
       let keepEditOpen = false;
       openExternalBtn.addEventListener('click', () => {
         if (data?.issue?.url && /^https:\/\//i.test(data.issue.url)) openExternal(data.issue.url);
+      });
+      modal.querySelector('#issue-send-context')?.addEventListener('click', () => {
+        if (!data?.issue) {
+          showToast({ tone: 'info', title: 'Issue 详情仍在加载中，请稍候' });
+          return;
+        }
+        const issue = data.issue;
+        const comments = (Array.isArray(issue.comments) ? issue.comments : [])
+          .slice(0, 30)
+          .map((c) => `- @${c.author || '未知'}: ${sanitizeContextText(c.body || '').slice(0, 800)}`)
+          .join('\n');
+        openContextBridgeModal(
+          [
+            {
+              kind: 'issue',
+              title: `Issue #${issue.number || number} ${issue.title || ''}`,
+              url: issue.url || '',
+              meta: [`状态：${issue.state || '未知'}`, issue.author ? `作者：${issue.author}` : ''].filter(Boolean),
+              content: issue.body || '（无正文）',
+            },
+            ...(comments
+              ? [{ kind: 'comment', title: `Issue #${issue.number || number} 评论`, content: comments }]
+              : []),
+          ],
+          {
+            instruction: '请分析这个 Issue 描述的问题；如果涉及当前项目代码，请先定位相关实现并给出复现或修复方案。',
+            title: '发送 Issue 到 Agent',
+          },
+        );
       });
       const load = async () => {
         if (!modal.isConnected) return;
@@ -13275,6 +13914,7 @@ function openWorkflowRunModal(projectPath, runId) {
     ${modalHeader(`Actions 运行 #${runId}`, `仓库：${projectNameOf(projectPath)}`)}
     <div class="modal-body" id="run-detail-body"><div class="project-empty">正在读取 Actions 运行…</div></div>
     <div class="modal-foot">
+      <button class="btn btn-ghost" type="button" id="run-send-context" title="将 Actions 运行信息与失败日志发送到 Agent 窗格">发给 Agent</button>
       <button class="btn btn-ghost" type="button" id="run-open-external" hidden>在 GitHub 打开</button>
       <span class="foot-spacer"></span>
       <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
@@ -13288,6 +13928,48 @@ function openWorkflowRunModal(projectPath, runId) {
       let loadSeq = 0;
       openExternalBtn.addEventListener('click', () => {
         if (data?.run?.url && /^https:\/\//i.test(data.run.url)) openExternal(data.run.url);
+      });
+      modal.querySelector('#run-send-context')?.addEventListener('click', () => {
+        if (!data?.run) {
+          showToast({ tone: 'info', title: 'Actions 详情仍在加载中，请稍候' });
+          return;
+        }
+        const run = data.run;
+        const jobs = Array.isArray(run.jobs) ? run.jobs : [];
+        const failedJobLines = jobs
+          .filter((job) => ['failure', 'timed_out', 'cancelled'].includes(job.conclusion))
+          .map((job) => {
+            const failedSteps = (Array.isArray(job.steps) ? job.steps : [])
+              .filter((s) => ['failure', 'timed_out', 'startup_failure'].includes(s.conclusion))
+              .map((s) => s.name)
+              .filter(Boolean);
+            return `- Job「${job.name}」(${job.conclusion})${failedSteps.length ? ` 失败步骤：${failedSteps.join('、')}` : ''}`;
+          });
+        openContextBridgeModal(
+          [
+            {
+              kind: 'ci',
+              title: `Actions #${run.id || runId} ${run.title || run.workflow || ''}`,
+              url: run.url || '',
+              meta: [
+                `工作流：${run.workflow || ''}`,
+                `状态：${run.status || ''} / ${run.conclusion || '运行中'}`,
+                run.branch ? `分支：${run.branch}` : '',
+                run.sha ? `提交：${String(run.sha).slice(0, 12)}` : '',
+              ].filter(Boolean),
+              content: failedJobLines.length
+                ? failedJobLines.join('\n')
+                : `运行状态：${run.status || ''} ${run.conclusion || ''}`,
+            },
+            ...(data.failedLog
+              ? [{ kind: 'ci', title: `Actions #${run.id || runId} 失败步骤日志`, content: data.failedLog }]
+              : []),
+          ],
+          {
+            instruction: '请分析这次 CI 失败的原因；如需定位代码或测试问题，请结合当前项目文件排查并给出修复方案。',
+            title: '发送 CI 失败上下文到 Agent',
+          },
+        );
       });
       const load = async () => {
         if (!modal.isConnected) return;
@@ -14147,6 +14829,12 @@ function openAgentVersionsModal(options = {}) {
   });
 }
 
+const WEBHOOK_FORMAT_VALUES = ['auto', 'json', 'feishu', 'dingtalk', 'slack', 'ntfy'];
+
+function normalizeWebhookFormatValue(value) {
+  return WEBHOOK_FORMAT_VALUES.includes(value) ? value : 'auto';
+}
+
 function openSettingsModal(options = {}) {
   const projectPath = state.projectPath || state.defaultCwd || '';
   const uiThemeValue = normalizeUiTheme(state.settings.uiTheme);
@@ -14161,6 +14849,8 @@ function openSettingsModal(options = {}) {
       chip: '<rect x="7" y="7" width="10" height="10" rx="2"></rect><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 15h3M1 9h3M1 15h3"></path>',
       swap: '<path d="M7 4 3 8l4 4"></path><path d="M3 8h18"></path><path d="M17 20l4-4-4-4"></path><path d="M21 16H3"></path>',
       shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><path d="M9 12l2 2 4-4"></path>',
+      remote: '<rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M8 20h8M12 16v4"></path>',
+      backup: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>',
     };
     return `<svg class="settings-nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${icons[name] || ''}</svg>`;
   };
@@ -14179,6 +14869,7 @@ function openSettingsModal(options = {}) {
         ['settings-section-agents', 'Agent 版本', 'agent'],
         ['settings-section-shortcuts', '快捷键', 'keyboard'],
         ['settings-section-terminal', '终端', 'terminal'],
+        ['settings-section-remote', '远程终端', 'remote'],
       ],
     },
     {
@@ -14190,7 +14881,10 @@ function openSettingsModal(options = {}) {
     },
     {
       label: '系统',
-      items: [['settings-section-daemon', '守护', 'shield']],
+      items: [
+        ['settings-section-backup', '配置备份', 'backup'],
+        ['settings-section-daemon', '守护', 'shield'],
+      ],
     },
   ];
   const settingsNavHtml = settingsNavGroups
@@ -14252,6 +14946,31 @@ function openSettingsModal(options = {}) {
         <div class="config-actions">
           <button class="btn btn-mini" type="button" id="settings-test-notify">发送测试通知</button>
           <span class="window-hint" id="settings-notify-hint"></span>
+        </div>
+        <div class="settings-subpanel" id="settings-webhook-panel">
+          <label class="form-label" for="settings-webhook-url"><span>Webhook 推送</span><span class="hint">等待输入 / 任务完成 / 窗格退出时推送；仅支持 https（本机回环可用 http），不支持内嵌凭据</span></label>
+          <label class="settings-check"><input type="checkbox" id="settings-webhook-enabled" ${state.settings.webhookEnabled ? 'checked' : ''} /><span>启用 Webhook 推送</span></label>
+          <div class="settings-grid settings-grid-two">
+            <div>
+              <label class="form-label" for="settings-webhook-url"><span>Webhook URL</span><span class="hint">Slack / 飞书 / 钉钉 / ntfy 或通用 JSON</span></label>
+              <input class="text-input" id="settings-webhook-url" type="url" value="${esc(state.settings.webhookUrl || '')}" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." spellcheck="false" autocomplete="off" />
+            </div>
+            <div>
+              <label class="form-label" for="settings-webhook-format"><span>消息格式</span><span class="hint">默认按域名自动识别</span></label>
+              <select class="text-input" id="settings-webhook-format">
+                <option value="auto" ${normalizeWebhookFormatValue(state.settings.webhookFormat) === 'auto' ? 'selected' : ''}>自动识别</option>
+                <option value="json" ${normalizeWebhookFormatValue(state.settings.webhookFormat) === 'json' ? 'selected' : ''}>通用 JSON</option>
+                <option value="feishu" ${normalizeWebhookFormatValue(state.settings.webhookFormat) === 'feishu' ? 'selected' : ''}>飞书</option>
+                <option value="dingtalk" ${normalizeWebhookFormatValue(state.settings.webhookFormat) === 'dingtalk' ? 'selected' : ''}>钉钉</option>
+                <option value="slack" ${normalizeWebhookFormatValue(state.settings.webhookFormat) === 'slack' ? 'selected' : ''}>Slack</option>
+                <option value="ntfy" ${normalizeWebhookFormatValue(state.settings.webhookFormat) === 'ntfy' ? 'selected' : ''}>ntfy</option>
+              </select>
+            </div>
+          </div>
+          <div class="config-actions">
+            <button class="btn btn-mini" type="button" id="settings-webhook-test">发送测试 Webhook</button>
+            <span class="window-hint" id="settings-webhook-hint">Webhook URL 常含访问令牌，导出配置时会自动剔除。</span>
+          </div>
         </div>
       </section>
       <section class="settings-section" id="settings-section-update">
@@ -14390,6 +15109,82 @@ function openSettingsModal(options = {}) {
       <section class="settings-section" id="settings-section-ccs">
         <div class="settings-title-row"><h3 class="settings-title">CCS 迁移助手</h3><button class="link-btn" type="button" id="settings-ccs-refresh">刷新</button></div>
         <div id="settings-ccs-body"><div class="window-hint">正在检测 CC Switch…</div></div>
+      </section>
+      <section class="settings-section" id="settings-section-remote">
+        <h3 class="settings-title">远程终端</h3>
+        <div class="window-hint">直接以原生终端窗格启动 SSH 会话或进入 Docker 容器；参数逐项校验后以参数数组传给 ssh / docker，不经过 shell 拼接。</div>
+        <div class="settings-subpanel">
+          <div class="settings-title-row">
+            <strong>SSH 主机</strong>
+            <span class="magpie-badge" id="settings-ssh-count">0 个</span>
+          </div>
+          <div id="settings-ssh-list" class="settings-remote-list"></div>
+          <div class="settings-grid settings-grid-two">
+            <div>
+              <label class="form-label" for="settings-ssh-name"><span>名称（可选）</span></label>
+              <input class="text-input" id="settings-ssh-name" type="text" placeholder="开发机" spellcheck="false" autocomplete="off" />
+            </div>
+            <div>
+              <label class="form-label" for="settings-ssh-user"><span>用户名</span></label>
+              <input class="text-input" id="settings-ssh-user" type="text" placeholder="root" spellcheck="false" autocomplete="off" />
+            </div>
+            <div>
+              <label class="form-label" for="settings-ssh-host"><span>主机</span><span class="hint">域名或 IP</span></label>
+              <input class="text-input" id="settings-ssh-host" type="text" placeholder="example.com" spellcheck="false" autocomplete="off" />
+            </div>
+            <div>
+              <label class="form-label" for="settings-ssh-port"><span>端口</span><span class="hint">默认 22</span></label>
+              <input class="text-input" id="settings-ssh-port" type="number" min="1" max="65535" step="1" placeholder="22" />
+            </div>
+            <div>
+              <label class="form-label" for="settings-ssh-identity"><span>私钥文件（可选）</span><span class="hint">绝对路径，例如 C:\\Users\\you\\.ssh\\id_ed25519</span></label>
+              <input class="text-input" id="settings-ssh-identity" type="text" placeholder="/home/you/.ssh/id_ed25519" spellcheck="false" autocomplete="off" />
+            </div>
+          </div>
+          <div class="config-actions">
+            <button class="btn btn-mini" type="button" id="settings-ssh-add">添加 SSH 主机</button>
+            <span class="window-hint" id="settings-ssh-hint"></span>
+          </div>
+        </div>
+        <div class="settings-subpanel">
+          <div class="settings-title-row"><strong>Docker 容器</strong></div>
+          <div class="settings-grid settings-grid-two">
+            <div>
+              <label class="form-label" for="settings-docker-container"><span>容器名 / ID</span></label>
+              <input class="text-input" id="settings-docker-container" type="text" placeholder="my-dev-container" spellcheck="false" autocomplete="off" />
+            </div>
+            <div>
+              <label class="form-label" for="settings-docker-shell"><span>Shell（可选）</span><span class="hint">默认 /bin/bash</span></label>
+              <input class="text-input" id="settings-docker-shell" type="text" placeholder="/bin/bash" spellcheck="false" autocomplete="off" />
+            </div>
+            <div>
+              <label class="form-label" for="settings-docker-user"><span>用户（可选）</span></label>
+              <input class="text-input" id="settings-docker-user" type="text" placeholder="root" spellcheck="false" autocomplete="off" />
+            </div>
+            <div>
+              <label class="form-label" for="settings-docker-workdir"><span>工作目录（可选）</span></label>
+              <input class="text-input" id="settings-docker-workdir" type="text" placeholder="/workspace" spellcheck="false" autocomplete="off" />
+            </div>
+          </div>
+          <div class="config-actions">
+            <button class="btn btn-primary btn-mini" type="button" id="settings-docker-open">打开 Docker 窗格</button>
+            <span class="window-hint" id="settings-docker-hint"></span>
+          </div>
+        </div>
+      </section>
+      <section class="settings-section" id="settings-section-backup">
+        <h3 class="settings-title">配置备份</h3>
+        <div class="window-hint">导出设置、代码片段与布局模板为 JSON（Webhook URL 等令牌会自动剔除）；导入时可选择合并或替换现有配置。</div>
+        <div class="config-actions">
+          <button class="btn btn-mini" type="button" id="settings-config-export">导出配置…</button>
+          <label class="btn btn-mini" for="settings-config-import-file">导入配置…</label>
+          <input type="file" id="settings-config-import-file" accept="application/json,.json" hidden />
+          <select class="text-input settings-input-narrow" id="settings-config-import-mode" aria-label="导入方式">
+            <option value="merge">合并（保留现有）</option>
+            <option value="replace">替换（覆盖现有）</option>
+          </select>
+          <span class="window-hint" id="settings-config-hint"></span>
+        </div>
       </section>
       <section class="settings-section" id="settings-section-daemon">
         <h3 class="settings-title">后台会话守护</h3>
@@ -14539,6 +15334,30 @@ function openSettingsModal(options = {}) {
       const ccsRefreshBtn = modal.querySelector('#settings-ccs-refresh');
       const stopDaemonBtn = modal.querySelector('#settings-stop-daemon');
       const daemonHint = modal.querySelector('#settings-daemon-hint');
+      const webhookEnabledEl = modal.querySelector('#settings-webhook-enabled');
+      const webhookUrlEl = modal.querySelector('#settings-webhook-url');
+      const webhookFormatEl = modal.querySelector('#settings-webhook-format');
+      const webhookTestBtn = modal.querySelector('#settings-webhook-test');
+      const webhookHintEl = modal.querySelector('#settings-webhook-hint');
+      const sshListEl = modal.querySelector('#settings-ssh-list');
+      const sshCountEl = modal.querySelector('#settings-ssh-count');
+      const sshNameEl = modal.querySelector('#settings-ssh-name');
+      const sshUserEl = modal.querySelector('#settings-ssh-user');
+      const sshHostEl = modal.querySelector('#settings-ssh-host');
+      const sshPortEl = modal.querySelector('#settings-ssh-port');
+      const sshIdentityEl = modal.querySelector('#settings-ssh-identity');
+      const sshAddBtn = modal.querySelector('#settings-ssh-add');
+      const sshHintEl = modal.querySelector('#settings-ssh-hint');
+      const dockerContainerEl = modal.querySelector('#settings-docker-container');
+      const dockerShellEl = modal.querySelector('#settings-docker-shell');
+      const dockerUserEl = modal.querySelector('#settings-docker-user');
+      const dockerWorkdirEl = modal.querySelector('#settings-docker-workdir');
+      const dockerOpenBtn = modal.querySelector('#settings-docker-open');
+      const dockerHintEl = modal.querySelector('#settings-docker-hint');
+      const configExportBtn = modal.querySelector('#settings-config-export');
+      const configImportInput = modal.querySelector('#settings-config-import-file');
+      const configImportModeEl = modal.querySelector('#settings-config-import-mode');
+      const configHintEl = modal.querySelector('#settings-config-hint');
       const persist = async (patch, message = '已保存') => {
         try {
           const next = await saveSettings(patch);
@@ -14663,6 +15482,233 @@ function openSettingsModal(options = {}) {
       testNotifyBtn.addEventListener('click', () => {
         notifySystem('AgentSplit 测试通知', '系统通知已启用：等待输入或任务完成时会提醒你。', { force: true });
         notifyHint.textContent = '已发送（点击通知可聚焦窗格；若未显示请检查系统通知权限）';
+      });
+      webhookEnabledEl?.addEventListener('change', () =>
+        persist(
+          { webhookEnabled: webhookEnabledEl.checked },
+          webhookEnabledEl.checked ? '已启用 Webhook 推送' : '已关闭 Webhook 推送',
+        ),
+      );
+      webhookFormatEl?.addEventListener('change', () =>
+        persist({ webhookFormat: normalizeWebhookFormatValue(webhookFormatEl.value) }, 'Webhook 格式已更新'),
+      );
+      webhookUrlEl?.addEventListener('change', async () => {
+        const value = webhookUrlEl.value.trim();
+        const saved = await persist({ webhookUrl: value }, value ? 'Webhook URL 已保存' : 'Webhook URL 已清空');
+        if (!saved) {
+          webhookUrlEl.value = state.settings.webhookUrl || '';
+          if (webhookHintEl) {
+            webhookHintEl.textContent = 'Webhook URL 无效：仅支持 https（本机回环可用 http），且不能包含用户名密码。';
+          }
+        } else if (webhookHintEl) {
+          webhookHintEl.textContent = value
+            ? 'Webhook URL 已保存，可点击左侧按钮发送测试。'
+            : 'Webhook URL 常含访问令牌，导出配置时会自动剔除。';
+        }
+      });
+      webhookTestBtn?.addEventListener('click', async () => {
+        webhookTestBtn.disabled = true;
+        if (webhookHintEl) webhookHintEl.textContent = '正在发送测试 Webhook…';
+        try {
+          const result = await apiFetch('/api/webhook/test', {
+            method: 'POST',
+            body: {
+              url: webhookUrlEl?.value.trim() || '',
+              format: normalizeWebhookFormatValue(webhookFormatEl?.value),
+            },
+          });
+          if (webhookHintEl) {
+            webhookHintEl.textContent = `测试已发送（格式：${result.format || 'json'}，HTTP ${result.status ?? 200}）`;
+          }
+          showToast({ tone: 'success', title: '测试 Webhook 已发送' });
+        } catch (err) {
+          if (webhookHintEl) webhookHintEl.textContent = `发送失败：${err?.message || '未知错误'}`;
+          showToast({ tone: 'error', title: '测试 Webhook 发送失败', text: err?.message || '未知错误' });
+        } finally {
+          webhookTestBtn.disabled = false;
+        }
+      });
+      const renderSshHosts = () => {
+        if (!sshListEl) return;
+        const hosts = Array.isArray(state.settings.sshHosts) ? state.settings.sshHosts : [];
+        if (sshCountEl) sshCountEl.textContent = `${hosts.length} 个`;
+        if (!hosts.length) {
+          sshListEl.innerHTML =
+            '<div class="window-hint">还没有保存的 SSH 主机，填写下方表单后点击“添加 SSH 主机”。</div>';
+          return;
+        }
+        sshListEl.innerHTML = hosts
+          .map((host) => {
+            const target = `${host.user ? `${host.user}@` : ''}${host.host}${host.port ? `:${host.port}` : ''}`;
+            return `<div class="settings-remote-item">
+              <span class="settings-remote-meta"><strong>${esc(host.name || target)}</strong><small>${esc(target)}${host.identityFile ? ` · 私钥 ${esc(host.identityFile)}` : ''}</small></span>
+              <span class="settings-remote-actions">
+                <button class="btn btn-primary btn-mini" type="button" data-ssh-open="${esc(host.id)}">打开窗格</button>
+                <button class="btn btn-mini" type="button" data-ssh-remove="${esc(host.id)}">删除</button>
+              </span>
+            </div>`;
+          })
+          .join('');
+      };
+      renderSshHosts();
+      sshListEl?.addEventListener('click', async (event) => {
+        const openBtn = event.target.closest('[data-ssh-open]');
+        if (openBtn) {
+          const host = (state.settings.sshHosts || []).find((item) => item.id === openBtn.dataset.sshOpen);
+          if (!host) return;
+          const pane = await spawnRemotePane(
+            {
+              kind: 'ssh',
+              host: host.host,
+              user: host.user,
+              port: host.port,
+              identityFile: host.identityFile,
+            },
+            { title: host.name && host.name !== host.id ? host.name : undefined },
+          );
+          if (pane) closeModal({ restoreFocus: false });
+          return;
+        }
+        const removeBtn = event.target.closest('[data-ssh-remove]');
+        if (removeBtn) {
+          const next = (state.settings.sshHosts || []).filter((item) => item.id !== removeBtn.dataset.sshRemove);
+          const saved = await persist({ sshHosts: next }, '已删除 SSH 主机');
+          if (saved) {
+            if (sshHintEl) sshHintEl.textContent = '';
+            renderSshHosts();
+          }
+        }
+      });
+      sshAddBtn?.addEventListener('click', async () => {
+        const host = (sshHostEl?.value || '').trim();
+        const user = (sshUserEl?.value || '').trim();
+        const portRaw = (sshPortEl?.value || '').trim();
+        const port = portRaw ? Number(portRaw) : 22;
+        const identityFile = (sshIdentityEl?.value || '').trim();
+        if (!host) {
+          if (sshHintEl) sshHintEl.textContent = '请填写主机地址。';
+          sshHostEl?.focus();
+          return;
+        }
+        if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$/.test(host)) {
+          if (sshHintEl) sshHintEl.textContent = '主机格式不合法（仅支持域名、IPv4 或 IPv6）。';
+          sshHostEl?.focus();
+          return;
+        }
+        if (user && !/^[A-Za-z0-9._-]{1,64}$/.test(user)) {
+          if (sshHintEl) sshHintEl.textContent = '用户名格式不合法。';
+          sshUserEl?.focus();
+          return;
+        }
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          if (sshHintEl) sshHintEl.textContent = '端口必须是 1–65535 的整数。';
+          sshPortEl?.focus();
+          return;
+        }
+        if (identityFile && !/^(\/|[A-Za-z]:[\\/])/.test(identityFile)) {
+          if (sshHintEl) sshHintEl.textContent = '私钥文件必须是绝对路径。';
+          sshIdentityEl?.focus();
+          return;
+        }
+        const existing = Array.isArray(state.settings.sshHosts) ? state.settings.sshHosts : [];
+        const saved = await persist(
+          {
+            sshHosts: [
+              ...existing,
+              { name: (sshNameEl?.value || '').trim(), user, host, port, identityFile },
+            ],
+          },
+          '已添加 SSH 主机',
+        );
+        if (saved) {
+          for (const el of [sshNameEl, sshUserEl, sshHostEl, sshPortEl, sshIdentityEl]) {
+            if (el) el.value = '';
+          }
+          if (sshHintEl) sshHintEl.textContent = '';
+          renderSshHosts();
+        }
+      });
+      dockerOpenBtn?.addEventListener('click', async () => {
+        const container = (dockerContainerEl?.value || '').trim();
+        if (!container) {
+          if (dockerHintEl) dockerHintEl.textContent = '请填写容器名或 ID。';
+          dockerContainerEl?.focus();
+          return;
+        }
+        if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(container)) {
+          if (dockerHintEl) dockerHintEl.textContent = '容器名格式不合法（仅支持字母、数字、_ . -）。';
+          dockerContainerEl?.focus();
+          return;
+        }
+        const pane = await spawnRemotePane(
+          {
+            kind: 'docker',
+            container,
+            shell: (dockerShellEl?.value || '').trim() || undefined,
+            user: (dockerUserEl?.value || '').trim() || undefined,
+            workdir: (dockerWorkdirEl?.value || '').trim() || undefined,
+          },
+          { title: `docker:${container}` },
+        );
+        if (pane) closeModal({ restoreFocus: false });
+        else if (dockerHintEl) dockerHintEl.textContent = '打开失败，请检查容器名与本机 Docker 是否可用。';
+      });
+      configExportBtn?.addEventListener('click', async () => {
+        if (configHintEl) configHintEl.textContent = '正在导出…';
+        try {
+          const data = await apiFetch('/api/config/export');
+          const result = await saveTextFile({
+            title: '导出 AgentSplit 配置',
+            defaultName: sanitizeExportFilename(`agentsplit-config-${exportTimestamp()}`, '.json'),
+            content: JSON.stringify(data, null, 2),
+          });
+          if (result?.canceled) {
+            if (configHintEl) configHintEl.textContent = '已取消导出。';
+            return;
+          }
+          if (configHintEl) {
+            configHintEl.textContent = `已导出设置、${(data.snippets || []).length} 个代码片段与 ${(data.templates || []).length} 个布局模板${data.redacted?.length ? '（已剔除 Webhook URL）' : ''}。`;
+          }
+        } catch (err) {
+          if (configHintEl) configHintEl.textContent = `导出失败：${err?.message || '未知错误'}`;
+          showToast({ tone: 'error', title: '导出配置失败', text: err?.message || '未知错误' });
+        }
+      });
+      configImportInput?.addEventListener('change', async () => {
+        const file = configImportInput.files?.[0];
+        configImportInput.value = '';
+        if (!file) return;
+        if (configHintEl) configHintEl.textContent = `正在读取 ${file.name}…`;
+        let parsed;
+        try {
+          parsed = JSON.parse(await file.text());
+        } catch {
+          if (configHintEl) configHintEl.textContent = '导入失败：文件不是合法的 JSON。';
+          showToast({ tone: 'error', title: '导入配置失败', text: '文件不是合法的 JSON' });
+          return;
+        }
+        try {
+          const mode = configImportModeEl?.value === 'replace' ? 'replace' : 'merge';
+          const result = await apiFetch('/api/config/import', {
+            method: 'POST',
+            body: { config: parsed, mode },
+          });
+          const parts = [];
+          if (result.settingsUpdated) parts.push('设置已导入');
+          if (result.snippets) parts.push(`代码片段 +${result.snippets.added} / 更新 ${result.snippets.updated}`);
+          if (result.templates) parts.push(`模板 +${result.templates.added} / 更新 ${result.templates.updated}`);
+          const invalid = (result.invalidSnippets || 0) + (result.invalidTemplates || 0);
+          const summary = `${parts.join('，') || '没有变更'}${invalid ? `；忽略 ${invalid} 项无效条目` : ''}`;
+          showToast({ tone: 'success', title: '配置导入完成', text: summary });
+          await loadSettings();
+          closeModal({ restoreFocus: false });
+          openSettingsModal({ section: 'settings-section-backup' });
+          const nextHint = document.querySelector('#settings-config-hint');
+          if (nextHint) nextHint.textContent = `导入完成：${summary}`;
+        } catch (err) {
+          if (configHintEl) configHintEl.textContent = `导入失败：${err?.message || '未知错误'}`;
+          showToast({ tone: 'error', title: '导入配置失败', text: err?.message || '未知错误' });
+        }
       });
       fontSizeEl.addEventListener('change', () => {
         const value = Math.max(10, Math.min(22, Math.round(Number(fontSizeEl.value) || 13)));
@@ -17547,6 +18593,11 @@ function openWorktreeModal({ repoPath = state.projectPath, onSelect = null } = {
       </div>
       <div class="form-error" id="wt-error" hidden></div>
       <div class="form-label"><span>现有 Worktree</span><span class="hint"><button class="link-btn" type="button" id="wt-refresh">刷新</button></span></div>
+      <div class="branch-create-row">
+        <select class="text-input" id="wt-parallel-agent" aria-label="并行启动的 Agent 工具"></select>
+        <button class="btn btn-mini" type="button" id="wt-parallel-launch" disabled>并行启动选中项</button>
+      </div>
+      <div class="window-hint" id="wt-parallel-hint">勾选多个 Worktree 后，可在各自目录同时启动独立 Agent 窗格（在当前工作区并排显示、互不切换工程）。</div>
       <div class="wt-list" id="wt-list"><div class="project-empty">正在读取 Worktree…</div></div>
       <div class="form-label"><span>新建 Worktree</span><span class="hint">已存在的本地分支会直接检出；否则基于基准引用新建分支</span></div>
       <label class="form-label" for="wt-branch"><span>分支名</span></label>
@@ -17573,20 +18624,46 @@ function openWorktreeModal({ repoPath = state.projectPath, onSelect = null } = {
       const targetInput = modal.querySelector('#wt-target');
       const targetHintEl = modal.querySelector('#wt-target-hint');
       const createBtn = modal.querySelector('#wt-create');
+      const parallelAgentSelect = modal.querySelector('#wt-parallel-agent');
+      const parallelBtn = modal.querySelector('#wt-parallel-launch');
+      const parallelHintEl = modal.querySelector('#wt-parallel-hint');
       let repo = baseRepo;
       let gitRoot = baseRepo;
       let worktrees = [];
       let loading = false;
       let busy = false;
+      let parallelBusy = false;
       let isGitRepo = true;
+      const selectedPaths = new Set();
+
+      const availableAgents = [
+        { id: 'shell', name: state.shell?.label || 'Shell' },
+        ...state.adapters.filter((a) => a.installed).map((a) => ({ id: a.id, name: a.name || a.id })),
+      ];
+      const preferredAdapterId =
+        (availableAgents.find((a) => a.id === 'claude') || availableAgents[1] || availableAgents[0] || { id: 'shell' }).id;
+      parallelAgentSelect.innerHTML = availableAgents
+        .map((a) => `<option value="${esc(a.id)}" ${a.id === preferredAdapterId ? 'selected' : ''}>${esc(a.name)}</option>`)
+        .join('');
 
       const setError = (message = '') => {
         errorEl.textContent = message;
         errorEl.hidden = !message;
       };
+      const syncParallelUi = () => {
+        const count = selectedPaths.size;
+        const remainingSlots = Math.max(0, state.maxPanes - activePanes().length);
+        parallelBtn.disabled = busy || loading || parallelBusy || !isGitRepo || count === 0 || remainingSlots === 0;
+        parallelBtn.textContent = parallelBusy ? '正在并行启动…' : count ? `并行启动选中项（${count}）` : '并行启动选中项';
+        parallelAgentSelect.disabled = parallelBusy;
+        parallelHintEl.textContent = remainingSlots > 0
+          ? `剩余窗格容量 ${remainingSlots} 个；勾选多个 Worktree 后可在各自目录同时启动 Agent（在当前工作区并排显示、不切换工程）。`
+          : `当前工程已达窗格上限 ${state.maxPanes} 个，请先关闭部分窗格再并行启动。`;
+      };
       const updateCreate = () => {
-        createBtn.disabled = busy || loading || !isGitRepo || !branchInput.value.trim();
+        createBtn.disabled = busy || loading || parallelBusy || !isGitRepo || !branchInput.value.trim();
         createBtn.textContent = busy ? '创建中…' : '创建 Worktree 并打开';
+        syncParallelUi();
       };
       const updateTargetHint = () => {
         const suggestion = worktreePathSuggestion(gitRoot, branchInput.value.trim());
@@ -17600,14 +18677,21 @@ function openWorktreeModal({ repoPath = state.projectPath, onSelect = null } = {
         else switchToProjectWorkspace(target);
       };
       const renderList = () => {
+        const validPaths = new Set(worktrees.filter((wt) => wt.exists !== false).map((wt) => wt.path));
+        for (const path of [...selectedPaths]) {
+          if (!validPaths.has(path)) selectedPaths.delete(path);
+        }
         if (!worktrees.length) {
           listEl.innerHTML = '<div class="project-empty">当前仓库没有可用 Worktree。</div>';
+          syncParallelUi();
           return;
         }
         listEl.innerHTML = worktrees
           .map((wt) => {
             const branchText = wt.branch || (wt.bare ? 'bare' : wt.detached ? `detached · ${wt.headShort || '—'}` : wt.headShort || '—');
+            const canSelect = wt.exists !== false;
             return `<div class="wt-row ${wt.isCurrent ? 'is-current' : ''}">
+              <label class="settings-check" title="选择用于并行启动的 Worktree" style="margin-right:4px;flex:0 0 auto"><input type="checkbox" data-wt-check="${esc(wt.path)}" ${selectedPaths.has(wt.path) ? 'checked' : ''} ${canSelect ? '' : 'disabled'} aria-label="选择 Worktree ${esc(branchText)}" /><span></span></label>
               <div class="wt-main">
                 <div class="wt-title">
                   <span class="wt-branch" title="${esc(branchText)}">${esc(branchText)}</span>
@@ -17626,6 +18710,95 @@ function openWorktreeModal({ repoPath = state.projectPath, onSelect = null } = {
             </div>`;
           })
           .join('');
+        syncParallelUi();
+      };
+      const launchParallelWorktrees = async () => {
+        if (parallelBusy || busy) return;
+        const targets = worktrees.filter(
+          (wt) => selectedPaths.has(wt.path) && wt.exists !== false && wt.path,
+        );
+        if (!targets.length) {
+          setError('请先勾选至少一个 Worktree');
+          return;
+        }
+        const remainingSlots = state.maxPanes - activePanes().length;
+        if (targets.length > remainingSlots) {
+          setError(
+            `当前工程窗格剩余容量为 ${Math.max(0, remainingSlots)} 个（上限 ${state.maxPanes}），已勾选 ${targets.length} 个；请减少勾选数量或先关闭部分窗格`,
+          );
+          return;
+        }
+        setError('');
+        parallelBusy = true;
+        updateCreate();
+        const adapterId = parallelAgentSelect.value || 'shell';
+        const agentLabel = parallelAgentSelect.selectedOptions[0]?.textContent || adapterId;
+        const baseProject = state.projectPath || gitRoot || repo;
+        const created = [];
+        const failures = [];
+        for (let index = 0; index < targets.length; index += 1) {
+          const wt = targets[index];
+          const label = wt.branch || projectNameOf(wt.path);
+          parallelBtn.textContent = `正在启动 ${index + 1}/${targets.length}…`;
+          try {
+            const { pane } = await apiFetch('/api/panes', {
+              method: 'POST',
+              body: {
+                adapterId,
+                cwd: wt.path,
+                projectPath: baseProject,
+                title: `${agentLabel} · ${label}`.slice(0, 120),
+              },
+              timeoutMs: 60000,
+            });
+            if (pane) {
+              created.push(pane);
+              if (!state.panes.has(pane.id)) upsertPane(pane);
+            }
+          } catch (err) {
+            failures.push(`${label}：${err?.message || '启动失败'}`);
+          }
+        }
+        parallelBusy = false;
+        if (created.length) {
+          state.layout = reconcileLayout(state.layout, activePaneIds());
+          state.maximizedPaneId = null;
+          state.focusedPaneId = created[0].id;
+          renderWorkspace();
+          focusTerminal(created[0].id);
+        }
+        // Clear selection only for successfully launched worktrees.
+        if (created.length) {
+          const succeededPaths = new Set(
+            targets
+              .filter((wt) => {
+                const label = wt.branch || projectNameOf(wt.path);
+                return !failures.some((f) => f.startsWith(`${label}：`));
+              })
+              .map((wt) => wt.path),
+          );
+          for (const path of succeededPaths) selectedPaths.delete(path);
+        }
+        if (!modal.isConnected) return;
+        renderList();
+        updateCreate();
+        scheduleSessionsRefresh(300);
+        if (!failures.length) {
+          showToast({
+            tone: 'success',
+            title: `已为 ${created.length} 个 Worktree 启动并行窗格`,
+            text: created.map((p) => p.title || p.id).join(' · ').slice(0, 140),
+            timeout: 4200,
+          });
+        } else {
+          setError(`部分 Worktree 启动失败（成功 ${created.length} 个 / 失败 ${failures.length} 个）：${failures.join('；')}`);
+          showToast({
+            tone: created.length ? 'warning' : 'error',
+            title: `Worktree 并行启动：成功 ${created.length} 个，失败 ${failures.length} 个`,
+            text: failures[0] || '',
+            timeout: 5200,
+          });
+        }
       };
       const load = async () => {
         if (loading) return;
@@ -17689,6 +18862,14 @@ function openWorktreeModal({ repoPath = state.projectPath, onSelect = null } = {
         updateTargetHint();
       });
       refreshBtn.addEventListener('click', () => load());
+      parallelBtn.addEventListener('click', launchParallelWorktrees);
+      listEl.addEventListener('change', (event) => {
+        const checkbox = event.target.closest('[data-wt-check]');
+        if (!checkbox) return;
+        if (checkbox.checked) selectedPaths.add(checkbox.dataset.wtCheck);
+        else selectedPaths.delete(checkbox.dataset.wtCheck);
+        syncParallelUi();
+      });
       listEl.addEventListener('click', async (event) => {
         const openBtn = event.target.closest('[data-wt-open]');
         if (openBtn) {
@@ -19173,7 +20354,12 @@ function handleSocketMessage(message) {
       break;
     }
     case 'input-rejected': {
-      if (message.paneId) markPendingPaneRejected(message.paneId);
+      if (message.paneId) {
+        markPendingPaneRejected(message.paneId);
+        if (message.locked) {
+          showToast({ tone: 'warning', title: '窗格输入已锁定', text: '输入被拒绝，请先解锁该窗格', timeout: 1800 });
+        }
+      }
       break;
     }
     case 'error': {
@@ -19516,6 +20702,21 @@ function bindGlobalListeners() {
         if (!pf.children.has(dirPath)) fetchProjectTreeDir(dirPath);
       }
       renderProjectFiles();
+      return;
+    }
+    const moreBtn = event.target.closest('[data-project-search-more]');
+    if (moreBtn) {
+      const pf = state.projectFiles;
+      if (pf.searchLoadingMore || pf.searchLoading || !pf.searchQuery) return;
+      pf.searchLoadingMore = true;
+      renderProjectFiles();
+      runProjectSearch(pf.searchQuery, pf.searchSeq, { append: true });
+      return;
+    }
+    const searchSendBtn = event.target.closest('[data-search-send]');
+    if (searchSendBtn) {
+      const item = state.projectFiles.searchResults[Number(searchSendBtn.dataset.searchSend)];
+      if (item) sendSearchResultToAgent(item);
       return;
     }
     const insertBtn = event.target.closest('[data-tree-insert], [data-file-insert]');

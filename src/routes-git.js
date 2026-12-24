@@ -4,6 +4,9 @@ import {
   listBranches,
   createBranch,
   switchBranch,
+  fetchGitRemote,
+  pullChanges,
+  deleteBranch,
   stageFile,
   unstageFile,
   discardFile,
@@ -159,6 +162,48 @@ export async function handleGitApiRoute({
       sendJson(res, 200, data);
     } catch (err) {
       sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Git 推送失败', code: err?.code });
+    }
+    return true;
+  }
+
+  if (
+    (pathname === '/api/git/fetch' ||
+      pathname === '/api/git/pull' ||
+      pathname === '/api/git/branch/delete') &&
+    method === 'POST'
+  ) {
+    try {
+      const body = await readJsonBody(req);
+      const target = resolveWorkingDirectory(body.path || defaultCwd, defaultCwd);
+      if (pathname === '/api/git/fetch') {
+        const data = await fetchGitRemote(target, {
+          remote: body.remote || '',
+          prune: body.prune !== false,
+          env,
+          run,
+        });
+        onMutated?.();
+        sendJson(res, 200, data);
+      } else if (pathname === '/api/git/pull') {
+        const data = await pullChanges(target, {
+          rebase: body.rebase === true,
+          ffOnly: body.ffOnly !== false,
+          env,
+          run,
+        });
+        onMutated?.();
+        sendJson(res, 200, data);
+      } else {
+        const data = await deleteBranch(target, body.name, {
+          force: body.force === true,
+          env,
+          run,
+        });
+        onMutated?.();
+        sendJson(res, 200, data);
+      }
+    } catch (err) {
+      sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Git 操作失败', code: err?.code });
     }
     return true;
   }

@@ -4,6 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import {
+  buildRemoteSpawnSpec,
+  defaultRemoteTitle,
+  describeRemoteTarget,
+  normalizeRemoteTarget,
+} from './remote-terminals.js';
 import { OscScanner, TERMINAL_COLOR_REPLIES } from './osc.js';
 import { PROGRAM_STATUS_QUERY_REPLY } from './program-status.js';
 import { executableKey } from './catalog.js';
@@ -30,6 +36,7 @@ import { discoverProjectSessions, isPathInsideProject } from './sessions.js';
 import {
   findExternalSessionResume,
   findOpenCodeSessionResume,
+  readClaudeSessions,
   readCodexSessionsAsync,
 } from './agent-sessions.js';
 import { embitNeedsInit, embitMagpieRuntimeEnv, readEmbitSessions, readEmbitSessionsAsync } from './embit.js';
@@ -1034,6 +1041,10 @@ export class PaneManager extends EventEmitter {
         'AGENT_NOT_INSTALLED',
       );
     }
+    let remote = null;
+    if (requested === 'shell' && input.remote && typeof input.remote === 'object') {
+      remote = normalizeRemoteTarget(input.remote);
+    }
     const cols = clampInt(input.cols, MIN_COLS, MAX_COLS, DEFAULT_COLS);
     const rows = clampInt(input.rows, MIN_ROWS, MAX_ROWS, DEFAULT_ROWS);
     let id;
@@ -1047,6 +1058,7 @@ export class PaneManager extends EventEmitter {
     let title = typeof input.title === 'string' && input.title.trim() ? input.title.trim().slice(0, 80) : '';
     if (!title) {
       if (adapter) title = adapter.name;
+      else if (remote) title = defaultRemoteTitle(remote);
       else title = `终端 ${++this.shellSeq}`;
     }
     let resumeSession = null;
@@ -1064,6 +1076,7 @@ export class PaneManager extends EventEmitter {
           path: sessionPath,
           id: sessionId,
           source: typeof input.resumeSession.source === 'string' ? input.resumeSession.source.slice(0, 60) : null,
+          fork: requested === 'claude' && input.resumeSession.fork === true,
           updatedAt: Date.now(),
         };
       }
@@ -1078,7 +1091,7 @@ export class PaneManager extends EventEmitter {
           )
         : null;
     const initialCommand =
-      requested === 'shell' && typeof input.initialCommand === 'string' && input.initialCommand.trim()
+      requested === 'shell' && !remote && typeof input.initialCommand === 'string' && input.initialCommand.trim()
         ? input.initialCommand.trim().slice(0, 2000)
         : null;
     const shellProfile =
@@ -1097,6 +1110,7 @@ export class PaneManager extends EventEmitter {
       envOverrides: envOverrides && Object.keys(envOverrides).length ? envOverrides : null,
       initialCommand,
       shellProfile,
+      remote,
     });
     this.panes.set(id, pane);
     try {
@@ -1189,6 +1203,7 @@ export class PaneManager extends EventEmitter {
             initialCommand:
               requested === 'shell' && typeof entry.initialCommand === 'string' ? entry.initialCommand : null,
             shellProfileId,
+            remote: entry.remote && typeof entry.remote === 'object' ? entry.remote : null,
           },
           { id: entry.id, restoredHistory: history },
         );
@@ -1242,6 +1257,7 @@ export class PaneManager extends EventEmitter {
           shellProfileId: pane.requestedAdapterId === 'shell' ? pane.shellProfile?.id || 'default' : null,
           resumeSession,
           initialCommand: pane.initialCommand || null,
+          remote: pane.remote || null,
         };
       });
   }
@@ -1296,6 +1312,7 @@ export class PaneManager extends EventEmitter {
     envOverrides = null,
     initialCommand = null,
     shellProfile = null,
+    remote = null,
   }) {
     const now = Date.now();
     return {
@@ -1307,6 +1324,9 @@ export class PaneManager extends EventEmitter {
       rows,
       requestedAdapterId,
       shellProfile: shellProfile || null,
+      remote: remote || null,
+      inputLocked: false,
+      lastInputClientId: null,
       launchCommand: null,
       initialCommand: initialCommand && typeof initialCommand === 'string' ? initialCommand.slice(0, 2000) : null,
       createdAt: now,
@@ -1461,7 +1481,7 @@ export class PaneManager extends EventEmitter {
         if (sessionId) launch = `${launch} --session ${this._quoteArg(sessionId)}`;
       } else if (adapter.id === 'claude' && resumeAgent === 'claude') {
         const sessionId = cleanResumeId(resume);
-        if (sessionId) launch = `${launch} --resume ${this._quoteArg(sessionId)}`;
+        if (sessionId) launch = `${launch} --resume ${this._quoteArg(sessionId)}${resume.fork ? ' --fork-session' : ''}`;
         else if (pane?.claudeSessionId) launch = `${launch} --session-id ${this._quoteArg(pane.claudeSessionId)}`;
       } else if (adapter.id === 'codex' && resumeAgent === 'codex') {
         const sessionId = cleanResumeId(resume);
@@ -1501,6 +1521,17 @@ export class PaneManager extends EventEmitter {
     if (adapter?.id === 'claude') {
       const resume = pane.resumeSession?.agent === 'claude' ? pane.resumeSession : null;
       const resumeId = cleanResumeId(resume);
+      if (resumeId && resume.fork) {
+        // --fork-session makes Claude create a brand-new session file. Do not
+        // adopt the old ID; claim the new .jsonl via _maybeTrackClaudeForkSession.
+        pane.forkClaudeBaseId = resumeId;
+        pane.claudeSessionId = '';
+        pane.agentSession = { agent: 'claude', id: null, path: null, source: 'claude:fork-pending', updatedAt: Date.now() };
+        pane.lastClaudeForkCheck = 0;
+        pane.claudeForkAttempts = 0;
+        return;
+      }
+      pane.forkClaudeBaseId = '';
       const sessionId = resumeId || crypto.randomUUID();
       pane.claudeSessionId = sessionId;
       pane.agentSession = {
@@ -1599,6 +1630,62 @@ export class PaneManager extends EventEmitter {
       .finally(() => {
         pane.openCodeSessionCheckInFlight = false;
       });
+  }
+
+  _maybeTrackClaudeForkSession(pane) {
+    if (!pane || pane.deleted || !pane.running) return;
+    if (pane.requestedAdapterId !== 'claude' && pane.identity?.agentId !== 'claude') return;
+    const baseId = String(pane.forkClaudeBaseId || '');
+    if (!baseId || cleanResumeId(pane.agentSession)) return;
+    const startedAt = Number(pane.startedAt) || 0;
+    if (!startedAt) return;
+    const now = Date.now();
+    const attempts = Number(pane.claudeForkAttempts) || 0;
+    if (attempts >= SESSION_TRACK_MAX_ATTEMPTS) return;
+    if (now - (Number(pane.lastClaudeForkCheck) || 0) < sessionTrackDelay(attempts)) return;
+    pane.lastClaudeForkCheck = now;
+    pane.claudeForkAttempts = attempts + 1;
+    try {
+      const claimed = new Set();
+      for (const other of this.panes.values()) {
+        if (other === pane || other.deleted) continue;
+        const id = cleanResumeId(other.agentSession);
+        if (id) claimed.add(id);
+      }
+      const sessions = readClaudeSessions(pane.cwd, this.env, { limit: 30, sinceMs: startedAt - 15000 })
+        .filter((session) => session.sessionId !== baseId && !claimed.has(session.sessionId))
+        .filter((session) => Number(session.createdAt) >= startedAt - 15000);
+      if (!sessions.length) return;
+      sessions.sort(
+        (a, b) =>
+          Math.abs((Number(a.createdAt) || Number(a.updatedAt) || 0) - startedAt) -
+          Math.abs((Number(b.createdAt) || Number(b.updatedAt) || 0) - startedAt),
+      );
+      const candidate = sessions[0];
+      const id = cleanResumeId({ id: candidate.sessionId });
+      if (!id) return;
+      pane.claudeSessionId = id;
+      pane.agentSession = {
+        agent: 'claude',
+        id,
+        path: candidate.path || null,
+        source: 'claude:fork',
+        updatedAt: now,
+      };
+      pane.resumeSession = {
+        agent: 'claude',
+        id,
+        path: candidate.path || null,
+        source: 'claude:fork',
+        fork: false,
+        updatedAt: now,
+      };
+      pane.forkClaudeBaseId = '';
+      this._schedulePersist();
+      this._emitPane(pane);
+    } catch {
+      // Retry on a later evaluation tick.
+    }
   }
 
   _maybeTrackCodexSession(pane) {
@@ -1750,6 +1837,7 @@ export class PaneManager extends EventEmitter {
     }
     let launchCommand = this._launchCommandFor(adapter, pane.cwd, pane);
     if (!launchCommand && !adapter && pane.initialCommand) launchCommand = pane.initialCommand;
+    if (!adapter && pane.remote) launchCommand = describeRemoteTarget(pane.remote);
     pane.launchCommand = launchCommand || null;
     const spec = this._spawnSpecForPane(pane, adapter, launchCommand);
     const term = this._createHeadlessTerminal(pane.cols, pane.rows);
@@ -1931,6 +2019,9 @@ export class PaneManager extends EventEmitter {
   }
 
   _spawnSpecForPane(pane, adapter, launchCommand) {
+    if (pane.remote && !adapter) {
+      return buildRemoteSpawnSpec(pane.remote, { env: this.env });
+    }
     const effectiveShell = adapter ? this.shell : pane.shellProfile || this.shell;
     let shellIntegration = null;
     if (!adapter && effectiveShell.kind === 'cmd') {
@@ -2208,11 +2299,13 @@ export class PaneManager extends EventEmitter {
 
   // ---------------------------------------------------------------- input / resize
 
-  write(paneId, data) {
+  write(paneId, data, { clientId = null } = {}) {
     const pane = this.panes.get(paneId);
     if (!pane || pane.deleted || !pane.running || !pane.proc) return false;
+    if (pane.inputLocked) return false;
     if (typeof data !== 'string' || data.length === 0) return false;
     pane.lastInputAt = Date.now();
+    if (clientId) pane.lastInputClientId = clientId;
     try {
       pane.proc.write(data);
       return true;
@@ -2221,9 +2314,38 @@ export class PaneManager extends EventEmitter {
     }
   }
 
-  resize(paneId, cols, rows) {
+  isInputLocked(paneId) {
+    const pane = this.panes.get(paneId);
+    return Boolean(pane && !pane.deleted && pane.inputLocked);
+  }
+
+  setInputLock(paneId, locked) {
     const pane = this.panes.get(paneId);
     if (!pane || pane.deleted) return null;
+    const next = Boolean(locked);
+    if (pane.inputLocked === next) return this._buildMeta(pane);
+    pane.inputLocked = next;
+    this._emitPane(pane);
+    return this._buildMeta(pane);
+  }
+
+  /** Clear resize ownership held by a disconnected client so others can resize. */
+  releaseClientOwnership(clientId) {
+    if (!clientId) return;
+    for (const pane of this.panes.values()) {
+      if (pane.lastInputClientId === clientId) pane.lastInputClientId = null;
+    }
+  }
+
+  resize(paneId, cols, rows, { clientId = null } = {}) {
+    const pane = this.panes.get(paneId);
+    if (!pane || pane.deleted) return null;
+    // Multi-client coordination: the client that most recently sent input owns
+    // the PTY geometry. Other clients' resize events are ignored until the
+    // owner disconnects or types elsewhere, avoiding tug-of-war resizing.
+    if (clientId && pane.lastInputClientId && pane.lastInputClientId !== clientId) {
+      return null;
+    }
     const nextCols = clampInt(cols, MIN_COLS, MAX_COLS, pane.cols);
     const nextRows = clampInt(rows, MIN_ROWS, MAX_ROWS, pane.rows);
     if (nextCols === pane.cols && nextRows === pane.rows) return this._buildMeta(pane);
@@ -3089,6 +3211,7 @@ export class PaneManager extends EventEmitter {
         }
       }
       this._maybeTrackEmbitSession(pane);
+      this._maybeTrackClaudeForkSession(pane);
       this._maybeTrackCodexSession(pane);
       this._maybeTrackOpenCodeSession(pane);
     } else {
@@ -3270,6 +3393,8 @@ export class PaneManager extends EventEmitter {
       terminalTitle: pane.terminalTitle,
       progress: pane.progress,
       stateChangedAt: pane.stateChangedAt,
+      inputLocked: Boolean(pane.inputLocked),
+      remote: pane.remote || null,
       shellProfileId: pane.shellProfile?.id || 'default',
       shell: {
         label: pane.shellProfile?.label || this.shell.label,

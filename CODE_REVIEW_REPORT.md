@@ -1,4 +1,6 @@
-# 深度代码审查报告（修订版）
+# 深度代码审查报告（历史归档）
+
+> **归档说明（2026-12-24）**：本文件记录的是提交 `1b00e1e` 时期的历史审查结论，仅作归档参考，不代表当前代码状态。此后项目已按审查结论完成多轮修复与功能增强（包括以 `85586b5` 为基线的第四轮修复：`.gitignore` 感知的搜索与分页、文件写入回滚、GitHub GraphQL / Actions REST 游标分页、Git fetch / pull / 分支删除、通知应用内跳转、上下文桥、Worktree 并行窗格、Webhook 推送、SSH / Docker 远程终端、配置导入导出、窗格输入锁与多客户端 resize 协调、Claude 会话分叉、macOS arm64 打包与 ESLint `no-undef` / `no-unused-vars` 加固等）。当前功能与接口请以 `README.md` 与测试套件为准；本报告中的问题清单不再逐项维护。
 
 **审查对象：** 提交 `1b00e1e feat: add security module and various fixes`（已推送到 origin/main）
 **审查日期：** 2026-12-22
