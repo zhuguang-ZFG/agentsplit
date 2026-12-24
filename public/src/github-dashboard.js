@@ -24,6 +24,73 @@ export function githubActionsStatusLabel(value) {
   return GITHUB_ACTIONS_STATUS_OPTIONS.find((option) => option.id === normalizeGithubActionsStatus(value))?.label || '全部状态';
 }
 
+export const GITHUB_PR_REVIEW_FILTERS = Object.freeze([
+  { id: 'all', label: '全部 PR' },
+  { id: 'review_required', label: '待审查' },
+  { id: 'changes_requested', label: '需修改' },
+  { id: 'approved', label: '已通过' },
+  { id: 'draft', label: '草稿' },
+  { id: 'conflicting', label: '有冲突' },
+]);
+
+export function normalizeGithubPrReviewFilter(value) {
+  return GITHUB_PR_REVIEW_FILTERS.some((option) => option.id === value) ? value : 'all';
+}
+
+export function githubPrReviewFilterLabel(value) {
+  return GITHUB_PR_REVIEW_FILTERS.find((option) => option.id === normalizeGithubPrReviewFilter(value))?.label || '全部 PR';
+}
+
+export function githubPrReviewDecisionLabel(value) {
+  const decision = String(value || '').trim().toLowerCase();
+  if (decision === 'approved') return '已通过';
+  if (decision === 'changes_requested') return '需修改';
+  if (decision === 'review_required') return '待审查';
+  return '';
+}
+
+export function githubPullRequestMatchesFilter(pr, filterValue) {
+  const filter = normalizeGithubPrReviewFilter(filterValue);
+  if (filter === 'all') return true;
+  if (!pr || typeof pr !== 'object') return false;
+  if (filter === 'draft') return Boolean(pr.draft);
+  if (filter === 'conflicting') return String(pr.mergeable || '').trim().toLowerCase() === 'conflicting';
+  const decision = String(pr.reviewDecision || '').trim().toLowerCase();
+  return decision === filter;
+}
+
+export const GITHUB_ISSUE_FILTERS = Object.freeze([
+  { id: 'all', label: '全部 Issue' },
+  { id: 'assigned', label: '已指派' },
+  { id: 'unassigned', label: '未指派' },
+  { id: 'milestone', label: '有里程碑' },
+  { id: 'labeled', label: '有标签' },
+  { id: 'unlabeled', label: '无标签' },
+]);
+
+export function normalizeGithubIssueFilter(value) {
+  return GITHUB_ISSUE_FILTERS.some((option) => option.id === value) ? value : 'all';
+}
+
+export function githubIssueFilterLabel(value) {
+  return GITHUB_ISSUE_FILTERS.find((option) => option.id === normalizeGithubIssueFilter(value))?.label || '全部 Issue';
+}
+
+export function githubIssueMatchesFilter(issue, filterValue) {
+  const filter = normalizeGithubIssueFilter(filterValue);
+  if (filter === 'all') return true;
+  if (!issue || typeof issue !== 'object') return false;
+  const hasAssignees = Array.isArray(issue.assignees) && issue.assignees.length > 0;
+  const hasLabels = Array.isArray(issue.labels) && issue.labels.length > 0;
+  const hasMilestone = Boolean(String(issue.milestone || '').trim());
+  if (filter === 'assigned') return hasAssignees;
+  if (filter === 'unassigned') return !hasAssignees;
+  if (filter === 'milestone') return hasMilestone;
+  if (filter === 'labeled') return hasLabels;
+  if (filter === 'unlabeled') return !hasLabels;
+  return false;
+}
+
 export function normalizeGithubDashboardView(value) {
   return VIEWS.some((item) => item.id === value) ? value : 'all';
 }

@@ -727,6 +727,12 @@ test('GitHub repository endpoints list via gh and clone into a new project direc
             isDraft: false,
             author: { login: 'octocat' },
             headRefName: 'feature',
+            labels: [{ name: 'feature' }],
+            reviewDecision: 'REVIEW_REQUIRED',
+            additions: 8,
+            deletions: 1,
+            changedFiles: 2,
+            mergeable: 'MERGEABLE',
             updatedAt: '2026-01-02T00:00:00Z',
           },
         ]),
@@ -742,6 +748,8 @@ test('GitHub repository endpoints list via gh and clone into a new project direc
             url: 'https://github.com/octocat/hello/issues/5',
             author: { login: 'octocat' },
             labels: [{ name: 'question' }],
+            assignees: [{ login: 'alice' }],
+            milestone: { title: 'v1' },
             updatedAt: '2026-01-02T02:00:00Z',
           },
         ]),
@@ -851,9 +859,17 @@ test('GitHub repository endpoints list via gh and clone into a new project direc
     assert.equal(project.prs.length, 1);
     assert.equal(project.prs[0].number, 3);
     assert.equal(project.prs[0].title, 'Add feature');
+    assert.deepEqual(project.prs[0].labels, ['feature']);
+    assert.equal(project.prs[0].reviewDecision, 'review_required');
+    assert.equal(project.prs[0].additions, 8);
+    assert.equal(project.prs[0].deletions, 1);
+    assert.equal(project.prs[0].changedFiles, 2);
+    assert.equal(project.prs[0].mergeable, 'mergeable');
     assert.equal(project.issues.length, 1);
     assert.equal(project.issues[0].number, 5);
     assert.deepEqual(project.issues[0].labels, ['question']);
+    assert.deepEqual(project.issues[0].assignees, ['alice']);
+    assert.equal(project.issues[0].milestone, 'v1');
     assert.equal(project.runs.length, 1);
     assert.equal(project.runs[0].id, 42);
     assert.equal(project.runs[0].conclusion, 'success');

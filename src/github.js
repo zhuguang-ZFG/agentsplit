@@ -649,6 +649,29 @@ function parseGitLog(stdout) {
   };
 }
 
+function normalizeLabelNames(raw, limit = 6) {
+  return Array.isArray(raw)
+    ? raw
+        .map((label) => (typeof label === 'string' ? label : label?.name))
+        .filter(Boolean)
+        .slice(0, limit)
+    : [];
+}
+
+function normalizeLoginNames(raw, limit = 6) {
+  return Array.isArray(raw)
+    ? raw
+        .map((person) => (typeof person === 'string' ? person : person?.login || person?.name))
+        .filter(Boolean)
+        .slice(0, limit)
+    : [];
+}
+
+function nonNegativeCount(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+}
+
 function normalizePullRequest(item) {
   const number = Number(item?.number);
   if (!Number.isFinite(number) || number <= 0) return null;
@@ -659,6 +682,12 @@ function normalizePullRequest(item) {
     draft: Boolean(item?.isDraft),
     author: item?.author?.login || '',
     headBranch: item?.headRefName || '',
+    labels: normalizeLabelNames(item?.labels),
+    reviewDecision: String(item?.reviewDecision || '').trim().toLowerCase(),
+    additions: nonNegativeCount(item?.additions),
+    deletions: nonNegativeCount(item?.deletions),
+    changedFiles: nonNegativeCount(item?.changedFiles),
+    mergeable: String(item?.mergeable || '').trim().toLowerCase(),
     updatedAt: item?.updatedAt || null,
   };
 }
@@ -666,18 +695,18 @@ function normalizePullRequest(item) {
 function normalizeIssue(item) {
   const number = Number(item?.number);
   if (!Number.isFinite(number) || number <= 0) return null;
-  const labels = Array.isArray(item?.labels)
-    ? item.labels
-        .map((label) => (typeof label === 'string' ? label : label?.name))
-        .filter(Boolean)
-        .slice(0, 6)
-    : [];
+  const milestone =
+    typeof item?.milestone === 'string'
+      ? item.milestone.trim()
+      : String(item?.milestone?.title || '').trim();
   return {
     number,
     title: String(item?.title || ''),
     url: String(item?.url || ''),
     author: item?.author?.login || '',
-    labels,
+    labels: normalizeLabelNames(item?.labels),
+    assignees: normalizeLoginNames(item?.assignees),
+    milestone,
     updatedAt: item?.updatedAt || null,
   };
 }
@@ -838,7 +867,7 @@ export async function describeProjectGithub(rawPath, { env = process.env, run = 
         '--limit',
         String(count),
         '--json',
-        'number,title,url,isDraft,author,headRefName,updatedAt',
+        'number,title,url,isDraft,author,headRefName,updatedAt,labels,reviewDecision,additions,deletions,changedFiles,mergeable',
       ],
       ghOptions,
     ),
@@ -854,7 +883,7 @@ export async function describeProjectGithub(rawPath, { env = process.env, run = 
         '--limit',
         String(count),
         '--json',
-        'number,title,url,author,labels,updatedAt',
+        'number,title,url,author,labels,assignees,milestone,updatedAt',
       ],
       ghOptions,
     ),

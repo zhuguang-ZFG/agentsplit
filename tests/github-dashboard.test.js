@@ -3,14 +3,23 @@ import assert from 'node:assert/strict';
 import {
   GITHUB_ACTIONS_STATUS_OPTIONS,
   GITHUB_DASHBOARD_VIEWS,
+  GITHUB_ISSUE_FILTERS,
+  GITHUB_PR_REVIEW_FILTERS,
   githubActionsStatusLabel,
   githubDashboardItemMatches,
   githubDashboardStats,
   githubDashboardStateLabel,
+  githubIssueFilterLabel,
+  githubIssueMatchesFilter,
+  githubPrReviewDecisionLabel,
+  githubPrReviewFilterLabel,
+  githubPullRequestMatchesFilter,
   moveGithubDashboardView,
   normalizeGithubActionsStatus,
   normalizeGithubDashboardState,
   normalizeGithubDashboardView,
+  normalizeGithubIssueFilter,
+  normalizeGithubPrReviewFilter,
 } from '../public/src/github-dashboard.js';
 
 test('GitHub dashboard views normalize and expose stable labels', () => {
@@ -37,6 +46,63 @@ test('GitHub Actions status filters normalize and label supported values', () =>
   assert.equal(githubActionsStatusLabel('failure'), '失败');
   assert.equal(githubActionsStatusLabel('cancelled'), '已取消');
   assert.equal(githubActionsStatusLabel('unknown'), '全部状态');
+});
+
+test('GitHub PR review filters classify draft, review, approval and conflicts', () => {
+  assert.deepEqual(GITHUB_PR_REVIEW_FILTERS.map((option) => option.id), [
+    'all',
+    'review_required',
+    'changes_requested',
+    'approved',
+    'draft',
+    'conflicting',
+  ]);
+  assert.equal(normalizeGithubPrReviewFilter('changes_requested'), 'changes_requested');
+  assert.equal(normalizeGithubPrReviewFilter('bogus'), 'all');
+  assert.equal(githubPrReviewFilterLabel('approved'), '已通过');
+  assert.equal(githubPrReviewFilterLabel('bogus'), '全部 PR');
+  assert.equal(githubPrReviewDecisionLabel('REVIEW_REQUIRED'), '待审查');
+  assert.equal(githubPrReviewDecisionLabel('approved'), '已通过');
+  assert.equal(githubPrReviewDecisionLabel(''), '');
+
+  const prs = [
+    { draft: false, reviewDecision: 'review_required', mergeable: 'mergeable' },
+    { draft: false, reviewDecision: 'changes_requested', mergeable: 'conflicting' },
+    { draft: false, reviewDecision: 'approved', mergeable: 'conflicting' },
+    { draft: true, reviewDecision: 'approved', mergeable: 'mergeable' },
+  ];
+  assert.deepEqual(prs.filter((pr) => githubPullRequestMatchesFilter(pr, 'review_required')), [prs[0]]);
+  assert.deepEqual(prs.filter((pr) => githubPullRequestMatchesFilter(pr, 'changes_requested')), [prs[1]]);
+  assert.deepEqual(prs.filter((pr) => githubPullRequestMatchesFilter(pr, 'approved')), [prs[2], prs[3]]);
+  assert.deepEqual(prs.filter((pr) => githubPullRequestMatchesFilter(pr, 'draft')), [prs[3]]);
+  assert.deepEqual(prs.filter((pr) => githubPullRequestMatchesFilter(pr, 'conflicting')), [prs[1], prs[2]]);
+  assert.equal(prs.filter((pr) => githubPullRequestMatchesFilter(pr, 'all')).length, 4);
+});
+
+test('GitHub Issue quick filters classify assignment, milestone, and labels', () => {
+  assert.deepEqual(GITHUB_ISSUE_FILTERS.map((option) => option.id), [
+    'all',
+    'assigned',
+    'unassigned',
+    'milestone',
+    'labeled',
+    'unlabeled',
+  ]);
+  assert.equal(normalizeGithubIssueFilter('assigned'), 'assigned');
+  assert.equal(normalizeGithubIssueFilter('unknown'), 'all');
+  assert.equal(githubIssueFilterLabel('milestone'), '有里程碑');
+  assert.equal(githubIssueFilterLabel('unknown'), '全部 Issue');
+  const issues = [
+    { assignees: ['alice'], labels: ['bug'], milestone: 'v1' },
+    { assignees: [], labels: [], milestone: '' },
+    { assignees: ['bob'], labels: ['docs'], milestone: '' },
+  ];
+  assert.deepEqual(issues.filter((issue) => githubIssueMatchesFilter(issue, 'assigned')), [issues[0], issues[2]]);
+  assert.deepEqual(issues.filter((issue) => githubIssueMatchesFilter(issue, 'unassigned')), [issues[1]]);
+  assert.deepEqual(issues.filter((issue) => githubIssueMatchesFilter(issue, 'milestone')), [issues[0]]);
+  assert.deepEqual(issues.filter((issue) => githubIssueMatchesFilter(issue, 'labeled')), [issues[0], issues[2]]);
+  assert.deepEqual(issues.filter((issue) => githubIssueMatchesFilter(issue, 'unlabeled')), [issues[1]]);
+  assert.equal(issues.filter((issue) => githubIssueMatchesFilter(issue, 'all')).length, 3);
 });
 
 test('GitHub dashboard status labels follow open, closed, and all filters', () => {

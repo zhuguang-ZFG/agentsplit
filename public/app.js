@@ -76,14 +76,23 @@ import {
 import {
   GITHUB_ACTIONS_STATUS_OPTIONS,
   GITHUB_DASHBOARD_VIEWS,
+  GITHUB_ISSUE_FILTERS,
+  GITHUB_PR_REVIEW_FILTERS,
   githubActionsStatusLabel,
   githubDashboardItemMatches,
   githubDashboardStats,
   githubDashboardStateLabel,
+  githubIssueFilterLabel,
+  githubIssueMatchesFilter,
+  githubPrReviewDecisionLabel,
+  githubPrReviewFilterLabel,
+  githubPullRequestMatchesFilter,
   moveGithubDashboardView,
   normalizeGithubActionsStatus,
   normalizeGithubDashboardState,
   normalizeGithubDashboardView,
+  normalizeGithubIssueFilter,
+  normalizeGithubPrReviewFilter,
 } from '/src/github-dashboard.js';
 import {
   commandCompletionDecision,
@@ -8356,7 +8365,12 @@ function formatRelativeTime(iso) {
   return new Date(time).toLocaleDateString();
 }
 
-function renderGithubProjectData(data, { commits = [], commitsError = '', actionsStatus = 'all' } = {}) {
+function nonNegativeDisplayCount(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+function renderGithubProjectData(data, { commits = [], commitsError = '', actionsStatus = 'all', prReviewFilter = 'all', issueFilter = 'all' } = {}) {
   if (!data?.isGit) {
     return `<div class="gh-empty-card"><div class="gh-empty-title">不是 Git 仓库</div><div class="gh-empty-text">${esc(data?.reason || '当前工程不是 Git 仓库，无法读取 GitHub 信息。')}</div></div>`;
   }
@@ -8393,34 +8407,48 @@ function renderGithubProjectData(data, { commits = [], commitsError = '', action
   const issues = Array.isArray(data.issues) ? data.issues : [];
   const runs = Array.isArray(data.runs) ? data.runs : [];
   const normalizedActionsStatus = normalizeGithubActionsStatus(actionsStatus);
+  const normalizedPrReviewFilter = normalizeGithubPrReviewFilter(prReviewFilter);
+  const normalizedIssueFilter = normalizeGithubIssueFilter(issueFilter);
   const prHtml = prs.length
     ? prs
-        .map(
-          (pr) => `
-        <button class="gh-row" type="button" data-pr-number="${esc(pr.number)}" title="${esc(pr.url)}">
+        .map((pr) => {
+          const decision = String(pr.reviewDecision || '').trim().toLowerCase();
+          const decisionLabel = githubPrReviewDecisionLabel(decision);
+          const conflicting = String(pr.mergeable || '').trim().toLowerCase() === 'conflicting';
+          const changedFiles = nonNegativeDisplayCount(pr.changedFiles);
+          const additions = nonNegativeDisplayCount(pr.additions);
+          const deletions = nonNegativeDisplayCount(pr.deletions);
+          const diffText = changedFiles || additions || deletions ? ` · ${changedFiles} 文件 +${additions} -${deletions}` : '';
+          const labelBadges = (pr.labels || [])
+            .slice(0, 4)
+            .map((label) => `<span class="gh-label">${esc(label)}</span>`)
+            .join('');
+          return `
+        <button class="gh-row" type="button" data-pr-number="${esc(pr.number)}" data-pr-draft="${pr.draft ? '1' : '0'}" data-pr-review-decision="${esc(decision)}" data-pr-mergeable="${esc(String(pr.mergeable || '').toLowerCase())}" title="${esc(pr.url)}">
           <span class="gh-row-dot is-pr">PR</span>
           <span class="gh-row-main">
-            <span class="gh-row-title">${esc(pr.title)}${pr.draft ? '<span class="gh-draft">草稿</span>' : ''}</span>
-            <span class="gh-row-sub">#${pr.number}${pr.author ? ` · ${esc(pr.author)}` : ''}${pr.headBranch ? ` · ${esc(pr.headBranch)}` : ''}${pr.updatedAt ? ` · ${esc(formatRelativeTime(pr.updatedAt))}` : ''}</span>
+            <span class="gh-row-title">${esc(pr.title)}${pr.draft ? '<span class="gh-draft">草稿</span>' : ''}${decisionLabel ? `<span class="gh-label pr-review-badge is-${esc(decision)}">${esc(decisionLabel)}</span>` : ''}${conflicting ? '<span class="gh-label pr-review-badge is-conflicting">有冲突</span>' : ''}${labelBadges}</span>
+            <span class="gh-row-sub">#${pr.number}${pr.author ? ` · ${esc(pr.author)}` : ''}${pr.headBranch ? ` · ${esc(pr.headBranch)}` : ''}${diffText}${pr.updatedAt ? ` · ${esc(formatRelativeTime(pr.updatedAt))}` : ''}</span>
           </span>
           <span class="gh-row-arrow">›</span>
-        </button>`,
-        )
+        </button>`;
+        })
         .join('')
     : `<div class="project-empty">${data.authenticated ? '没有打开的 Pull Request' : '登录 GitHub CLI（gh auth login）后可查看 PR'}</div>`;
   const issueHtml = issues.length
     ? issues
-        .map(
-          (issue) => `
+        .map((issue) => {
+          const assignees = Array.isArray(issue.assignees) ? issue.assignees.slice(0, 2) : [];
+          return `
         <button class="gh-row" type="button" data-issue-number="${esc(issue.number)}" data-open-url="${esc(issue.url)}" title="${esc(issue.url)}">
           <span class="gh-row-dot is-issue">!</span>
           <span class="gh-row-main">
             <span class="gh-row-title">${esc(issue.title)}${(issue.labels || []).map((label) => `<span class="gh-label">${esc(label)}</span>`).join('')}</span>
-            <span class="gh-row-sub">#${issue.number}${issue.author ? ` · ${esc(issue.author)}` : ''}${issue.updatedAt ? ` · ${esc(formatRelativeTime(issue.updatedAt))}` : ''}</span>
+            <span class="gh-row-sub">#${issue.number}${issue.author ? ` · ${esc(issue.author)}` : ''}${assignees.length ? ` · @${esc(assignees.join(', @'))}` : ''}${issue.milestone ? ` · ${esc(issue.milestone)}` : ''}${issue.updatedAt ? ` · ${esc(formatRelativeTime(issue.updatedAt))}` : ''}</span>
           </span>
           <span class="gh-row-arrow">›</span>
-        </button>`,
-        )
+        </button>`;
+        })
         .join('')
     : `<div class="project-empty">${data.authenticated ? '没有打开的 Issue' : '登录 GitHub CLI（gh auth login）后可查看 Issue'}</div>`;
   const runHtml = runs.length
@@ -8464,15 +8492,26 @@ function renderGithubProjectData(data, { commits = [], commitsError = '', action
     </div>
     ${commitsSection}
     <div class="gh-section" data-gh-dashboard-section="prs">
-      <div class="gh-section-head"><span data-gh-list-state-label>打开的 Pull Request</span><span class="gh-section-actions">${data.authenticated ? '<button class="link-btn" type="button" data-pr-create>新建 PR</button>' : ''}<span class="gh-count">${prs.length}</span></span></div>
+      <div class="gh-section-head">
+        <span data-gh-list-state-label>打开的 Pull Request</span>
+        <span class="gh-section-actions">
+          <label class="gh-pr-review-wrap"><span class="sr-only">按审查状态筛选 Pull Request</span><select class="text-input gh-pr-review-select" id="gh-pr-review-filter" aria-label="Pull Request 审查状态">${GITHUB_PR_REVIEW_FILTERS.map((option) => `<option value="${esc(option.id)}"${normalizedPrReviewFilter === option.id ? ' selected' : ''}>${esc(option.label)}</option>`).join('')}</select></label>
+          ${data.authenticated ? '<button class="link-btn" type="button" data-pr-create>新建 PR</button>' : ''}<span class="gh-count">${prs.length}</span>
+        </span>
+      </div>
       <div class="gh-list">${prHtml}</div>
+      <div class="project-empty" data-gh-pr-empty hidden>没有符合审查筛选的 Pull Request</div>
     </div>
     <div class="gh-section" data-gh-dashboard-section="issues">
       <div class="gh-section-head">
         <span data-gh-list-state-label>打开的 Issue</span>
-        <span class="gh-section-actions">${data.authenticated ? '<button class="link-btn" type="button" data-issue-create>新建 Issue</button>' : ''}<span class="gh-count">${issues.length}</span></span>
+        <span class="gh-section-actions">
+          <label class="gh-issue-filter-wrap"><span class="sr-only">按指派、里程碑或标签筛选 Issue</span><select class="text-input gh-issue-filter-select" id="gh-issue-filter" aria-label="Issue 快速筛选">${GITHUB_ISSUE_FILTERS.map((option) => `<option value="${esc(option.id)}"${normalizedIssueFilter === option.id ? ' selected' : ''}>${esc(option.label)}</option>`).join('')}</select></label>
+          ${data.authenticated ? '<button class="link-btn" type="button" data-issue-create>新建 Issue</button>' : ''}<span class="gh-count">${issues.length}</span>
+        </span>
       </div>
       <div class="gh-list">${issueHtml}</div>
+      <div class="project-empty" data-gh-issue-empty hidden>没有符合筛选条件的 Issue</div>
     </div>
     <div class="gh-section" data-gh-dashboard-section="actions">
       <div class="gh-section-head">
@@ -9956,6 +9995,8 @@ function openGithubProjectModal() {
       let dashboardView = 'all';
       let dashboardState = 'open';
       let actionsStatus = 'all';
+      let prReviewFilter = 'all';
+      let issueFilter = 'all';
       let dashboardQuery = '';
       let seq = 0;
       let lastData = null;
@@ -9969,6 +10010,11 @@ function openGithubProjectModal() {
       const renderDashboardBody = () => {
         const stats = githubDashboardStats(lastData);
         const tabCounts = { all: stats.prs + stats.issues + stats.runs + lastCommits.length, prs: stats.prs, issues: stats.issues, actions: stats.runs, commits: lastCommits.length };
+        const normalizedPrReviewFilter = normalizeGithubPrReviewFilter(prReviewFilter);
+        const normalizedIssueFilter = normalizeGithubIssueFilter(issueFilter);
+        const issuesByNumber = new Map(
+          (Array.isArray(lastData?.issues) ? lastData.issues : []).map((issue) => [String(issue.number), issue]),
+        );
         const stateLabel = githubDashboardStateLabel(dashboardState);
         for (const section of bodyEl.querySelectorAll('[data-gh-list-state-label]')) {
           section.textContent = `${stateLabel} ${section.closest('[data-gh-dashboard-section]')?.dataset.ghDashboardSection === 'issues' ? 'Issue' : 'Pull Request'}`;
@@ -9993,21 +10039,53 @@ function openGithubProjectModal() {
           let sectionVisible = false;
           for (const row of rows) {
             const searchable = [row.textContent, row.getAttribute('title'), ...Array.from(row.attributes).filter((attr) => attr.name.startsWith('data-')).map((attr) => attr.value)].join(' ');
-            const matches = !needle || githubDashboardItemMatches({ title: searchable }, needle);
+            const searchMatches = !needle || githubDashboardItemMatches({ title: searchable }, needle);
+            const reviewMatches =
+              sectionName !== 'prs' ||
+              githubPullRequestMatchesFilter(
+                {
+                  draft: row.dataset.prDraft === '1',
+                  reviewDecision: row.dataset.prReviewDecision || '',
+                  mergeable: row.dataset.prMergeable || '',
+                },
+                normalizedPrReviewFilter,
+              );
+            const issueMatches =
+              sectionName !== 'issues' ||
+              githubIssueMatchesFilter(issuesByNumber.get(row.dataset.issueNumber), normalizedIssueFilter);
+            const matches = searchMatches && reviewMatches && issueMatches;
             row.hidden = !matches;
             if (matches) {
               sectionVisible = true;
               if (viewMatches) visibleRows += 1;
             }
           }
-          const hasExplicitFilter = dashboardView !== 'all' || Boolean(needle);
-          section.hidden = !viewMatches || (hasExplicitFilter && rows.length > 0 && !sectionVisible);
-          const projectEmpty = section.querySelector('.project-empty');
+          section.hidden = !viewMatches || (Boolean(needle) && rows.length > 0 && !sectionVisible);
+          const projectEmpty = section.querySelector('.project-empty:not([data-gh-pr-empty]):not([data-gh-issue-empty])');
           if (projectEmpty) {
             const defaultText = projectEmpty.dataset.defaultText || projectEmpty.textContent.trim();
             projectEmpty.dataset.defaultText = defaultText;
             projectEmpty.textContent = needle && !sectionVisible ? '没有符合搜索条件的条目' : defaultText;
             projectEmpty.hidden = !viewMatches || (Boolean(needle) && sectionVisible);
+          }
+          if (sectionName === 'prs' || sectionName === 'issues') {
+            const isPrs = sectionName === 'prs';
+            const subfilter = isPrs ? normalizedPrReviewFilter : normalizedIssueFilter;
+            const emptyEl = section.querySelector(isPrs ? '[data-gh-pr-empty]' : '[data-gh-issue-empty]');
+            if (emptyEl) {
+              emptyEl.textContent = needle
+                ? `没有符合搜索条件的 ${isPrs ? 'Pull Request' : 'Issue'}`
+                : isPrs
+                  ? '没有符合审查筛选的 Pull Request'
+                  : '没有符合筛选条件的 Issue';
+              emptyEl.hidden = !(rows.length > 0 && !sectionVisible && (subfilter !== 'all' || Boolean(needle)));
+            }
+            const countEl = section.querySelector('.gh-count');
+            if (countEl) {
+              const visibleCount = rows.filter((row) => !row.hidden).length;
+              countEl.textContent =
+                subfilter === 'all' || rows.length === 0 ? String(rows.length) : `${visibleCount} / ${rows.length}`;
+            }
           }
         }
         for (const row of bodyEl.querySelectorAll('.gh-row')) {
@@ -10015,11 +10093,14 @@ function openGithubProjectModal() {
           row.hidden = Boolean(needle) && !githubDashboardItemMatches({ title: row.textContent }, needle);
         }
         if (emptyEl) emptyEl.hidden = !needle || visibleRows > 0;
-        bodyEl.classList.toggle('is-filtering', dashboardView !== 'all' || Boolean(needle));
+        bodyEl.classList.toggle(
+          'is-filtering',
+          dashboardView !== 'all' || Boolean(needle) || normalizedPrReviewFilter !== 'all' || normalizedIssueFilter !== 'all',
+        );
         if (dashboardContextEl) {
           const hasResults = lastData?.authenticated && lastData.github;
           dashboardContextEl.textContent = hasResults
-            ? `${stats.prs} PR · ${stats.issues} Issue · ${stats.runningRuns} 运行中 · ${stats.failedRuns} 失败${actionsStatus !== 'all' ? ` · Actions ${githubActionsStatusLabel(actionsStatus)}` : ''}${needle || dashboardView !== 'all' ? ` · 当前显示 ${visibleRows} 项` : ''}`
+            ? `${stats.prs} PR · ${stats.issues} Issue · ${stats.runningRuns} 运行中 · ${stats.failedRuns} 失败${actionsStatus !== 'all' ? ` · Actions ${githubActionsStatusLabel(actionsStatus)}` : ''}${normalizedPrReviewFilter !== 'all' ? ` · PR ${githubPrReviewFilterLabel(normalizedPrReviewFilter)}` : ''}${normalizedIssueFilter !== 'all' ? ` · Issue ${githubIssueFilterLabel(normalizedIssueFilter)}` : ''}${needle || dashboardView !== 'all' ? ` · 当前显示 ${visibleRows} 项` : ''}`
             : lastData?.authenticated === false
               ? '登录 GitHub CLI 后显示完整项目数据'
               : '本地 Git 状态与提交历史';
@@ -10470,6 +10551,8 @@ function openGithubProjectModal() {
               commits: lastCommits,
               commitsError,
               actionsStatus,
+              prReviewFilter,
+              issueFilter,
             });
             renderDashboardBody();
           } else {
@@ -10505,6 +10588,20 @@ function openGithubProjectModal() {
         load(true);
       });
       bodyEl.addEventListener('change', async (event) => {
+        const issueFilterSelect = event.target.closest('#gh-issue-filter');
+        if (issueFilterSelect) {
+          issueFilter = normalizeGithubIssueFilter(issueFilterSelect.value);
+          issueFilterSelect.value = issueFilter;
+          renderDashboardBody();
+          return;
+        }
+        const prFilterSelect = event.target.closest('#gh-pr-review-filter');
+        if (prFilterSelect) {
+          prReviewFilter = normalizeGithubPrReviewFilter(prFilterSelect.value);
+          prFilterSelect.value = prReviewFilter;
+          renderDashboardBody();
+          return;
+        }
         const statusSelect = event.target.closest('#gh-actions-status');
         if (!statusSelect) return;
         actionsStatus = normalizeGithubActionsStatus(statusSelect.value);

@@ -348,6 +348,12 @@ test('describeProjectGithub summarizes git status, commit, repo info, PRs and Ac
             isDraft: true,
             author: { login: 'alice' },
             headRefName: 'fix-tests',
+            labels: [{ name: 'bug' }, { name: 'ui' }],
+            reviewDecision: 'APPROVED',
+            additions: 10,
+            deletions: 2,
+            changedFiles: 2,
+            mergeable: 'MERGEABLE',
             updatedAt: '2026-01-02T01:00:00Z',
           },
         ]),
@@ -363,6 +369,8 @@ test('describeProjectGithub summarizes git status, commit, repo info, PRs and Ac
             url: 'https://github.com/octocat/Hello-World/issues/12',
             author: { login: 'bob' },
             labels: [{ name: 'documentation' }, { name: 'good first issue' }],
+            assignees: [{ login: 'carol' }, { login: 'dave' }],
+            milestone: { title: 'v1.0' },
             updatedAt: '2026-01-02T02:00:00Z',
           },
         ]),
@@ -419,6 +427,12 @@ test('describeProjectGithub summarizes git status, commit, repo info, PRs and Ac
         draft: true,
         author: 'alice',
         headBranch: 'fix-tests',
+        labels: ['bug', 'ui'],
+        reviewDecision: 'approved',
+        additions: 10,
+        deletions: 2,
+        changedFiles: 2,
+        mergeable: 'mergeable',
         updatedAt: '2026-01-02T01:00:00Z',
       },
     ]);
@@ -429,6 +443,8 @@ test('describeProjectGithub summarizes git status, commit, repo info, PRs and Ac
         url: 'https://github.com/octocat/Hello-World/issues/12',
         author: 'bob',
         labels: ['documentation', 'good first issue'],
+        assignees: ['carol', 'dave'],
+        milestone: 'v1.0',
         updatedAt: '2026-01-02T02:00:00Z',
       },
     ]);
@@ -462,6 +478,10 @@ test('describeProjectGithub summarizes git status, commit, repo info, PRs and Ac
         return limitIndex >= 0 && call.args[limitIndex + 1] === '20' && stateIndex >= 0 && call.args[stateIndex + 1] === 'closed';
       }),
     );
+    const prListCall = ghCalls.find((call) => call.args[0] === 'pr' && call.args[1] === 'list');
+    const issueListCall = ghCalls.find((call) => call.args[0] === 'issue' && call.args[1] === 'list');
+    assert.match(prListCall.args[prListCall.args.indexOf('--json') + 1], /reviewDecision,additions,deletions,changedFiles,mergeable/);
+    assert.match(issueListCall.args[issueListCall.args.indexOf('--json') + 1], /labels,assignees,milestone/);
     assert.deepEqual(normalizeGithubRunStatus('failure'), 'failure');
     assert.deepEqual(normalizeGithubRunStatus('success'), 'success');
     assert.deepEqual(normalizeGithubRunStatus('invalid'), 'all');
