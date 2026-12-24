@@ -425,7 +425,7 @@ const state = {
     terminalFontFamily: '',
     terminalLineHeight: 1.2,
     terminalTheme: 'dark',
-    terminalThemeFollowUi: false,
+    terminalThemeFollowUi: true,
     terminalCustomTheme: null,
     terminalCursorStyle: 'bar',
     terminalCursorBlink: true,
@@ -1149,7 +1149,8 @@ function applySettings(raw) {
     terminalFontFamily: normalizeTerminalFontFamily(raw.terminalFontFamily),
     terminalLineHeight: clampTerminalLineHeight(raw.terminalLineHeight),
     terminalTheme: normalizeTerminalTheme(raw.terminalTheme),
-    terminalThemeFollowUi: raw.terminalThemeFollowUi === true,
+    terminalThemeFollowUi:
+      raw.terminalThemeFollowUi === undefined ? true : raw.terminalThemeFollowUi === true,
     terminalCustomTheme: normalizeCustomTerminalThemeClient(raw.terminalCustomTheme),
     terminalCursorStyle: normalizeTerminalCursorStyle(raw.terminalCursorStyle),
     terminalCursorBlink: raw.terminalCursorBlink !== false,
@@ -13505,7 +13506,7 @@ function openSettingsModal(options = {}) {
           <h3 class="settings-title">外观</h3>
           <span class="magpie-badge" id="settings-ui-theme-badge">${uiThemeLabel}</span>
         </div>
-        <div class="window-hint">界面外观立即生效并保存，可用方向键在选项间切换；终端配色保持独立，可在「终端」分区启用跟随界面。</div>
+        <div class="window-hint">界面外观立即生效并保存，可用方向键在选项间切换；终端配色默认跟随界面外观，可在「终端」分区关闭并单独选择。</div>
         <div class="settings-theme-picker" role="radiogroup" aria-label="界面外观">
           ${uiThemeCard('light', '浅色', '明亮清透，适合日间')}
           ${uiThemeCard('dark', '深色', '低亮度深色界面')}
@@ -13634,7 +13635,7 @@ function openSettingsModal(options = {}) {
         </div>
         <label class="settings-check settings-check-card" for="settings-terminal-follow-ui">
           <input type="checkbox" id="settings-terminal-follow-ui" ${state.settings.terminalThemeFollowUi === true ? 'checked' : ''} />
-          <span class="settings-check-copy"><strong>终端配色跟随界面外观</strong><small>浅色界面使用浅色终端，深色界面使用深色终端；开启后无需单独选择配色主题</small></span>
+          <span class="settings-check-copy"><strong>终端配色跟随界面外观（默认开启）</strong><small>终端默认与浅色 / 深色界面保持一致；关闭后可单独选择终端主题</small></span>
         </label>
         <div class="settings-subpanel settings-theme-editor">
           <label class="form-label" for="settings-theme-json"><span>自定义主题 JSON</span><span class="hint">颜色键与可选 label；未填写的键沿用对应深浅基础主题</span></label>
@@ -13696,6 +13697,16 @@ function openSettingsModal(options = {}) {
       const settingsBodyEl = modal.querySelector('.modal-body');
       const settingsNavEl = modal.querySelector('.settings-nav');
       const settingsNavButtons = Array.from(modal.querySelectorAll('[data-settings-target]'));
+      const syncSettingsNavCue = () => {
+        if (!settingsNavEl) return;
+        const hasOverflow = settingsNavEl.scrollWidth > settingsNavEl.clientWidth + 1;
+        settingsNavEl.classList.toggle('is-scrollable', hasOverflow);
+        settingsNavEl.classList.toggle('is-at-start', settingsNavEl.scrollLeft <= 1);
+        settingsNavEl.classList.toggle(
+          'is-at-end',
+          settingsNavEl.scrollLeft + settingsNavEl.clientWidth >= settingsNavEl.scrollWidth - 1,
+        );
+      };
       for (const button of settingsNavButtons) {
         if (button.dataset.settingsTarget) button.setAttribute('aria-controls', button.dataset.settingsTarget);
       }
@@ -13717,6 +13728,7 @@ function openSettingsModal(options = {}) {
           } catch {
             // ignore scroll failures
           }
+          requestAnimationFrame(syncSettingsNavCue);
         }
       };
       const jumpToSettingsSection = (targetId) => {
@@ -13728,6 +13740,8 @@ function openSettingsModal(options = {}) {
       for (const button of settingsNavButtons) {
         button.addEventListener('click', () => jumpToSettingsSection(button.dataset.settingsTarget));
       }
+      settingsNavEl?.addEventListener('scroll', syncSettingsNavCue, { passive: true });
+      requestAnimationFrame(syncSettingsNavCue);
       if (settingsNavButtons[0]) setActiveSettingsNav(settingsNavButtons[0].dataset.settingsTarget);
       if (settingsBodyEl) {
         let navRaf = 0;

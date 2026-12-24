@@ -13211,3 +13211,40 @@ kbd {
     color: var(--text);
   }
 }
+
+/* Make horizontally scrollable settings navigation discoverable on narrow
+   windows without adding another control to the tab row. */
+@media (max-width: 760px) {
+  .modal:has(> .settings-nav) > .settings-nav.is-scrollable {
+    position: relative;
+  }
+
+  .modal:has(> .settings-nav) > .settings-nav.is-scrollable::before,
+  .modal:has(> .settings-nav) > .settings-nav.is-scrollable::after {
+    display: block;
+    content: '';
+    position: absolute;
+    z-index: 2;
+    top: 0;
+    bottom: 0;
+    width: 28px;
+    pointer-events: none;
+    opacity: 1;
+    transition: opacity 0.14s ease;
+  }
+
+  .modal:has(> .settings-nav) > .settings-nav.is-scrollable::before {
+    left: 0;
+    background: linear-gradient(90deg, var(--surface), transparent);
+  }
+
+  .modal:has(> .settings-nav) > .settings-nav.is-scrollable::after {
+    right: 0;
+    background: linear-gradient(270deg, var(--surface), transparent);
+  }
+
+  .modal:has(> .settings-nav) > .settings-nav.is-scrollable.is-at-start::before,
+  .modal:has(> .settings-nav) > .settings-nav.is-scrollable.is-at-end::after {
+    opacity: 0;
+  }
+}

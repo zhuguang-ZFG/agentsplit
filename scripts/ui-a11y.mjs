@@ -356,12 +356,21 @@ async function main() {
     // Stable appearance for screenshots: no blinking cursor, light UI, deterministic fonts/animations.
     await evaluate(
       cdp,
-      `import('/src/api.js').then((m) =>
-        m.apiFetch('/api/settings', {
+      `import('/src/api.js').then(async (m) => {
+        await m.apiFetch('/api/settings', {
           method: 'PUT',
           body: { terminalCursorBlink: false, terminalThemeFollowUi: false, uiTheme: 'light' },
-        }),
-      )`,
+        });
+        window.location.reload();
+        return true;
+      })`,
+    );
+    await waitForEval(
+      cdp,
+      `Boolean(document.getElementById('boot-overlay')?.hidden && document.querySelector('.xterm'))`,
+      Boolean,
+      25000,
+      'UI reload after deterministic settings',
     );
     await evaluate(
       cdp,

@@ -21,6 +21,7 @@ test('normalizeSettings fills defaults, clamps font size and coerces booleans', 
     commandNotifyEnabled: 0,
     commandNotifyThresholdMs: 500,
     terminalFontSize: 99,
+    terminalThemeFollowUi: false,
     magpieAutoStart: 0,
   });
   assert.deepEqual(normalized, {

@@ -219,7 +219,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   terminalFontFamily: '',
   terminalLineHeight: 1.2,
   terminalTheme: 'dark',
-  terminalThemeFollowUi: false,
+  terminalThemeFollowUi: true,
   terminalCustomTheme: null,
   terminalCursorStyle: 'bar',
   terminalCursorBlink: true,
