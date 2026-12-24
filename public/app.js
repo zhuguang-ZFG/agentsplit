@@ -18555,6 +18555,7 @@ async function connectAndStart() {
 
 function bindGlobalListeners() {
   els.sidebarToggle.addEventListener('click', toggleSidebar);
+  els.sidebarDrawerClose?.addEventListener('click', () => closeNarrowSidebarDrawer());
   els.railSettingsBtn?.addEventListener('click', () => openSettingsModal({}));
   for (const btn of document.querySelectorAll('[data-rail-section]')) {
     btn.addEventListener('click', () => jumpToRailSection(btn.dataset.railSection));
@@ -19073,6 +19074,7 @@ function cacheElements() {
     'sidebar',
     'sidebar-resizer',
     'sidebar-toggle',
+    'sidebar-drawer-close',
     'sidebar-panes',
     'agent-count',
     'sidebar-tools',
