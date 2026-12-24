@@ -817,7 +817,7 @@
           <thead><tr><th>发现</th><th>状态</th><th>落地内容</th></tr></thead>
           <tbody>
             <tr><td><strong>F-01 令牌分裂</strong></td><td><span class="pill ok">完成</span></td><td>新增 <code>tokens.css</code>（101 行）；<code>theme-dark.css</code> 从 1,222 行降至 88 行、组件级覆盖 301 → 0；终代组件硬编码色改为令牌；终端浅 / 深背景对齐令牌</td></tr>
-            <tr><td><strong>F-02 样式表多代叠加</strong></td><td><span class="pill fix">部分</span></td><td>令牌块已合并置顶；历史遗留的 392 个重复顶层选择器未做全量删除（需逐组件视觉回归，按 Phase 1 后续分批清理）</td></tr>
+            <tr><td><strong>F-02 样式表多代叠加</strong></td><td><span class="pill fix">部分</span></td><td>安全去重层已落地：删除被后续规则覆盖的声明 963 条、死选择器 111 个、整条规则 50 条；清理空行与空 at-rule、单声明规则单行化；<code>styles.css</code> 13,688 → 9,435 行（-31.1%），<code>!important</code> 19 → 5，组件 CSS 裸色值（#hex / 数值 rgb）836 处 / 788 行 → 0（固定色板令牌收进 <code>tokens.css</code>）；<code>theme-dark.css</code> 保持 88 行纯令牌覆盖。未合并跨代重复规则：剩余 252 个重复顶层选择器存在级联顺序依赖（移动声明会改变 <code>.btn</code> 变体等计算样式），需逐组件重写后分批合并</td></tr>
             <tr><td><strong>F-03 字号体系</strong></td><td><span class="pill ok">完成</span></td><td>字号 21 → 6 种（11 / 12 / 13 / 14 / 16 / 20px），字重 11 → 4 档；实测 6 个状态中 ≤10.5px 文本节点为 0</td></tr>
             <tr><td><strong>F-04 信息架构</strong></td><td><span class="pill ok">完成</span></td><td>侧栏移除「本机已安装工具」，改为底部「已安装 N 个工具 · 启动新 Agent」入口；rail 工具图标直达启动器；rail 顶部锚点 3 → 2；「更多」菜单 5 组 12 项 → 4 组 8 项，设置 / 帮助 / 引导入口去重</td></tr>
             <tr><td><strong>F-05 语义色与对比度</strong></td><td><span class="pill ok">完成</span></td><td>浅色 idle / unknown / danger 修订至 4.68 / 4.94 / 5.66:1；选中行改中性底 + 2px 强调左条；新增 <code>scripts/ui-contrast.mjs</code> 与 <code>npm run test:contrast</code> 门禁</td></tr>
@@ -827,7 +827,7 @@
           </tbody>
         </table>
       </div>
-      <p style="font-size:12px;color:var(--ink3);margin-top:12px">验证：<code>npm run test:contrast</code>、<code>npm run lint</code>、<code>npm run check</code>（559 项）、<code>npm test</code>（568 项，565 通过 / 3 跳过）、<code>npm run test:ui</code>、<code>npm run test:a11y</code>（axe 5 状态 0 违规 + win32 截图基线更新）全部通过。Linux 截图基线需在 Linux 环境执行 <code>npm run test:a11y -- --update</code> 同步（CI 以 <code>--skip-screens</code> 运行，不受影响）。</p>
+      <p style="font-size:12px;color:var(--ink3);margin-top:12px">验证：<code>npm run test:contrast</code>、<code>npm run lint</code>、<code>npm run check</code>（559 项）、<code>npm test</code>（568 项，565 通过 / 3 跳过）、<code>npm run test:ui</code>、<code>npm run test:a11y</code>（axe 5 状态 0 违规，8 张 win32 截图基线 0 像素差异）全部通过；CSS 去重另以 26 个主题 / 视口 / 辅助特性状态的逐元素计算样式快照比对（仅异步状态噪声）。Linux 截图基线需在 Linux 环境执行 <code>npm run test:a11y -- --update</code> 同步（CI 以 <code>--skip-screens</code> 运行，不受影响）。</p>
     </section>
 
     <footer>

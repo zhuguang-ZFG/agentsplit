@@ -194,7 +194,7 @@
 | 发现 | 状态 | 落地内容 |
 | --- | --- | --- |
 | F-01 | 完成 | 新增 `public/tokens.css`（101 行）作为唯一色值来源；`theme-dark.css` 从 1,222 行降至 88 行、组件级覆盖 301 → 0；终代组件硬编码色改为令牌；终端浅 / 深背景对齐令牌 |
-| F-02 | 部分 | 令牌块合并置顶；历史遗留的 392 个重复顶层选择器未全量删除（需逐组件视觉回归，按 Phase 1 后续分批清理） |
+| F-02 | 部分（安全去重层已落地） | 级联去重：删除被后续规则覆盖的声明 963 条、死选择器 111 个、整条规则 50 条；清理多余空行与空 at-rule，单声明规则单行化；`styles.css` 13,688 → 9,435 行（-31.1%），`!important` 19 → 5（[hidden] / 全局 reduced-motion / forced-colors 焦点与 xterm）；组件 CSS 裸色值（#hex / 数值 rgb）836 处 / 788 行 → 0，固定色板收进 `tokens.css`（101 → 222 行，`--c-*` 与 `--c-*-rgb` 令牌，双主题恒定值保持像素等价）；`theme-dark.css` 保持 88 行纯令牌覆盖。未做跨代规则合并：剩余 252 个重复顶层选择器存在级联顺序依赖（移动声明会改变 `.btn` 变体等计算结果），需按组件重写后逐批合并 |
 | F-03 | 完成 | 字号 21 → 6 种（11 / 12 / 13 / 14 / 16 / 20px），字重 11 → 4 档；实测 6 个状态中 ≤10.5px 文本节点为 0 |
 | F-04 | 完成 | 侧栏移除「本机已安装工具」，改为底部「已安装 N 个工具 · 启动新 Agent」入口；rail 工具图标直达启动器，顶部锚点 3 → 2；「更多」菜单 5 组 12 项 → 4 组 8 项，设置 / 帮助 / 引导入口去重 |
 | F-05 | 完成 | 浅色 idle / unknown / danger 修订至 4.68 / 4.94 / 5.66:1；选中行改中性底 + 2px 强调左条；新增 `scripts/ui-contrast.mjs` 与 `npm run test:contrast` |
@@ -202,7 +202,7 @@
 | F-07 | 完成 | 广播菜单提示改「未开启」；工具清单无版本时显示「—」；窗格计数静态 title 改运行时描述；README 注明桌面端默认上限 12 |
 | F-08 | 完成 | 圆角收敛为 6 档令牌（字面量 18 → 1），过渡时长收敛为 3 档动效令牌；定义 z-index 分层令牌 |
 
-验证：`npm run test:contrast`、`npm run lint`、`npm run check`（559 项）、`npm test`（568 项，565 通过 / 3 跳过）、`npm run test:ui`、`npm run test:a11y`（axe 5 状态 0 违规 + win32 截图基线更新）全部通过。Linux 截图基线需在 Linux 环境执行 `npm run test:a11y -- --update` 同步（CI 以 `--skip-screens` 运行，不受影响）。
+验证：`npm run test:contrast`、`npm run lint`、`npm run check`（559 项）、`npm test`（568 项，565 通过 / 3 跳过）、`npm run test:ui`、`npm run test:a11y`（axe 5 状态 0 违规，8 张 win32 截图基线 0 像素差异）全部通过。CSS 去重另以 26 个主题 / 视口 / 辅助特性状态的逐元素计算样式快照比对（仅异步状态噪声）。Linux 截图基线需在 Linux 环境执行 `npm run test:a11y -- --update` 同步（CI 以 `--skip-screens` 运行，不受影响）。
 
 ## 附：实测数据来源
 
