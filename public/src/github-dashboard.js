@@ -16,6 +16,11 @@ export function normalizeGithubDashboardState(value) {
   return value === 'closed' || value === 'all' ? value : 'open';
 }
 
+export function githubDashboardStateLabel(value) {
+  const state = normalizeGithubDashboardState(value);
+  return state === 'closed' ? '已关闭的' : state === 'all' ? '全部' : '打开的';
+}
+
 export function moveGithubDashboardView(value, key) {
   const current = normalizeGithubDashboardView(value);
   const index = VIEWS.findIndex((item) => item.id === current);

@@ -77,6 +77,7 @@ import {
   GITHUB_DASHBOARD_VIEWS,
   githubDashboardItemMatches,
   githubDashboardStats,
+  githubDashboardStateLabel,
   moveGithubDashboardView,
   normalizeGithubDashboardState,
   normalizeGithubDashboardView,
@@ -8459,12 +8460,12 @@ function renderGithubProjectData(data, { commits = [], commitsError = '' } = {})
     </div>
     ${commitsSection}
     <div class="gh-section" data-gh-dashboard-section="prs">
-      <div class="gh-section-head"><span>打开的 Pull Request</span><span class="gh-section-actions">${data.authenticated ? '<button class="link-btn" type="button" data-pr-create>新建 PR</button>' : ''}<span class="gh-count">${prs.length}</span></span></div>
+      <div class="gh-section-head"><span data-gh-list-state-label>打开的 Pull Request</span><span class="gh-section-actions">${data.authenticated ? '<button class="link-btn" type="button" data-pr-create>新建 PR</button>' : ''}<span class="gh-count">${prs.length}</span></span></div>
       <div class="gh-list">${prHtml}</div>
     </div>
     <div class="gh-section" data-gh-dashboard-section="issues">
       <div class="gh-section-head">
-        <span>打开的 Issue</span>
+        <span data-gh-list-state-label>打开的 Issue</span>
         <span class="gh-section-actions">${data.authenticated ? '<button class="link-btn" type="button" data-issue-create>新建 Issue</button>' : ''}<span class="gh-count">${issues.length}</span></span>
       </div>
       <div class="gh-list">${issueHtml}</div>
@@ -9957,6 +9958,10 @@ function openGithubProjectModal() {
       const renderDashboardBody = () => {
         const stats = githubDashboardStats(lastData);
         const tabCounts = { all: stats.prs + stats.issues + stats.runs + lastCommits.length, prs: stats.prs, issues: stats.issues, actions: stats.runs, commits: lastCommits.length };
+        const stateLabel = githubDashboardStateLabel(dashboardState);
+        for (const section of bodyEl.querySelectorAll('[data-gh-list-state-label]')) {
+          section.textContent = `${stateLabel} ${section.closest('[data-gh-dashboard-section]')?.dataset.ghDashboardSection === 'issues' ? 'Issue' : 'Pull Request'}`;
+        }
         bodyEl.setAttribute('aria-labelledby', `gh-dashboard-tab-${dashboardView}`);
         for (const tab of dashboardTabs) {
           const active = tab.dataset.ghView === dashboardView;

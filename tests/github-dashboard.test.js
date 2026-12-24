@@ -4,6 +4,7 @@ import {
   GITHUB_DASHBOARD_VIEWS,
   githubDashboardItemMatches,
   githubDashboardStats,
+  githubDashboardStateLabel,
   moveGithubDashboardView,
   normalizeGithubDashboardState,
   normalizeGithubDashboardView,
@@ -21,6 +22,13 @@ test('GitHub dashboard state filter accepts open, closed, and all only', () => {
   assert.equal(normalizeGithubDashboardState('all'), 'all');
   assert.equal(normalizeGithubDashboardState('invalid'), 'open');
   assert.equal(normalizeGithubDashboardState(null), 'open');
+});
+
+test('GitHub dashboard status labels follow open, closed, and all filters', () => {
+  assert.equal(githubDashboardStateLabel('open'), '打开的');
+  assert.equal(githubDashboardStateLabel('closed'), '已关闭的');
+  assert.equal(githubDashboardStateLabel('all'), '全部');
+  assert.equal(githubDashboardStateLabel('invalid'), '打开的');
 });
 
 test('GitHub dashboard tabs navigate with wrapping arrow keys and Home/End', () => {
