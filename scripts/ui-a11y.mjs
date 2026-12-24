@@ -237,9 +237,7 @@ function formatViolations(violations) {
 
 async function openOverlay(cdp, kind) {
   if (kind === 'settings') {
-    await evaluate(cdp, `document.getElementById('app-menu-btn').click()`);
-    await wait(120);
-    await evaluate(cdp, `document.querySelector('[data-app-action="settings"]')?.click()`);
+    await evaluate(cdp, `document.getElementById('rail-settings-btn').click()`);
     await waitForEval(cdp, `Boolean(document.getElementById('settings-ui-theme'))`, Boolean, 5000, 'settings modal');
   } else if (kind === 'palette') {
     await evaluate(cdp, `document.getElementById('command-btn').click()`);

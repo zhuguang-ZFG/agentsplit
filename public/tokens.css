@@ -1,0 +1,101 @@
+/* AgentSplit design tokens — single source of truth for colour, type, radius,
+   elevation, motion and layering. Loaded before styles.css. Themes only
+   override tokens (see theme-dark.css); component rules must reference these
+   variables instead of hard-coded colours. */
+
+:root {
+  color-scheme: light;
+
+  --font-ui: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'Cascadia Mono', 'Cascadia Code', Consolas, 'SF Mono', ui-monospace, monospace;
+
+  /* Surfaces — warm paper */
+  --bg: #f2f0ea;
+  --bg-elevated: #fffefb;
+  --surface: #fbfaf7;
+  --surface-2: #f5f3ee;
+  --surface-3: #e9e6df;
+  --field-bg: #fffefb;
+  --terminal-bg: #fbfaf7;
+
+  /* Ink */
+  --text: #1f1d1a;
+  --text-dim: #4a463f;
+  --text-faint: #6a6459;
+  --on-accent: #ffffff;
+
+  /* Lines */
+  --border: rgba(31, 29, 26, 0.13);
+  --border-strong: rgba(31, 29, 26, 0.24);
+
+  /* Interactive accent */
+  --accent: #1d4f91;
+  --accent-strong: #153c70;
+  --accent-soft: rgba(29, 79, 145, 0.09);
+  --accent-rgb: 29, 79, 145;
+  --indigo: #1d4f91;
+  --primary-bg: #23211d;
+  --primary-bg-hover: #34312b;
+  --primary-fg: #fbfaf7;
+  --focus-ring: 0 0 0 2px rgba(29, 79, 145, 0.32);
+
+  /* Status — every value is >= 4.5:1 on --bg and --surface */
+  --working: #1a56db;
+  --blocked: #8f5307;
+  --idle: #0f7a55;
+  --unknown: #5c687d;
+  --exited: #b3263a;
+  --danger: #b3263a;
+  --warning: #8f5307;
+  --success: #0f6b48;
+  --info: #1a6b9e;
+  --violet: #5a45c9;
+  --success-rgb: 15, 107, 72;
+  --danger-rgb: 179, 38, 58;
+  --warning-rgb: 143, 83, 7;
+  --info-rgb: 26, 107, 158;
+  --warning-soft: #fff8ed;
+  --danger-soft: #fff5f6;
+  --success-soft: #eef9f3;
+  --info-soft: #eef5fb;
+
+  /* Brand */
+  --brand-gradient: linear-gradient(135deg, #4f6bd8 0%, #2f4bb5 100%);
+
+  /* Type scale — 11 / 12 / 13 / 14 / 16 / 20 only */
+  --text-caption: 11px;
+  --text-secondary: 12px;
+  --text-body: 13px;
+  --text-subtitle: 14px;
+  --text-title: 16px;
+  --text-display: 20px;
+
+  /* Radius — 4 / 6 / 8 / 12 / 16 / pill */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 999px;
+  --radius: 8px;
+  --radius-control: 6px;
+  --radius-card: 12px;
+
+  /* Elevation */
+  --shadow-card: 0 1px 2px rgba(20, 20, 18, 0.05);
+  --shadow-float: 0 14px 36px -14px rgba(20, 20, 18, 0.28), 0 2px 6px rgba(20, 20, 18, 0.08);
+  --shadow-panel: 0 1px 2px rgba(20, 20, 18, 0.04), 0 10px 26px -20px rgba(20, 20, 18, 0.18);
+
+  /* Motion */
+  --motion-fast: 120ms;
+  --motion-base: 160ms;
+  --motion-slow: 220ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Layering */
+  --z-sticky: 10;
+  --z-dropdown: 100;
+  --z-modal: 300;
+  --z-toast: 400;
+  --z-boot: 500;
+}

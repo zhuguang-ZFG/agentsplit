@@ -206,9 +206,7 @@ async function main() {
     const pageApi = (pathname, transform = '') =>
       `import('/src/api.js').then((m) => m.apiFetch(${JSON.stringify(pathname)})${transform})`;
     // Settings persistence through the real settings modal and server API.
-    await evaluate(cdp, `document.getElementById('app-menu-btn').click()`);
-    await wait(120);
-    await evaluate(cdp, `document.querySelector('[data-app-action="settings"]')?.click()`);
+    await evaluate(cdp, `document.getElementById('rail-settings-btn').click()`);
     await waitForEval(cdp, `Boolean(document.getElementById('settings-font-size'))`, Boolean, 5000, 'settings modal');
     const settingsBefore = await evaluate(cdp, pageApi('/api/settings', '.then((d) => d.settings)'));
     const wantedFont = settingsBefore.terminalFontSize === 17 ? 18 : 17;
@@ -238,9 +236,7 @@ async function main() {
     );
     await evaluate(cdp, `document.querySelector('.modal [data-modal-close]')?.click()`);
     await waitForEval(cdp, `document.querySelectorAll('.modal').length`, (n) => n === 0, 3000, 'settings modal closed');
-    await evaluate(cdp, `document.getElementById('app-menu-btn').click()`);
-    await wait(120);
-    await evaluate(cdp, `document.querySelector('[data-app-action="settings"]')?.click()`);
+    await evaluate(cdp, `document.getElementById('rail-settings-btn').click()`);
     const reopenedSettings = await waitForEval(
       cdp,
       `(() => {

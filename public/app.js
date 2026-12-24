@@ -595,12 +595,6 @@ function atPaneLimit() {
   return activePanes().length >= state.maxPanes;
 }
 
-function runningPaneCount() {
-  let count = 0;
-  for (const pane of activePanes()) if (pane.running) count++;
-  return count;
-}
-
 function statusInfo(meta) {
   if (meta.status === 'exited' || (!meta.running && meta.status !== 'blocked' && meta.status !== 'working')) {
     return {
@@ -5675,13 +5669,13 @@ function renderSidebar() {
         <button class="tool-row" type="button" data-tool-id="${esc(tool.id)}" ${full ? 'disabled' : ''} title="${esc(tooltip)}">
           <span class="tool-glyph" style="--agent-color:${esc(tool.color)}">${esc(tool.glyph)}</span>
           <span class="tool-name">${esc(tool.name)}</span>
-          <span class="tool-cmd ${updateAvailable ? 'has-update' : ''}">${esc(versionLabel || tool.command || '')}${updateAvailable ? ' ↑' : ''}</span>
+          <span class="tool-cmd ${updateAvailable ? 'has-update' : ''}">${esc(versionLabel || '—')}${updateAvailable ? ' ↑' : ''}</span>
           <span class="tool-plus">＋</span>
         </button>`;
       })
       .join('');
   }
-  if (state.sidebarToolsHtml !== toolsHtml) {
+  if (els.sidebarTools && state.sidebarToolsHtml !== toolsHtml) {
     state.sidebarToolsHtml = toolsHtml;
     els.sidebarTools.innerHTML = toolsHtml;
   }
@@ -6110,7 +6104,6 @@ function closeNarrowSidebarDrawer({ restoreFocus = true } = {}) {
 const RAIL_SECTIONS = [
   { id: 'sidebar-section-agents' },
   { id: 'sidebar-section-files', opensFiles: true },
-  { id: 'sidebar-section-tools' },
 ];
 let railScrollLockUntil = 0;
 
@@ -7816,7 +7809,6 @@ function showAppMenuAt(anchor, kind) {
 
 function openPaneMenu(anchor) {
   const paneId = state.focusedPaneId && state.panes.has(state.focusedPaneId) ? state.focusedPaneId : null;
-  const running = runningPaneCount();
   const broadcasting = Boolean(state.broadcast && state.broadcastTargets.length);
   els.appMenu.innerHTML = `
     <div class="menu-label">窗格管理</div>
@@ -7826,7 +7818,7 @@ function openPaneMenu(anchor) {
     <button class="menu-item" type="button" data-app-action="equalize-layout" ${activePanes().length > 1 ? '' : 'disabled'}>等分全部窗格</button>
     <button class="menu-item" type="button" data-app-action="templates">布局模板…</button>
     <div class="menu-sep"></div>
-    <button class="menu-item" type="button" data-app-action="broadcast">${broadcasting ? '调整广播范围…' : '广播输入…'}<span class="shortcut">${broadcasting ? `${state.broadcastTargets.length} 个接收中` : `${running} 个运行中`}</span></button>
+    <button class="menu-item" type="button" data-app-action="broadcast">${broadcasting ? '调整广播范围…' : '广播输入…'}<span class="shortcut">${broadcasting ? `${state.broadcastTargets.length} 个接收中` : '未开启'}</span></button>
     ${broadcasting ? '<button class="menu-item" type="button" data-app-action="broadcast-off">关闭广播</button>' : ''}
     ${paneId ? '<div class="menu-sep"></div><button class="menu-item" type="button" data-app-action="close-pane">关闭当前窗格</button>' : ''}`;
   showAppMenuAt(anchor, 'pane');
@@ -7850,13 +7842,8 @@ function openMoreMenu(anchor) {
     <button class="menu-item" type="button" data-app-action="agent-manager">Agent 管理…</button>
     <button class="menu-item" type="button" data-app-action="agent-versions">版本与更新…<span class="menu-badge" ${agentUpdatesAvailableCount() > 0 ? '' : 'hidden'}>${agentUpdatesAvailableCount() > 0 ? `${agentUpdatesAvailableCount()} 可更新` : ''}</span></button>
     <div class="menu-sep"></div>
-    <div class="menu-label">窗口与设置</div>
-    <button class="menu-item" type="button" data-app-action="window">窗口与缩放 / Magpie…</button>
-    <button class="menu-item" type="button" data-app-action="settings">设置…</button>
-    <div class="menu-sep"></div>
-    <div class="menu-label">帮助</div>
-    <button class="menu-item" type="button" data-app-action="onboarding">新手引导</button>
-    <button class="menu-item" type="button" data-app-action="help">帮助与操作说明</button>`;
+    <div class="menu-label">窗口与网关</div>
+    <button class="menu-item" type="button" data-app-action="window">窗口与缩放 / Magpie…</button>`;
   showAppMenuAt(anchor, 'more');
 }
 
@@ -20571,6 +20558,8 @@ function bindGlobalListeners() {
   els.sessionsDiagnosticsBtn?.addEventListener('click', openSessionsDiagnosticsModal);
   els.newPaneBtn.addEventListener('click', () => openLaunchModal());
   els.emptyNewBtn.addEventListener('click', () => openLaunchModal());
+  document.getElementById('rail-tools-btn')?.addEventListener('click', () => openLaunchModal());
+  document.getElementById('sidebar-tools-link')?.addEventListener('click', () => openLaunchModal());
   els.emptyPickBtn?.addEventListener('click', openProjectPickerFromTopbar);
   els.emptyGuideBtn?.addEventListener('click', () => showOnboardingModal({ force: true }));
   els.helpBtn.addEventListener('click', openHelpModal);
@@ -21010,7 +20999,6 @@ function cacheElements() {
     'sidebar-drawer-close',
     'sidebar-panes',
     'agent-count',
-    'sidebar-tools',
     'tool-count',
     'project-search-input',
     'project-search-case',

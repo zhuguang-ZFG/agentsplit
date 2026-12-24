@@ -7,6 +7,7 @@
     <title>AgentSplit</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/vendor/xterm.css" />
+    <link rel="stylesheet" href="/tokens.css" />
     <link rel="stylesheet" href="/styles.css" />
     <link rel="stylesheet" href="/theme-dark.css" />
   </head>
@@ -39,7 +40,7 @@
               <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
             </svg>
           </button>
-          <button class="icon-btn rail-nav-btn" type="button" data-rail-section="sidebar-section-tools" title="本机已安装工具" aria-label="跳转到本机已安装工具">
+          <button id="rail-tools-btn" class="icon-btn rail-nav-btn" type="button" title="启动新 Agent" aria-label="启动新 Agent">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path>
             </svg>
@@ -96,7 +97,7 @@
             <path d="M12 4v16M12 12h9"></path>
           </svg>
           <span class="topbar-pane-label">窗格</span>
-          <span id="pane-counter" class="pane-counter" title="窗格数量（最多 6 个）">0 / 6</span>
+          <span id="pane-counter" class="pane-counter" title="当前窗格数量与上限">0 / 6</span>
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
         </button>
 
@@ -161,15 +162,13 @@
                 <div id="project-tree" class="project-tree"><div class="project-empty">展开后读取工程文件…</div></div>
               </div>
             </section>
-            <section class="side-section" id="sidebar-section-tools">
-              <div class="side-head">
-                <span>本机已安装工具</span>
-                <span class="side-count" id="tool-count">0</span>
-              </div>
-              <div id="sidebar-tools" class="sidebar-tools"></div>
-            </section>
           </div>
-          <div class="sidebar-foot"><span class="auto-dot"></span><span>自动识别 · 进程树 + 屏幕规则</span></div>
+          <div class="sidebar-foot">
+            <button id="sidebar-tools-link" class="sidebar-tools-link" type="button" title="打开启动器选择工具">
+              <span class="auto-dot"></span>
+              <span>已安装 <span id="tool-count">0</span> 个工具 · 启动新 Agent</span>
+            </button>
+          </div>
           <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧栏宽度" aria-controls="sidebar" aria-valuemin="220" aria-valuemax="480" aria-valuenow="252" aria-valuetext="252 像素" tabindex="0" title="拖动调整侧栏宽度（双击重置，方向键微调）"></div>
         </aside>
 

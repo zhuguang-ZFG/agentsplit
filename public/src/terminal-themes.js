@@ -7,12 +7,12 @@ import {
 export const TERMINAL_THEMES = {
   dark: {
     label: '深色（默认）',
-    background: '#0c0e13',
+    background: '#161513',
     theme: {
-      background: '#0c0e13',
-      foreground: '#e6e8ee',
-      cursor: '#818cf8',
-      cursorAccent: '#0c0e13',
+      background: '#161513',
+      foreground: '#ece8df',
+      cursor: '#8fb0e3',
+      cursorAccent: '#161513',
       selectionBackground: 'rgba(110, 123, 242, 0.3)',
       selectionInactiveBackground: 'rgba(255, 255, 255, 0.14)',
       scrollbarSliderBackground: 'rgba(255, 255, 255, 0.14)',
@@ -124,12 +124,12 @@ export const TERMINAL_THEMES = {
   },
   light: {
     label: '浅色',
-    background: '#fbfbf8',
+    background: '#fbfaf7',
     theme: {
-      background: '#fbfbf8',
-      foreground: '#1f2933',
-      cursor: '#0969da',
-      cursorAccent: '#fbfbf8',
+      background: '#fbfaf7',
+      foreground: '#1f1d1a',
+      cursor: '#1d4f91',
+      cursorAccent: '#fbfaf7',
       selectionBackground: 'rgba(9, 105, 218, 0.2)',
       selectionInactiveBackground: 'rgba(9, 105, 218, 0.11)',
       scrollbarSliderBackground: 'rgba(15, 23, 42, 0.2)',

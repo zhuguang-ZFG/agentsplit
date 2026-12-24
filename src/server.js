@@ -2726,6 +2726,7 @@ export async function startServer(options = {}) {
       }
       if (
         pathname === '/app.js' ||
+        pathname === '/tokens.css' ||
         pathname === '/styles.css' ||
         pathname === '/theme-dark.css' ||
         pathname === '/favicon.svg'

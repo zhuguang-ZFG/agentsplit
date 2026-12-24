@@ -33,6 +33,7 @@
     "pack:linux": "electron-builder --linux --dir --publish never",
     "test:ui": "node scripts/ui-smoke.mjs",
     "test:a11y": "node scripts/ui-a11y.mjs",
+    "test:contrast": "node scripts/ui-contrast.mjs",
     "dist": "electron-builder --win nsis --publish never",
     "dist:mac": "electron-builder --mac dmg zip --publish never",
     "dist:mac:all": "electron-builder --mac dmg zip --x64 --arm64 --publish never",
