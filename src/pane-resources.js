@@ -52,19 +52,31 @@ export function normalizeUsageMap(raw) {
   return map;
 }
 
-export function paneTreePids(snapshot, rootPid) {
+export function createProcessChildrenIndex(snapshot) {
+  const children = new Map();
+  for (const proc of snapshot?.values?.() || []) {
+    const pid = Number(proc?.pid);
+    if (!Number.isFinite(pid) || pid <= 0) continue;
+    const ppid = Number(proc.ppid);
+    if (!Number.isFinite(ppid) || ppid <= 0) continue;
+    let siblings = children.get(ppid);
+    if (!siblings) {
+      siblings = [];
+      children.set(ppid, siblings);
+    }
+    siblings.push(pid);
+  }
+  return children;
+}
+
+export function paneTreePids(snapshot, rootPid, childrenIndex = null) {
   const pids = new Set();
   const root = Number(rootPid);
   if (!Number.isFinite(root) || root <= 0) return pids;
-  const children = new Map();
-  for (const proc of snapshot?.values?.() || []) {
-    if (!proc || !proc.pid) continue;
-    if (!children.has(proc.ppid)) children.set(proc.ppid, []);
-    children.get(proc.ppid).push(proc.pid);
-  }
+  const children = childrenIndex || createProcessChildrenIndex(snapshot);
   const queue = [root];
-  while (queue.length) {
-    const pid = queue.shift();
+  for (let index = 0; index < queue.length; index += 1) {
+    const pid = queue[index];
     if (pids.has(pid)) continue;
     pids.add(pid);
     for (const child of children.get(pid) || []) queue.push(child);
@@ -77,7 +89,7 @@ export function paneTreePids(snapshot, rootPid) {
  * normalized to one core (100% = one fully used logical core), matching how
  * Windows Task Manager reports per-process CPU for single-thread workloads.
  */
-export function aggregatePaneResources({ panes, snapshot, usage, previous, now, cpuCount }) {
+export function aggregatePaneResources({ panes, snapshot, usage, previous, now, cpuCount, children: providedChildren }) {
   const usageMap = normalizeUsageMap(usage);
   const prevMap = previous instanceof Map ? previous : new Map();
   const wallMs = now - (prevMap.__at || 0);
@@ -85,9 +97,10 @@ export function aggregatePaneResources({ panes, snapshot, usage, previous, now, 
   const result = {};
   const next = new Map();
   next.__at = now;
+  const children = providedChildren || createProcessChildrenIndex(snapshot);
   for (const pane of panes || []) {
     if (!pane || !pane.id) continue;
-    const pids = paneTreePids(snapshot, pane.pid);
+    const pids = paneTreePids(snapshot, pane.pid, children);
     let memoryBytes = 0;
     let cpuSeconds = 0;
     let processCount = 0;

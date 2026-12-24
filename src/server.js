@@ -103,7 +103,7 @@ import {
   readProjectWorkspaces,
   saveProjectWorkspace,
 } from './project-workspaces.js';
-import { aggregatePaneResources, paneTreePids } from './pane-resources.js';
+import { aggregatePaneResources, createProcessChildrenIndex, paneTreePids } from './pane-resources.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(MODULE_DIR, '../public');
@@ -996,9 +996,10 @@ export async function startServer(options = {}) {
             resourceRequest = (async () => {
               const panes = manager.listPanes();
               const snapshot = manager.sampler?.getSnapshot?.() || new Map();
+              const children = createProcessChildrenIndex(snapshot);
               const pids = new Set();
               for (const pane of panes) {
-                for (const pid of paneTreePids(snapshot, pane.pid)) pids.add(pid);
+                for (const pid of paneTreePids(snapshot, pane.pid, children)) pids.add(pid);
               }
               let usage = new Map();
               if (manager.sampler?.queryUsage) {
@@ -1017,6 +1018,7 @@ export async function startServer(options = {}) {
                 previous: resourcePrevious,
                 now,
                 cpuCount: os.cpus().length,
+                children,
               });
               resourcePrevious = aggregated.next;
               const payload = { at: now, panes: aggregated.panes };

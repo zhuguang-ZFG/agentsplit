@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   aggregatePaneResources,
+  createProcessChildrenIndex,
   normalizeUsageMap,
   paneTreePids,
   parseCpuTimeSeconds,
@@ -28,6 +29,36 @@ test('parsePosixUsage and normalizeUsageMap parse both platforms', () => {
     cpuSeconds: 2,
     memoryBytes: 8192,
   });
+});
+
+test('paneTreePids and aggregation honor a supplied shared process index', () => {
+  const snapshot = new Map([
+    [10, { pid: 10, ppid: 1 }],
+    [11, { pid: 11, ppid: 10 }],
+    [12, { pid: 12, ppid: 11 }],
+    [20, { pid: 20, ppid: 1 }],
+  ]);
+  const children = createProcessChildrenIndex(snapshot);
+  assert.deepEqual(Array.from(paneTreePids(snapshot, 10, children)).sort((a, b) => a - b), [10, 11, 12]);
+  assert.deepEqual(Array.from(paneTreePids(snapshot, 20, children)), [20]);
+
+  const supplied = new Map([[10, [11]], [20, []]]);
+  assert.deepEqual(Array.from(paneTreePids(snapshot, 10, supplied)), [10, 11]);
+  const aggregated = aggregatePaneResources({
+    panes: [{ id: 'p1', pid: 10, running: true }],
+    snapshot,
+    usage: new Map([
+      [10, { pid: 10, cpuSeconds: 1, memoryBytes: 100 }],
+      [11, { pid: 11, cpuSeconds: 2, memoryBytes: 200 }],
+      [12, { pid: 12, cpuSeconds: 3, memoryBytes: 300 }],
+    ]),
+    previous: new Map(),
+    now: 1000,
+    cpuCount: 1,
+    children: supplied,
+  });
+  assert.equal(aggregated.panes.p1.processCount, 2);
+  assert.equal(aggregated.panes.p1.memoryBytes, 300);
 });
 
 test('paneTreePids follows descendants and aggregatePaneResources computes CPU/memory', () => {
