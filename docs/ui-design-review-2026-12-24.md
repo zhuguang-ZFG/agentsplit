@@ -216,6 +216,14 @@
 - 弹窗补漏（更多菜单 / 命令面板入口）：`运行工程脚本` 的 `.script-row` 去掉遗留深色半透明底 `rgba(navy-975, .35)` 改用 `var(--surface-2)`（修复浅色主题 18 处对比度，最低 2.4:1）；`Git Worktree` 的 `.wt-badge.is-current / .is-warn` 改引 `--accent-soft/--accent-strong` 与 `--warning` 令牌（1.36:1 → ≥ 4.5:1）；`窗口与缩放` 的 `.magpie-model-list` 加 `tabindex="0" role="group" aria-label` 支持键盘滚动；`快速打开` 与 `命令面板` 在 `role="listbox"` 容器内渲染 `role="status"` 空态的 `aria-required-children` critical 违规改为空/加载态移除 listbox 角色、有结果时恢复。
 - axe 审计扩展到更多菜单 / 命令面板弹出的 10 余个弹窗（运行脚本、Worktree、GitHub 工程/通知、Agent 管理/版本、窗口与缩放、广播、帮助、片段库、布局模板、快速打开、分支、提交历史、Magpie 管理，浅/深主题）全部 0 违规。
 
+### 2026-12-25 视觉现代化刷新
+
+- **双主题重调**：浅色升级为「暖瓷」层次（`#f3f1ec` 画布 / `#fcfbf8` 面板 / 白色输入底，`--text #1b1916`、`--text-dim #514c43`、`--text-faint #6b6458`），深色由暖炭改为「午夜石板」（`#0d0f14` 画布 / `#14171f` 面板 / `#1b1f2a` 二级 / `#252a38` 选中）；强调色改为靛蓝 `--accent #2453b8`（浅）/ `#8fb4ff`（深），新增 `--accent-bright`、`--primary-grad` 蓝紫渐变主按钮与 `--primary-shadow` 光晕，`--brand-gradient` 同步。
+- **层次令牌**：新增 `--surface-glass`（顶栏 / 侧栏 / 菜单 / Toast 毛玻璃）、`--surface-grad`（卡片渐变）、`--app-bg`（画布径向光晕 + 渐变）、`--scrim`（弹窗 / 启动遮罩）；圆角收敛为 6 / 8 / 10 / 14 / 18 / pill；阴影升级为三层浮起（`--shadow-card / --shadow-panel / --shadow-float`）。终端深色主题背景 / 光标 / 前景对齐新令牌（`#0d0f14` / `#8fb4ff` / `#eef1f8`）。
+- **组件刷新**：顶栏、侧栏、rail 改为毛玻璃 chrome 与卡片化列表（状态汇总卡、Agent / 窗格行卡片、底部启动器入口卡）；窗格焦点改 3px 光晕描边；输入框与下拉统一 10px 圆角 + `--focus-ring` 聚焦环；主按钮全部使用渐变 + 彩色投影，弹窗主操作 36px；弹窗 18px 圆角 + 模糊遮罩，设置分区卡片化、导航激活左侧光条；命令面板选中项左侧光条；菜单 / Toast / 启动器卡片玻璃化与 hover 浮起；空状态渐变 Logo。
+- **对照截图**：`docs/assets/ui-refresh-2026-12-25/`（light / dark workspace、settings、launcher、palette、project-picker、520 窄屏共 9 张）。
+- **验证**：light / dark 全 token 对比度 ≥ 4.5:1（含渐变主按钮白字 5.80–6.46:1）；39 个 axe 状态（浅/深/深色+浅色终端 × workspace/settings/palette/picker/launcher/menus/help/6 个弹窗/520 窄屏）0 违规；win32 截图基线已更新（8 张）并复跑 `npm run test:a11y` 0 像素差异；`styles.css` 现 9,958 行（追加 523 行视觉层后较原始 13,688 行仍 -27.3%），裸色值 0、`!important` 5、字号 6 档、字重 4 档保持不变。
+
 ## 附：实测数据来源
 
 - 截图：`docs/assets/ui-review/`（`workspace-light.png`、`workspace-dark.png`、`launcher.png`、`project-picker.png`、`settings-light.png`、`settings-520.png`、`app-menu.png`）。

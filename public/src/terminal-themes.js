@@ -7,12 +7,12 @@ import {
 export const TERMINAL_THEMES = {
   dark: {
     label: '深色（默认）',
-    background: '#161513',
+    background: '#0d0f14',
     theme: {
-      background: '#161513',
-      foreground: '#ece8df',
-      cursor: '#8fb0e3',
-      cursorAccent: '#161513',
+      background: '#0d0f14',
+      foreground: '#eef1f8',
+      cursor: '#8fb4ff',
+      cursorAccent: '#0d0f14',
       selectionBackground: 'rgba(110, 123, 242, 0.3)',
       selectionInactiveBackground: 'rgba(255, 255, 255, 0.14)',
       scrollbarSliderBackground: 'rgba(255, 255, 255, 0.14)',
