@@ -23,6 +23,10 @@ export function sanitizeContextText(value) {
   return String(value).replace(ANSI_PATTERN, '').replace(CONTROL_PATTERN, '').replace(/\r\n?/g, '\n');
 }
 
+export function singleLine(value) {
+  return sanitizeContextText(value).replace(/[\s\x1b\x80-\x9f]+/g, ' ').trim();
+}
+
 export function contextKindLabel(kind) {
   return KIND_LABELS[kind] || KIND_LABELS.text;
 }

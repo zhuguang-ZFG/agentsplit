@@ -1,13 +1,9 @@
-import { sanitizeContextText } from './context-bridge.js';
+import { singleLine } from './context-bridge.js';
 import { comparisonTarget, isAvailableAgent, matchesTarget } from './comparison-target.js';
 
 const MAX_PROMPT = 6000;
 const MAX_HISTORY = 8;
 const comparisons = new Map();
-
-function singleLine(value) {
-  return sanitizeContextText(value).replace(/[\s\x1b\x80-\x9f]+/g, ' ').trim();
-}
 
 function elapsed(ms) {
   const seconds = Math.max(0, Math.floor(ms / 1000));

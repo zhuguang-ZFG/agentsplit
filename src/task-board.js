@@ -3,6 +3,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { addWorktree, listWorktrees } from './worktrees.js';
 import { workspaceKey } from './project-workspaces.js';
+import { isPathInsideProject } from './sessions.js';
+import { comparisonTarget, isAvailableAgent, matchesTarget } from '../public/src/comparison-target.js';
+import { recommendInWorkspace } from '../public/src/task-recommendation.js';
 
 const MAX_TASKS = 5000;
 const MAX_ACTIVITY = 100;
@@ -352,7 +355,90 @@ async function allocateWorktree(task, options, git) {
   return target;
 }
 
-export async function handleTaskBoard({ pathname, method, url, req, res, configDir, env = process.env, run, readJsonBody, sendJson, onMutated }) {
+const samePath = (a, b) => workspaceKey(a) === workspaceKey(b);
+
+async function dispatchTasks(data, body, manager, git, file) {
+  const { action, items } = body;
+  const sending = action === 'send';
+  if (!['preview', 'assign', 'send'].includes(action) || !Array.isArray(items) || !items.length || items.length > 6 ||
+      items.some((item) => !item?.id || typeof item.id !== 'string') || new Set(items.map((item) => item.id)).size !== items.length) {
+    throw fail('请选择 1–6 项不同的待办任务');
+  }
+  if (sending && items.some(({ prompt }) => typeof prompt !== 'string' || !prompt.trim() || prompt.length > 6000 || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(prompt))) {
+    throw fail('每项任务需要 1–6000 字符的单行提示');
+  }
+  const byId = new Map(data.tasks.map((task) => [task.id, task]));
+  const selected = items.map(({ id }) => {
+    const task = byId.get(id);
+    if (task?.status !== 'todo' || !dependenciesMet(task, byId)) throw fail('任务已不在可开工列表，请刷新', 409);
+    if (!task.projectPath || !path.isAbsolute(task.projectPath)) throw fail(`请先为「${task.title}」指定工程目录`);
+    return task;
+  });
+  const repos = new Map();
+  const checkouts = await Promise.all(selected.map(async (task) => {
+    const key = workspaceKey(task.projectPath);
+    if (!repos.has(key)) repos.set(key, listWorktrees(task.projectPath, git));
+    const info = await repos.get(key);
+    const dir = task.worktreePath || info.gitRoot || info.projectPath;
+    const checkout = info.worktrees.find((wt) => samePath(wt.path, dir));
+    if (info.isGit && (!checkout?.exists || checkout.prunable || checkout.locked || checkout.bare)) {
+      throw fail(`「${task.title}」工作区已失效或锁定`, 409);
+    }
+    return { info, root: await fs.realpath(dir), branch: checkout?.branch ?? null, head: checkout?.head ?? null };
+  }));
+  const panes = manager.listPanes().filter(isAvailableAgent);
+  const targets = new Set();
+  const plan = selected.map((task, i) => {
+    const { info, root, branch, head } = checkouts[i];
+    if (checkouts.some((other, j) => j !== i && isPathInsideProject(other.root, root))) {
+      throw fail(`「${task.title}」与其他所选任务的工作区重叠，请分配独立 Worktree`, 409);
+    }
+    if (data.tasks.some((other) => (other.status === 'in_progress' || other.status === 'blocked') &&
+        isPathInsideProject(other.worktreePath || other.projectPath, root))) {
+      throw fail(`「${task.title}」的工作区已被进行中或受阻任务占用`, 409);
+    }
+    const dir = task.worktreePath || task.projectPath;
+    const local = panes.filter((pane) => samePath(pane.projectPath || pane.cwd, dir));
+    const { pane, reason } = recommendInWorkspace(task, data.tasks, local, samePath, info);
+    if (!pane) throw fail(`「${task.title}」：${reason}`, 409);
+    const previous = items[i];
+    if (action !== 'preview' && (!matchesTarget(pane, previous.target) || root !== previous.root || branch !== previous.branch || head !== previous.head)) {
+      throw fail(`「${task.title}」的 Agent、会话或工作区已变化，请重新预览`, 409);
+    }
+    if (targets.has(pane.id)) throw fail('不能重复分配同一窗格', 409);
+    targets.add(pane.id);
+    return { id: task.id, target: comparisonTarget(pane), reason, root, branch, head };
+  });
+  if (action === 'preview') return { revision: data.revision, plan };
+
+  const now = new Date().toISOString();
+  for (const { id, target } of plan) {
+    const task = byId.get(id);
+    const startedAt = task.startedAt || now;
+    data.tasks[data.tasks.indexOf(task)] = withActivity({
+      ...task, status: 'in_progress', startedAt, finishedAt: '', updatedAt: now,
+      elapsedMs: Math.max(0, Date.parse(now) - Date.parse(startedAt)),
+      paneId: target.id, paneCreatedAt: String(target.createdAt), agentId: target.agentId, sessionId: target.sessionId || '',
+    }, `调度开工：${target.agentId} · ${target.id}`, now);
+  }
+  data.revision++;
+  await writeBoard(file, data);
+
+  // Durable assignments precede terminal input. Never retry an uncertain write.
+  const sent = [];
+  const live = ({ target }) => {
+    const pane = manager.getMeta(target.id);
+    return isAvailableAgent(pane) && matchesTarget(pane, target);
+  };
+  if (sending && plan.every(live)) {
+    for (const [i, entry] of plan.entries()) {
+      if (live(entry) && manager.write(entry.target.id, `${items[i].prompt}\r`)) sent.push(entry.id);
+    }
+  }
+  return { revision: data.revision, sent };
+}
+
+export async function handleTaskBoard({ pathname, method, url, req, res, configDir, manager, env = process.env, run, readJsonBody, sendJson, onMutated }) {
   if (pathname !== '/api/tasks' && !pathname.startsWith('/api/tasks/')) return false;
   if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
     sendJson(res, 405, { error: '不支持的方法' });
@@ -368,6 +454,8 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
       return current.finally(() => { if (locks.get(file) === current) locks.delete(file); });
     };
     const templates = pathname === '/api/tasks/templates';
+    const dispatch = pathname === '/api/tasks/dispatch';
+    if (dispatch && method !== 'POST') throw fail('调度仅支持 POST', 405);
     const project = templates && url.searchParams.get('path')?.trim();
     if (templates && (!project || !path.isAbsolute(project) || project.length > TEXT_FIELDS.projectPath || project.includes('\0'))) {
       throw fail('请选择有效工程目录');
@@ -379,9 +467,9 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
     }
     if (templates && method !== 'POST') throw fail('不支持的模板请求方法', 405);
     const route = /^\/api\/tasks(?:\/([^/]+)(\/worktree)?)?$/.exec(pathname);
-    if (!route || (route[2] && method !== 'POST') || (!templates && route[1] && !route[2] && method === 'POST')) throw fail('任务接口不存在', 404);
+    if (!route || (route[2] && method !== 'POST') || (!templates && !dispatch && route[1] && !route[2] && method === 'POST')) throw fail('任务接口不存在', 404);
     let id;
-    try { id = !templates && route[1] ? decodeURIComponent(route[1]) : ''; } catch { throw fail('任务 ID 无效'); }
+    try { id = !templates && !dispatch && route[1] ? decodeURIComponent(route[1]) : ''; } catch { throw fail('任务 ID 无效'); }
     if (method !== 'POST' && !id) throw fail('缺少任务 ID');
     const body = method === 'DELETE' ? {} : await readJsonBody(req);
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw fail('任务格式无效');
@@ -394,10 +482,11 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
       const data = await load(file);
       const rawRevision = body.revision ?? url.searchParams.get('revision');
       const revision = typeof rawRevision === 'string' && /^\d+$/.test(rawRevision) ? Number(rawRevision) : rawRevision ?? undefined;
-      if ((templates || id || allocation || review) && revision === undefined) throw fail('缺少任务版本号 revision');
+      if ((templates || dispatch || id || allocation || review) && revision === undefined) throw fail('缺少任务版本号 revision');
       if (revision !== undefined && (!Number.isSafeInteger(revision) || revision !== data.revision)) {
         throw Object.assign(fail('任务列表已被其他窗口修改，请刷新后重试', 409), { code: 'TASK_REVISION' });
       }
+      if (dispatch) return dispatchTasks(data, body, manager, { env, run }, file);
       const now = new Date().toISOString();
       if (templates) {
         const result = changeTemplates(data, project, body, now);
@@ -467,7 +556,7 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
       }
       return { ...next, readyTasks, task: task && tasks.find((item) => item.id === task.id), worktree };
     });
-    sendJson(res, templates || id ? 200 : 201, result);
+    sendJson(res, templates || dispatch || id ? 200 : 201, result);
     return true;
   } catch (error) {
     sendJson(res, error.status || 500, { error: error.message || '任务存储失败', code: error.code });

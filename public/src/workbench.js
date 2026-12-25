@@ -1,4 +1,5 @@
 import { openTaskBoard } from './task-board.js';
+import { openTaskDispatch } from './task-dispatch.js';
 import { openTaskReview } from './task-review.js';
 import { openAgentComparison } from './agent-comparison.js';
 import { openSessionHistory } from './session-history.js';
@@ -25,6 +26,10 @@ export function workbenchCommands(context, attention) {
     {
       id: 'tasks', title: '任务看板…', keywords: 'task board kanban 任务 分工 依赖 验收',
       hint: '分配任务、关联窗格并跟踪验收', run: () => openTaskBoard(context()),
+    },
+    {
+      id: 'task-dispatch', title: '多 Agent 任务调度中心…', keywords: 'dispatch schedule 调度 分配 批量 开工 派发 空闲',
+      hint: '匹配独立工作区的空闲 Agent，核对后批量关联或发送任务', run: () => openTaskDispatch(context()),
     },
     {
       id: 'collaboration-templates', title: '工程协作模板…', keywords: 'workflow template 工程级协作模板 分工 依赖 批量任务',
@@ -69,6 +74,7 @@ export function workbenchContext(options) {
   const ctx = {
     ...options,
     openTasks: (prefill) => openTaskBoard(ctx, prefill),
+    openDispatch: () => openTaskDispatch(ctx),
     openTemplates: () => openCollaborationTemplates(ctx),
     openEffectiveness: (returnView) => openAgentEffectiveness(ctx, returnView),
     openMergePreflight: () => openMergePreflight(ctx),

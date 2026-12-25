@@ -13,10 +13,16 @@ export function recommendTaskStart(task, tasks, ctx, git) {
   if (!ctx.isCurrentProject() || !ctx.sameProject(path)) {
     return { reason: '请先打开任务工作区，再查看该目录的空闲 Agent。', action: 'open' };
   }
+  return recommendInWorkspace(task, tasks, ctx.getProjectPanes(), ctx.samePath, git);
+}
+
+// Callers must restrict panes to the selected project before ranking them.
+export function recommendInWorkspace(task, tasks, panes, samePath, git) {
+  const path = task.worktreePath || task.projectPath;
   if (task.worktreePath) {
-    const linked = linkedWorktree(task, git, ctx.samePath);
+    const linked = linkedWorktree(task, git, samePath);
     if (!linked || linked.locked) return { reason: '独立工作区已锁定、失效或分支已变更，请先检查 Git Worktree。' };
-  } else if (git.worktrees.some((wt) => wt.locked && ctx.samePath(wt.path, git.gitRoot))) {
+  } else if (git.worktrees.some((wt) => wt.locked && samePath(wt.path, git.gitRoot))) {
     return { reason: '当前工作区已锁定，请先检查 Git Worktree。' };
   } else if (task.branch) {
     if (!git.isGit) return { reason: '当前目录不是 Git 仓库，无法核对任务分支。' };
@@ -25,7 +31,7 @@ export function recommendTaskStart(task, tasks, ctx, git) {
     if (!checkout.exists || checkout.prunable || checkout.locked || checkout.bare) {
       return { reason: '分支所在工作区不可用，请先检查 Git Worktree。' };
     }
-    if (!ctx.samePath(checkout.path, git.gitRoot)) {
+    if (!samePath(checkout.path, git.gitRoot)) {
       return { reason: `任务分支已在 ${checkout.path} 检出。请核对后将任务工程改为该目录。` };
     }
   }
@@ -33,7 +39,7 @@ export function recommendTaskStart(task, tasks, ctx, git) {
   const reserved = new Map();
   for (const other of tasks) {
     if (other.id === task.id || (other.status !== 'in_progress' && other.status !== 'blocked')) continue;
-    if (ctx.samePath(other.worktreePath || other.projectPath, path)) {
+    if (samePath(other.worktreePath || other.projectPath, path)) {
       if (git.isGit && !task.worktreePath) {
         return { reason: '另有进行中或受阻任务使用此目录，建议用不同分支分配独立 Worktree。', action: 'allocate' };
       }
@@ -42,11 +48,11 @@ export function recommendTaskStart(task, tasks, ctx, git) {
     if (other.paneId) reserved.set(other.paneId, other.paneCreatedAt);
   }
 
-  const agentId = task.agentId.toLowerCase();
+  const agentId = (task.agentId || '').toLowerCase();
   let best = null;
   let rank = -1;
-  for (const pane of ctx.getProjectPanes()) {
-    if (!isAvailableAgent(pane) || !ctx.samePath(pane.cwd, path)) continue;
+  for (const pane of panes) {
+    if (!isAvailableAgent(pane) || !samePath(pane.cwd, path)) continue;
     if (reserved.get(pane.id) === String(pane.createdAt)) continue;
     const linked = pane.id === task.paneId;
     if (linked && String(pane.createdAt) !== task.paneCreatedAt) continue;

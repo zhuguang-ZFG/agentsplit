@@ -39,7 +39,7 @@ function paneState(meta) {
   return { tone: 'running', label: '运行中' };
 }
 
-function taskBrief(task) {
+export function taskBrief(task) {
   const lines = [`# ${task.title}`, `状态：${STATUS_LABEL[task.status] || task.status} · 优先级：${PRIORITY_LABEL[task.priority] || task.priority}`];
   if (task.projectPath) lines.push(`工程：${baseName(task.projectPath)}`);
   if (task.branch) lines.push(`分支：${task.branch}`);
@@ -110,6 +110,7 @@ export function openTaskBoard(ctx, prefill = {}) {
     <div class="modal-foot">
       <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
       <span class="foot-spacer"></span>
+      <button class="btn" type="button" id="tb-dispatch">任务调度…</button>
       <button class="btn btn-ghost" type="button" id="tb-templates">协作模板…</button>
       <button class="btn btn-ghost" type="button" id="tb-effectiveness">${prefill.effectiveness ? '返回效能统计' : '效能统计…'}</button>
       <button class="btn" type="button" id="tb-refresh">刷新</button>
@@ -651,6 +652,7 @@ export function openTaskBoard(ctx, prefill = {}) {
         } else if (act === 'send') sendTask(task);
       });
 
+      $('#tb-dispatch').addEventListener('click', ctx.openDispatch);
       $('#tb-templates').addEventListener('click', ctx.openTemplates);
       $('#tb-effectiveness').addEventListener('click', () => ctx.openEffectiveness(prefill.effectiveness));
       $('#tb-new').addEventListener('click', () => renderEditor());

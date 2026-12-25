@@ -165,6 +165,23 @@
   overflow: auto;
 }
 .task-board .paste-preview { max-height: 220px; overflow: auto; }
+.modal:has(> .td-body) { width: min(800px, 100%); }
+.td-body { font-size: 13px; overflow-wrap: anywhere; }
+.td-body fieldset { margin: 0; padding: 0; min-width: 0; border: 0; }
+.td-body .td-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.td-body .td-controls .text-input { width: auto; }
+.td-body #td-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+.td-body #td-list { margin: 12px 0; max-height: 44vh; overflow-y: auto; }
+.td-body .td-row, .td-body article { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.td-body .td-row { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.td-body .td-row > span { min-width: 0; }
+.td-body .td-row + .td-row, .td-body article + article { margin-top: 6px; }
+.td-body .td-row:has(:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.td-body .td-row:has(:disabled) { cursor: default; color: var(--text-dim); }
+.td-body small, .td-body article b { display: block; margin-top: 4px; }
+.td-body small, .td-body #td-count { color: var(--text-dim); font-size: 12px; }
+.td-body .paste-preview { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 25vh; }
+.td-body #td-status:not(:empty) { margin: 12px 0 0; }
 .modal:has(> .ct-body) { width: min(840px, 100%); }
 .ct-body { font-size: 13px; overflow-wrap: anywhere; }
 .ct-body .ct-project, .ct-body .ct-step small, .ct-body .ct-row > span { color: var(--text-dim); font-size: 12px; }
