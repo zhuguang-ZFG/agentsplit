@@ -1,0 +1,347 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { findExecutable } from './catalog.js';
+import { resolveAgentConfigDir } from './agent-mcp-config.js';
+
+const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
+const MAX_PROMPT_CHARS = 8000;
+export const WORKBUDDY_PERMISSION_MODES = ['acceptEdits', 'bypassPermissions', 'default', 'plan', 'dontAsk', 'auto'];
+export const ZCODE_MODES = ['build', 'edit', 'plan', 'yolo', 'guarded'];
+
+function homeDir(env) {
+  return env.USERPROFILE || env.HOME || os.homedir();
+}
+
+function isFile(file) {
+  try {
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function nodeInvocation({ execPath = process.execPath, isElectron = Boolean(process.versions.electron) } = {}) {
+  const env = {};
+  if (isElectron) env.ELECTRON_RUN_AS_NODE = '1';
+  return { command: execPath, args: [], env };
+}
+
+function copyIfChanged(source, target) {
+  try {
+    const sourceStat = fs.statSync(source);
+    const targetStat = fs.existsSync(target) ? fs.statSync(target) : null;
+    if (targetStat && targetStat.size === sourceStat.size && targetStat.mtimeMs >= sourceStat.mtimeMs) return;
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(source, target);
+  } catch {
+    // Best-effort runtime materialization; caller checks the target exists.
+  }
+}
+
+/** Resolve an npm-style .cmd shim to the JS entry it wraps, so we can run it with node. */
+function resolveShimTarget(file) {
+  try {
+    const text = fs.readFileSync(file, 'utf8');
+    const match = /%~?dp0%?\\([^"\r\n]+\.(?:js|cjs|mjs))/i.exec(text);
+    if (!match) return null;
+    const target = path.resolve(path.dirname(file), match[1]);
+    return isFile(target) ? target : null;
+  } catch {
+    return null;
+  }
+}
+
+function isNodeScript(file) {
+  if (/\.(?:js|cjs|mjs)$/i.test(file)) return true;
+  try {
+    const fd = fs.openSync(file, 'r');
+    const buffer = Buffer.alloc(64);
+    const bytes = fs.readSync(fd, buffer, 0, buffer.length, 0);
+    fs.closeSync(fd);
+    return /^#!.*\bnode\b/.test(buffer.subarray(0, bytes).toString('utf8').split('\n')[0]);
+  } catch {
+    return false;
+  }
+}
+
+function invocationFor(file, node, platform) {
+  if (!isFile(file)) return null;
+  if (isNodeScript(file)) return { command: node.command, args: [file], env: node.env };
+  if (platform === 'win32' && /\.(?:cmd|bat)$/i.test(file)) {
+    const target = resolveShimTarget(file);
+    return target ? { command: node.command, args: [target], env: node.env } : null;
+  }
+  return { command: file, args: [], env: {} };
+}
+
+function workBuddyCandidates({ env, platform }) {
+  const candidates = [];
+  const override = String(env.AGENTSPLIT_WORKBUDDY_CLI || '').trim();
+  if (override) candidates.push(override);
+  for (const name of ['codebuddy', 'cbc']) {
+    const found = findExecutable(name, { env, platform });
+    if (found) candidates.push(found);
+  }
+  if (platform === 'win32') {
+    const roots = [...new Set([env.ProgramFiles, env.ProgramW6432, env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs')].filter(Boolean))];
+    for (const root of roots) {
+      const versionsDir = path.join(root, 'WorkBuddyAI', 'versions');
+      let versions = [];
+      try {
+        versions = fs.readdirSync(versionsDir);
+      } catch {
+        // WorkBuddy AI is not installed in this root.
+      }
+      versions.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+      for (const version of versions) {
+        candidates.push(path.join(versionsDir, version, 'resources', 'app.asar.unpacked', 'cli', 'bin', 'codebuddy'));
+      }
+      candidates.push(path.join(root, 'WorkBuddyAI', 'resources', 'app.asar.unpacked', 'cli', 'bin', 'codebuddy'));
+    }
+  }
+  return candidates;
+}
+
+function resolveWorkBuddy({ env, platform, execPath, isElectron }) {
+  const node = nodeInvocation({ execPath, isElectron });
+  const extraEnv = { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1', CODEBUDDY_HOST: 'workbuddy-desktop' };
+  const dataDir = path.join(homeDir(env), '.workbuddy-ai');
+  if (fs.existsSync(dataDir)) extraEnv.WORKBUDDY_CONFIG_DIR = dataDir;
+  for (const candidate of workBuddyCandidates({ env, platform })) {
+    const invocation = invocationFor(candidate, node, platform);
+    if (!invocation) continue;
+    return {
+      name: 'workbuddy',
+      displayName: 'WorkBuddy AI (CodeBuddy CLI)',
+      command: invocation.command,
+      args: invocation.args,
+      env: { ...invocation.env, ...extraEnv },
+      source: candidate,
+    };
+  }
+  throw Object.assign(new Error('未找到 WorkBuddy AI 的 CodeBuddy CLI'), {
+    code: 'EXTERNAL_AGENT_UNAVAILABLE',
+    hint: '请安装 WorkBuddy AI，或设置 AGENTSPLIT_WORKBUDDY_CLI 指向 codebuddy 入口（.../cli/bin/codebuddy）。',
+  });
+}
+
+function zCodeCandidates({ env, platform }) {
+  const candidates = [];
+  const override = String(env.AGENTSPLIT_ZCODE_CLI || '').trim();
+  if (override) candidates.push(override);
+  const fromPath = findExecutable('zcode', { env, platform });
+  if (fromPath) candidates.push(fromPath);
+  return candidates;
+}
+
+function materializeZCodeRuntime({ env, platform, configDir }) {
+  if (platform !== 'win32') return null;
+  const root = path.join(env.ProgramFiles || env.ProgramW6432 || 'C:\\Program Files', 'ZCode', 'resources');
+  const script = path.join(root, 'glm', 'zcode.cjs');
+  if (!isFile(script)) return null;
+  const runtimeDir = path.join(resolveAgentConfigDir({ env, configDir }), 'agent-runtimes', 'zcode');
+  const targetScript = path.join(runtimeDir, 'zcode.cjs');
+  copyIfChanged(script, targetScript);
+  const provider = path.join(root, 'config', 'provider', 'zcode-builtin.json');
+  if (isFile(provider)) copyIfChanged(provider, path.join(runtimeDir, 'provider', 'zcode-builtin.json'));
+  return isFile(targetScript) ? { script: targetScript, source: script } : null;
+}
+
+function resolveZCode({ env, platform, configDir, execPath, isElectron }) {
+  const node = nodeInvocation({ execPath, isElectron });
+  for (const candidate of zCodeCandidates({ env, platform })) {
+    const invocation = invocationFor(candidate, node, platform);
+    if (invocation) {
+      return {
+        name: 'zcode',
+        displayName: 'ZCode CLI',
+        command: invocation.command,
+        args: invocation.args,
+        env: invocation.env,
+        source: candidate,
+      };
+    }
+  }
+  const runtime = materializeZCodeRuntime({ env, platform, configDir });
+  if (runtime) {
+    return {
+      name: 'zcode',
+      displayName: 'ZCode CLI',
+      command: node.command,
+      args: [runtime.script],
+      env: node.env,
+      source: runtime.source,
+    };
+  }
+  throw Object.assign(new Error('未找到 ZCode CLI（zcode.cjs 或 zcode 命令）'), {
+    code: 'EXTERNAL_AGENT_UNAVAILABLE',
+    hint: '请安装 ZCode 桌面版，或设置 AGENTSPLIT_ZCODE_CLI 指向 zcode.cjs / zcode 可执行文件。',
+  });
+}
+
+/** Locate a callable WorkBuddy AI (CodeBuddy) or ZCode CLI without spawning it. */
+export function resolveExternalAgent(name, { env = process.env, platform = process.platform, configDir, execPath, isElectron } = {}) {
+  if (name === 'workbuddy') return resolveWorkBuddy({ env, platform, execPath, isElectron });
+  if (name === 'zcode') return resolveZCode({ env, platform, configDir, execPath, isElectron });
+  throw Object.assign(new Error(`未知外部 Agent：${name}`), { code: 'UNKNOWN_AGENT' });
+}
+
+export function describeExternalAgents(options = {}) {
+  const result = {};
+  for (const name of ['workbuddy', 'zcode']) {
+    try {
+      const resolved = resolveExternalAgent(name, options);
+      result[name] = { available: true, displayName: resolved.displayName, source: resolved.source };
+    } catch (error) {
+      result[name] = { available: false, error: error?.message || String(error), hint: error?.hint };
+    }
+  }
+  return result;
+}
+
+function clampInt(value, min, max, fallback) {
+  if (!Number.isInteger(value)) return fallback;
+  return Math.max(min, Math.min(max, value));
+}
+
+function collectProcess(command, args, { cwd, env, timeoutMs, spawnImpl = spawn }) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawnImpl(command, args, { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (error) {
+      resolve({ exitCode: -1, stdout: '', stderr: '', timedOut: false, spawnError: error });
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let settled = false;
+    const append = (current, chunk) => (current.length >= MAX_OUTPUT_BYTES ? current : `${current}${chunk}`.slice(-MAX_OUTPUT_BYTES));
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk) => {
+      stdout = append(stdout, chunk);
+    });
+    child.stderr?.on('data', (chunk) => {
+      stderr = append(stderr, chunk);
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill();
+      } catch {
+        // Process may already be gone.
+      }
+    }, timeoutMs);
+    const finish = (exitCode, spawnError = null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ exitCode, stdout, stderr, timedOut, spawnError });
+    };
+    child.on('error', (error) => finish(-1, error));
+    child.on('close', (code) => finish(Number.isInteger(code) ? code : -1));
+  });
+}
+
+function hintForFailure(name, text, timedOut) {
+  if (timedOut) return '调用超时；可增大 timeoutMs 或让任务在后台运行后轮询。';
+  if (name === 'workbuddy' && /Authentication required|Please use \/login/i.test(text)) {
+    return 'WorkBuddy（CodeBuddy CLI）尚未登录：在终端运行 codebuddy 并完成 /login，或设置 CODEBUDDY_AUTH_TOKEN / CODEBUDDY_API_KEY 后重试。';
+  }
+  if (name === 'zcode' && /Select a model before sending/i.test(text)) {
+    return 'ZCode CLI 尚未选择模型：运行 zcode 进入 TUI，用 /model 选择模型后重试。';
+  }
+  if (name === 'zcode' && /Built-in Provider Config/i.test(text)) {
+    return 'ZCode CLI 缺少内置 Provider 配置；确认 ZCode 安装完整，或设置 AGENTSPLIT_ZCODE_CLI 指向可用的 zcode.cjs。';
+  }
+  return '';
+}
+
+/**
+ * Run WorkBuddy AI (CodeBuddy CLI) or ZCode headless with one prompt and
+ * return its output. Authentication and model selection remain the user's
+ * CLI configuration; failures include an actionable hint.
+ */
+export async function runExternalAgent(
+  name,
+  input = {},
+  {
+    env = process.env,
+    platform = process.platform,
+    configDir,
+    execPath,
+    isElectron,
+    mcpConfigFile,
+    spawnImpl = spawn,
+  } = {},
+) {
+  const prompt = typeof input.prompt === 'string' ? input.prompt : '';
+  if (!prompt.trim() || prompt.length > MAX_PROMPT_CHARS || /\0/.test(prompt)) {
+    throw Object.assign(new Error(`prompt 须为 1–${MAX_PROMPT_CHARS} 字符且不含 NUL`), { code: 'INVALID_ARGUMENTS' });
+  }
+  const cwd = path.resolve(typeof input.cwd === 'string' && input.cwd.trim() ? input.cwd : process.cwd());
+  try {
+    if (!fs.statSync(cwd).isDirectory()) throw new Error('not a directory');
+  } catch {
+    throw Object.assign(new Error(`cwd 不是有效目录：${cwd}`), { code: 'INVALID_ARGUMENTS' });
+  }
+  const timeoutMs = clampInt(input.timeoutMs, 1000, 600000, 180000);
+  const agent = resolveExternalAgent(name, { env, platform, configDir, execPath, isElectron });
+  const args = [];
+  if (name === 'workbuddy') {
+    if (mcpConfigFile && isFile(mcpConfigFile)) args.push('--mcp-config', mcpConfigFile);
+    args.push('-p', prompt, '--output-format', 'json');
+    if (input.permissionMode !== undefined) {
+      if (!WORKBUDDY_PERMISSION_MODES.includes(input.permissionMode)) {
+        throw Object.assign(new Error(`permissionMode 须为 ${WORKBUDDY_PERMISSION_MODES.join(' / ')}`), { code: 'INVALID_ARGUMENTS' });
+      }
+      args.push('--permission-mode', input.permissionMode);
+    }
+    if (typeof input.model === 'string' && input.model.trim()) args.push('--model', input.model.trim().slice(0, 100));
+    if (typeof input.resume === 'string' && input.resume.trim()) args.push('--resume', input.resume.trim().slice(0, 100));
+  } else {
+    args.push('-p', prompt, '--json', '--cwd', cwd);
+    if (input.mode !== undefined) {
+      if (!ZCODE_MODES.includes(input.mode)) {
+        throw Object.assign(new Error(`mode 须为 ${ZCODE_MODES.join(' / ')}`), { code: 'INVALID_ARGUMENTS' });
+      }
+      args.push('--mode', input.mode);
+    }
+    if (typeof input.resume === 'string' && input.resume.trim()) args.push('--resume', input.resume.trim().slice(0, 100));
+  }
+  const started = Date.now();
+  const result = await collectProcess(agent.command, [...agent.args, ...args], {
+    cwd,
+    env: { ...env, ...agent.env },
+    timeoutMs,
+    spawnImpl,
+  });
+  const text = result.stdout.trim();
+  let output = text;
+  if (text) {
+    try {
+      output = JSON.parse(text);
+    } catch {
+      // Keep plain text output when the CLI did not emit JSON.
+    }
+  }
+  const combined = `${result.stdout}\n${result.stderr}`;
+  const failureHint = hintForFailure(name, combined, result.timedOut);
+  // Some CLIs (CodeBuddy) print login errors on stderr yet exit 0.
+  const ok = !result.timedOut && !result.spawnError && result.exitCode === 0 && !failureHint;
+  return {
+    agent: name,
+    ok,
+    exitCode: result.exitCode,
+    timedOut: result.timedOut,
+    durationMs: Date.now() - started,
+    output,
+    stderr: result.stderr.trim().slice(-4000),
+    ...(result.spawnError ? { error: result.spawnError.message || String(result.spawnError) } : {}),
+    ...(ok || !failureHint ? {} : { hint: failureHint }),
+  };
+}

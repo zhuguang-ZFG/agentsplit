@@ -3,6 +3,8 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { resolveAgentServer } from './agent-discovery.js';
+import { prepareAgentMcpConfig } from './agent-mcp-config.js';
+import { describeExternalAgents, runExternalAgent, WORKBUDDY_PERMISSION_MODES, ZCODE_MODES } from './external-agents.js';
 import { attentionEvent } from '../public/src/attention-event.js';
 import { comparisonTarget, isAvailableAgent } from '../public/src/comparison-target.js';
 
@@ -19,8 +21,10 @@ const SERVER_INSTRUCTIONS = [
   'AgentSplit exposes a local multi-agent terminal workspace.',
   'Discover peer panes with list_panes, read them with read_pane, send prompts with send_input, and wait with wait_for_pane or list_attention.',
   'Use list_tasks / create_task / update_task and preview_dispatch / dispatch_tasks to coordinate work on the task board.',
+  'Use search_project, list_project_files, read_file, write_file, list_scripts, run_script and list_ports for project work, and git_status / git_diff / git_log / git_branches for git context.',
   'Inspect sessions with session_history / session_detail / session_usage, and parallel worktrees with worktree_risks / merge_preflight.',
-  'send_input, dispatch_tasks(send=true) and restore_checkpoint write to real terminals or files; verify targets first.',
+  'run_workbuddy and run_zcode invoke WorkBuddy AI (CodeBuddy CLI) and ZCode CLI headless as extra agents.',
+  'send_input, dispatch_tasks(send=true), run_script and restore_checkpoint write to real terminals or files; verify targets first.',
 ].join(' ');
 
 function toolError(message, status, code = 'INVALID_ARGUMENTS') {
@@ -729,6 +733,310 @@ export const MCP_TOOLS = [
       return api('POST', '/api/checkpoints/restore', { body });
     },
   },
+  {
+    name: 'search_project',
+    description: 'Search project file names and text content (ripgrep when available, Node worker fallback). Supports case sensitivity, regex, include/exclude path globs, type filters and offset pagination.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute project directory.' },
+        q: { type: 'string', description: 'Search query.' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Default 100.' },
+        offset: { type: 'integer', minimum: 0, maximum: 100000 },
+        caseSensitive: { type: 'boolean' },
+        regex: { type: 'boolean', description: 'Regular expression (content only).' },
+        include: { type: 'string', description: 'Comma-separated include path globs, e.g. "src/**,**/*.ts".' },
+        exclude: { type: 'string', description: 'Comma-separated exclude path globs.' },
+        type: { type: 'string', description: 'Comma-separated file extensions, e.g. "js,ts".' },
+      },
+      required: ['path', 'q'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/project/search', {
+      query: {
+        path: requireString(args, 'path', 2048),
+        q: requireString(args, 'q', 400),
+        limit: optionalInteger(args, 'limit', { min: 1, max: 200 }),
+        offset: optionalInteger(args, 'offset', { min: 0, max: 100000 }),
+        case: args?.caseSensitive === true ? 1 : undefined,
+        regex: args?.regex === true ? 1 : undefined,
+        include: optionalString(args, 'include', 1000),
+        exclude: optionalString(args, 'exclude', 1000),
+        type: optionalString(args, 'type', 500),
+      },
+    }),
+  },
+  {
+    name: 'list_project_files',
+    description: 'List one directory level of a project tree (ignored directories skipped, directories first).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute project directory.' },
+        dir: { type: 'string', description: 'Relative subdirectory (default project root).' },
+        limit: { type: 'integer', minimum: 1, maximum: 1000 },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/project/tree', {
+      query: {
+        path: requireString(args, 'path', 2048),
+        dir: optionalString(args, 'dir', 1024),
+        limit: optionalInteger(args, 'limit', { min: 1, max: 1000 }),
+      },
+    }),
+  },
+  {
+    name: 'read_file',
+    description: 'Read a text file inside a project (returns content, sha256 hash, truncated/binary flags). Paths outside the project are rejected.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute project directory.' },
+        file: { type: 'string', description: 'Project-relative file path.' },
+        maxBytes: { type: 'integer', minimum: 1, maximum: 2097152 },
+      },
+      required: ['path', 'file'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/project/file', {
+      query: {
+        path: requireString(args, 'path', 2048),
+        file: requireString(args, 'file', 1024),
+        maxBytes: optionalInteger(args, 'maxBytes', { min: 1, max: 2097152 }),
+      },
+    }),
+  },
+  {
+    name: 'write_file',
+    description: 'Write a text file inside a project (atomic replace, 2 MB limit). Pass expectedHash from read_file to reject concurrent edits (409 FILE_CHANGED); force=true overwrites without a hash.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute project directory.' },
+        file: { type: 'string', description: 'Project-relative file path.' },
+        content: { type: 'string' },
+        expectedHash: { type: 'string', description: 'sha256 from read_file.' },
+        force: { type: 'boolean' },
+      },
+      required: ['path', 'file', 'content'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      if (typeof args?.content !== 'string') throw toolError('content 必须是字符串');
+      const body = { path: requireString(args, 'path', 2048), file: requireString(args, 'file', 1024), content: args.content };
+      const expectedHash = optionalString(args, 'expectedHash', 128);
+      if (expectedHash !== undefined) body.expectedHash = expectedHash;
+      if (args?.force === true) body.force = true;
+      return api('PUT', '/api/project/file', { body });
+    },
+  },
+  {
+    name: 'list_scripts',
+    description: 'List runnable project tasks from package.json, deno.json, Makefile and justfile, with the detected package manager.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'Absolute project directory.' } },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/project/scripts', { query: { path: requireString(args, 'path', 2048) } }),
+  },
+  {
+    name: 'run_script',
+    description: 'Run a project script/task (from list_scripts) in a new shell pane; returns the created pane.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute project directory.' },
+        name: { type: 'string', description: 'Script name or prefixed id from list_scripts (e.g. "test", "make:build").' },
+      },
+      required: ['path', 'name'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/project/run-script', {
+      body: { path: requireString(args, 'path', 2048), name: requireString(args, 'name', 200) },
+    }),
+  },
+  {
+    name: 'list_ports',
+    description: 'Detect TCP ports listened on by pane process trees of a project.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute project directory.' },
+        paneId: { type: 'string' },
+        refresh: { type: 'boolean' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/project/ports', {
+      query: {
+        path: requireString(args, 'path', 2048),
+        paneId: optionalString(args, 'paneId', 200),
+        refresh: args?.refresh === true ? 1 : undefined,
+      },
+    }),
+  },
+  {
+    name: 'git_status',
+    description: 'Show working-tree changes (staged/unstaged/untracked/conflicted) for a git repository.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'Repository or project path.' } },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/git/changes', { query: { path: requireString(args, 'path', 2048) } }),
+  },
+  {
+    name: 'git_diff',
+    description: 'Show the unified diff of one project file (staged=true for the index; untracked text is synthesized as an added file).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        file: { type: 'string', description: 'Repository-relative file path.' },
+        staged: { type: 'boolean' },
+      },
+      required: ['path', 'file'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/git/diff', {
+      query: {
+        path: requireString(args, 'path', 2048),
+        file: requireString(args, 'file', 1024),
+        staged: args?.staged === true ? 1 : 0,
+      },
+    }),
+  },
+  {
+    name: 'git_log',
+    description: 'List commits (paginated) with optional search, file history, author and branch filters.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        offset: { type: 'integer', minimum: 0, maximum: 100000 },
+        search: { type: 'string' },
+        file: { type: 'string' },
+        author: { type: 'string' },
+        branch: { type: 'string' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/git/commits', {
+      query: {
+        path: requireString(args, 'path', 2048),
+        limit: optionalInteger(args, 'limit', { min: 1, max: 100 }),
+        offset: optionalInteger(args, 'offset', { min: 0, max: 100000 }),
+        search: optionalString(args, 'search', 200),
+        file: optionalString(args, 'file', 1024),
+        author: optionalString(args, 'author', 200),
+        branch: optionalString(args, 'branch', 300),
+      },
+    }),
+  },
+  {
+    name: 'git_branches',
+    description: 'List local and remote branches with current branch, ahead/behind and dirty state.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string' } },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/git/branches', { query: { path: requireString(args, 'path', 2048) } }),
+  },
+  {
+    name: 'list_project_sessions',
+    description: 'Discover running agents for a project, including in-app panes and external terminals (with process identity and resume metadata).',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string' }, refresh: { type: 'boolean' } },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/projects/sessions', {
+      query: { path: requireString(args, 'path', 2048), refresh: args?.refresh === true ? 1 : undefined },
+    }),
+  },
+  {
+    name: 'restart_pane',
+    description: 'Restart a pane process (same pane id, terminal reset).',
+    inputSchema: {
+      type: 'object',
+      properties: { paneId: paneIdSchema },
+      required: ['paneId'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const paneId = requireString(args, 'paneId', 200);
+      return api('POST', `/api/panes/${encodeURIComponent(paneId)}/restart`, { body: {} });
+    },
+  },
+  {
+    name: 'run_workbuddy',
+    standalone: true,
+    description: 'Run WorkBuddy AI (its bundled CodeBuddy CLI) headless on one prompt in a working directory and return its JSON/text output. Uses the local WorkBuddy AI installation and its CLI login; failures include a hint when login or setup is missing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', minLength: 1, maxLength: 8000 },
+        cwd: { type: 'string', description: 'Working directory (defaults to the MCP server cwd).' },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'Default 180000.' },
+        permissionMode: { type: 'string', enum: WORKBUDDY_PERMISSION_MODES },
+        model: { type: 'string' },
+        resume: { type: 'string', description: 'Resume a previous CodeBuddy session id.' },
+      },
+      required: ['prompt'],
+      additionalProperties: false,
+    },
+    handler: async (args, { env, configDir }) => {
+      let mcpConfigFile;
+      try {
+        mcpConfigFile = prepareAgentMcpConfig({ env, configDir }).claudeFile;
+      } catch {
+        // MCP injection into the external agent is best-effort.
+      }
+      return runExternalAgent('workbuddy', {
+        prompt: requireString(args, 'prompt', 8000),
+        cwd: optionalString(args, 'cwd', 2048),
+        timeoutMs: optionalInteger(args, 'timeoutMs', { min: 1000, max: 600000 }),
+        permissionMode: optionalString(args, 'permissionMode', 40),
+        model: optionalString(args, 'model', 100),
+        resume: optionalString(args, 'resume', 100),
+      }, { env, configDir, mcpConfigFile });
+    },
+  },
+  {
+    name: 'run_zcode',
+    standalone: true,
+    description: 'Run ZCode CLI headless on one prompt in a working directory and return its JSON/text output. Uses the local ZCode installation; if ZCode has no model selected, the result includes a hint.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', minLength: 1, maxLength: 8000 },
+        cwd: { type: 'string', description: 'Working directory (defaults to the MCP server cwd).' },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'Default 180000.' },
+        mode: { type: 'string', enum: ZCODE_MODES },
+        resume: { type: 'string', description: 'Resume a previous ZCode session id.' },
+      },
+      required: ['prompt'],
+      additionalProperties: false,
+    },
+    handler: async (args, { env, configDir }) => runExternalAgent('zcode', {
+      prompt: requireString(args, 'prompt', 8000),
+      cwd: optionalString(args, 'cwd', 2048),
+      timeoutMs: optionalInteger(args, 'timeoutMs', { min: 1000, max: 600000 }),
+      mode: optionalString(args, 'mode', 40),
+      resume: optionalString(args, 'resume', 100),
+    }, { env, configDir }),
+  },
 ];
 
 const TOOL_BY_NAME = new Map(MCP_TOOLS.map((tool) => [tool.name, tool]));
@@ -736,9 +1044,12 @@ const TOOL_BY_NAME = new Map(MCP_TOOLS.map((tool) => [tool.name, tool]));
 export async function callTool(name, args, { env = process.env, configDir, fetchImpl = fetch } = {}) {
   const tool = TOOL_BY_NAME.get(name);
   if (!tool) throw toolError(`未知工具：${name}`, undefined, 'UNKNOWN_TOOL');
+  const normalized = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+  // Standalone tools (external agent CLIs) do not need a running AgentSplit server.
+  if (tool.standalone) return tool.handler(normalized, { env, configDir });
   const server = await resolveAgentServer({ env, configDir, fetchImpl });
   const api = createApi(server, fetchImpl);
-  return tool.handler(args && typeof args === 'object' && !Array.isArray(args) ? args : {}, { server, api });
+  return tool.handler(normalized, { server, api, env, configDir });
 }
 
 export function createMcpServer({ env = process.env, configDir, fetchImpl = fetch, version = VERSION } = {}) {
@@ -766,7 +1077,14 @@ export function createMcpServer({ env = process.env, configDir, fetchImpl = fetc
         return {
           jsonrpc: '2.0',
           id,
-          result: { supportedVersions: SUPPORTED_VERSIONS, capabilities: { tools: {} }, instructions: SERVER_INSTRUCTIONS },
+          result: {
+            resultType: 'complete',
+            ttlMs: 0,
+            cacheScope: 'private',
+            supportedVersions: SUPPORTED_VERSIONS,
+            capabilities: { tools: {} },
+            instructions: SERVER_INSTRUCTIONS,
+          },
         };
       case 'ping':
         return { jsonrpc: '2.0', id, result: {} };
@@ -774,7 +1092,14 @@ export function createMcpServer({ env = process.env, configDir, fetchImpl = fetc
         return {
           jsonrpc: '2.0',
           id,
-          result: { tools: MCP_TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) },
+          // 2026-07-28 requires resultType/ttlMs/cacheScope on cacheable
+          // results; earlier revisions ignore the extra fields.
+          result: {
+            resultType: 'complete',
+            ttlMs: 0,
+            cacheScope: 'private',
+            tools: MCP_TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+          },
         };
       case 'tools/call': {
         const name = params?.name;
@@ -783,7 +1108,7 @@ export function createMcpServer({ env = process.env, configDir, fetchImpl = fetc
         const args = params?.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {};
         try {
           const result = await callTool(name, args, { env, configDir, fetchImpl });
-          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(result) }] } };
+          return { jsonrpc: '2.0', id, result: { resultType: 'complete', isError: false, content: [{ type: 'text', text: JSON.stringify(result) }] } };
         } catch (error) {
           const payload = { error: error?.message || String(error) };
           if (error?.status !== undefined) payload.status = error.status;
@@ -791,7 +1116,7 @@ export function createMcpServer({ env = process.env, configDir, fetchImpl = fetc
           return {
             jsonrpc: '2.0',
             id,
-            result: { isError: true, content: [{ type: 'text', text: JSON.stringify(payload) }] },
+            result: { resultType: 'complete', isError: true, content: [{ type: 'text', text: JSON.stringify(payload) }] },
           };
         }
       }
@@ -866,6 +1191,7 @@ export async function runCli(argv, { env = process.env, configDir, fetchImpl = f
     return 0;
   }
   if (command === 'status') {
+    const externalAgents = describeExternalAgents({ env, configDir });
     try {
       const server = await resolveAgentServer({ env, configDir, fetchImpl });
       stdout.write(`${JSON.stringify({
@@ -873,10 +1199,11 @@ export async function runCli(argv, { env = process.env, configDir, fetchImpl = f
         source: server.source,
         version: server.state?.version ?? null,
         panes: Array.isArray(server.state?.panes) ? server.state.panes.length : null,
+        externalAgents,
       }, null, 2)}\n`);
       return 0;
     } catch (error) {
-      stderr.write(`${JSON.stringify({ error: error?.message || String(error) }, null, 2)}\n`);
+      stderr.write(`${JSON.stringify({ error: error?.message || String(error), externalAgents }, null, 2)}\n`);
       return 1;
     }
   }

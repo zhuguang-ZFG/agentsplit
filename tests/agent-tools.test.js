@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,8 +45,8 @@ async function api(baseUrl, token, pathname, { method = 'GET', body } = {}) {
   return { status: response.status, data };
 }
 
-function childEnv(configDir) {
-  const env = { ...process.env, AGENTSPLIT_HOME: configDir };
+function childEnv(configDir, extra = {}) {
+  const env = { ...process.env, AGENTSPLIT_HOME: configDir, ...extra };
   delete env.AGENTSPLIT_URL;
   delete env.AGENTSPLIT_BASE_URL;
   delete env.AGENTSPLIT_TOKEN;
@@ -140,6 +140,7 @@ function runCliProcess(args, env) {
 async function callMcp(client, name, args = {}) {
   const response = await client.request('tools/call', { name, arguments: args });
   assert.ok(response.result, `tools/call ${name} failed: ${JSON.stringify(response.error)}`);
+  assert.equal(response.result.resultType, 'complete');
   const text = response.result.content?.[0]?.text || '';
   let payload;
   try {
@@ -177,6 +178,15 @@ test('pane screen/input endpoints, MCP stdio tools and CLI share the running ser
   let handle = null;
   let mcp = null;
   try {
+    const fakeAgent = path.join(root, 'fake-external-agent.js');
+    fs.writeFileSync(fakeAgent, [
+      'const args = process.argv.slice(2);',
+      "const prompt = args[args.indexOf('-p') + 1] || '';",
+      "if (prompt.includes('FAIL_AUTH')) { process.stderr.write('Authentication required. Please use /login command to sign in to your account\\n'); process.exit(1); }",
+      "if (prompt.includes('FAIL_MODEL')) { process.stderr.write('Error: Select a model before sending a message\\n'); process.exit(1); }",
+      "process.stdout.write(JSON.stringify({ argv: args, cwd: process.cwd() }) + '\\n');",
+    ].join('\n'));
+    const externalEnv = { AGENTSPLIT_WORKBUDDY_CLI: fakeAgent, AGENTSPLIT_ZCODE_CLI: fakeAgent };
     handle = await startServer({
       host: '127.0.0.1',
       port: 0,
@@ -257,7 +267,7 @@ test('pane screen/input endpoints, MCP stdio tools and CLI share the running ser
     assert.equal(unlocked.status, 200);
 
     // MCP stdio server (discovery via AGENTSPLIT_HOME/web-session.json).
-    mcp = startMcpClient(childEnv(configDir));
+    mcp = startMcpClient(childEnv(configDir, externalEnv));
     const init = await mcp.request('initialize', {
       protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'agent-tools-test', version: '1.0.0' },
     });
@@ -268,12 +278,25 @@ test('pane screen/input endpoints, MCP stdio tools and CLI share the running ser
 
     const discover = await mcp.request('server/discover', {});
     assert.ok(discover.result.supportedVersions.includes('2026-07-28'));
+    assert.equal(discover.result.resultType, 'complete');
+    assert.equal(discover.result.cacheScope, 'private');
     const ping = await mcp.request('ping', {});
     assert.deepEqual(ping.result, {});
 
     const listed = await mcp.request('tools/list', {});
+    assert.equal(listed.result.resultType, 'complete');
+    assert.equal(typeof listed.result.ttlMs, 'number');
+    assert.equal(listed.result.cacheScope, 'private');
     const names = listed.result.tools.map((tool) => tool.name);
-    for (const expected of ['list_panes', 'read_pane', 'send_input', 'spawn_pane', 'wait_for_pane', 'list_attention', 'agent_comparison', 'list_tasks', 'create_task', 'update_task', 'preview_dispatch', 'dispatch_tasks', 'session_history', 'session_usage', 'worktree_risks', 'merge_preflight', 'list_checkpoints', 'create_checkpoint', 'restore_checkpoint']) {
+    for (const expected of [
+      'list_panes', 'read_pane', 'send_input', 'spawn_pane', 'wait_for_pane', 'list_attention', 'agent_comparison',
+      'list_tasks', 'create_task', 'update_task', 'preview_dispatch', 'dispatch_tasks',
+      'session_history', 'session_usage', 'worktree_risks', 'merge_preflight',
+      'list_checkpoints', 'create_checkpoint', 'restore_checkpoint',
+      'search_project', 'list_project_files', 'read_file', 'write_file', 'list_scripts', 'run_script', 'list_ports',
+      'git_status', 'git_diff', 'git_log', 'git_branches', 'list_project_sessions', 'restart_pane', 'close_pane',
+      'run_workbuddy', 'run_zcode',
+    ]) {
       assert.ok(names.includes(expected), `missing MCP tool ${expected}`);
     }
     for (const tool of listed.result.tools) {
@@ -306,6 +329,95 @@ test('pane screen/input endpoints, MCP stdio tools and CLI share the running ser
     const noAttention = await callMcp(mcp, 'list_attention', { projectPath: root });
     assert.equal(noAttention.isError, false);
     assert.ok(Array.isArray(noAttention.payload.items));
+
+    // Project file, search, scripts, ports, git and session tools through MCP.
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'agent-tools-demo', scripts: { hello: 'node out.js' } }));
+    const tree = await callMcp(mcp, 'list_project_files', { path: root });
+    assert.equal(tree.isError, false);
+    assert.ok(tree.payload.entries.some((entry) => entry.name === 'out.js'));
+
+    const search = await callMcp(mcp, 'search_project', { path: root, q: 'AGENT' });
+    assert.equal(search.isError, false);
+    assert.ok(search.payload.results.some((item) => JSON.stringify(item).includes('out.js')));
+
+    const fileRead = await callMcp(mcp, 'read_file', { path: root, file: 'out.js' });
+    assert.equal(fileRead.isError, false);
+    assert.match(fileRead.payload.content, /console\.log/);
+    assert.ok(fileRead.payload.hash);
+
+    const fileWrite = await callMcp(mcp, 'write_file', { path: root, file: 'out.js', content: "console.log('WRITTEN_BY_AGENT');\n", expectedHash: fileRead.payload.hash });
+    assert.equal(fileWrite.isError, false);
+    const staleWrite = await callMcp(mcp, 'write_file', { path: root, file: 'out.js', content: 'stale', expectedHash: fileRead.payload.hash });
+    assert.equal(staleWrite.isError, true);
+    assert.equal(staleWrite.payload.status, 409);
+
+    const scripts = await callMcp(mcp, 'list_scripts', { path: root });
+    assert.equal(scripts.isError, false);
+    assert.ok(scripts.payload.scripts.some((script) => script.name === 'hello'));
+
+    const ports = await callMcp(mcp, 'list_ports', { path: root });
+    assert.equal(ports.isError, false);
+    assert.ok(Array.isArray(ports.payload.ports));
+
+    const repo = path.join(root, 'repo');
+    fs.mkdirSync(repo);
+    const git = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
+    git('init');
+    git('config', 'user.email', 'agent-tools@example.com');
+    git('config', 'user.name', 'Agent Tools');
+    fs.writeFileSync(path.join(repo, 'hello.txt'), 'first line\n');
+    git('add', 'hello.txt');
+    git('commit', '-m', 'initial commit');
+    fs.writeFileSync(path.join(repo, 'hello.txt'), 'first line\nsecond line\n');
+    const status = await callMcp(mcp, 'git_status', { path: repo });
+    assert.equal(status.isError, false);
+    assert.ok(status.payload.changes.some((change) => change.path === 'hello.txt'));
+    const diff = await callMcp(mcp, 'git_diff', { path: repo, file: 'hello.txt' });
+    assert.equal(diff.isError, false);
+    assert.match(diff.payload.diff, /second line/);
+    const log = await callMcp(mcp, 'git_log', { path: repo, limit: 5 });
+    assert.equal(log.isError, false);
+    assert.ok(log.payload.commits.some((commit) => commit.subject === 'initial commit'));
+    const branches = await callMcp(mcp, 'git_branches', { path: repo });
+    assert.equal(branches.isError, false);
+    assert.ok(Array.isArray(branches.payload.local));
+
+    const sessions = await callMcp(mcp, 'list_project_sessions', { path: root, refresh: true });
+    assert.equal(sessions.isError, false);
+    assert.ok(Array.isArray(sessions.payload.sessions));
+
+    const spawned = await callMcp(mcp, 'spawn_pane', { adapterId: 'shell', cwd: root });
+    assert.equal(spawned.isError, false);
+    const extraPaneId = spawned.payload.pane.id;
+    const restarted = await callMcp(mcp, 'restart_pane', { paneId: extraPaneId });
+    assert.equal(restarted.isError, false);
+    assert.equal(restarted.payload.pane.id, extraPaneId);
+    const closed = await callMcp(mcp, 'close_pane', { paneId: extraPaneId });
+    assert.equal(closed.isError, false);
+
+    // WorkBuddy AI / ZCode tools run through the fake CLI overrides configured for the MCP child.
+    const workbuddy = await callMcp(mcp, 'run_workbuddy', { prompt: 'hello workbuddy', cwd: root });
+    assert.equal(workbuddy.isError, false);
+    assert.equal(workbuddy.payload.ok, true);
+    assert.ok(workbuddy.payload.output.argv.includes('hello workbuddy'));
+    assert.ok(workbuddy.payload.output.argv.includes('--output-format'));
+    assert.equal(workbuddy.payload.output.cwd, root);
+
+    const zcode = await callMcp(mcp, 'run_zcode', { prompt: 'hello zcode', cwd: root });
+    assert.equal(zcode.isError, false);
+    assert.equal(zcode.payload.ok, true);
+    assert.ok(zcode.payload.output.argv.includes('hello zcode'));
+    assert.ok(zcode.payload.output.argv.includes('--json'));
+    assert.equal(zcode.payload.output.cwd, root);
+
+    const workbuddyAuth = await callMcp(mcp, 'run_workbuddy', { prompt: 'FAIL_AUTH', cwd: root });
+    assert.equal(workbuddyAuth.isError, false);
+    assert.equal(workbuddyAuth.payload.ok, false);
+    assert.match(workbuddyAuth.payload.hint, /登录/);
+    const zcodeModel = await callMcp(mcp, 'run_zcode', { prompt: 'FAIL_MODEL', cwd: root });
+    assert.equal(zcodeModel.isError, false);
+    assert.equal(zcodeModel.payload.ok, false);
+    assert.match(zcodeModel.payload.hint, /模型/);
 
     // Task board tools through MCP.
     const createdTask = await callMcp(mcp, 'create_task', { title: 'Agent MCP task', projectPath: root, priority: 'high' });
@@ -340,19 +452,24 @@ test('pane screen/input endpoints, MCP stdio tools and CLI share the running ser
     mcp = null;
 
     // One-shot CLI (no MCP client needed).
-    const env = childEnv(configDir);
+    const env = childEnv(configDir, externalEnv);
     const cliList = await runCliProcess(['list'], env);
     assert.equal(cliList.status, 0, cliList.stderr);
     assert.ok(JSON.parse(cliList.stdout).tools.some((tool) => tool.name === 'list_panes'));
     const cliStatus = await runCliProcess(['status'], env);
     assert.equal(cliStatus.status, 0, cliStatus.stderr);
     assert.equal(JSON.parse(cliStatus.stdout).baseUrl, handle.baseUrl);
+    assert.equal(JSON.parse(cliStatus.stdout).externalAgents.workbuddy.available, true);
+    assert.equal(JSON.parse(cliStatus.stdout).externalAgents.zcode.available, true);
     const cliCall = await runCliProcess(['call', 'list_panes', JSON.stringify({ projectPath: root })], env);
     assert.equal(cliCall.status, 0, cliCall.stderr);
     assert.ok(JSON.parse(cliCall.stdout).panes.some((pane) => pane.id === paneId));
     const cliError = await runCliProcess(['call', 'read_pane', JSON.stringify({ paneId: 'missing' })], env);
     assert.equal(cliError.status, 1);
     assert.equal(JSON.parse(cliError.stderr).status, 404);
+    const cliWorkbuddy = await runCliProcess(['call', 'run_workbuddy', JSON.stringify({ prompt: 'cli workbuddy', cwd: root })], env);
+    assert.equal(cliWorkbuddy.status, 0, cliWorkbuddy.stderr);
+    assert.equal(JSON.parse(cliWorkbuddy.stdout).ok, true);
 
     // Exiting shell pane surfaces as an attention item.
     const exitSent = await api(handle.baseUrl, token, `/api/panes/${paneId}/input`, { method: 'POST', body: { data: 'exit 3', submit: true } });

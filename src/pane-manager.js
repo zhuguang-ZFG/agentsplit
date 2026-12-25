@@ -43,6 +43,7 @@ import { embitNeedsInit, embitMagpieRuntimeEnv, readEmbitSessions, readEmbitSess
 import { KittyGraphicsBridge } from './kitty.js';
 import { HerdrChannel } from './herdr-channel.js';
 import { ensureAgentSplitExtension, hasAgentSplitExtension } from './omp-pi.js';
+import { prepareAgentMcpConfig, CODEX_MCP_PROFILE, openCodeConfigEnv } from './agent-mcp-config.js';
 import { serializeTerminalSnapshotWithInfo } from './terminal-snapshot.js';
 import { renameSyncWithRetry, sleepSync } from './file-store.js';
 import {
@@ -1426,6 +1427,31 @@ export class PaneManager extends EventEmitter {
     return `'${exe.replace(/'/g, `'\\''`)}'`;
   }
 
+  /** Lazily materialize the per-user MCP config files used by agent launches. */
+  _agentMcp() {
+    if (this.agentMcpConfig !== undefined) return this.agentMcpConfig;
+    try {
+      const home = this.env.USERPROFILE || this.env.HOME || os.homedir();
+      const configDir = this.runtime?.configDir || this.env.AGENTSPLIT_HOME || path.join(home, '.agentsplit');
+      const codexHome = this.env.CODEX_HOME ? path.resolve(this.env.CODEX_HOME) : path.join(home, '.codex');
+      this.agentMcpConfig = prepareAgentMcpConfig({ env: this.env, configDir, codexHome });
+    } catch {
+      this.agentMcpConfig = null;
+    }
+    return this.agentMcpConfig;
+  }
+
+  /** CLI flags that expose AgentSplit tools to supported agents for this run only. */
+  _agentMcpLaunchArgs(adapterId) {
+    if (!['claude', 'codex', 'omp', 'opencode'].includes(adapterId)) return '';
+    const config = this._agentMcp();
+    if (!config) return '';
+    if (adapterId === 'claude') return `--mcp-config ${this._quoteArg(config.claudeFile)}`;
+    if (adapterId === 'codex') return config.codexProfile ? `-p ${CODEX_MCP_PROFILE}` : '';
+    if (adapterId === 'omp') return `--append-system-prompt ${this._quoteArg(config.hintFile)}`;
+    return '';
+  }
+
   _expandLaunch(adapter) {
     if (!adapter) return null;
     const executable = adapter.executablePath;
@@ -1445,6 +1471,12 @@ export class PaneManager extends EventEmitter {
     if (!adapter) return null;
     let launch = this._expandLaunch(adapter);
     if (!launch) return null;
+    // Codex needs its profile flag before a `resume <id>` subcommand; Claude
+    // and OMP flags go at the end so variadic options cannot swallow them.
+    if (adapter.id === 'codex') {
+      const codexArgs = this._agentMcpLaunchArgs('codex');
+      if (codexArgs) launch = `${launch} ${codexArgs}`;
+    }
     if (adapter.id === 'omp' && !launch.includes('--allow-home')) {
       const home = path.resolve(this.env.USERPROFILE || this.env.HOME || os.homedir());
       const target = path.resolve(cwd);
@@ -1503,6 +1535,10 @@ export class PaneManager extends EventEmitter {
     ) {
       const extensionFile = ensureAgentSplitExtension(this.runtime.configDir || this.env.AGENTSPLIT_HOME);
       if (extensionFile) launch = `${launch} --extension ${this._quoteArg(extensionFile)}`;
+    }
+    if (adapter.id !== 'codex') {
+      const mcpArgs = this._agentMcpLaunchArgs(adapter.id);
+      if (mcpArgs) launch = `${launch} ${mcpArgs}`;
     }
     return launch;
   }
@@ -1862,6 +1898,13 @@ export class PaneManager extends EventEmitter {
         ).trim();
         if (cleaned) childEnv.NODE_OPTIONS = cleaned;
         else delete childEnv.NODE_OPTIONS;
+      }
+      if (adapter?.id === 'opencode') {
+        const config = this._agentMcp();
+        if (config) {
+          const injected = openCodeConfigEnv(config.spec, childEnv.OPENCODE_CLI_CONFIG_CONTENT);
+          if (injected) Object.assign(childEnv, injected);
+        }
       }
       if (pane.envOverrides && typeof pane.envOverrides === 'object') {
         for (const [key, value] of Object.entries(pane.envOverrides)) {

@@ -198,15 +198,17 @@ npm run release -- --build --publish            # 本地直接创建正式 Relea
 
 ## Agent 工具接口（MCP / CLI）
 
-除了在界面里操作，Agent 工作台的能力还可以直接交给 Agent 使用：`agentsplit-mcp` 以 MCP stdio 服务器运行，也可以作为一次性 CLI 调用；所有工具都通过本机正在运行的 AgentSplit REST 服务执行，不另起终端。
+除了在界面里操作，Agent 工作台的能力还可以直接交给 Agent 使用：`agentsplit-mcp` 以 MCP stdio 服务器运行，也可以作为一次性 CLI 调用。除 `run_workbuddy` / `run_zcode` 直接调用本机 CLI 外，其余工具通过本机正在运行的 AgentSplit REST 服务执行。
 
 - **连接发现**：按顺序尝试环境变量 `AGENTSPLIT_URL`（或 `AGENTSPLIT_BASE_URL`）+ `AGENTSPLIT_TOKEN`、`<AGENTSPLIT_HOME>/daemon.json`（桌面守护）、`<AGENTSPLIT_HOME>/web-session.json`（Web CLI / 桌面内置服务），取第一个能通过 `/api/state` 鉴权探测的实例。`AGENTSPLIT_HOME` 默认 `~/.agentsplit`。
-- **MCP 接入**：`claude mcp add agentsplit -- node "<repo>/bin/agentsplit-mcp.js"`；或在支持 MCP 的 Agent 配置中写入 `{ "mcpServers": { "agentsplit": { "command": "node", "args": ["<repo>/bin/agentsplit-mcp.js"] } } }`（Codex：`[mcp_servers.agentsplit]` 下 `command = "node"`、`args = ["<repo>/bin/agentsplit-mcp.js"]`）。支持 `initialize` 握手（2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25）与 `server/discover`，只使用 `tools/list` / `tools/call`。
-- **CLI 调用**：`agentsplit-mcp list` 列出工具；`agentsplit-mcp status` 显示当前连接（不输出 token）；`agentsplit-mcp call <tool> '<json>'` 输出 JSON（支持 `@file` 与 `-` 从 stdin 读取）。任何有终端权限的 Agent 都可以直接执行，无需 MCP 配置。
-- **多 Agent 交互**：`list_panes` 发现同工程窗格与空闲 Agent；`spawn_pane` 启动新的 Agent 窗格；`send_input` 写入提示并回车（尊重窗格输入锁）；`read_pane` 读取终端最近文本；`wait_for_pane` 等待 `working / blocked / idle / stopped / attention`；`list_attention` 汇总等待审批 / 错误 / 非零退出（可带 `timeoutMs` 阻塞等待）。例如：主控 Agent 用 `spawn_pane` 启动一个 `codex` 窗格，`send_input` 派发子任务，`wait_for_pane`（`until: "idle"`）等待完成，再用 `read_pane` 收集结果。
-- **任务与调度**：`list_tasks` / `create_task` / `update_task` / `delete_task` 操作任务看板；`preview_dispatch` 生成匹配计划；`dispatch_tasks` 按预览返回的 `revision` 与 `items` 关联窗格（`send: true` 时同时写入提示）；`task_monitor` 读取调度状态。
-- **审阅、会话与工作区**：`agent_comparison` 向 2–6 个空闲 Agent 发送同一提示；`session_history` / `session_detail` / `session_usage` 读取本机会话与用量；`worktree_risks` / `merge_preflight` 检查并行 Worktree 与合并预演；`list_checkpoints` / `create_checkpoint` / `checkpoint_diff` / `restore_checkpoint` 操作开发检查点（恢复前校验 HEAD 与文件哈希）。
-- **边界与安全**：只连接本机服务，token 来自会话文件或环境变量；`send_input`、`dispatch_tasks(send=true)`、`restore_checkpoint` 会真实写入终端或文件，调用前需核对目标；输入锁定的窗格返回 `409 INPUT_LOCKED`。
+- **协议兼容**：支持 `initialize` 握手（2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25）与无握手的 `server/discover`（2026-07-28；`tools/list` / `tools/call` 返回 `resultType`、`ttlMs`、`cacheScope`），只使用 `tools/list` / `tools/call`。
+- **启动时自动接入（不改用户现有配置）**：在 AgentSplit 中启动 Agent 窗格时按各 CLI 支持的临时方式注入本机 MCP 服务：**Claude Code** 追加 `--mcp-config <AGENTSPLIT_HOME>/agent-mcp/claude.json`；**Codex** 在 `$CODEX_HOME/agentsplit-mcp.config.toml` 生成仅含 `agentsplit` 的 profile 并以 `-p agentsplit-mcp` 启动（不改 `config.toml`）；**OpenCode** 通过 `OPENCODE_CLI_CONFIG_CONTENT` 合并注入 `mcp.servers.agentsplit`（保留已有内联配置与用户自定义的 `agentsplit`）；**OMP** 追加 `--append-system-prompt <AGENTSPLIT_HOME>/agent-mcp/tools-hint.md`，提示 Agent 通过 CLI 调用全部工具。桌面打包版用 `AgentSplit.exe` + `ELECTRON_RUN_AS_NODE=1` 运行 MCP 脚本，不依赖系统安装 Node。其他 CLI 可手动接入：`claude mcp add agentsplit -- node "<repo>/bin/agentsplit-mcp.js"`，或直接使用 CLI。
+- **CLI 调用**：`agentsplit-mcp list` 列出工具；`agentsplit-mcp status` 显示当前连接与 WorkBuddy / ZCode 可用性（不输出 token）；`agentsplit-mcp call <tool> '<json>'` 输出 JSON（支持 `@file` 与 `-` 从 stdin 读取）。任何有终端权限的 Agent 都可以直接执行，无需 MCP 配置。
+- **多 Agent 交互**：`list_panes`、`spawn_pane`、`close_pane`、`restart_pane`、`send_input`（尊重窗格输入锁）、`read_pane`、`wait_for_pane`（`working / blocked / idle / stopped / attention`）、`list_attention`（可带 `timeoutMs` 阻塞等待）、`agent_comparison`。主控 Agent 可用 `spawn_pane` 启动 `codex` 窗格，`send_input` 派发子任务，`wait_for_pane`（`until: "idle"`）等待完成，再用 `read_pane` 收集结果。
+- **工程与 Git**：`search_project`、`list_project_files`、`read_file`、`write_file`（`expectedHash` 冲突检测）、`list_scripts`、`run_script`、`list_ports`、`git_status`、`git_diff`、`git_log`、`git_branches`；`list_project_sessions` 发现工程内运行中的 Agent（含外部终端）。
+- **任务、会话与工作区**：`list_tasks` / `create_task` / `update_task` / `delete_task`、`preview_dispatch` / `dispatch_tasks` / `task_monitor`、`session_history` / `session_detail` / `session_usage`、`worktree_risks` / `merge_preflight`、`list_checkpoints` / `create_checkpoint` / `checkpoint_diff` / `restore_checkpoint`。
+- **WorkBuddy AI 与 ZCode**：`run_workbuddy` 调用 WorkBuddy AI 自带的 CodeBuddy CLI（自动定位 `C:\Program Files\WorkBuddyAI\versions\<ver>\resources\app.asar.unpacked\cli\bin\codebuddy`，并注入 `--mcp-config`）；`run_zcode` 调用 ZCode CLI（自动把 `resources\glm\zcode.cjs` 与内置 Provider 配置复制到 `<AGENTSPLIT_HOME>/agent-runtimes/zcode/` 后运行）。两者以无头模式执行单条提示并返回 JSON/文本输出；可用 `AGENTSPLIT_WORKBUDDY_CLI` / `AGENTSPLIT_ZCODE_CLI` 覆盖入口。首次使用前需完成一次 CLI 登录 / 选模型：WorkBuddy 在终端运行 `codebuddy` 并 `/login`（或设置 `CODEBUDDY_AUTH_TOKEN` / `CODEBUDDY_API_KEY`）；ZCode 运行 `zcode` 进入 TUI 用 `/model` 选择模型。未完成时结果包含 `hint` 说明。
+- **边界与安全**：只连接本机服务，token 来自会话文件或环境变量；`send_input`、`dispatch_tasks(send=true)`、`run_script`、`restore_checkpoint` 与 `run_workbuddy` / `run_zcode` 会真实写入终端、文件或启动外部 Agent，调用前需核对目标；输入锁定的窗格返回 `409 INPUT_LOCKED`。
 
 ## 选择工程
 
@@ -428,7 +430,9 @@ flowchart LR
 | `electron/preload.cjs` | `contextIsolation` 沙箱桥：`readClipboard` / `writeClipboard` / `pickDirectory` / `openExternal` / `getInfo` |
 | `bin/agentsplit.js` | CLI / Web 入口 |
 | `bin/agentsplit-mcp.js` | Agent 工具 MCP stdio 服务器 / 一次性 CLI 入口 |
-| `src/agent-mcp.js` | MCP 工具注册与 JSON-RPC 处理、REST 桥接（窗格、任务、会话、Worktree、检查点） |
+| `src/agent-mcp.js` | MCP 工具注册与 JSON-RPC 处理、REST 桥接（窗格、工程、Git、任务、会话、Worktree、检查点、WorkBuddy / ZCode） |
+| `src/agent-mcp-config.js` | 生成 Claude / Codex / OMP / OpenCode 启动期 MCP 注入配置与工具提示 |
+| `src/external-agents.js` | WorkBuddy AI（CodeBuddy CLI）与 ZCode CLI 的定位、运行时准备与无头调用 |
 | `src/agent-discovery.js` | 发现本机运行中的 AgentSplit 服务（env / daemon.json / web-session.json） |
 | `src/server.js` | HTTP 静态资源、REST、WebSocket（Origin 校验）、鉴权、6 窗格上限 |
 | `src/pane-manager.js` | PTY 生命周期、回放缓冲（256KB 环形）、headless 屏幕、身份/状态跟踪与事件 |
