@@ -407,6 +407,11 @@ export async function readSettings(filePath) {
   return loadSettings(filePath, { tolerateReadErrors: true });
 }
 
+/** Strict read for read-modify-write flows: corrupt or unreadable settings throw instead of falling back to defaults. */
+export async function readSettingsStrict(filePath) {
+  return loadSettings(filePath, { tolerateReadErrors: false });
+}
+
 export function writeSettings(filePath, patch = {}) {
   return serializeFileMutation(filePath, async () => {
     // A transient read failure must not turn a patch into defaults + patch

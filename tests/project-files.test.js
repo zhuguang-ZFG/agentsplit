@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { listProjectTree, readProjectFile, searchProjectFiles, writeProjectFile } from '../src/project-files.js';
+import { listProjectTree, readProjectFile, searchProjectFiles, writeAllAt, writeProjectFile } from '../src/project-files.js';
 
 function makeProject() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-files-'));
@@ -212,6 +212,32 @@ test('concurrent project saves with the same hash reject the stale writer', asyn
     assert.ok(['first writer\n', 'second writer\n'].includes(final.content));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('writeAllAt rewrites from offset zero, truncates and ignores the handle position', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-writeat-'));
+  const file = path.join(dir, 'data.txt');
+  fs.writeFileSync(file, 'ORIGINAL\n');
+  try {
+    const handle = await fs.promises.open(file, 'r+');
+    try {
+      await handle.writeFile('NEW CONTENT MUCH LONGER\n');
+      await writeAllAt(handle, Buffer.from('ORIGINAL\n'));
+    } finally {
+      await handle.close();
+    }
+    assert.equal(fs.readFileSync(file, 'utf8'), 'ORIGINAL\n');
+
+    const emptyHandle = await fs.promises.open(file, 'r+');
+    try {
+      await writeAllAt(emptyHandle, Buffer.alloc(0));
+    } finally {
+      await emptyHandle.close();
+    }
+    assert.equal(fs.readFileSync(file, 'utf8'), '');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

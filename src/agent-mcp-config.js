@@ -99,6 +99,23 @@ export function prepareAgentMcpConfig({ env = process.env, configDir, codexHome,
   return { dir, claudeFile, hintFile, codexProfile, spec };
 }
 
+/** Return both the injected env and a user-facing warning when injection is skipped. */
+export function describeOpenCodeInjection(spec, existing) {
+  if (typeof existing === 'string' && existing.trim()) {
+    let parsed;
+    try {
+      parsed = JSON.parse(existing);
+    } catch {
+      return { env: null, warning: '现有 OPENCODE_CLI_CONFIG_CONTENT 不是合法 JSON，未注入 AgentSplit MCP 配置' };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { env: null, warning: '现有 OPENCODE_CLI_CONFIG_CONTENT 不是 JSON 对象，未注入 AgentSplit MCP 配置' };
+    }
+  }
+  const env = openCodeConfigEnv(spec, existing);
+  return { env, warning: env ? null : '未能生成 OpenCode MCP 配置，未注入 AgentSplit MCP' };
+}
+
 /**
  * OpenCode merges OPENCODE_CLI_CONFIG_CONTENT over its global/project config.
  * Preserve any existing inline config and a user-defined agentsplit server.

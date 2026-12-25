@@ -67,8 +67,22 @@ function requireStringArray(args, key, { min = 0, max = 100 } = {}) {
   return value;
 }
 
-function delay(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function delay(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(toolError('请求已取消', undefined, 'CANCELLED'));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(toolError('请求已取消', undefined, 'CANCELLED'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  });
 }
 
 function samePath(a, b) {
@@ -104,6 +118,7 @@ function paneSummary(pane) {
     running: pane.running,
     exitCode: pane.exitCode,
     inputLocked: pane.inputLocked === true,
+    mcpWarning: pane.mcpWarning || null,
     remote: pane.remote || null,
     session: pane.agentSession ? { id: pane.agentSession.id || null, path: pane.agentSession.path || null } : null,
     pid: pane.pid,
@@ -133,7 +148,7 @@ function paneMatches(pane, until) {
   }
 }
 
-function createApi(server, fetchImpl = fetch) {
+function createApi(server, fetchImpl = fetch, signal = null) {
   return async function api(method, pathname, { query, body, timeoutMs = 30000 } = {}) {
     const url = new URL(pathname, `${server.baseUrl}/`);
     if (query) {
@@ -144,18 +159,21 @@ function createApi(server, fetchImpl = fetch) {
     const headers = {};
     if (server.token) headers.Authorization = `Bearer ${server.token}`;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
     let response;
+    let text;
     try {
       response = await fetchImpl(url, {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal,
       });
+      text = await response.text();
     } catch (error) {
+      if (signal?.aborted) throw toolError('请求已取消', undefined, 'CANCELLED');
       throw Object.assign(new Error(`无法连接 AgentSplit：${error?.message || error}`), { code: 'UNREACHABLE' });
     }
-    const text = await response.text();
     let data = {};
     try {
       data = text ? JSON.parse(text) : {};
@@ -298,7 +316,7 @@ export const MCP_TOOLS = [
       required: ['paneId', 'until'],
       additionalProperties: false,
     },
-    handler: async (args, { api }) => {
+    handler: async (args, { api, signal }) => {
       const paneId = requireString(args, 'paneId', 200);
       const until = optionalString(args, 'until', 40);
       if (!['working', 'blocked', 'idle', 'stopped', 'attention'].includes(until)) {
@@ -320,7 +338,7 @@ export const MCP_TOOLS = [
         if (matched || elapsedMs >= timeoutMs) {
           return { matched, until, changed, elapsedMs, pane: paneSummary(pane), attention: attentionEvent(pane) };
         }
-        await delay(Math.min(pollMs, Math.max(50, timeoutMs - elapsedMs)));
+        await delay(Math.min(pollMs, Math.max(50, timeoutMs - elapsedMs)), signal);
       }
     },
   },
@@ -340,7 +358,7 @@ export const MCP_TOOLS = [
       required: ['paneId', 'prompt'],
       additionalProperties: false,
     },
-    handler: async (args, { api }) => {
+    handler: async (args, { api, signal }) => {
       const paneId = requireString(args, 'paneId', 200);
       const prompt = requireString(args, 'prompt', 6000);
       if (!prompt.trim()) throw toolError('prompt 必须是非空字符串');
@@ -399,7 +417,7 @@ export const MCP_TOOLS = [
           break;
         }
         const limit = changed ? timeoutMs : Math.min(timeoutMs, startTimeoutMs);
-        await delay(Math.max(50, Math.min(pollMs, limit - elapsedMs)));
+        await delay(Math.max(50, Math.min(pollMs, limit - elapsedMs)), signal);
       }
       const elapsedMs = Date.now() - started;
       const screen = final ? await api('GET', `/api/panes/${encodeURIComponent(paneId)}/screen`, { query: { lines } }) : null;
@@ -429,7 +447,7 @@ export const MCP_TOOLS = [
       },
       additionalProperties: false,
     },
-    handler: async (args, { api }) => {
+    handler: async (args, { api, signal }) => {
       const projectPath = optionalString(args, 'projectPath', 2048);
       const timeoutMs = optionalInteger(args, 'timeoutMs', { min: 0, max: 600000 }) ?? 0;
       const pollMs = optionalInteger(args, 'pollMs', { min: 100, max: 5000 }) ?? 500;
@@ -446,9 +464,9 @@ export const MCP_TOOLS = [
         items.sort((a, b) => Number(b.kind === 'error') - Number(a.kind === 'error') || a.since - b.since);
         const elapsedMs = Date.now() - started;
         if (items.length || elapsedMs >= timeoutMs) {
-          return { items, elapsedMs, timedOut: !items.length && elapsedMs >= timeoutMs };
+          return { items, elapsedMs, timedOut: timeoutMs > 0 && !items.length && elapsedMs >= timeoutMs };
         }
-        await delay(Math.min(pollMs, Math.max(50, timeoutMs - elapsedMs)));
+        await delay(Math.min(pollMs, Math.max(50, timeoutMs - elapsedMs)), signal);
       }
     },
   },
@@ -1095,7 +1113,7 @@ export const MCP_TOOLS = [
       required: ['prompt'],
       additionalProperties: false,
     },
-    handler: async (args, { env, configDir }) => {
+    handler: async (args, { env, configDir, signal }) => {
       let mcpConfigFile;
       try {
         mcpConfigFile = prepareAgentMcpConfig({ env, configDir }).claudeFile;
@@ -1109,7 +1127,7 @@ export const MCP_TOOLS = [
         permissionMode: optionalString(args, 'permissionMode', 40),
         model: optionalString(args, 'model', 100),
         resume: optionalString(args, 'resume', 100),
-      }, { env, configDir, mcpConfigFile });
+      }, { env, configDir, mcpConfigFile, signal });
     },
   },
   {
@@ -1128,31 +1146,32 @@ export const MCP_TOOLS = [
       required: ['prompt'],
       additionalProperties: false,
     },
-    handler: async (args, { env, configDir }) => runExternalAgent('zcode', {
+    handler: async (args, { env, configDir, signal }) => runExternalAgent('zcode', {
       prompt: requireString(args, 'prompt', 8000),
       cwd: optionalString(args, 'cwd', 2048),
       timeoutMs: optionalInteger(args, 'timeoutMs', { min: 1000, max: 600000 }),
       mode: optionalString(args, 'mode', 40),
       resume: optionalString(args, 'resume', 100),
-    }, { env, configDir }),
+    }, { env, configDir, signal }),
   },
 ];
 
 const TOOL_BY_NAME = new Map(MCP_TOOLS.map((tool) => [tool.name, tool]));
 
-export async function callTool(name, args, { env = process.env, configDir, fetchImpl = fetch } = {}) {
+export async function callTool(name, args, { env = process.env, configDir, fetchImpl = fetch, signal } = {}) {
   const tool = TOOL_BY_NAME.get(name);
   if (!tool) throw toolError(`未知工具：${name}`, undefined, 'UNKNOWN_TOOL');
+  if (signal?.aborted) throw toolError('请求已取消', undefined, 'CANCELLED');
   const normalized = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
   // Standalone tools (external agent CLIs) do not need a running AgentSplit server.
-  if (tool.standalone) return tool.handler(normalized, { env, configDir });
+  if (tool.standalone) return tool.handler(normalized, { env, configDir, signal });
   const server = await resolveAgentServer({ env, configDir, fetchImpl });
-  const api = createApi(server, fetchImpl);
-  return tool.handler(normalized, { server, api, env, configDir });
+  const api = createApi(server, fetchImpl, signal);
+  return tool.handler(normalized, { server, api, env, configDir, signal });
 }
 
 export function createMcpServer({ env = process.env, configDir, fetchImpl = fetch, version = VERSION } = {}) {
-  async function handleMessage(message) {
+  async function handleMessage(message, { signal } = {}) {
     if (!message || typeof message !== 'object' || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
       return { jsonrpc: '2.0', id: message?.id ?? null, error: { code: -32600, message: 'Invalid Request' } };
     }
@@ -1161,7 +1180,7 @@ export function createMcpServer({ env = process.env, configDir, fetchImpl = fetc
     switch (method) {
       case 'initialize': {
         const requested = typeof params?.protocolVersion === 'string' ? params.protocolVersion : '';
-        const protocolVersion = LEGACY_PROTOCOL_VERSIONS.includes(requested) ? requested : DEFAULT_PROTOCOL_VERSION;
+        const protocolVersion = SUPPORTED_VERSIONS.includes(requested) ? requested : DEFAULT_PROTOCOL_VERSION;
         return {
           jsonrpc: '2.0',
           id,
@@ -1206,9 +1225,12 @@ export function createMcpServer({ env = process.env, configDir, fetchImpl = fetc
         if (!tool) return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } };
         const args = params?.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {};
         try {
-          const result = await callTool(name, args, { env, configDir, fetchImpl });
+          const result = await callTool(name, args, { env, configDir, fetchImpl, signal });
           return { jsonrpc: '2.0', id, result: { resultType: 'complete', isError: false, content: [{ type: 'text', text: JSON.stringify(result) }] } };
         } catch (error) {
+          if (error?.code === 'CANCELLED') {
+            return { jsonrpc: '2.0', id, error: { code: -32800, message: 'Request cancelled' } };
+          }
           const payload = { error: error?.message || String(error) };
           if (error?.status !== undefined) payload.status = error.status;
           if (error?.code !== undefined) payload.code = error.code;
@@ -1230,14 +1252,42 @@ export function createMcpServer({ env = process.env, configDir, fetchImpl = fetc
 export function runMcpStdio({ input = process.stdin, output = process.stdout, env = process.env, configDir, fetchImpl = fetch } = {}) {
   const server = createMcpServer({ env, configDir, fetchImpl });
   const rl = createInterface({ input, crlfDelay: Infinity });
-  let chain = Promise.resolve();
+  const inFlight = new Map();
+  const pending = new Set();
   const send = (message) => {
     if (message) output.write(`${JSON.stringify(message)}\n`);
+  };
+  const track = (promise) => {
+    const tracked = promise.catch((error) => {
+      process.stderr.write(`[agentsplit-mcp] ${error?.stack || error}\n`);
+    }).finally(() => {
+      pending.delete(tracked);
+    });
+    pending.add(tracked);
+    return tracked;
+  };
+  const handleItem = async (message) => {
+    if (message && typeof message === 'object' && message.method === 'notifications/cancelled') {
+      const controller = inFlight.get(message.params?.requestId);
+      if (controller) controller.abort();
+      return undefined;
+    }
+    const id = message && typeof message === 'object' ? message.id : undefined;
+    const isRequest = id !== undefined && id !== null;
+    const controller = isRequest ? new AbortController() : null;
+    if (controller) inFlight.set(id, controller);
+    try {
+      const response = await server.handleMessage(message, { signal: controller?.signal });
+      // MCP cancellation: a cancelled request must not emit a response.
+      return controller?.signal.aborted ? undefined : response;
+    } finally {
+      if (controller && inFlight.get(id) === controller) inFlight.delete(id);
+    }
   };
   rl.on('line', (line) => {
     const text = line.trim();
     if (!text) return;
-    chain = chain.then(async () => {
+    track((async () => {
       let message;
       try {
         message = JSON.parse(text);
@@ -1246,22 +1296,17 @@ export function runMcpStdio({ input = process.stdin, output = process.stdout, en
         return;
       }
       if (Array.isArray(message)) {
-        const responses = [];
-        for (const item of message) {
-          const response = await server.handleMessage(item);
-          if (response) responses.push(response);
-        }
+        const responses = (await Promise.all(message.map((item) => handleItem(item)))).filter(Boolean);
         if (responses.length) output.write(`${JSON.stringify(responses)}\n`);
         return;
       }
-      send(await server.handleMessage(message));
-    }).catch((error) => {
-      process.stderr.write(`[agentsplit-mcp] ${error?.stack || error}\n`);
-    });
+      send(await handleItem(message));
+    })());
   });
   return new Promise((resolve) => {
     rl.on('close', () => {
-      chain.finally(resolve);
+      for (const controller of inFlight.values()) controller.abort();
+      Promise.allSettled([...pending]).finally(resolve);
     });
   });
 }

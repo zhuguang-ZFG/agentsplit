@@ -578,6 +578,22 @@ export async function readProjectFile(
   };
 }
 
+/**
+ * Write a whole buffer at an explicit offset (0) and truncate to its length.
+ * FileHandle.writeFile() continues from the current file position, so a
+ * rollback after a partial write must not reuse that implicit position.
+ */
+export async function writeAllAt(handle, buffer) {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset, offset);
+    if (!Number.isInteger(bytesWritten) || bytesWritten <= 0) throw new Error('写入未完成');
+    offset += bytesWritten;
+  }
+  await handle.truncate(buffer.length);
+  await handle.sync();
+}
+
 /** Save a project-relative text file, optionally checking the expected sha256 hash. */
 export async function writeProjectFile(
   projectPath,
@@ -658,16 +674,16 @@ async function writeProjectFileUnlocked(
           expectedIdentity: stat,
         });
         writeHandle = opened.handle;
-        await writeHandle.writeFile(nextBuffer);
-        await writeHandle.truncate(nextBuffer.length);
-        await writeHandle.sync();
+        await writeAllAt(writeHandle, nextBuffer);
       } catch (writeErr) {
         if (writeErr?.status === 409) throw writeErr;
         if (writeHandle) {
           try {
-            await writeHandle.writeFile(currentBuffer);
-            await writeHandle.truncate(currentBuffer.length);
-            await writeHandle.sync();
+            // Explicit offset 0 so a partially written replacement cannot shift
+            // the rollback; verify the restored bytes before reporting failure.
+            await writeAllAt(writeHandle, currentBuffer);
+            const restored = await fsp.readFile(abs);
+            if (hashBuffer(restored) !== currentHash) throw new Error('rollback verification failed');
           } catch {
             // Best-effort rollback if the storage itself is failing.
           }

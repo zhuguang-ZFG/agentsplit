@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -28,6 +29,10 @@ import { startServer } from '../src/server.js';
 function makeTempDir(prefix = 'agentsplit-r4b-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
+
+// Webhook delivery resolves hostnames before posting, so fake fetches need a
+// public answer or the private/loopback guard would reject the request.
+const PUBLIC_RESOLVER = async () => [{ address: '93.184.216.34', family: 4 }];
 
 function api(baseUrl, pathname, options = {}) {
   return fetch(`${baseUrl}${pathname}`, {
@@ -124,6 +129,89 @@ test('webhook URL validation enforces https, loopback http and blocks metadata t
   assert.equal(config.timeoutMs, 15000);
 });
 
+test('webhook URL validation rejects metadata, private and mapped IPv6 targets', () => {
+  for (const url of [
+    'https://metadata.google.internal./x',
+    'https://10.0.0.5/hook',
+    'https://192.168.1.5/hook',
+    'https://[::ffff:169.254.169.254]/hook',
+  ]) {
+    const checked = validateWebhookUrl(url);
+    assert.equal(checked.ok, false, url);
+    assert.equal(checked.url, '', url);
+  }
+  assert.equal(validateWebhookUrl('http://127.0.0.1:8080/hook').ok, true);
+  assert.equal(validateWebhookUrl('http://localhost/hook').ok, true);
+});
+
+test('sendWebhook rejects private or mismatched DNS answers before calling fetch', async () => {
+  let fetchCalls = 0;
+  const fetchImpl = async () => {
+    fetchCalls += 1;
+    return { status: 200 };
+  };
+  const event = { type: 'test', title: 't', body: 'b' };
+
+  const loopback = await sendWebhook(
+    { webhookEnabled: true, webhookUrl: 'https://example.com/hook' },
+    event,
+    { fetchImpl, resolveHost: async () => [{ address: '127.0.0.1', family: 4 }] },
+  );
+  assert.equal(loopback.ok, false);
+  assert.equal(fetchCalls, 0, 'private DNS answers must be rejected before fetch');
+
+  const localhostPublic = await sendWebhook(
+    { webhookEnabled: true, webhookUrl: 'http://localhost:9/hook' },
+    event,
+    { fetchImpl, resolveHost: PUBLIC_RESOLVER },
+  );
+  assert.equal(localhostPublic.ok, false);
+  assert.equal(fetchCalls, 0, 'a loopback host resolving publicly must be rejected');
+
+  const publicHost = await sendWebhook(
+    { webhookEnabled: true, webhookUrl: 'https://example.com/hook' },
+    event,
+    { fetchImpl, resolveHost: PUBLIC_RESOLVER },
+  );
+  assert.equal(publicHost.ok, true);
+  assert.equal(fetchCalls, 1);
+});
+
+test('sendWebhook posts through the pinned built-in HTTP path without fetch', async () => {
+  const received = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      received.push({ method: req.method, url: req.url, body });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{}');
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = server.address();
+  try {
+    const result = await sendWebhook(
+      { webhookEnabled: true, webhookUrl: `http://127.0.0.1:${port}/hook`, webhookFormat: 'json' },
+      { type: 'test', title: 't', body: 'b' },
+    );
+    assert.equal(result.ok, true);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].method, 'POST');
+    assert.equal(received[0].url, '/hook');
+    const payload = JSON.parse(received[0].body);
+    assert.equal(payload.event, 'test');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 test('webhook request formats and delivery handle 2xx, redirects, failures and timeouts', async () => {
   assert.equal(detectWebhookFormat('https://open.feishu.cn/open-apis/bot/v2/hook/x'), 'feishu');
   assert.equal(detectWebhookFormat('https://oapi.dingtalk.com/robot/send?access_token=x'), 'dingtalk');
@@ -156,30 +244,35 @@ test('webhook request formats and delivery handle 2xx, redirects, failures and t
   };
   const ok = await sendWebhook({ webhookEnabled: true, webhookUrl: 'https://example.com/hook' }, event, {
     fetchImpl: okFetch,
+    resolveHost: PUBLIC_RESOLVER,
   });
   assert.equal(ok.ok, true);
   assert.equal(ok.format, 'json');
 
   const redirect = await sendWebhook({ webhookEnabled: true, webhookUrl: 'https://example.com/hook' }, event, {
     fetchImpl: async () => ({ status: 302 }),
+    resolveHost: PUBLIC_RESOLVER,
   });
   assert.equal(redirect.ok, false);
   assert.equal(redirect.status, 302);
 
   const failed = await sendWebhook({ webhookEnabled: true, webhookUrl: 'https://example.com/hook' }, event, {
     fetchImpl: async () => ({ status: 500 }),
+    resolveHost: PUBLIC_RESOLVER,
   });
   assert.equal(failed.ok, false);
   assert.equal(failed.status, 500);
 
   const disabled = await sendWebhook({ webhookEnabled: false, webhookUrl: 'https://example.com/hook' }, event, {
     fetchImpl: okFetch,
+    resolveHost: PUBLIC_RESOLVER,
   });
   assert.equal(disabled.skipped, true);
   assert.equal(disabled.reason, 'disabled');
 
   const timeout = await sendWebhook({ webhookEnabled: true, webhookUrl: 'https://example.com/hook' }, event, {
     timeoutMs: 500,
+    resolveHost: PUBLIC_RESOLVER,
     fetchImpl: (url, init) =>
       new Promise((resolve, reject) => {
         init.signal.addEventListener('abort', () => {
@@ -201,6 +294,7 @@ test('webhook notifier dedupes identical events and respects the queue limit', a
       calls += 1;
       return { status: 200 };
     },
+    resolveHost: PUBLIC_RESOLVER,
     logger: { warn() {} },
     minIntervalMs: 0,
     dedupeWindowMs: 5000,
@@ -416,6 +510,56 @@ test('PaneManager enforces input lock, resize ownership and remote spawn specs',
   }
 });
 
+test('config import preflight blocks partial writes when a store is corrupt', { timeout: 30000 }, async () => {
+  const root = makeTempDir();
+  const configDir = path.join(root, 'config');
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.writeFileSync(path.join(configDir, 'templates.json'), '{not json');
+  const env = { ...process.env, AGENTSPLIT_MAGPIE_AUTOSTART: '0' };
+  const runtime = loadRuntime({ env, configDir });
+  let handle = null;
+  try {
+    handle = await startServer({
+      host: '127.0.0.1',
+      port: 0,
+      initialPane: false,
+      processScan: false,
+      configDir,
+      runtime,
+      env,
+      logger: { warn() {}, error() {} },
+    });
+
+    const before = await api(handle.baseUrl, '/api/settings');
+    assert.equal(before.status, 200);
+    assert.equal(before.data.settings.notificationsEnabled, true);
+
+    const imported = await api(handle.baseUrl, '/api/config/import', {
+      method: 'POST',
+      body: {
+        mode: 'merge',
+        config: {
+          app: 'AgentSplit',
+          version: 1,
+          settings: { notificationsEnabled: false },
+          snippets: [{ id: 'sn_preflight', title: 'Echo', command: 'echo hi' }],
+          templates: [{ name: 'Single', layout: { type: 'leaf', adapterId: 'shell' } }],
+        },
+      },
+    });
+    assert.ok(imported.status >= 400, `expected a rejected import, got ${imported.status}`);
+    assert.equal(imported.data.code, 'TEMPLATES_CORRUPT');
+
+    const settingsAfter = await api(handle.baseUrl, '/api/settings');
+    assert.equal(settingsAfter.data.settings.notificationsEnabled, true, 'settings must not be partially imported');
+    const snippetsAfter = await api(handle.baseUrl, '/api/snippets');
+    assert.deepEqual(snippetsAfter.data.snippets, [], 'snippets must not be partially imported');
+  } finally {
+    if (handle) await handle.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('HTTP API exposes config backup, webhook test, input lock and remote validation', { timeout: 30000 }, async () => {
   const root = makeTempDir();
   const configDir = path.join(root, 'config');
@@ -452,6 +596,7 @@ test('HTTP API exposes config backup, webhook test, input lock and remote valida
         webhookCalls.push({ url, init });
         return { status: 200 };
       },
+      webhookResolveHost: PUBLIC_RESOLVER,
     });
 
     const initialExport = await api(handle.baseUrl, '/api/config/export');

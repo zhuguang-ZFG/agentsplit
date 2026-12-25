@@ -4,10 +4,11 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough, Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/server.js';
 import { readWebSession, resolveAgentServer, writeWebSession } from '../src/agent-discovery.js';
-import { callTool } from '../src/agent-mcp.js';
+import { callTool, runMcpStdio } from '../src/agent-mcp.js';
 import { attentionEvent } from '../public/src/attention-event.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -315,6 +316,61 @@ test('wait_for_pane requireChange ignores the initial state until the pane trans
   assert.equal(immediateRun.calls.filter((call) => call.path === '/api/state').length, 2);
 });
 
+test('list_attention reports timedOut only for real waits and immediate calls stay clean', async () => {
+  const immediate = scriptedAgentFetch([fakeAgentPane()]);
+  const result = await callTool('list_attention', {}, { env: FAKE_MCP_ENV, fetchImpl: immediate.fetchImpl });
+  assert.deepEqual(result.items, []);
+  assert.equal(result.timedOut, false);
+  const waited = scriptedAgentFetch([fakeAgentPane()]);
+  const timed = await callTool('list_attention', { timeoutMs: 100, pollMs: 100 }, { env: FAKE_MCP_ENV, fetchImpl: waited.fetchImpl });
+  assert.deepEqual(timed.items, []);
+  assert.equal(timed.timedOut, true);
+});
+
+test('MCP stdio processes concurrent requests, honors cancellation and closes without waiting', async () => {
+  const working = fakeAgentPane({ status: 'working', stateChangedAt: 20 });
+  const fetchImpl = async (url) => {
+    const target = new URL(String(url));
+    if (target.pathname === '/api/state') {
+      return { ok: true, status: 200, json: async () => ({ panes: [working] }), text: async () => JSON.stringify({ panes: [working] }) };
+    }
+    return { ok: false, status: 404, json: async () => ({}), text: async () => '{}' };
+  };
+  const output = [];
+  const writable = new Writable({
+    write(chunk, _encoding, callback) {
+      for (const line of chunk.toString().split('\n')) {
+        if (line.trim()) output.push({ at: Date.now(), message: JSON.parse(line) });
+      }
+      callback();
+    },
+  });
+  const input = new PassThrough();
+  const start = Date.now();
+  const finished = runMcpStdio({ input, output: writable, env: FAKE_MCP_ENV, fetchImpl });
+  input.write(`${JSON.stringify({
+    jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'wait_for_pane', arguments: { paneId: 'p1', until: 'stopped', timeoutMs: 5000, pollMs: 100 } },
+  })}\n${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' })}\n`);
+  await waitFor(() => output.find((entry) => entry.message.id === 2), { timeoutMs: 2000 });
+  assert.ok(Date.now() - start < 2000, 'ping must not wait behind wait_for_pane');
+  assert.equal(output.some((entry) => entry.message.id === 1), false, 'long wait must still be running');
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } })}\n`);
+  input.end();
+  await finished;
+  assert.equal(output.some((entry) => entry.message.id === 1), false, 'cancelled request must not emit a response');
+  assert.ok(Date.now() - start < 2500, 'cancellation must settle the request promptly');
+
+  // Closing stdin aborts in-flight polls instead of waiting for their timeout.
+  const longInput = Readable.from([`${JSON.stringify({
+    jsonrpc: '2.0', id: 3, method: 'tools/call',
+    params: { name: 'wait_for_pane', arguments: { paneId: 'p1', until: 'stopped', timeoutMs: 60000, pollMs: 100 } },
+  })}\n`]);
+  const closeStart = Date.now();
+  await runMcpStdio({ input: longInput, output: new Writable({ write(_c, _e, cb) { cb(); } }), env: FAKE_MCP_ENV, fetchImpl });
+  assert.ok(Date.now() - closeStart < 1500, 'stdin close must abort in-flight waits');
+});
+
 test('attentionEvent classifies blocked, error and exited panes', () => {
   assert.equal(attentionEvent({ id: 'p1', running: true, status: 'idle', exitCode: 0 }), null);
   const blocked = attentionEvent({
@@ -436,6 +492,10 @@ test('pane screen/input endpoints, MCP stdio tools and CLI share the running ser
       protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'agent-tools-test', version: '1.0.0' },
     });
     assert.equal(init.result.protocolVersion, '2024-11-05');
+    const initNew = await mcp.request('initialize', {
+      protocolVersion: '2026-07-28', capabilities: {}, clientInfo: { name: 'agent-tools-test', version: '1.0.0' },
+    });
+    assert.equal(initNew.result.protocolVersion, '2026-07-28');
     assert.equal(init.result.serverInfo.name, 'agentsplit');
     assert.ok(init.result.capabilities.tools);
     mcp.notify('notifications/initialized', {});

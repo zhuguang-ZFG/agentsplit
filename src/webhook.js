@@ -1,18 +1,77 @@
+import dns from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+
 export const WEBHOOK_FORMATS = Object.freeze(['auto', 'json', 'feishu', 'dingtalk', 'slack', 'ntfy']);
 export const WEBHOOK_TIMEOUT_MS = 5000;
 
+function normalizeHost(hostname) {
+  return String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+}
+
+function mappedIPv4(ip) {
+  let match = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+  if (match) return match[1];
+  match = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
+  if (match) {
+    const hi = Number.parseInt(match[1], 16);
+    const lo = Number.parseInt(match[2], 16);
+    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  }
+  return null;
+}
+
+function isLoopbackAddress(address) {
+  const ip = normalizeHost(address);
+  if (net.isIPv4(ip)) return ip.split('.')[0] === '127';
+  if (net.isIPv6(ip)) {
+    if (ip === '::1' || ip === '0:0:0:0:0:0:0:1') return true;
+    const v4 = mappedIPv4(ip);
+    return v4 ? isLoopbackAddress(v4) : false;
+  }
+  return false;
+}
+
+function isPrivateOrReservedAddress(address) {
+  const ip = normalizeHost(address);
+  if (isLoopbackAddress(ip)) return true;
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    const v4 = mappedIPv4(ip);
+    if (v4) return isPrivateOrReservedAddress(v4);
+    if (ip === '::' || ip === '::1') return true;
+    if (/^f[cd]/.test(ip)) return true;
+    if (/^fe[89ab]/.test(ip)) return true;
+    if (/^ff/.test(ip)) return true;
+    if (ip.startsWith('64:ff9b:') || ip.startsWith('2001:db8:')) return true;
+    return false;
+  }
+  return true;
+}
+
 function isLoopbackHost(hostname) {
-  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0:0:0:0:0:0:0:1';
+  const host = normalizeHost(hostname);
+  if (host === 'localhost') return true;
+  return isLoopbackAddress(host);
 }
 
 function isBlockedWebhookHost(hostname) {
-  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const host = normalizeHost(hostname);
   if (!host) return true;
   if (host === 'metadata.google.internal' || host === 'metadata' || host === 'instance-data') return true;
-  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-  if (host === '100.100.100.200' || host === '0.0.0.0') return true;
-  if (/^fe80:/i.test(host) || host === 'fd00:ec2::254' || host === '::') return true;
+  if (net.isIP(host)) return isPrivateOrReservedAddress(host) && !isLoopbackAddress(host);
   return false;
 }
 
@@ -40,7 +99,7 @@ export function validateWebhookUrl(raw) {
     return { ok: false, url: '', reason: 'Webhook URL 不能包含用户名或密码' };
   }
   if (isBlockedWebhookHost(parsed.hostname)) {
-    return { ok: false, url: '', reason: 'Webhook 不能指向云元数据或链路本地地址' };
+    return { ok: false, url: '', reason: 'Webhook 不能指向云元数据、内网、回环或链路本地地址' };
   }
   if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname)) {
     return { ok: false, url: '', reason: '非本机地址的 Webhook 必须使用 https' };
@@ -161,25 +220,139 @@ function encodeHeaderSafe(value) {
   return String(value || '').replace(/[^\x20-\x7e]/g, '?').slice(0, 120) || 'AgentSplit';
 }
 
+async function resolveWebhookAddresses(parsed, { resolveHost } = {}) {
+  const host = normalizeHost(parsed.hostname);
+  if (!host) return { ok: false, reason: 'Webhook 地址缺少主机名' };
+  if (net.isIP(host)) {
+    if (isLoopbackAddress(host)) return { ok: true, addresses: [{ address: host, family: net.isIP(host) }] };
+    if (isPrivateOrReservedAddress(host)) return { ok: false, reason: 'Webhook 不能指向内网、回环或保留地址' };
+    return { ok: true, addresses: [{ address: host, family: net.isIP(host) }] };
+  }
+  const lookup = typeof resolveHost === 'function'
+    ? resolveHost
+    : (name) => dns.lookup(name, { all: true, verbatim: true });
+  let records;
+  try {
+    records = await lookup(host);
+  } catch (error) {
+    return { ok: false, reason: `无法解析 Webhook 主机：${error?.message || error}` };
+  }
+  const list = Array.isArray(records) ? records : [records];
+  const addresses = list.map((item) => {
+    if (typeof item === 'string') return { address: item, family: net.isIP(item) };
+    return { address: item?.address, family: item?.family || net.isIP(item?.address) };
+  }).filter((item) => item.address && net.isIP(item.address));
+  if (!addresses.length) return { ok: false, reason: 'Webhook 主机没有可用地址' };
+  if (isLoopbackHost(host)) {
+    if (!addresses.every((item) => isLoopbackAddress(item.address))) {
+      return { ok: false, reason: 'Webhook 主机解析到非回环地址，已拒绝' };
+    }
+    return { ok: true, addresses };
+  }
+  if (addresses.some((item) => isPrivateOrReservedAddress(item.address))) {
+    return { ok: false, reason: 'Webhook 主机解析到内网、回环或保留地址，已拒绝' };
+  }
+  return { ok: true, addresses };
+}
+
+/** POST with a custom lookup pinned to the already validated addresses (no DNS rebinding window). */
+function postWebhookRequest(url, request, { addresses, timeoutMs, signal }) {
+  return new Promise((resolve, reject) => {
+    const transport = url.protocol === 'https:' ? https : http;
+    const body = Buffer.from(String(request.body ?? ''), 'utf8');
+    const headers = { ...request.headers, 'Content-Length': body.length };
+    let settled = false;
+    let timer = null;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener?.('abort', onAbort);
+    };
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn(value);
+    };
+    const fail = (code, message) => Object.assign(new Error(message), { code });
+    const req = transport.request({
+      protocol: url.protocol,
+      hostname: normalizeHost(url.hostname),
+      port: url.port || undefined,
+      path: `${url.pathname}${url.search}`,
+      method: 'POST',
+      headers,
+      timeout: timeoutMs,
+      lookup: (hostname, options, callback) => {
+        const family = typeof options === 'object' && options ? options.family : options;
+        const pool = family ? addresses.filter((item) => item.family === family) : addresses;
+        const chosen = pool.length ? pool : addresses;
+        if (!chosen.length) {
+          callback(fail('ENOTFOUND', '没有可用地址'));
+          return;
+        }
+        if (typeof options === 'object' && options?.all) {
+          callback(null, chosen.map((item) => ({ address: item.address, family: item.family })));
+          return;
+        }
+        callback(null, chosen[0].address, chosen[0].family);
+      },
+    }, (res) => {
+      res.resume();
+      res.on('end', () => finish(resolve, { status: Number(res.statusCode) || 0 }));
+      res.on('error', (error) => finish(reject, error));
+    });
+    function onAbort() {
+      req.destroy(fail('ABORT_ERR', 'Webhook 请求已取消'));
+    }
+    timer = setTimeout(() => {
+      req.destroy(fail('WEBHOOK_TIMEOUT', 'Webhook 请求超时'));
+    }, timeoutMs);
+    timer.unref?.();
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    req.on('timeout', () => {
+      req.destroy(fail('WEBHOOK_TIMEOUT', 'Webhook 请求超时'));
+    });
+    req.on('error', (error) => finish(reject, error));
+    req.end(body);
+  });
+}
+
 /** Send one webhook event. Never throws; always resolves to a result object. */
-export async function sendWebhook(config, event, { fetchImpl = globalThis.fetch, timeoutMs } = {}) {
+export async function sendWebhook(config, event, { fetchImpl, timeoutMs, resolveHost, signal } = {}) {
   const normalized = normalizeWebhookConfig(config);
   if (!normalized.enabled) return { ok: false, skipped: true, reason: 'disabled' };
   if (!normalized.url) return { ok: false, skipped: true, reason: 'no-url' };
-  if (typeof fetchImpl !== 'function') return { ok: false, error: '当前环境不支持 fetch' };
+  if (fetchImpl !== undefined && typeof fetchImpl !== 'function') return { ok: false, error: '当前环境不支持 fetch' };
+  const checked = validateWebhookUrl(normalized.url);
+  if (!checked.ok) return { ok: false, error: checked.reason };
+  let parsed;
+  try {
+    parsed = new URL(normalized.url);
+  } catch {
+    return { ok: false, error: 'Webhook URL 格式不合法' };
+  }
+  const resolved = await resolveWebhookAddresses(parsed, { resolveHost });
+  if (!resolved.ok) return { ok: false, error: resolved.reason };
   const format = detectWebhookFormat(normalized.url, normalized.format);
   const request = buildWebhookRequest(event, format);
   const limit = Math.max(500, Math.min(15000, Number(timeoutMs) || normalized.timeoutMs || WEBHOOK_TIMEOUT_MS));
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), limit);
+  const combinedSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
   try {
-    const response = await fetchImpl(normalized.url, {
-      method: 'POST',
-      headers: request.headers,
-      body: request.body,
-      redirect: 'manual',
-      signal: controller.signal,
-    });
+    const response = typeof fetchImpl === 'function'
+      ? await fetchImpl(normalized.url, {
+          method: 'POST',
+          headers: request.headers,
+          body: request.body,
+          redirect: 'manual',
+          signal: combinedSignal,
+        })
+      : await postWebhookRequest(parsed, request, { addresses: resolved.addresses, timeoutMs: limit, signal: combinedSignal });
     const status = Number(response?.status) || 0;
     if (status >= 300 && status < 400) {
       return { ok: false, status, format, error: 'Webhook 返回重定向，已拒绝跟随' };
@@ -189,8 +362,13 @@ export async function sendWebhook(config, event, { fetchImpl = globalThis.fetch,
     }
     return { ok: true, status, format };
   } catch (err) {
-    const aborted = err?.name === 'AbortError' || controller.signal.aborted;
-    return { ok: false, format, error: aborted ? `Webhook 请求超时（${limit}ms）` : String(err?.message || err) };
+    const timedOut = err?.name === 'AbortError' || err?.code === 'WEBHOOK_TIMEOUT' || err?.code === 'ETIMEDOUT' || controller.signal.aborted;
+    const cancelled = Boolean(signal?.aborted) && !controller.signal.aborted;
+    return {
+      ok: false,
+      format,
+      error: timedOut ? `Webhook 请求超时（${limit}ms）` : cancelled ? 'Webhook 请求已取消' : String(err?.message || err),
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -202,7 +380,8 @@ export async function sendWebhook(config, event, { fetchImpl = globalThis.fetch,
  */
 export function createWebhookNotifier({
   getConfig,
-  fetchImpl = globalThis.fetch,
+  fetchImpl,
+  resolveHost,
   logger = console,
   minIntervalMs = 1200,
   dedupeWindowMs = 5000,
@@ -239,7 +418,7 @@ export function createWebhookNotifier({
           const wait = lastSentAt + minIntervalMs - Date.now();
           if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
           lastSentAt = Date.now();
-          const result = await sendWebhook(normalized, safe, { fetchImpl });
+          const result = await sendWebhook(normalized, safe, { fetchImpl, resolveHost });
           if (!result.ok && !result.skipped) {
             logger?.warn?.(`[agentsplit] webhook 发送失败：${result.error || result.status || '未知错误'}`);
           }

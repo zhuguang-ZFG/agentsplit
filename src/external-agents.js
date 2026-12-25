@@ -206,20 +206,109 @@ function clampInt(value, min, max, fallback) {
   return Math.max(min, Math.min(max, value));
 }
 
-function collectProcess(command, args, { cwd, env, timeoutMs, spawnImpl = spawn }) {
+function killProcessTree(child, { platform = process.platform, spawnImpl = spawn } = {}) {
+  if (!child) return;
+  const pid = Number(child.pid);
+  if (platform === 'win32') {
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        const killer = spawnImpl('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        killer?.on?.('error', () => {});
+        killer?.unref?.();
+      } catch {
+        // Fall back to killing the direct child below.
+      }
+    }
+    try {
+      child.kill();
+    } catch {
+      // Process may already be gone.
+    }
+    return;
+  }
+  if (Number.isInteger(pid) && pid > 0) {
+    try {
+      process.kill(-pid, 'SIGTERM');
+    } catch {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Process may already be gone.
+      }
+    }
+    const hard = setTimeout(() => {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        // Process group already gone.
+      }
+    }, 1500);
+    hard.unref?.();
+    return;
+  }
+  try {
+    child.kill('SIGTERM');
+  } catch {
+    // Process may already be gone.
+  }
+}
+
+function collectProcess(command, args, { cwd, env, timeoutMs, spawnImpl = spawn, signal, platform = process.platform }) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawnImpl(command, args, { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawnImpl(command, args, {
+        cwd,
+        env,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        // POSIX: own process group so a timeout can reap descendants too.
+        detached: platform !== 'win32',
+      });
     } catch (error) {
-      resolve({ exitCode: -1, stdout: '', stderr: '', timedOut: false, spawnError: error });
+      resolve({ exitCode: -1, stdout: '', stderr: '', timedOut: false, cancelled: false, spawnError: error });
       return;
     }
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let cancelled = false;
     let settled = false;
+    let timer = null;
+    let graceTimer = null;
     const append = (current, chunk) => (current.length >= MAX_OUTPUT_BYTES ? current : `${current}${chunk}`.slice(-MAX_OUTPUT_BYTES));
+    const finish = (exitCode, spawnError = null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(graceTimer);
+      signal?.removeEventListener?.('abort', onAbort);
+      resolve({ exitCode, stdout, stderr, timedOut, cancelled, spawnError });
+    };
+    const terminate = () => {
+      killProcessTree(child, { platform, spawnImpl });
+      try {
+        child.stdout?.destroy?.();
+      } catch {
+        // Stream already closed.
+      }
+      try {
+        child.stderr?.destroy?.();
+      } catch {
+        // Stream already closed.
+      }
+      // Guarantee settlement even if a descendant keeps inherited pipes open
+      // or the child ignores SIGTERM (POSIX).
+      if (!graceTimer) {
+        graceTimer = setTimeout(() => finish(-1), 1000);
+        graceTimer.unref?.();
+      }
+    };
+    const onAbort = () => {
+      if (settled) return;
+      cancelled = true;
+      terminate();
+    };
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
     child.stdout?.on('data', (chunk) => {
@@ -228,20 +317,14 @@ function collectProcess(command, args, { cwd, env, timeoutMs, spawnImpl = spawn 
     child.stderr?.on('data', (chunk) => {
       stderr = append(stderr, chunk);
     });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try {
-        child.kill();
-      } catch {
-        // Process may already be gone.
-      }
-    }, timeoutMs);
-    const finish = (exitCode, spawnError = null) => {
+    timer = setTimeout(() => {
       if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({ exitCode, stdout, stderr, timedOut, spawnError });
-    };
+      timedOut = true;
+      terminate();
+    }, timeoutMs);
+    timer.unref?.();
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener?.('abort', onAbort, { once: true });
     child.on('error', (error) => finish(-1, error));
     child.on('close', (code) => finish(Number.isInteger(code) ? code : -1));
   });
@@ -277,6 +360,7 @@ export async function runExternalAgent(
     isElectron,
     mcpConfigFile,
     spawnImpl = spawn,
+    signal,
   } = {},
 ) {
   const prompt = typeof input.prompt === 'string' ? input.prompt : '';
@@ -291,6 +375,12 @@ export async function runExternalAgent(
   }
   const timeoutMs = clampInt(input.timeoutMs, 1000, 600000, 180000);
   const agent = resolveExternalAgent(name, { env, platform, configDir, execPath, isElectron });
+  if (signal?.aborted) {
+    return {
+      agent: name, ok: false, exitCode: -1, timedOut: false, cancelled: true,
+      durationMs: 0, output: '', stderr: '', error: '请求已取消',
+    };
+  }
   const args = [];
   if (name === 'workbuddy') {
     if (mcpConfigFile && isFile(mcpConfigFile)) args.push('--mcp-config', mcpConfigFile);
@@ -319,6 +409,8 @@ export async function runExternalAgent(
     env: { ...env, ...agent.env },
     timeoutMs,
     spawnImpl,
+    signal,
+    platform,
   });
   const text = result.stdout.trim();
   let output = text;
@@ -332,15 +424,17 @@ export async function runExternalAgent(
   const combined = `${result.stdout}\n${result.stderr}`;
   const failureHint = hintForFailure(name, combined, result.timedOut);
   // Some CLIs (CodeBuddy) print login errors on stderr yet exit 0.
-  const ok = !result.timedOut && !result.spawnError && result.exitCode === 0 && !failureHint;
+  const ok = !result.timedOut && !result.cancelled && !result.spawnError && result.exitCode === 0 && !failureHint;
   return {
     agent: name,
     ok,
     exitCode: result.exitCode,
     timedOut: result.timedOut,
+    ...(result.cancelled ? { cancelled: true } : {}),
     durationMs: Date.now() - started,
     output,
     stderr: result.stderr.trim().slice(-4000),
+    ...(result.cancelled ? { error: '请求已取消' } : {}),
     ...(result.spawnError ? { error: result.spawnError.message || String(result.spawnError) } : {}),
     ...(ok || !failureHint ? {} : { hint: failureHint }),
   };

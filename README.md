@@ -104,7 +104,7 @@ npm run release -- --build --publish            # 本地直接创建正式 Relea
 
 | 模块 | 能做什么 |
 | --- | --- |
-| 分屏终端 | 每工程最多 6 窗格、全局最多 24 窗格；横竖分屏、拖拽重排 / 交换、最大化、等分、布局模板；窗格输入锁与多客户端尺寸协调；SSH / Docker 远程终端窗格；后台工程窗格保活，切回即恢复终端缓冲 |
+| 分屏终端 | 每工程最多 6 窗格（桌面端默认放宽到 12，可用 `AGENTSPLIT_MAX_PANES` 调整）、全局最多 24 窗格；横竖分屏、拖拽重排 / 交换、最大化、等分、布局模板；窗格输入锁与多客户端尺寸协调；SSH / Docker 远程终端窗格；后台工程窗格保活，切回即恢复终端缓冲 |
 | Agent 识别 | 进程树 → 窗口标题 → 屏幕输出 → 手动指定；内置 29 个 agent，23 份 herdr 状态清单（152 条规则）；显示工作中 / 等待输入 / 空闲 |
 | 启动与恢复 | 启动器搜索 / 收藏 / 最近使用；Claude Code（含外部会话分叉）、Codex、OpenCode、Pi、OMP、Embit 会话自动恢复；外部 Claude Code / Codex / OpenCode 会话可一键「继续此会话」 |
 | 工程与 GitHub | 目录 / Git 工程发现、GitHub 仓库克隆 / 搜索 / 高星推荐；GitHub 工程概览、PR / Issue / Actions、通知（应用内跳转）、Git 写操作与 Diff；Git fetch / pull / 分支删除；Git Worktree 并行工作区创建 / 切换 / 移除与批量并行 Agent 窗格；上下文桥一键把搜索结果 / 命令输出 / Diff / PR / Issue / Actions 交给 Agent |

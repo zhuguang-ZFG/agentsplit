@@ -43,7 +43,7 @@ import { embitNeedsInit, embitMagpieRuntimeEnv, readEmbitSessions, readEmbitSess
 import { KittyGraphicsBridge } from './kitty.js';
 import { HerdrChannel } from './herdr-channel.js';
 import { ensureAgentSplitExtension, hasAgentSplitExtension } from './omp-pi.js';
-import { prepareAgentMcpConfig, CODEX_MCP_PROFILE, openCodeConfigEnv } from './agent-mcp-config.js';
+import { prepareAgentMcpConfig, CODEX_MCP_PROFILE, describeOpenCodeInjection } from './agent-mcp-config.js';
 import { serializeTerminalSnapshotWithInfo } from './terminal-snapshot.js';
 import { renameSyncWithRetry, sleepSync } from './file-store.js';
 import {
@@ -1430,15 +1430,27 @@ export class PaneManager extends EventEmitter {
   /** Lazily materialize the per-user MCP config files used by agent launches. */
   _agentMcp() {
     if (this.agentMcpConfig !== undefined) return this.agentMcpConfig;
+    this.agentMcpError = null;
     try {
       const home = this.env.USERPROFILE || this.env.HOME || os.homedir();
       const configDir = this.runtime?.configDir || this.env.AGENTSPLIT_HOME || path.join(home, '.agentsplit');
       const codexHome = this.env.CODEX_HOME ? path.resolve(this.env.CODEX_HOME) : path.join(home, '.codex');
       this.agentMcpConfig = prepareAgentMcpConfig({ env: this.env, configDir, codexHome });
-    } catch {
+    } catch (error) {
       this.agentMcpConfig = null;
+      this.agentMcpError = error?.message || String(error);
+      this.logger?.warn?.(`[agentsplit] 无法生成 AgentSplit MCP 配置：${this.agentMcpError}`);
     }
     return this.agentMcpConfig;
+  }
+
+  /** Warning shown on pane metadata when MCP tools could not be injected into an agent launch. */
+  _mcpWarningFor(adapterId) {
+    if (!['claude', 'codex', 'omp', 'opencode'].includes(adapterId)) return null;
+    const config = this._agentMcp();
+    if (!config) return `AgentSplit MCP 配置生成失败${this.agentMcpError ? `：${this.agentMcpError}` : ''}，此窗格未注入 MCP 工具`;
+    if (adapterId === 'codex' && !config.codexProfile) return '未找到 CODEX_HOME 目录，Codex 窗格未注入 AgentSplit MCP 配置';
+    return null;
   }
 
   /** CLI flags that expose AgentSplit tools to supported agents for this run only. */
@@ -1855,6 +1867,7 @@ export class PaneManager extends EventEmitter {
 
   _startPaneProcess(pane, adapter) {
     this._prepareAgentSession(pane, adapter);
+    pane.mcpWarning = adapter?.id ? this._mcpWarningFor(adapter.id) : null;
     if (adapter?.id === 'embit') {
       const resumeId = embitResumeId(pane.resumeSession);
       if (resumeId) {
@@ -1902,10 +1915,12 @@ export class PaneManager extends EventEmitter {
       if (adapter?.id === 'opencode') {
         const config = this._agentMcp();
         if (config) {
-          const injected = openCodeConfigEnv(config.spec, childEnv.OPENCODE_CLI_CONFIG_CONTENT);
-          if (injected) Object.assign(childEnv, injected);
+          const injection = describeOpenCodeInjection(config.spec, childEnv.OPENCODE_CLI_CONFIG_CONTENT);
+          if (injection.env) Object.assign(childEnv, injection.env);
+          if (injection.warning) pane.mcpWarning = injection.warning;
         }
       }
+      if (pane.mcpWarning) this.logger?.warn?.(`[agentsplit] ${pane.id}: ${pane.mcpWarning}`);
       if (pane.envOverrides && typeof pane.envOverrides === 'object') {
         for (const [key, value] of Object.entries(pane.envOverrides)) {
           if (typeof value === 'string') childEnv[key] = value;
@@ -3471,6 +3486,7 @@ export class PaneManager extends EventEmitter {
       progress: pane.progress,
       stateChangedAt: pane.stateChangedAt,
       inputLocked: Boolean(pane.inputLocked),
+      mcpWarning: pane.mcpWarning || null,
       remote: pane.remote || null,
       shellProfileId: pane.shellProfile?.id || 'default',
       shell: {

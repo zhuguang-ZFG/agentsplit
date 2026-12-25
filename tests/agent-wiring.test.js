@@ -9,6 +9,7 @@ import {
   CODEX_MCP_PROFILE,
   MCP_SCRIPT_PATH,
   codexProfileToml,
+  describeOpenCodeInjection,
   mcpLaunchSpec,
   openCodeConfigEnv,
   prepareAgentMcpConfig,
@@ -135,6 +136,86 @@ test('PaneManager injects MCP flags into claude, codex and omp launches', () => 
     assert.equal(manager._agentMcpLaunchArgs('opencode'), '');
     assert.ok(manager._agentMcp().spec.args[0].endsWith('agentsplit-mcp.js'));
     assert.ok(opencode);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('describeOpenCodeInjection and PaneManager surface MCP injection failures instead of skipping silently', () => {
+  const spec = { command: 'node', args: ['/repo/bin/agentsplit-mcp.js'], env: { AGENTSPLIT_HOME: '/cfg' } };
+  assert.equal(describeOpenCodeInjection(spec, undefined).warning, null);
+  const invalid = describeOpenCodeInjection(spec, '{not json');
+  assert.equal(invalid.env, null);
+  assert.match(invalid.warning, /不是合法 JSON/);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-mcp-warning-'));
+  try {
+    const configDir = path.join(root, 'config');
+    const missingCodex = path.join(root, 'missing-codex');
+    const env = cleanEnv({ AGENTSPLIT_HOME: configDir, CODEX_HOME: missingCodex });
+    const runtime = loadRuntime({ env, configDir });
+    const manager = new PaneManager({ runtime, env, processScan: false, herdrBridge: false, logger: { warn() {} } });
+    assert.match(manager._mcpWarningFor('codex'), /CODEX_HOME/);
+    assert.equal(manager._mcpWarningFor('claude'), null);
+    assert.equal(manager._mcpWarningFor('shell'), null);
+
+    const badConfig = path.join(root, 'not-a-directory');
+    fs.writeFileSync(badConfig, 'x');
+    const badEnv = cleanEnv({ AGENTSPLIT_HOME: badConfig, CODEX_HOME: missingCodex });
+    const badRuntime = loadRuntime({ env: badEnv, configDir: badConfig });
+    const broken = new PaneManager({ runtime: badRuntime, env: badEnv, processScan: false, herdrBridge: false, logger: { warn() {} } });
+    assert.match(broken._mcpWarningFor('claude'), /MCP 配置生成失败/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('external agents settle on timeout and cancellation and reap child processes', { timeout: 30000 }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-external-timeout-'));
+  try {
+    const pidFile = path.join(root, 'grandchild.pid');
+    const fake = path.join(root, 'hang-agent.js');
+    fs.writeFileSync(fake, [
+      "const { spawn } = require('node:child_process');",
+      "const fs = require('node:fs');",
+      "const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'inherit' });",
+      `fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+      "setInterval(()=>{},1000);",
+    ].join('\n'));
+    const env = cleanEnv({ AGENTSPLIT_WORKBUDDY_CLI: fake });
+    const runOptions = {
+      env, platform: process.platform, configDir: path.join(root, 'cfg'),
+      execPath: process.execPath, isElectron: false,
+    };
+    const started = Date.now();
+    const timedOut = await runExternalAgent('workbuddy', { prompt: 'hang', cwd: root, timeoutMs: 1000 }, runOptions);
+    const elapsed = Date.now() - started;
+    assert.equal(timedOut.ok, false);
+    assert.equal(timedOut.timedOut, true);
+    assert.ok(elapsed < 6000, `timeout took ${elapsed}ms`);
+    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    assert.ok(Number.isInteger(pid) && pid > 0);
+    let alive = true;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        alive = false;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(alive, false, 'grandchild process must be killed on timeout');
+
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 150);
+    const cancelStart = Date.now();
+    const cancelled = await runExternalAgent('workbuddy', { prompt: 'hang', cwd: root, timeoutMs: 60000 }, {
+      ...runOptions, signal: controller.signal,
+    });
+    assert.equal(cancelled.ok, false);
+    assert.equal(cancelled.cancelled, true);
+    assert.ok(Date.now() - cancelStart < 6000);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

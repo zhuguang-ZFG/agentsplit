@@ -92,7 +92,8 @@ import {
   testEmbitModel,
   inspectEmbitDoctor,
 } from './embit.js';
-import { readSettings, writeSettings } from './settings.js';
+import { readSettings, readSettingsStrict, writeSettings } from './settings.js';
+import { writeFileAtomic } from './file-store.js';
 import { ensureShellIntegrationScripts } from './shell-integration.js';
 import {
   detectCcsStatus,
@@ -685,6 +686,7 @@ export async function startServer(options = {}) {
   let resourceCache = null;
   const RESOURCE_CACHE_TTL_MS = 2000;
   let settingsWriteQueue = Promise.resolve();
+  let configImportQueue = Promise.resolve();
   const embitInitQueues = new Map();
   const runSerializedEmbitInit = (cwdTarget, task) => {
     const key = process.platform === 'win32' ? path.resolve(cwdTarget).toLowerCase() : path.resolve(cwdTarget);
@@ -749,6 +751,7 @@ export async function startServer(options = {}) {
   const webhookNotifier = createWebhookNotifier({
     getConfig: () => readSettings(settingsFile),
     fetchImpl: options.webhookFetch,
+    resolveHost: options.webhookResolveHost,
     logger,
   });
 
@@ -996,47 +999,101 @@ export async function startServer(options = {}) {
               : body;
           const mode = body?.mode === 'replace' ? 'replace' : 'merge';
           const parsed = parseConfigImport(payload);
-          let settings = null;
-          if (parsed.hasSettings) {
-            const apply = async () => {
-              const next = await writeSettings(settingsFile, parsed.settings);
-              applySettingsToRuntime(next, parsed.settings);
-              return next;
-            };
-            const next = settingsWriteQueue.then(apply, apply);
-            settingsWriteQueue = next.catch(() => {});
-            settings = await next;
+          const runImport = async () => {
+            // Validate every affected store before the first write so a corrupt
+            // or unreadable later store cannot leave a partial import behind.
+            if (parsed.hasSettings) await readSettingsStrict(settingsFile);
+            if (parsed.hasSnippets) await readSnippets(snippetsFile, { strict: true });
+            if (parsed.hasTemplates) await listTemplates(templateFile, { maxPanes: manager.maxPanes, strict: true });
+            const targets = [
+              parsed.hasSettings ? settingsFile : null,
+              parsed.hasSnippets ? snippetsFile : null,
+              parsed.hasTemplates ? templateFile : null,
+            ].filter(Boolean);
+            const snapshots = new Map();
+            for (const file of targets) {
+              try {
+                snapshots.set(file, { exists: true, content: await fsp.readFile(file) });
+              } catch (err) {
+                if (err?.code !== 'ENOENT') throw err;
+                snapshots.set(file, { exists: false });
+              }
+            }
+            let settings = null;
+            let snippetsResult = null;
+            let templatesResult = null;
+            try {
+              if (parsed.hasSettings) {
+                const apply = async () => {
+                  const next = await writeSettings(settingsFile, parsed.settings);
+                  applySettingsToRuntime(next, parsed.settings);
+                  return next;
+                };
+                const next = settingsWriteQueue.then(apply, apply);
+                settingsWriteQueue = next.catch(() => {});
+                settings = await next;
+              }
+              if (parsed.hasSnippets) snippetsResult = await importSnippets(snippetsFile, parsed.snippets, { mode });
+              if (parsed.hasTemplates) templatesResult = await importTemplates(templateFile, parsed.templates, { mode });
+            } catch (error) {
+              // Roll back already-written files and the live runtime settings.
+              for (const file of targets) {
+                const snapshot = snapshots.get(file);
+                try {
+                  if (snapshot.exists) await writeFileAtomic(file, snapshot.content);
+                  else await fsp.rm(file, { force: true });
+                } catch {
+                  // Best-effort rollback; the original error is still reported.
+                }
+              }
+              if (parsed.hasSettings) {
+                try {
+                  const restored = await readSettings(settingsFile);
+                  applySettingsToRuntime(restored, restored);
+                } catch {
+                  // Runtime restoration is best-effort as well.
+                }
+              }
+              const rollbackError = error instanceof Error ? error : new Error(String(error));
+              rollbackError.message = `配置导入失败，已回滚：${rollbackError.message}`;
+              throw rollbackError;
+            }
+            return { settings, snippetsResult, templatesResult };
+          };
+          const nextImport = configImportQueue.then(runImport, runImport);
+          configImportQueue = nextImport.catch(() => {});
+          try {
+            const { settings, snippetsResult, templatesResult } = await nextImport;
+            sendJson(res, 200, {
+              ok: true,
+              mode,
+              settings,
+              settingsUpdated: Boolean(settings),
+              snippets: snippetsResult
+                ? {
+                    added: snippetsResult.added,
+                    updated: snippetsResult.updated,
+                    total: snippetsResult.total,
+                    dropped: snippetsResult.dropped,
+                  }
+                : null,
+              templates: templatesResult
+                ? {
+                    added: templatesResult.added,
+                    updated: templatesResult.updated,
+                    total: templatesResult.total,
+                    dropped: templatesResult.dropped,
+                  }
+                : null,
+              invalidSnippets: parsed.invalidSnippets,
+              invalidTemplates: parsed.invalidTemplates,
+            });
+          } catch (error) {
+            sendJson(res, Number(error?.status) || 500, {
+              error: error?.message || '配置导入失败，已回滚',
+              code: error?.code,
+            });
           }
-          const snippetsResult = parsed.hasSnippets
-            ? await importSnippets(snippetsFile, parsed.snippets, { mode })
-            : null;
-          const templatesResult = parsed.hasTemplates
-            ? await importTemplates(templateFile, parsed.templates, { mode })
-            : null;
-          sendJson(res, 200, {
-            ok: true,
-            mode,
-            settings,
-            settingsUpdated: Boolean(settings),
-            snippets: snippetsResult
-              ? {
-                  added: snippetsResult.added,
-                  updated: snippetsResult.updated,
-                  total: snippetsResult.total,
-                  dropped: snippetsResult.dropped,
-                }
-              : null,
-            templates: templatesResult
-              ? {
-                  added: templatesResult.added,
-                  updated: templatesResult.updated,
-                  total: templatesResult.total,
-                  dropped: templatesResult.dropped,
-                }
-              : null,
-            invalidSnippets: parsed.invalidSnippets,
-            invalidTemplates: parsed.invalidTemplates,
-          });
           return;
         }
         if (pathname === '/api/webhook/test' && method === 'POST') {
@@ -1063,7 +1120,7 @@ export async function startServer(options = {}) {
               title: 'AgentSplit 测试通知',
               body: '这是一条来自 AgentSplit 的测试 Webhook 通知。',
             },
-            { fetchImpl: options.webhookFetch },
+            { fetchImpl: options.webhookFetch, resolveHost: options.webhookResolveHost },
           );
           sendJson(res, result.ok ? 200 : 502, result);
           return;
