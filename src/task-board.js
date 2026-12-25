@@ -5,7 +5,8 @@ import { addWorktree, listWorktrees } from './worktrees.js';
 import { workspaceKey } from './project-workspaces.js';
 import { isPathInsideProject } from './sessions.js';
 import { comparisonTarget, isAvailableAgent, matchesTarget } from '../public/src/comparison-target.js';
-import { recommendInWorkspace } from '../public/src/task-recommendation.js';
+import { recommendInWorkspace, workspacesOverlap } from '../public/src/task-recommendation.js';
+import { deliveryLabel, taskPane, taskSignal } from '../public/src/task-execution.js';
 
 const MAX_TASKS = 5000;
 const MAX_ACTIVITY = 100;
@@ -224,12 +225,6 @@ function reviewText(value, limit, label) {
 // edits never accept review history, resolution flags or child IDs from clients.
 function applyReview(source, command, tasks, byId, now) {
   const reviews = source.reviews || [];
-  const record = (verdict = command.verdict) => ({
-    at: now,
-    reviewer: reviewText(command.reviewer, 200, '审阅人'),
-    summary: reviewText(command.summary, 4000, '审阅结论'),
-    verdict,
-  });
   const note = (text) => withActivity({ ...source, reviews, updatedAt: now }, text, now);
   if (command.action === 'record') {
     if (reviews.length >= 100) throw fail('每项任务最多保存 100 次审阅', 413);
@@ -243,32 +238,43 @@ function applyReview(source, command, tasks, byId, now) {
       seen.add(text);
       return { id: crypto.randomUUID(), severity: item.severity, text, fixTaskId: '', resolvedAt: '', checks: [] };
     });
-    const decisions = Array.isArray(command.recheckDecisions) ? command.recheckDecisions : [];
+    const reviewer = reviewText(command.reviewer, 200, '审阅人');
+    const summary = reviewText(command.summary, 4000, '审阅结论');
+    const round = reviews.length + 1;
+    const { recheckDecisions: decisions = [] } = command;
+    if (!Array.isArray(decisions)) throw fail('复审决定格式无效');
+    const pending = new Map();
+    for (const review of reviews) {
+      for (const finding of review.findings) {
+        if (!finding.resolvedAt) pending.set(finding.id, finding);
+      }
+    }
     const decisionIds = new Set();
     for (const decision of decisions) {
       if (!decision || !['approved', 'returned'].includes(decision.verdict) || typeof decision.findingId !== 'string' || decisionIds.has(decision.findingId)) {
         throw fail('复审决定格式无效');
       }
       decisionIds.add(decision.findingId);
-      const entry = reviews.find((item) => item.findings?.some((finding) => finding.id === decision.findingId));
-      const finding = entry?.findings.find((item) => item.id === decision.findingId);
+      const finding = pending.get(decision.findingId);
       const fix = finding?.fixTaskId && byId.get(finding.fixTaskId);
-      if (!finding || finding.resolvedAt || !fix || fix.status !== 'done') throw fail('只有已完成的修复任务才能提交复审决定', 409);
+      if (!fix || fix.status !== 'done') throw fail('只有已完成的修复任务才能提交复审决定', 409);
+      const feedback = decision.summary === undefined ? summary : reviewText(decision.summary, 1000, '单项复审意见');
       finding.checks = Array.isArray(finding.checks) ? finding.checks : [];
-      finding.checks.push({ ...record(decision.verdict), fixTaskId: fix.id });
+      finding.checks.push({ round, at: now, reviewer, summary: feedback, verdict: decision.verdict, fixTaskId: fix.id });
       if (decision.verdict === 'approved') {
         finding.resolvedAt = now;
+        pending.delete(finding.id);
       } else {
         finding.resolvedAt = '';
         const index = tasks.indexOf(fix);
         tasks[index] = withActivity({ ...fix, dispatch: undefined, status: 'todo', startedAt: '', finishedAt: '', elapsedMs: 0, updatedAt: now,
-          reviewFeedback: reviewText(command.summary, 4000, '审阅结论') }, `复审退回：${finding.text}`, now);
+          reviewFeedback: feedback }, `复审退回：${feedback}`, now);
       }
     }
-    const unresolved = reviews.reduce((count, entry) => count + (entry.findings || []).filter((finding) => !finding.resolvedAt).length, 0);
+    const unresolved = pending.size;
     const expectedVerdict = unresolved + findings.length ? 'changes_requested' : 'approved';
     if (command.verdict !== expectedVerdict) throw fail('请先完成既有问题复审，或核对本轮审阅结论');
-    const review = { id: crypto.randomUUID(), round: reviews.length + 1, parentReviewId: reviews.at(-1)?.id || '', ...record(), findings };
+    const review = { id: crypto.randomUUID(), round, parentReviewId: reviews.at(-1)?.id || '', at: now, reviewer, summary, verdict: expectedVerdict, findings };
     return withActivity({ ...source, reviews: [...reviews, review], updatedAt: now },
       `审阅第 ${review.round} 轮 · ${review.reviewer}：${findings.length ? `${findings.length} 个新问题` : unresolved ? '仍有问题待修复' : '本轮通过'}`, now);
   }
@@ -357,6 +363,55 @@ async function allocateWorktree(task, options, git) {
 
 const samePath = (a, b) => workspaceKey(a) === workspaceKey(b);
 
+const paneContext = {
+  samePath,
+  isPathInsideProject: (child, parent) => path.isAbsolute(child) && path.isAbsolute(parent) && isPathInsideProject(child, parent),
+  paneBelongsToProject(pane, project) {
+    if (!project) return true;
+    return pane.projectPath ? samePath(pane.projectPath, project) : isPathInsideProject(pane.cwd, project);
+  },
+};
+
+function bindPane(task, old, body, manager) {
+  if (!task.paneId) {
+    task.paneCreatedAt = '';
+    return;
+  }
+  const pane = manager.getMeta(task.paneId);
+  // MCP can specify just the ID. Never inherit the timestamp of a different pane,
+  // or silently rebind the same ID after a restart of the server.
+  const expected = body.paneCreatedAt ?? (old?.paneId === task.paneId ? old.paneCreatedAt : '');
+  if (!pane || (expected && String(pane.createdAt) !== String(expected)) ||
+      !paneContext.paneBelongsToProject(pane, task.worktreePath || task.projectPath)) {
+    throw fail('所选窗格已变化或不属于该工作区，请重新选择或取消关联。', 409);
+  }
+  task.paneCreatedAt = String(pane.createdAt);
+}
+
+function monitorSnapshot(data, params, manager) {
+  const result = { revision: data.revision };
+  // Board revisions do not track PTY events. The UI already has a WebSocket;
+  // stateless callers can request fresh signals even on a revision hit.
+  if (params.get('revision') !== String(data.revision)) result.tasks = [];
+  const panes = params.get('live') === '1' ? new Map() : null;
+  if (panes) result.signals = [];
+  if (!result.tasks && !panes) return result;
+  for (const task of data.tasks) {
+    const { id, status, dispatch, paneId } = task;
+    if (!dispatch && status !== 'in_progress' && status !== 'blocked') continue;
+    if (result.tasks) {
+      const { title, projectPath, worktreePath, agentId, sessionId, paneCreatedAt, startedAt, finishedAt } = task;
+      result.tasks.push({ id, title, status, projectPath, worktreePath, agentId, sessionId, paneId, paneCreatedAt, dispatch, startedAt, finishedAt });
+    }
+    if (panes && status !== 'done') {
+      if (paneId && !panes.has(paneId)) panes.set(paneId, manager.getMeta(paneId));
+      const pane = taskPane(task, panes.get(paneId), paneContext);
+      result.signals.push({ id, delivery: dispatch?.delivery, ...taskSignal(task, pane, true) });
+    }
+  }
+  return result;
+}
+
 async function dispatchTasks(data, body, manager, git, file) {
   const { action, items } = body;
   const sending = action === 'send';
@@ -390,16 +445,12 @@ async function dispatchTasks(data, body, manager, git, file) {
   const targets = new Set();
   const plan = selected.map((task, i) => {
     const { info, root, branch, head } = checkouts[i];
-    if (checkouts.some((other, j) => j !== i && isPathInsideProject(other.root, root))) {
+    if (checkouts.some((other, j) => j < i && workspacesOverlap(other.root, root, paneContext))) {
       throw fail(`「${task.title}」与其他所选任务的工作区重叠，请分配独立 Worktree`, 409);
-    }
-    if (data.tasks.some((other) => (other.status === 'in_progress' || other.status === 'blocked') &&
-        isPathInsideProject(other.worktreePath || other.projectPath, root))) {
-      throw fail(`「${task.title}」的工作区已被进行中或受阻任务占用`, 409);
     }
     const dir = task.worktreePath || task.projectPath;
     const local = panes.filter((pane) => samePath(pane.projectPath || pane.cwd, dir));
-    const { pane, reason } = recommendInWorkspace(task, data.tasks, local, samePath, info);
+    const { pane, reason } = recommendInWorkspace(task, data.tasks, local, paneContext, info, root);
     if (!pane) throw fail(`「${task.title}」：${reason}`, 409);
     const previous = items[i];
     if (action !== 'preview' && (!matchesTarget(pane, previous.target) || root !== previous.root || branch !== previous.branch || head !== previous.head)) {
@@ -413,31 +464,52 @@ async function dispatchTasks(data, body, manager, git, file) {
 
   const now = new Date().toISOString();
   const batchId = crypto.randomUUID();
-  for (const { id, target } of plan) {
+  const assignments = plan.map(({ id, target }) => {
     const task = byId.get(id);
     const startedAt = task.startedAt || now;
-    data.tasks[data.tasks.indexOf(task)] = withActivity({
+    const index = data.tasks.indexOf(task);
+    data.tasks[index] = withActivity({
       ...task, status: 'in_progress', startedAt, finishedAt: '', updatedAt: now,
       elapsedMs: Math.max(0, Date.parse(now) - Date.parse(startedAt)),
       paneId: target.id, paneCreatedAt: String(target.createdAt), agentId: target.agentId, sessionId: target.sessionId || '',
-      dispatch: { batchId, at: now, restarts: target.restarts, pid: target.pid },
-    }, `调度开工：${target.agentId} · ${target.id}`, now);
-  }
+      dispatch: { batchId, at: now, restarts: target.restarts, pid: target.pid, delivery: sending ? 'unknown' : 'assigned' },
+    }, `调度开工：${target.agentId} · ${target.id}${sending ? '' : ' · 仅关联，未发送'}`, now);
+    return index;
+  });
   data.revision++;
   await writeBoard(file, data);
 
-  // Durable assignments precede terminal input. Never retry an uncertain write.
-  const sent = [];
+  // Crash after assignment must leave an uncertain receipt, never an implicit
+  // success or an invitation to replay the input. Do not store the prompts.
+  const result = { revision: data.revision, batchId, sent: [], deliveries: {} };
   const live = ({ target }) => {
     const pane = manager.getMeta(target.id);
     return isAvailableAgent(pane) && matchesTarget(pane, target);
   };
-  if (sending && plan.every(live)) {
-    for (const [i, entry] of plan.entries()) {
-      if (live(entry) && manager.write(entry.target.id, `${items[i].prompt}\r`)) sent.push(entry.id);
+  const batchReady = sending && plan.every(live);
+  for (const [i, entry] of plan.entries()) {
+    const index = assignments[i];
+    const task = data.tasks[index];
+    if (sending) {
+      const delivery = !batchReady || !live(entry) ? 'skipped'
+        : manager.write(entry.target.id, `${items[i].prompt}\r`) ? 'written' : 'failed';
+      if (delivery === 'written') result.sent.push(entry.id);
+      task.dispatch.delivery = delivery;
+      data.tasks[index] = withActivity(task, `调度写入：${deliveryLabel(delivery)}`);
+    }
+    result.deliveries[entry.id] = task.dispatch.delivery;
+  }
+  if (sending) {
+    // A reader may already have observed the assignment revision.
+    data.revision++;
+    try {
+      await writeBoard(file, data);
+      result.revision = data.revision;
+    } catch (error) {
+      result.warning = `分配已保存，但写入回执保存失败（${error.code || '存储错误'}）。请核对窗格，勿重复发送。`;
     }
   }
-  return { revision: data.revision, batchId, sent };
+  return result;
 }
 
 export async function handleTaskBoard({ pathname, method, url, req, res, configDir, manager, env = process.env, run, readJsonBody, sendJson, onMutated }) {
@@ -467,17 +539,7 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
     if (method === 'GET') {
       const data = await load(file);
       if (monitor) {
-        const result = { revision: data.revision };
-        if (url.searchParams.get('revision') !== String(data.revision)) {
-          // Do not poll full descriptions, activity logs or review histories.
-          result.tasks = [];
-          for (const task of data.tasks) {
-            if (!task.dispatch && task.status !== 'in_progress' && task.status !== 'blocked') continue;
-            const { id, title, status, projectPath, worktreePath, agentId, sessionId, paneId, paneCreatedAt, dispatch, startedAt, finishedAt } = task;
-            result.tasks.push({ id, title, status, projectPath, worktreePath, agentId, sessionId, paneId, paneCreatedAt, dispatch, startedAt, finishedAt });
-          }
-        }
-        sendJson(res, 200, result);
+        sendJson(res, 200, monitorSnapshot(data, url.searchParams, manager));
       } else {
         sendJson(res, 200, templates ? projectTemplates(data, workspaceKey(project)) : { revision: data.revision, tasks: data.tasks });
       }
@@ -532,6 +594,9 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
       } else {
         task = old ? normalize(route[2] ? {} : body, old, tasks) : newTask(body, tasks, now);
         if (task.status === 'in_progress' && !dependenciesMet(task, before)) throw fail('前置任务尚未完成，无法开始', 409);
+        if (!route[2] && (body.paneId !== undefined || body.paneCreatedAt !== undefined || (old?.paneId && task.projectPath !== old.projectPath))) {
+          bindPane(task, old, body, manager);
+        }
         task.updatedAt = now;
         if (task.status !== old?.status) {
           if (task.status === 'in_progress' && !task.startedAt) task.startedAt = now;

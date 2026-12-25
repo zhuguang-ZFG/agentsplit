@@ -1,6 +1,7 @@
 import { comparisonTarget, isAvailableAgent, matchesTarget } from './comparison-target.js';
 import { formatLocalTimestamp } from './format-utils.js';
 import { linkedWorktree, recommendTaskStart } from './task-recommendation.js';
+import { deliveryLabel, paneState, taskPane } from './task-execution.js';
 
 const STATUSES = [
   { id: 'todo', label: '待办' },
@@ -22,38 +23,6 @@ const PRIORITY_ORDER = PRIORITIES.map((p) => p.id);
 
 function baseName(p) {
   return String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
-}
-
-// 实时窗格状态只用于提示；idle 永远不会被当作任务成功。
-export function paneState(meta) {
-  if (!meta) return { tone: 'missing', label: '窗格已关闭或关联已变化' };
-  if (!meta.running || meta.status === 'exited') {
-    const code = meta.exitCode ?? meta.programStatus?.exitCode;
-    return Number.isInteger(code) && code !== 0
-      ? { tone: 'error', label: `已退出 · 退出码 ${code}` }
-      : { tone: 'ended', label: '已退出（不代表成功）' };
-  }
-  if (meta.status === 'blocked') return { tone: 'waiting', label: '等待输入 / 审批' };
-  if (meta.statusSource === 'program-status' && meta.programStatus?.state === 'error') return { tone: 'error', label: '出现错误' };
-  if (!meta.agent && meta.commandFailure) return { tone: 'error', label: `命令失败 · 退出码 ${meta.commandFailure.exitCode}` };
-  if (meta.statusSource === 'program-status' && meta.programStatus?.state === 'done') return { tone: 'idle', label: '程序报告完成，待核对' };
-  if (meta.status === 'idle') return { tone: 'idle', label: '空闲（不代表完成）' };
-  if (meta.status !== 'working') return { tone: 'unknown', label: '状态未知' };
-  return { tone: 'running', label: '运行中' };
-}
-
-export function taskPane(task, pane, ctx) {
-  if (!pane || !task.paneCreatedAt || String(pane.createdAt) !== String(task.paneCreatedAt)) return null;
-  const path = task.worktreePath || task.projectPath || ctx.projectPath;
-  if (!ctx.paneBelongsToProject(pane, path)) return null;
-  const run = task.dispatch;
-  if (run) {
-    // A restart keeps the pane ID and creation time, but starts a new process.
-    if (pane.remote || pane.restarts !== run.restarts || !ctx.samePath(pane.cwd, path)) return null;
-    if (pane.running && (pane.agent?.id !== task.agentId || (run.pid != null && pane.agent.process?.pid !== run.pid) ||
-        (task.sessionId && pane.agentSession?.id !== task.sessionId))) return null;
-  }
-  return pane;
 }
 
 export function taskBrief(task) {
@@ -290,6 +259,7 @@ export function openTaskBoard(ctx, prefill = {}) {
             ${task.elapsedMs ? `<span>耗时 ${esc(Math.round(task.elapsedMs / 60000))} 分钟</span>` : ''}
           </div>
           ${state ? `<div class="tb-pane tb-pane-${state.tone}">${esc(meta?.title || task.paneId)} · ${esc(state.label)}</div>` : ''}
+          ${task.dispatch ? `<div class="tb-deps">调度：${esc(deliveryLabel(task.dispatch.delivery))}</div>` : ''}
           ${task.dependencies?.length ? `<div class="tb-deps">前置已完成 ${task.dependencies.length - pending}/${task.dependencies.length}</div>` : ''}
           ${(task.reviews || []).length ? `<div class="tb-review-state">审阅 ${(task.reviews || []).length} 轮 · 待处理 ${(task.reviews || []).flatMap((review) => review.findings || []).filter((finding) => !finding.resolvedAt).length} 项</div>` : ''}
           ${task.reviewSource ? '<div class="tb-review-state tb-review-fix">审阅修复任务 · 完成后需复审</div>' : ''}
@@ -553,6 +523,51 @@ export function openTaskBoard(ctx, prefill = {}) {
         detailEl.querySelector('.tb-detail-title').focus();
       });
 
+      function renderReviewHistory(task) {
+        const history = detailEl.querySelector('.tb-review-history');
+        const list = history.querySelector('[data-review-list]');
+        const filter = history.querySelector('[data-review-pending]');
+        const newer = history.querySelector('[data-review-newer]');
+        const older = history.querySelector('[data-review-older]');
+        const pageSize = 5;
+        let rounds = task.reviews;
+        let offset = 0;
+
+        function findingHtml(finding) {
+          const fix = byId.get(finding.fixTaskId);
+          const status = finding.resolvedAt ? '已复审通过' : !fix ? '待创建修复任务'
+            : fix.status === 'done' ? '修复完成 · 待复审' : `修复任务 · ${STATUS_LABEL[fix.status]}`;
+          const checks = finding.checks || [];
+          return `<li><strong>${esc(finding.severity)}</strong> ${esc(finding.text)} <span class="hint">${esc(status)}</span>
+            ${fix ? `<button class="link-btn" type="button" data-tb-related="${esc(fix.id)}">查看修复任务</button>` : ''}
+            ${checks.length ? `<details><summary>复审记录 · ${checks.length} 次</summary>${checks.map((check) => `
+              <p>${check.round ? `第 ${esc(check.round)} 轮 · ` : ''}${esc(check.reviewer)} · ${esc(formatLocalTimestamp(Date.parse(check.at)))} · ${check.verdict === 'approved' ? '通过复审' : '退回修复'}<br>${esc(check.summary)}</p>`).join('')}</details>` : ''}</li>`;
+        }
+
+        function draw() {
+          const end = rounds.length - offset;
+          newer.disabled = offset === 0;
+          older.disabled = end <= pageSize;
+          history.querySelector('[data-review-range]').textContent = rounds.length
+            ? `${offset + 1}–${Math.min(offset + pageSize, rounds.length)} / ${rounds.length} 轮` : '没有未关闭的问题';
+          list.innerHTML = rounds.slice(Math.max(0, end - pageSize), end).reverse().map((review) => {
+            const findings = filter.checked ? review.findings.filter((item) => !item.resolvedAt) : review.findings;
+            return `<article class="tb-review-round">
+              <div class="tb-review-round-head">第 ${esc(review.round)} 轮 · ${esc(review.reviewer)} · 当时${review.verdict === 'approved' ? '通过' : '需修复'}</div>
+              <p>${esc(review.summary)}</p>${findings.length ? `<ul>${findings.map(findingHtml).join('')}</ul>` : '<div class="window-hint">本轮没有新增问题。</div>'}
+            </article>`;
+          }).join('');
+        }
+        filter.onchange = () => {
+          rounds = filter.checked ? task.reviews.filter((review) => review.findings.some((item) => !item.resolvedAt)) : task.reviews;
+          offset = 0;
+          draw();
+        };
+        newer.onclick = () => { offset -= pageSize; draw(); };
+        older.onclick = () => { offset += pageSize; draw(); };
+        draw();
+      }
+
       function renderDetail(task) {
         detailEl.hidden = false;
         const meta = linkedPane(task, paneMap());
@@ -568,15 +583,22 @@ export function openTaskBoard(ctx, prefill = {}) {
             <dt>分支 / Issue</dt><dd>${esc([task.branch, task.issue].filter(Boolean).join(' · ') || '未记录')}</dd>
             <dt>Agent / 会话</dt><dd>${esc([task.agentId, task.sessionId].filter(Boolean).join(' · ') || '未关联')}</dd>
             <dt>窗格</dt><dd>${esc(task.paneId ? `${meta?.title || task.paneId} · ${state.label}` : '未关联')}</dd>
+            ${task.dispatch ? `<dt>调度回执</dt><dd>${esc(deliveryLabel(task.dispatch.delivery))} · 批次 ${esc(task.dispatch.batchId.slice(0, 6))}</dd>` : ''}
             <dt>验收标准</dt><dd>${esc(task.acceptance || '未填写')}</dd>
-            ${task.reviewSource ? `<dt>审阅来源</dt><dd>修复任务 · 完成后回到来源任务复审</dd>` : ''}
+            ${task.reviewSource ? `<dt>审阅来源</dt><dd><button class="link-btn" type="button" data-tb-related="${esc(task.reviewSource.taskId)}">查看来源任务与复审记录</button></dd>` : ''}
             ${task.reviewFeedback ? `<dt>复审反馈</dt><dd>${esc(task.reviewFeedback)}</dd>` : ''}
             ${task.reviews?.length ? `<dt>审阅记录</dt><dd>${task.reviews.length} 轮，待处理 ${(task.reviews || []).flatMap((review) => review.findings || []).filter((finding) => !finding.resolvedAt).length} 项</dd>` : ''}
             <dt>耗时</dt><dd>${task.elapsedMs ? `${Math.round(task.elapsedMs / 60000)} 分钟` : '未记录'}</dd>
             ${task.model ? `<dt>模型</dt><dd>${esc(task.model)}</dd>` : ''}
             ${task.usage ? `<dt>用量</dt><dd>${esc(task.usage)}</dd>` : ''}
           </dl>
-          ${task.reviews?.length ? `<section class="tb-review-history"><div class="form-label"><strong>审阅问题清单</strong><span class="hint">${task.reviews.length} 轮</span></div>${task.reviews.slice(-5).reverse().map((review) => `<article class="tb-review-round"><div class="tb-review-round-head">第 ${esc(review.round || '?')} 轮 · ${esc(review.reviewer || '未记录')} · ${review.verdict === 'approved' ? '通过' : '需修复'}</div><p>${esc(review.summary || '')}</p>${review.findings?.length ? `<ul>${review.findings.map((finding) => `<li><strong>${esc(finding.severity)}</strong> ${esc(finding.text)} <span class="hint">${finding.resolvedAt ? '已复审通过' : finding.fixTaskId ? byId.get(finding.fixTaskId)?.status === 'done' ? '修复完成 · 待复审' : '修复任务进行中' : '待创建修复任务'}</span>${finding.fixTaskId ? ` <button class="link-btn" type="button" data-review-fix="${esc(finding.fixTaskId)}">查看任务</button>` : ''}</li>`).join('')}</ul>` : '<div class="window-hint">本轮没有问题。</div>'}</article>`).join('')}</section>` : ''}
+          ${task.reviews?.length ? `<section class="tb-review-history">
+            <div class="tb-review-controls"><strong>审阅问题清单</strong>
+              <label><input type="checkbox" data-review-pending> 仅未关闭</label>
+              <span class="hint" role="status" data-review-range></span>
+              <button class="link-btn" type="button" data-review-newer>较新轮次</button>
+              <button class="link-btn" type="button" data-review-older>较早轮次</button>
+            </div><div data-review-list></div></section>` : ''}
           <div class="form-label"><span>活动日志</span><span class="hint">最近 ${task.activity?.length || 0} 条</span></div>
           <ul class="tb-activity">${(task.activity || []).slice(-20).reverse().map((a) => `<li><span class="hint">${esc(a.at || '')}</span> ${esc(a.text || '')}</li>`).join('') || '<li>暂无记录</li>'}</ul>
           ${output ? `<div class="form-label"><span>最近输出（只读）</span></div><pre class="paste-preview">${esc(output.slice(-4000))}</pre>` : ''}
@@ -590,7 +612,7 @@ export function openTaskBoard(ctx, prefill = {}) {
             <button class="btn btn-ghost" type="button" data-tb-detail-close>收起</button>
           </div>`;
         detailEl.querySelector('[data-tb-detail-close]').addEventListener('click', () => { detailEl.hidden = true; detailEl.innerHTML = ''; });
-        detailEl.querySelectorAll('[data-review-fix]').forEach((button) => button.addEventListener('click', () => showTask(button.dataset.reviewFix)));
+        if (task.reviews?.length) renderReviewHistory(task);
         const target = workspace(task);
         $('#tb-workspace')?.addEventListener('click', () => openWorkspace(task));
         $('#tb-detach')?.addEventListener('click', () => {

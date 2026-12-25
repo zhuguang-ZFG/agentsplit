@@ -86,7 +86,11 @@
 .task-board .tb-deps { opacity: 0.75; }
 .task-board .tb-review-state { margin-top: 6px; font-size: 11px; color: var(--warning, #b45309); }
 .task-board .tb-review-fix { color: var(--accent-strong, var(--accent)); }
-.task-board .tb-review-history { display: grid; gap: 7px; margin: 6px 0 10px; }
+.task-board .tb-review-history, .task-board [data-review-list] { display: grid; gap: 7px; min-width: 0; }
+.task-board .tb-review-history { margin: 6px 0 10px; }
+.task-board .tb-review-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.task-board .tb-review-controls .hint { margin-left: auto; }
+.task-board .tb-review-round summary { cursor: pointer; color: var(--accent); margin-block: 4px; }
 .task-board .tb-review-round { padding: 8px; border: 1px solid var(--border, rgba(128, 128, 128, 0.25)); border-radius: 6px; overflow-wrap: anywhere; font-size: 12px; }
 .task-board .tb-review-round .form-label { margin: 0; }
 .task-board .tb-review-round-head { font-weight: 600; }

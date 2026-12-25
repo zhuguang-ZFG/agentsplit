@@ -13,11 +13,16 @@ export function recommendTaskStart(task, tasks, ctx, git) {
   if (!ctx.isCurrentProject() || !ctx.sameProject(path)) {
     return { reason: '请先打开任务工作区，再查看该目录的空闲 Agent。', action: 'open' };
   }
-  return recommendInWorkspace(task, tasks, ctx.getProjectPanes(), ctx.samePath, git);
+  return recommendInWorkspace(task, tasks, ctx.getProjectPanes(), ctx, git);
+}
+
+export function workspacesOverlap(a, b, ctx) {
+  return Boolean(a && b && (ctx.isPathInsideProject(a, b) || ctx.isPathInsideProject(b, a)));
 }
 
 // Callers must restrict panes to the selected project before ranking them.
-export function recommendInWorkspace(task, tasks, panes, samePath, git) {
+export function recommendInWorkspace(task, tasks, panes, ctx, git, root = task.worktreePath || git.gitRoot || task.projectPath) {
+  const { samePath } = ctx;
   const path = task.worktreePath || task.projectPath;
   if (task.worktreePath) {
     const linked = linkedWorktree(task, git, samePath);
@@ -39,11 +44,12 @@ export function recommendInWorkspace(task, tasks, panes, samePath, git) {
   const reserved = new Map();
   for (const other of tasks) {
     if (other.id === task.id || (other.status !== 'in_progress' && other.status !== 'blocked')) continue;
-    if (samePath(other.worktreePath || other.projectPath, path)) {
+    const occupied = other.worktreePath || other.projectPath;
+    if (workspacesOverlap(occupied, root, ctx) || (path !== root && samePath(occupied, path))) {
       if (git.isGit && !task.worktreePath) {
-        return { reason: '另有进行中或受阻任务使用此目录，建议用不同分支分配独立 Worktree。', action: 'allocate' };
+        return { reason: '工作区与进行中或受阻任务重叠，建议用不同分支分配独立 Worktree。', action: 'allocate' };
       }
-      return { reason: '另有进行中或受阻任务使用此目录，请先确认工作区已释放。' };
+      return { reason: '工作区与进行中或受阻任务重叠，请先确认工作区已释放。' };
     }
     if (other.paneId) reserved.set(other.paneId, other.paneCreatedAt);
   }

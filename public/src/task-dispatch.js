@@ -1,6 +1,8 @@
 import { PRIORITIES, PRIORITY_LABEL, taskBrief } from './task-board.js';
 import { isAvailableAgent, matchesTarget } from './comparison-target.js';
 import { singleLine } from './context-bridge.js';
+import { deliveryLabel } from './task-execution.js';
+import { workspacesOverlap } from './task-recommendation.js';
 
 const priorities = PRIORITIES.map(({ id }) => id);
 const directory = (task) => task.worktreePath || task.projectPath;
@@ -63,7 +65,7 @@ export function openTaskDispatch(ctx) {
         preview.disabled = !tasks.length;
         for (const box of list.querySelectorAll('input:not([data-unavailable])')) {
           const path = directory(rows[Number(box.value)]);
-          box.disabled = !box.checked && (tasks.length >= 6 || tasks.some((task) => ctx.samePath(directory(task), path)));
+          box.disabled = !box.checked && (tasks.length >= 6 || tasks.some((task) => workspacesOverlap(directory(task), path, ctx)));
         }
       }
 
@@ -164,7 +166,7 @@ export function openTaskDispatch(ctx) {
           error('工程、会话或窗格状态已变化，未派发。请刷新并重新预览。');
           return;
         }
-        committing = confirm.disabled = $('edit').disabled = $('board').disabled = true;
+        committing = confirm.disabled = $('edit').disabled = $('board').disabled = $('monitor').disabled = true;
         status.textContent = '正在确认分配…';
         try {
           const result = await request(send ? 'send' : 'assign', items);
@@ -174,15 +176,16 @@ export function openTaskDispatch(ctx) {
           confirm.hidden = $('edit').hidden = true;
           for (const [i, article] of plan.querySelectorAll('article').entries()) {
             const label = document.createElement('b');
-            label.textContent = !send ? '已关联，未发送' : result.sent.includes(items[i].id) ? '已写入窗格' : '已关联，写入失败，请检查窗格';
+            label.textContent = deliveryLabel(result.deliveries[items[i].id]);
             article.append(label);
           }
-          status.textContent = `已关联并开工 ${items.length} 项。${send ? `成功写入 ${result.sent.length} 项，未写入 ${items.length - result.sent.length} 项。` : '未发送终端输入。'}`;
+          status.textContent = `已关联并开工 ${items.length} 项。${send ? `已写入 ${result.sent.length} 项，跳过或失败 ${items.length - result.sent.length} 项。` : '未发送终端输入。'}`;
+          if (result.warning) error(result.warning);
         } catch (err) {
           edit();
           error(err.status === 400 || err.status === 409 ? err.message : `未确认结果，请先检查任务看板与窗格，切勿重复发送。${err.message}`);
         } finally {
-          committing = confirm.disabled = $('edit').disabled = $('board').disabled = false;
+          committing = confirm.disabled = $('edit').disabled = $('board').disabled = $('monitor').disabled = false;
         }
       };
       load();

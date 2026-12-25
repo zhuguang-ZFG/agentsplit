@@ -4,6 +4,8 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse as parseToml } from 'smol-toml';
 import { loadRuntime } from '../src/config.js';
 import { PaneManager } from '../src/pane-manager.js';
 import {
@@ -65,12 +67,12 @@ test('prepareAgentMcpConfig writes Claude, Codex and OMP configs without touchin
 
     const profile = path.join(codexHome, `${CODEX_MCP_PROFILE}.config.toml`);
     assert.equal(prepared.codexProfile, profile);
-    const toml = fs.readFileSync(profile, 'utf8');
-    assert.match(toml, /\[mcp_servers\.agentsplit\]/);
-    assert.match(toml, /command = "C:\/Program Files\/nodejs\/node\.exe"/);
-    assert.match(toml, /args = \["D:\/.*\/bin\/agentsplit-mcp\.js"\]/);
-    assert.match(toml, /AGENTSPLIT_HOME = /);
-    assert.match(toml, /ELECTRON_RUN_AS_NODE = "1"/);
+    const toml = parseToml(fs.readFileSync(profile, 'utf8'));
+    const codex = toml.mcp_servers.agentsplit;
+    const localEntry = fileURLToPath(new URL('../bin/agentsplit-mcp.js', import.meta.url)).replace(/\\/g, '/');
+    assert.equal(codex.command, 'C:/Program Files/nodejs/node.exe');
+    assert.deepEqual(codex.args, [localEntry]);
+    assert.deepEqual({ ...codex.env }, { AGENTSPLIT_HOME: configDir.replace(/\\/g, '/'), ELECTRON_RUN_AS_NODE: '1' });
 
     // Without an existing CODEX_HOME we do not create user config directories.
     const noCodex = prepareAgentMcpConfig({ env: { AGENTSPLIT_HOME: configDir }, configDir, codexHome: path.join(root, 'missing-codex'), execPath: 'node', isElectron: false });

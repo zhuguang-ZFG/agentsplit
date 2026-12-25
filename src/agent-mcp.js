@@ -231,7 +231,7 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: {
         paneId: paneIdSchema,
-        lines: { type: 'integer', minimum: 1, maximum: 2000, description: 'How many buffer lines to read from the end (default 120).' },
+        lines: { type: 'integer', minimum: 1, maximum: 2000, description: 'Buffer rows ending at the last nonblank row (default 120). Blank rows within the output count.' },
       },
       required: ['paneId'],
       additionalProperties: false,
@@ -383,7 +383,7 @@ export const MCP_TOOLS = [
       if (!isAvailableAgent(pane)) {
         throw toolError(`窗格不是可委派的本地空闲 Agent（idleAgent=false）：${paneId}`, 409, 'PANE_NOT_READY');
       }
-      const initial = { status: pane.status, stateChangedAt: pane.stateChangedAt, running: pane.running };
+      const initial = { status: pane.status, stateChangedAt: pane.stateChangedAt, running: pane.running, programState: pane.programStatus?.state || '' };
       const sent = await api('POST', `/api/panes/${encodeURIComponent(paneId)}/input`, { body: { data: prompt, submit: true } });
       const started = Date.now();
       let outcome = 'timeout';
@@ -406,9 +406,14 @@ export const MCP_TOOLS = [
           outcome = 'attention';
           break;
         }
-        const programError = next.statusSource === 'program-status' && next.programStatus?.state === 'error' && next.stateChangedAt !== initial.stateChangedAt;
-        if (programError) {
+        const programState = next.statusSource === 'program-status' ? next.programStatus?.state || '' : '';
+        if (programState === 'error') {
           outcome = 'attention';
+          break;
+        }
+        const reportedDone = programState === 'done' && programState !== initial.programState;
+        if (reportedDone) {
+          outcome = 'idle';
           break;
         }
         const changed = next.status !== initial.status || next.stateChangedAt !== initial.stateChangedAt || next.running !== initial.running;
@@ -633,7 +638,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'preview_dispatch',
-    description: 'Preview assigning 1–6 ready todo tasks to idle agents. Returns a plan with the matched pane target and workspace identity; pass the returned revision and items to dispatch_tasks.',
+    description: 'Preview assigning 1–6 ready todo tasks to idle agents. Pass the returned revision and plan (as items) to dispatch_tasks. No terminal input is sent.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -651,7 +656,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'dispatch_tasks',
-    description: 'Assign the previewed dispatch plan to agents. Pass the revision and items returned by preview_dispatch. send=true additionally writes each prompt + Enter to its pane (irreversible); otherwise only links panes and marks tasks in_progress.',
+    description: 'Pass revision and plan (as items) from preview_dispatch. Assigns panes and marks tasks in_progress. send=true also writes each prompt + Enter (irreversible). Check deliveries by task ID (assigned/written/skipped/failed) and warning before proceeding. A write is not acceptance; never automatically retry uncertain input.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -687,7 +692,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'task_monitor',
-    description: 'Read dispatch execution status. With the last seen revision, only changed dispatch/active tasks are returned; without it, returns the current revision only.',
+    description: 'Read live signals (id, tone, label, needsAction, optional progress and delivery) for active tasks, even if the board revision is unchanged. The full dispatch/active task summary is included unless revision matches. A delivery of unknown means verify the pane before sending anything. Idle is not completion.',
     inputSchema: {
       type: 'object',
       properties: { revision: { type: 'integer', minimum: 0, description: 'Last seen board revision.' } },
@@ -695,7 +700,7 @@ export const MCP_TOOLS = [
     },
     handler: async (args, { api }) => {
       const revision = optionalInteger(args, 'revision', { min: 0, max: Number.MAX_SAFE_INTEGER });
-      return api('GET', '/api/tasks/monitor', { query: { revision } });
+      return api('GET', '/api/tasks/monitor', { query: { revision, live: 1 } });
     },
   },
   {

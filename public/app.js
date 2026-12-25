@@ -577,6 +577,7 @@ function currentWorkbench() {
     isCurrentProject: () => sameProject(state.projectPath || state.defaultCwd),
     isConnected: () => state.wsState === 'open',
     samePath: (a, b) => normalizeProjectKey(a) === normalizeProjectKey(b),
+    isPathInsideProject: (child, parent) => isPathInsideProjectClient(child, parent, state.platform),
     openProject: switchToProjectWorkspace,
     focusedPaneId: state.focusedPaneId,
     getPanes: () => Array.from(state.panes.values()),

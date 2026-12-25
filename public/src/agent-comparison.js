@@ -1,5 +1,5 @@
 import { singleLine } from './context-bridge.js';
-import { comparisonTarget, isAvailableAgent, matchesTarget } from './comparison-target.js';
+import { comparisonTarget, isAvailableAgent, matchesComparisonPane, matchesTarget } from './comparison-target.js';
 
 const MAX_PROMPT = 6000;
 const MAX_HISTORY = 8;
@@ -35,11 +35,16 @@ function sample(ctx, record) {
   for (const item of record.panes) {
     if (item.stopped) continue;
     const pane = panes.get(item.target.id);
-    if (!ctx.isCurrentProject() || !pane?.running || pane.remote || !matchesTarget(pane, item.target)) {
+    if (!ctx.isCurrentProject() || !pane?.running || pane.remote || !matchesComparisonPane(pane, item.target)) {
       item.output = '工程或窗格身份已变化，停止读取。';
       item.stopped = Date.now();
       item.boundary = '';
       continue;
+    }
+    const session = sessionKey(pane);
+    if (session !== item.session) {
+      item.session = session;
+      item.usage = '';
     }
     const text = ctx.getOutput(pane.id);
     // A full-screen TUI can repaint in place or evict the entire old tail.
@@ -124,6 +129,7 @@ export function openAgentComparison(ctx, brief = '') {
     }
     function refresh() {
       if (!active || !modal.isConnected) { clearInterval(timer); return; }
+      const previousSessions = active.panes.map((item) => item.session);
       sample(ctx, active);
       const columns = history.querySelectorAll('.ac-record:first-child .ac-pane');
       active.panes.forEach((item, i) => {
@@ -131,9 +137,13 @@ export function openAgentComparison(ctx, brief = '') {
         const output = column.querySelector('pre');
         const text = item.output || '暂无新输出';
         if (output.textContent !== text) output.textContent = text;
+        const usage = column.querySelector('.ac-usage');
+        const usageText = item.usage || '会话用量未知';
+        if (usage && usage.textContent !== usageText) usage.textContent = usageText;
         column.querySelector('.ac-meta').textContent = `${item.stopped ? '已冻结' : '已派发'} · ${elapsed((item.stopped || Date.now()) - active.at)}`;
         if (item.stopped) column.querySelector('[data-ac-finish]')?.remove();
       });
+      if (active.panes.some((item, i) => item.session && item.session !== previousSessions[i])) loadUsage();
       if (active.panes.every((item) => item.stopped)) { clearInterval(timer); active = null; }
     }
     async function loadUsage() {

@@ -26,8 +26,13 @@
 .task-review .tr-previous { display: grid; gap: 6px; }
 .task-review .tr-previous-row { display: flex; align-items: flex-start; gap: 7px; padding: 6px 8px; border: 1px solid var(--border, rgba(127,127,127,.25)); border-radius: 6px; font-size: 12px; overflow-wrap: anywhere; }
 .task-review .tr-previous-row .link-btn { flex: none; margin-left: auto; }
+.task-review .tr-previous-row .tr-recheck { flex: none; width: 118px; }
+.task-review .tr-issue { flex: 1; min-width: 0; white-space: pre-wrap; }
+.task-review .tr-issue .window-hint { margin-top: 6px; }
+.task-review .tr-issue .tr-note { width: 100%; margin-top: 8px; }
 @media (max-width: 600px) {
   .task-review .tr-writeback-grid, .task-review .tr-finding { grid-template-columns: minmax(0, 1fr); }
   .task-review .tr-previous-row { flex-wrap: wrap; }
+  .task-review .tr-issue { flex-basis: 100%; order: 1; }
   .task-review .tr-previous-row .link-btn { margin-left: 0; }
 }

@@ -1,12 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourceRoots = ['src', 'public', 'bin', 'electron', 'scripts', 'tests'];
 const skipDirs = new Set(['node_modules', '.git', 'release', 'dist', 'assets', 'build', 'docs']);
 const sourceExts = new Set(['.js', '.mjs', '.cjs']);
+// Test files may spawn their own Git, PTY and server processes.
+const concurrency = Math.min(4, availableParallelism());
 
 function collectFiles(dir, out = []) {
   let entries;
@@ -43,18 +47,29 @@ const files = [];
 for (const rel of sourceRoots) collectFiles(path.join(root, rel), files);
 files.sort();
 
-let syntaxFailures = 0;
-for (const file of files) {
-  const result = spawnSync(process.execPath, ['--check', file], { cwd: root, encoding: 'utf8' });
-  if (result.status !== 0) {
-    syntaxFailures += 1;
-    console.error(`\nSyntax check failed: ${path.relative(root, file)}`);
-    if (result.stdout) process.stderr.write(result.stdout);
-    if (result.stderr) process.stderr.write(result.stderr);
+const run = promisify(execFile);
+const pending = files.values();
+const syntaxFailures = new Map();
+async function checkSyntax() {
+  for (const file of pending) {
+    try {
+      await run(process.execPath, ['--check', file], { cwd: root, windowsHide: true });
+    } catch (error) {
+      syntaxFailures.set(file, error);
+    }
   }
 }
-if (syntaxFailures) {
-  console.error(`\n${syntaxFailures} file(s) failed syntax check.`);
+await Promise.all(Array.from({ length: concurrency }, checkSyntax));
+if (syntaxFailures.size) {
+  for (const file of files) {
+    const error = syntaxFailures.get(file);
+    if (!error) continue;
+    console.error(`\nSyntax check failed: ${path.relative(root, file)}`);
+    if (error.stdout) process.stderr.write(error.stdout);
+    if (error.stderr) process.stderr.write(error.stderr);
+    else console.error(error.message);
+  }
+  console.error(`\n${syntaxFailures.size} file(s) failed syntax check.`);
   process.exit(1);
 }
 console.log(`Syntax check passed for ${files.length} files.`);
@@ -72,7 +87,7 @@ if (!testFiles.length) {
 }
 const result = spawnSync(
   process.execPath,
-  ['--test', '--test-concurrency=1', ...testFiles],
+  ['--test', `--test-concurrency=${concurrency}`, ...testFiles],
   { cwd: root, stdio: 'inherit' },
 );
 process.exit(result.status ?? 1);

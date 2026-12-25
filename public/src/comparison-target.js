@@ -20,3 +20,13 @@ export function matchesTarget(pane, target) {
   const actual = comparisonTarget(pane);
   return Object.keys(actual).every((key) => actual[key] === target[key]);
 }
+
+// A comparison remains tied to the same pane process when it discovers a new
+// session after the first prompt. Unlike send/dispatch checks, watching output
+// must not stop merely because sessionId/sessionPath was populated or replaced.
+export function matchesComparisonPane(pane, target) {
+  if (!pane?.agent || !target) return false;
+  const actual = comparisonTarget(pane);
+  return Object.keys(actual).every((key) =>
+    key === 'sessionId' || key === 'sessionPath' || actual[key] === target[key]);
+}

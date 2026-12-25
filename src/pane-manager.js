@@ -2287,11 +2287,14 @@ export class PaneManager extends EventEmitter {
     const buf = pane.term.buffer.active;
     const total = buf.length;
     const limit = Math.max(1, Math.min(2000, Number.isFinite(lines) ? Math.floor(lines) : 120));
-    const start = Math.max(0, total - limit);
+    // Unused rows below the output must not consume the caller's line budget.
     const out = [];
-    for (let y = start; y < total; y++) out.push(buf.getLine(y)?.translateToString(true) ?? '');
-    while (out.length && out[out.length - 1] === '') out.pop();
-    return { text: out.join('\n'), totalLines: total, truncated: start > 0 };
+    let start = total;
+    while (start > 0 && out.length < limit) {
+      const line = buf.getLine(--start)?.translateToString(true) ?? '';
+      if (line || out.length) out.push(line);
+    }
+    return { text: out.reverse().join('\n'), totalLines: total, truncated: start > 0 };
   }
 
   getReplay(paneId, afterSeq) {

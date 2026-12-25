@@ -1,15 +1,7 @@
 import { esc, formatLocalTimestamp } from './format-utils.js';
-import { paneState, STATUS_LABEL, taskPane } from './task-board.js';
+import { STATUS_LABEL } from './task-board.js';
+import { deliveryLabel, deliveryNeedsAttention, taskPane, taskSignal } from './task-execution.js';
 import { formatCommandDuration } from './terminal-command-marks.js';
-
-function signal(task, pane, online) {
-  if (task.status === 'done') return { tone: 'done', label: '看板已完成' };
-  if (!task.paneId) return { tone: 'missing', label: '未关联窗格' };
-  if (!online) return { tone: 'unknown', label: '实时连接已断开' };
-  const state = paneState(pane);
-  if (pane?.inputLocked) state.label += ' · 输入已锁定';
-  return state;
-}
 
 function duration(task, now) {
   const start = Date.parse(task.dispatch?.at || task.startedAt);
@@ -28,6 +20,7 @@ export function openTaskMonitor(ctx, view = {}) {
           <select class="text-input" id="tm-scope" aria-label="监控范围"></select>
           <select class="text-input" id="tm-filter" aria-label="执行状态">
             <option value="all">全部状态</option><option value="attention">需处理</option>
+            <option value="delivery">写入异常 / 未确认</option>
             <option value="waiting">等待输入</option><option value="running">运行中</option>
             <option value="idle">空闲 / 待核对</option><option value="done">看板已完成</option>
           </select>
@@ -89,19 +82,20 @@ export function openTaskMonitor(ctx, view = {}) {
           } else if (task.dispatch?.batchId !== selected) continue;
           const done = task.status === 'done';
           const pane = online && !done ? taskPane(task, panes.get(task.paneId), ctx) : null;
-          const { tone, label } = signal(task, pane, online);
-          const needsAction = !done && (task.status === 'blocked' || pane?.inputLocked || !['running', 'idle'].includes(tone));
+          const { tone, label, needsAction, progress } = taskSignal(task, pane, online);
+          const deliveryIssue = deliveryNeedsAttention(task.dispatch?.delivery);
           total++;
           if (done) completed++;
           if (needsAction) attention++;
-          if (filter.value === 'attention' ? !needsAction : filter.value !== 'all' && tone !== filter.value) continue;
+          if (filter.value === 'attention' ? !needsAction : filter.value === 'delivery' ? !deliveryIssue :
+              filter.value !== 'all' && tone !== filter.value) continue;
           if (query && ![task.title, task.agentId, task.paneId, task.projectPath, task.worktreePath, pane?.title].some((s) => s?.toLowerCase().includes(query))) continue;
-          const progress = pane?.statusSource === 'program-status' && pane.running ? pane.programStatus?.progress : null;
           const message = pane?.running && pane.statusMessage;
-          rows.push(`<article class="tm-row" data-tone="${tone}">
+          rows.push(`<article class="tm-row" data-tone="${deliveryIssue && !done ? 'error' : tone}">
             <div class="tm-heading"><strong>${esc(task.title)}</strong><span>${esc(STATUS_LABEL[task.status])}</span>
               <span data-time="${index}">${duration(task, now)}</span></div>
             <div class="tm-meta">${esc(task.agentId || '未分配')} · ${esc(task.paneId || '无窗格')} · ${esc(task.worktreePath || task.projectPath || '未指定工程')}</div>
+            ${task.dispatch ? `<div class="tm-line">调度：${esc(deliveryLabel(task.dispatch.delivery))}</div>` : ''}
             <div class="tm-line"><b>${esc(label)}</b>${Number.isInteger(progress) ? `<progress max="100" value="${progress}" aria-label="程序上报进度"></progress>${progress}%` : ''}</div>
             ${message ? `<div class="tm-message">${esc(message)}</div>` : ''}
             <div class="tm-line">
