@@ -1,0 +1,22 @@
+.wtr-toolbar, .wtr-heading, .wtr-assignment, .wtr-files > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.wtr-toolbar { padding: 10px 20px; border-bottom: 1px solid var(--border); }
+.wtr-toolbar .btn, .wtr-files > div > span { flex: none; }
+.wtr-body { display: flex; flex-direction: column; gap: 20px; font-size: 13px; }
+.wtr-body, .wtr-toolbar { overflow-wrap: anywhere; }
+.wtr-body section { display: grid; gap: 9px; min-width: 0; }
+.wtr-body h3 { font-size: 14px; margin: 0; }
+.wtr-heading span, .wtr-hint, .wtr-body small, .wtr-toolbar, .wtr-files > div > span { font-size: 12px; color: var(--text-dim); }
+.wtr-hint { margin: 0; line-height: 1.6; }
+.wtr-risk, .wtr-tree, .wtr-empty { border: 1px solid var(--border); background: var(--surface-2); border-radius: var(--radius-lg); padding: 12px; min-width: 0; }
+.wtr-risk { display: grid; gap: 6px; }
+.wtr-badge, .wtr-empty.is-error { color: var(--danger); }
+.wtr-file { color: var(--accent-strong); font-family: var(--font-mono); text-align: left; padding: 3px 0; background: none; border: 0; overflow-wrap: anywhere; cursor: pointer; }
+.wtr-file:hover { text-decoration: underline; }
+.wtr-tree summary { cursor: pointer; }
+.wtr-files { padding-top: 6px; }
+.wtr-assignment-form { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; }
+.wtr-assignment-form .text-input { min-width: 0; margin-top: 5px; }
+@media (max-width: 620px) {
+  .wtr-assignment-form { grid-template-columns: minmax(0, 1fr); }
+  .wtr-files > div, .wtr-assignment { flex-wrap: wrap; }
+}

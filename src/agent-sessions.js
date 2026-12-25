@@ -468,6 +468,15 @@ export function readCodexSessionsAsync(
   });
 }
 
+/** On-demand history includes older rollouts; keep periodic pane polling on its narrow date window. */
+export function readCodexHistory(cwd, env = process.env, { limit = 20 } = {}) {
+  return collectCodexSessionsAsync(cwd, env, {
+    limit,
+    dirs: listCodexDayDirs(path.join(codexHomeDir(env), 'sessions')),
+    sortBy: 'updated',
+  });
+}
+
 /**
  * List Codex rollout sessions active since `startedAt`, including sessions
  * created earlier and resumed by a later process (their mtime is recent even

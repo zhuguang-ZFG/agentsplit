@@ -1,0 +1,239 @@
+/* 开发检查点与安全回滚 —— 仅服务于 public/src/checkpoints.js 的模态内容 */
+.cp-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cp-hint {
+  margin: 0;
+  color: var(--text-dim, #9aa0a6);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.cp-warn {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong, #4a4a4a);
+  border-left: 3px solid var(--accent, #6aa9ff);
+  border-radius: 6px;
+  background: var(--bg-elevated, #1c1c1f);
+  color: var(--text, #e6e6e6);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.cp-error {
+  margin: 0;
+  color: var(--text, #ff6b6b);
+  border: 1px solid var(--border-strong, #4a4a4a);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.cp-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cp-toolbar .form-label {
+  margin: 0;
+}
+
+.cp-label-input {
+  flex: 1 1 220px;
+  min-width: 160px;
+}
+
+.cp-toolbar-compare {
+  justify-content: space-between;
+  border-top: 1px solid var(--border, #333);
+  border-bottom: 1px solid var(--border, #333);
+  padding: 6px 0;
+}
+
+.cp-meta,
+.cp-limits,
+.cp-file-tag {
+  color: var(--text-dim, #9aa0a6);
+  font-size: 11px;
+}
+
+.cp-limits {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.cp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.cp-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border, #333);
+  border-radius: 6px;
+  background: var(--surface, #202024);
+}
+
+.cp-row.is-focus {
+  border-color: var(--accent, #6aa9ff);
+  box-shadow: 0 0 0 1px var(--accent-soft, rgba(106, 169, 255, 0.35));
+}
+
+.cp-check {
+  display: flex;
+  align-items: center;
+}
+
+.cp-main {
+  min-width: 0;
+}
+
+.cp-label {
+  color: var(--text, #e6e6e6);
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border, #333);
+  border-radius: 8px;
+  background: var(--bg-elevated, #1c1c1f);
+  max-height: 52vh;
+  overflow: auto;
+}
+
+.cp-panel h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.cp-panel h4 {
+  margin: 6px 0 4px;
+  font-size: 12px;
+  color: var(--text-dim, #9aa0a6);
+}
+
+.cp-empty {
+  margin: 0;
+  color: var(--text-dim, #9aa0a6);
+  font-size: 12px;
+}
+
+.cp-file,
+.cp-file-row {
+  border: 1px solid var(--border, #333);
+  border-radius: 6px;
+  background: var(--surface, #202024);
+}
+
+.cp-file > summary {
+  cursor: pointer;
+  padding: 6px 8px;
+  font-size: 12px;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.cp-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.cp-file-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--text, #e6e6e6);
+  overflow-wrap: anywhere;
+}
+
+.cp-pre-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px;
+  padding: 0 8px 8px;
+}
+
+.cp-pre {
+  margin: 0;
+  padding: 8px;
+  max-height: 260px;
+  overflow: auto;
+  border-radius: 4px;
+  background: var(--bg, #141416);
+  color: var(--text, #e6e6e6);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cp-add {
+  color: #7bd88f;
+}
+
+.cp-del {
+  color: #ff8f8f;
+}
+
+.cp-confirm {
+  border-color: var(--border-strong, #4a4a4a);
+}
+
+.cp-confirm-list {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 160px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+@media (max-width: 640px) {
+  .cp-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .cp-actions {
+    grid-column: 1 / -1;
+  }
+
+  .cp-pre-pair {
+    grid-template-columns: 1fr;
+  }
+
+  .cp-list,
+  .cp-panel {
+    max-height: none;
+  }
+}

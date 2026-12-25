@@ -3338,6 +3338,9 @@ export class PaneManager extends EventEmitter {
   _buildMeta(pane) {
     const agentId = pane.identity.agentId;
     const adapter = agentId ? this.runtime.catalog.byId.get(agentId) : null;
+    // Background panes may have no renderer. Publish only the failed command's
+    // exit status, never the command text or its output.
+    const mark = !pane.activeCommandMark && pane.lastCommandMark;
     return {
       id: pane.id,
       title: pane.title,
@@ -3351,6 +3354,7 @@ export class PaneManager extends EventEmitter {
       pid: pane.rootPid,
       running: pane.running,
       exitCode: pane.exitCode,
+      commandFailure: mark?.startedAt && mark.exitCode ? { exitCode: mark.exitCode, endedAt: mark.endedAt } : null,
       createdAt: pane.createdAt,
       restarts: pane.restarts,
       agent: adapter

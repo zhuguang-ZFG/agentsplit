@@ -1,0 +1,102 @@
+import { openTaskBoard } from './task-board.js';
+import { openTaskReview } from './task-review.js';
+import { openAgentComparison } from './agent-comparison.js';
+import { openSessionHistory } from './session-history.js';
+import { openSessionUsage } from './session-usage.js';
+import { openErrorDiagnosis } from './error-diagnosis.js';
+import { openCheckpoints } from './checkpoints.js';
+import { openWorktreeRisks } from './worktree-risks.js';
+
+// Share one set of actions between the app menu and the command palette.
+// Resolve the project and focused pane on invocation, not at module load.
+export function workbenchCommands(context, attention) {
+  return [
+    {
+      id: 'attention', title: '待处理中心…', keywords: 'inbox 全局 等待输入 审批 失败 提问',
+      hint: '查看所有工程中需要你处理的窗格', run: () => attention.open(context()),
+    },
+    {
+      id: 'error-diagnosis', title: '终端错误诊断…', keywords: 'error debug traceback log 失败 报错 排查 日志',
+      hint: '提取当前工程窗格中的错误，核对后交给 Agent', run: () => openErrorDiagnosis(context()),
+    },
+    {
+      id: 'tasks', title: '任务看板…', keywords: 'task board kanban 任务 分工 依赖 验收',
+      hint: '分配任务、关联窗格并跟踪验收', run: () => openTaskBoard(context()),
+    },
+    {
+      id: 'task-review', title: '工作区变更审阅…', keywords: 'review diff git 审查 审阅 交叉检查',
+      hint: '选择工作区或暂存区差异，预览后交给 Agent 审阅', run: () => openTaskReview(context()),
+    },
+    {
+      id: 'agent-comparison', title: '并行 Agent 对比…', keywords: 'compare model 并行 对比 多模型',
+      hint: '向多个空闲 Agent 发送同一提示，比较输出、耗时和会话用量', run: () => openAgentComparison(context()),
+    },
+    {
+      id: 'session-history', title: '会话历史与交接…', keywords: 'history agent handoff 恢复 对话 交接',
+      hint: '搜索对话，预览上下文后交给其他 Agent', run: () => openSessionHistory(context()),
+    },
+    {
+      id: 'session-usage', title: '工程用量统计…', keywords: 'usage tokens cost budget 模型 费用 缓存 消耗 预算 提醒',
+      hint: '按日期、工具、模型或会话查看 Token 与费用记录', run: () => openSessionUsage(context()),
+    },
+    {
+      id: 'checkpoints', title: '开发检查点…', keywords: 'git checkpoint 快照 还原 回滚 比较',
+      hint: '保存当前工作区，对比或恢复文件', run: () => openCheckpoints(context()),
+    },
+    {
+      id: 'worktree-risks', title: '文件冲突预警…', keywords: 'git worktree overlap 合并 预检 重叠',
+      hint: '检查并行工作区是否改到了相同的文件', run: () => openWorktreeRisks(context()),
+    },
+  ];
+}
+
+export function workbenchContext(options) {
+  const ctx = {
+    ...options,
+    openTasks: (prefill) => openTaskBoard(ctx, prefill),
+    openReview: (task) => openTaskReview(ctx, task),
+    openComparison: (brief) => openAgentComparison(ctx, brief),
+    openCheckpoints: (id, projectPath = ctx.projectPath) => openCheckpoints({ ...ctx, projectPath }, id),
+    openUsage: () => openSessionUsage(ctx),
+  };
+  return ctx;
+}
+
+// Called by the existing visible-window resource poll. Never scan single-agent
+// projects or overlap Git probes, even when pane updates arrive in a burst.
+export function createRiskMonitor({ apiFetch, showToast, context, getProject }) {
+  let pending = false;
+  let previous = '';
+  let checkedAt = 0;
+  let project = '';
+  return async function check(panes) {
+    const path = getProject();
+    const parallel = path && panes.filter((p) => p.running && p.agent && !p.remote).length > 1;
+    if (!parallel || project !== path) {
+      project = path;
+      previous = '';
+      checkedAt = 0;
+    }
+    if (!parallel || pending || Date.now() - checkedAt < 30000) return;
+    checkedAt = Date.now();
+    pending = true;
+    try {
+      const data = await apiFetch(`/api/worktree-risks?active=1&path=${encodeURIComponent(path)}`);
+      if (path !== getProject() || project !== path || !checkedAt) return;
+      const files = [...new Set(data.risks.map((risk) => risk.path))].sort();
+      const key = JSON.stringify(files);
+      if (files.length && previous !== key) {
+        showToast({
+          tone: 'warning', title: `并行工作区有 ${files.length} 个文件重叠`,
+          text: files.slice(0, 3).join('、'), actionLabel: '查看预警',
+          onAction: () => openWorktreeRisks({ ...context(), projectPath: path }),
+        });
+      }
+      previous = key;
+    } catch {
+      // A non-Git directory is a valid workspace. Manual inspection surfaces errors.
+    } finally {
+      pending = false;
+    }
+  };
+}

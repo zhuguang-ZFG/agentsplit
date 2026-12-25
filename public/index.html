@@ -10,6 +10,13 @@
     <link rel="stylesheet" href="/tokens.css" />
     <link rel="stylesheet" href="/styles.css" />
     <link rel="stylesheet" href="/theme-dark.css" />
+    <link rel="stylesheet" href="/attention.css" />
+    <link rel="stylesheet" href="/task-board.css" />
+    <link rel="stylesheet" href="/task-review.css" />
+    <link rel="stylesheet" href="/agent-comparison.css" />
+    <link rel="stylesheet" href="/session-history.css" />
+    <link rel="stylesheet" href="/checkpoints.css" />
+    <link rel="stylesheet" href="/worktree-risks.css" />
   </head>
   <body>
     <div id="app" class="app">
@@ -116,7 +123,7 @@
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
             </button>
           </div>
-          <div id="status-summary" class="status-summary" aria-label="智能体状态汇总"></div>
+          <button id="status-summary" class="status-summary" type="button" aria-label="智能体状态汇总，打开待处理中心" aria-haspopup="dialog" title="打开所有工程的待处理中心"></button>
           <div class="sidebar-scroll">
             <section class="side-section" id="sidebar-section-agents">
               <div class="side-head">

@@ -40,6 +40,9 @@ import {
   sanitizeContextText,
 } from '/src/context-bridge.js';
 import { PendingOutputStore } from '/src/pending-output.js';
+import { createAttentionCenter } from '/src/attention.js';
+import { createRiskMonitor, workbenchCommands, workbenchContext } from '/src/workbench.js';
+import { checkUsageBudget } from '/src/session-usage.js';
 import {
   DEFAULT_SHORTCUTS,
   SHORTCUT_DEFS,
@@ -558,6 +561,56 @@ let modalAgentStatusSync = null;
 let modalCommandMarksSync = null;
 let pendingInputNoticeAt = 0;
 const inputQueue = new TerminalInputQueue({ maxChunkChars: TERMINAL_INPUT_CHUNK_CHARS });
+
+function currentWorkbench() {
+  const projectPath = state.projectPath || state.defaultCwd;
+  const projectKey = normalizeProjectKey(projectPath) || projectPath;
+  const sameProject = (path) => (normalizeProjectKey(path) || path) === projectKey;
+  return workbenchContext({
+    openModal, modalHeader, esc, apiFetch, showToast,
+    openContextBridgeModal: (items, options) => openContextBridgeModal(items, { ...options, agentsOnly: true }),
+    projectPath, projectKey, sameProject,
+    isCurrentProject: () => sameProject(state.projectPath || state.defaultCwd),
+    samePath: (a, b) => normalizeProjectKey(a) === normalizeProjectKey(b),
+    openProject: switchToProjectWorkspace,
+    focusedPaneId: state.focusedPaneId,
+    getPanes: () => Array.from(state.panes.values()),
+    getProjectPanes: activePanes,
+    paneBelongsToProject,
+    focusPane: focusPaneById,
+    resumeSession: resumeExternalSessionPane,
+    getOutput(id) {
+      const buffer = state.terminal.get(id)?.term?.buffer?.active;
+      if (!buffer) return '';
+      const lines = [];
+      let remaining = 16000;
+      for (let i = buffer.length - 1; i >= 0 && remaining > 0; i--) {
+        const text = buffer.getLine(i)?.translateToString(true) || '';
+        if (!text && !lines.length) continue;
+        lines.push(text.slice(-remaining));
+        remaining -= text.length + 1;
+      }
+      return lines.reverse().join('\n');
+    },
+    openFile(project, file, line) {
+      setProjectPath(project);
+      openFilePreviewModal(file, line);
+    },
+  });
+}
+
+const attention = createAttentionCenter({
+  onChange: updateNotificationsBadge,
+  onReminder(item) {
+    const title = `${item.agent} 仍需处理`;
+    showToast({ title, text: item.project, tone: 'blocked', actionLabel: '查看', onAction: () => attention.open(currentWorkbench()) });
+    notifySystem(title, item.project, { paneId: item.paneId });
+  },
+});
+const workbenchActions = workbenchCommands(currentWorkbench, attention);
+const checkWorktreeRisks = createRiskMonitor({
+  apiFetch, showToast, context: currentWorkbench, getProject: () => state.projectPath || state.defaultCwd,
+});
 
 // ------------------------------------------------------------------ helpers
 
@@ -4339,7 +4392,9 @@ function insertPathsIntoPane(paneId, filePaths) {
   return insertTextIntoPane(paneId, text);
 }
 
-function openContextBridgeModal(items, { instruction = '', preferPaneId = null, title = '发送上下文给 Agent' } = {}) {
+function openContextBridgeModal(items, {
+  instruction = '', preferPaneId = null, title = '发送上下文给 Agent', agentsOnly = false, excludePaneId = null, canReceive = null,
+} = {}) {
   const contextItems = (Array.isArray(items) ? items : [items]).filter(
     (item) => item && typeof item === 'object',
   );
@@ -4347,15 +4402,22 @@ function openContextBridgeModal(items, { instruction = '', preferPaneId = null, 
     showToast({ tone: 'info', title: '没有可发送的上下文内容' });
     return;
   }
-  const livePanes = activePanes().filter((meta) => meta && meta.running);
+  const livePanes = activePanes().filter((meta) =>
+    meta.running && meta.id !== excludePaneId && (!agentsOnly || meta.agent) && (!canReceive || canReceive(meta)));
   if (!livePanes.length) {
     showToast({
       tone: 'warning',
-      title: '当前工程没有运行中的窗格',
-      text: '请先打开一个 Agent 或终端窗格，再发送上下文。',
+      title: agentsOnly ? '当前工程没有可交接的 Agent' : '当前工程没有运行中的窗格',
+      text: canReceive ? '请选择未锁定、空闲且不同于执行窗格的本地 Agent。' : agentsOnly ? '请先在当前工程启动目标 Agent。' : '请先打开一个 Agent 或终端窗格，再发送上下文。',
     });
     return;
   }
+  const sameTarget = (meta, original) => Boolean(meta?.running && original && !meta.inputLocked &&
+    meta.createdAt === original.createdAt && meta.restarts === original.restarts &&
+    meta.agent?.id === original.agent?.id && paneBelongsToProject(meta) &&
+    (!canReceive || (canReceive(meta) && meta.agentSession?.id === original.agentSession?.id &&
+      meta.agentSession?.path === original.agentSession?.path && meta.agent?.source === original.agent?.source &&
+      meta.agent?.process?.pid === original.agent?.process?.pid && meta.cwd === original.cwd)));
   const agentPanes = livePanes.filter((meta) => Boolean(meta.agent));
   const defaultPaneId =
     (preferPaneId && livePanes.some((m) => m.id === preferPaneId) ? preferPaneId : null) ||
@@ -4369,7 +4431,7 @@ function openContextBridgeModal(items, { instruction = '', preferPaneId = null, 
     ${modalHeader(title, '勾选上下文块、补充指令并预览，确认后写入目标窗格')}
     <div class="modal-body">
       <div class="form-error" id="ctx-error" hidden></div>
-      <label class="form-label" for="ctx-pane-select"><span>目标窗格</span><span class="hint">优先选择 Agent 窗格；普通 Shell 默认压缩为单行</span></label>
+      <label class="form-label" for="ctx-pane-select"><span>目标窗格</span><span class="hint">${agentsOnly ? '仅发送给当前工程中选定的 Agent' : '优先选择 Agent 窗格；普通 Shell 默认压缩为单行'}</span></label>
       <select class="text-input" id="ctx-pane-select">
         ${livePanes
           .map((meta) => {
@@ -4461,8 +4523,13 @@ function openContextBridgeModal(items, { instruction = '', preferPaneId = null, 
         setError('');
         const targetId = paneSelect.value;
         const meta = state.panes.get(targetId);
-        if (!meta || !meta.running) {
-          setError('目标窗格已退出或关闭，请重新选择运行中的窗格');
+        const original = livePanes.find((pane) => pane.id === targetId);
+        if (!sameTarget(meta, original)) {
+          setError(meta?.inputLocked ? '目标窗格已锁定，请先解锁' : '目标窗格已退出或发生变化，请重新选择');
+          return;
+        }
+        if (state.broadcast && state.broadcastTargets.includes(targetId) && state.broadcastTargets.length > 1) {
+          setError('请先关闭广播输入，避免把上下文同时发送给其他窗格');
           return;
         }
         const result = buildResult();
@@ -4483,7 +4550,7 @@ function openContextBridgeModal(items, { instruction = '', preferPaneId = null, 
           sendBtn.disabled = true;
           insertBtn.disabled = true;
           setTimeout(() => {
-            if (state.panes.get(targetId)?.running) sendTerminalInput(targetId, '\r');
+            if (sameTarget(state.panes.get(targetId), original)) sendTerminalInput(targetId, '\r');
           }, 200);
         }
         close({ restoreFocus: false, silent: true });
@@ -5812,7 +5879,10 @@ async function refreshPaneResources() {
     updateAllPaneStatusIndicators();
     return;
   }
-  if (!activePanes().length) {
+  const visiblePanes = activePanes();
+  checkWorktreeRisks(visiblePanes);
+  checkUsageBudget(currentWorkbench());
+  if (!visiblePanes.length) {
     if (state.paneResources.size) {
       state.paneResources.clear();
       updateAllPaneStatusIndicators();
@@ -6259,6 +6329,7 @@ function handleAppShortcut(event) {
     else if (action === 'newPane') openLaunchModal();
     else if (action === 'newShell') spawnSplit('row');
     else if (action === 'nextPane') cyclePaneFocus(1);
+    else if (action === 'nextAttention') attention.next(currentWorkbench());
     else if (action === 'prevPane') cyclePaneFocus(-1);
     else if (action === 'paneSearch') {
       if (focusedPaneId) openPaneSearch(focusedPaneId);
@@ -7228,6 +7299,7 @@ function applySnapshot(panes, { initial = false } = {}) {
     const wasActive = paneBelongsToProject(state.panes.get(id));
     disposeView(id);
     state.panes.delete(id);
+    if (typeof attention !== 'undefined') attention.remove(id);
     state.lastSeq.delete(id);
     state.suspendedOutputPanes.delete(id);
     clearPendingForPane(id);
@@ -7252,6 +7324,7 @@ function applySnapshot(panes, { initial = false } = {}) {
       state.prevStatus.set(meta.id, meta.status);
       if (wasActive !== isActive) structural = true;
     }
+    if (typeof attention !== 'undefined') attention.update(meta);
     if (isActive) {
       ensurePaneView(meta.id);
     } else if (!hasLivePaneView(meta.id)) {
@@ -7295,6 +7368,7 @@ function insertPane(meta, { targetId = null, dir = 'row', focus = true, notifyBa
   }
   state.panes.set(meta.id, meta);
   state.prevStatus.set(meta.id, meta.status);
+  if (typeof attention !== 'undefined') attention.update(meta);
   if (!paneBelongsToProject(meta)) {
     if (!hasLivePaneView(meta.id)) {
       state.suspendedOutputPanes.add(meta.id);
@@ -7370,6 +7444,7 @@ function upsertPane(meta) {
   if (prev.status !== meta.status) notifyTransition(prev, meta);
   state.panes.set(meta.id, meta);
   state.prevStatus.set(meta.id, meta.status);
+  if (typeof attention !== 'undefined') attention.update(meta);
   if (!paneBelongsToProject(meta)) {
     if (!hasLivePaneView(meta.id)) {
       state.suspendedOutputPanes.add(meta.id);
@@ -7394,6 +7469,9 @@ function resetForNewServer() {
   paneRestartRequests.clear();
   for (const id of Array.from(state.terminal.keys())) disposeView(id);
   state.paneEls.clear();
+  for (const id of state.panes.keys()) {
+    if (typeof attention !== 'undefined') attention.remove(id, '服务已重启');
+  }
   state.panes.clear();
   state.lastSeq.clear();
   state.suspendedOutputPanes.clear();
@@ -7574,6 +7652,7 @@ function removePaneLocally(paneId) {
   if (state.lastFocusedPaneId === paneId) state.lastFocusedPaneId = null;
   disposeView(paneId);
   state.panes.delete(paneId);
+  if (typeof attention !== 'undefined') attention.remove(paneId);
   state.lastSeq.delete(paneId);
   state.suspendedOutputPanes.delete(paneId);
   clearPendingForPane(paneId);
@@ -7610,6 +7689,7 @@ async function restartPane(paneId) {
         paneRestartRequests.get(paneId) !== request) return;
     state.panes.set(pane.id, pane);
     state.prevStatus.set(pane.id, pane.status);
+    if (typeof attention !== 'undefined') attention.update(pane);
     updatePaneUI(pane.id);
     renderSidebar();
     updateTopbar();
@@ -7640,6 +7720,7 @@ async function chooseAgentOverride(paneId, agentId) {
     const updated = { ...prev, ...pane };
     state.panes.set(paneId, updated);
     state.prevStatus.set(paneId, updated.status);
+    if (typeof attention !== 'undefined') attention.update(updated);
     updatePaneUI(paneId);
     renderSidebar();
     updateTopbar();
@@ -7899,6 +7980,9 @@ function openMoreMenu(anchor) {
   const { unread } = notificationStateSummary();
   const project = state.projectPath || state.defaultCwd || '';
   els.appMenu.innerHTML = `
+    <div class="menu-label">Agent 工作台</div>
+    ${workbenchActions.map(({ id, title }) => `<button class="menu-item" type="button" data-app-action="${id}">${esc(title)}${id === 'attention' ? `<span class="menu-badge" ${attention.count ? '' : 'hidden'}>${attention.count}</span>` : ''}</button>`).join('')}
+    <div class="menu-sep"></div>
     <div class="menu-label">项目</div>
     <button class="menu-item" type="button" data-app-action="pick-project">切换工程…</button>
     <button class="menu-item" type="button" data-app-action="project-files">工程文件与搜索</button>
@@ -7919,6 +8003,8 @@ function openMoreMenu(anchor) {
 }
 
 function handleAppMenuAction(action) {
+  const workbench = workbenchActions.find((command) => command.id === action);
+  if (workbench) return workbench.run();
   const paneId = state.focusedPaneId && state.panes.has(state.focusedPaneId) ? state.focusedPaneId : null;
   switch (action) {
     case 'new-shell':
@@ -8507,6 +8593,7 @@ function openHelpModal() {
             <tr><td>${shortcutKbd('paneSearch')}</td><td>在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭；搜索历史自动补全；高亮上限 5000 条并提示；Aa / W / .* 或 Alt+C / Alt+W / Alt+R 切换选项，可导出当前筛选结果；命令面板「在所有窗格中搜索」支持跨窗格搜索）</td></tr>
             <tr><td>${shortcutKbd('commandPalette')}</td><td>打开命令面板：快速切换工程、启动窗格、打开模板 / GitHub / Magpie / 设置，或切换侧栏 / 广播 / 最大化 / 搜索（可在设置中心「快捷键」中自定义）</td></tr>
             <tr><td>${shortcutKbd('newShell')} / ${shortcutKbd('prevPane')} / ${shortcutKbd('nextPane')}</td><td>直接新建 Shell 窗格 / 在窗格间循环聚焦（均可在设置中心自定义）</td></tr>
+            <tr><td>${shortcutKbd('nextAttention')}</td><td>跨工程聚焦下一个待处理窗格。点击侧栏状态汇总或从「更多 → Agent 工作台」查看所有事项。</td></tr>
             <tr><td>${shortcutKbd('toggleBroadcast')} / ${shortcutKbd('maximizePane')} / ${shortcutKbd('restartPane')} / ${shortcutKbd('closePane')}</td><td>广播输入 / 最大化 / 重启当前窗格 / 关闭当前窗格（可在设置中心自定义）</td></tr>
             <tr><td>${shortcutKbd('prevCommand')} / ${shortcutKbd('nextCommand')}</td><td>按 OSC 133 命令标记跳到上一条 / 下一条命令（可在设置中心「快捷键」中自定义）</td></tr>
             <tr><td>其余按键</td><td>原样送入 PTY：<kbd>Ctrl</kbd>+<kbd>D</kbd>、<kbd>Ctrl</kbd>+<kbd>Z</kbd>、<kbd>Tab</kbd>、方向键、<kbd>Shift</kbd>+<kbd>Enter</kbd>、<kbd>Esc</kbd>、IME 组合输入等均不被应用劫持</td></tr>
@@ -9237,12 +9324,18 @@ function updateNotificationsBadge() {
     } else if (mutedPresent) {
       title = `${base} · GitHub 通知已静音 ${mutedPresent} 条`;
     }
-    button.title = title;
-    const unreadLabel = unread > 99 ? '99+' : String(unread);
-    if (unread > 0) button.dataset.unread = unreadLabel;
+    const pending = attention.count ? ` · ${attention.count} 项待处理` : '';
+    button.title = title + pending;
+    const total = unread + attention.count;
+    if (total > 0) button.dataset.unread = total > 99 ? '99+' : String(total);
     else delete button.dataset.unread;
-    button.setAttribute('aria-label', unread > 0 ? `更多功能 · GitHub ${unreadLabel} 条未读` : '更多功能');
-    button.classList.toggle('has-unread', unread > 0);
+    button.setAttribute('aria-label', (unread > 0 ? `更多功能 · GitHub ${unread} 条未读` : '更多功能') + pending);
+    button.classList.toggle('has-unread', total > 0);
+  }
+  const pendingBadge = els.appMenu?.querySelector('[data-app-action="attention"] .menu-badge');
+  if (pendingBadge) {
+    pendingBadge.hidden = !attention.count;
+    pendingBadge.textContent = String(attention.count);
   }
   const badge = els.appMenu?.querySelector('[data-app-action="github-notifications"] .menu-badge');
   if (badge) {
@@ -9767,6 +9860,14 @@ function buildPaletteCommands() {
         openCommitHistoryModal(state.projectPath);
       },
     },
+    {
+      id: 'next-attention',
+      title: '聚焦下一个待处理窗格',
+      hint: `跨工程跳转 · ${shortcutDisplayLabel('nextAttention')}`,
+      keywords: 'next pending 跳转 等待输入',
+      run: () => attention.next(currentWorkbench()),
+    },
+    ...workbenchActions,
     {
       id: 'git-worktrees',
       title: 'Git Worktree 并行工作区…',
@@ -20675,6 +20776,10 @@ async function connectAndStart() {
 
 function bindGlobalListeners() {
   els.sidebarToggle.addEventListener('click', toggleSidebar);
+  els.statusSummary.addEventListener('click', () => {
+    closeNarrowSidebarDrawer({ restoreFocus: false });
+    attention.open(currentWorkbench());
+  });
   els.sidebarDrawerClose?.addEventListener('click', () => closeNarrowSidebarDrawer());
   els.railSettingsBtn?.addEventListener('click', () => openSettingsModal({}));
   for (const btn of document.querySelectorAll('[data-rail-section]')) {

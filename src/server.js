@@ -47,6 +47,11 @@ import {
   setPullRequestThreadResolved,
 } from './github.js';
 import { handleGitApiRoute } from './routes-git.js';
+import { handleCheckpoints } from './checkpoints.js';
+import { handleTaskBoard } from './task-board.js';
+import { handleAgentComparison } from './agent-comparison.js';
+import { handleSessionHistory } from './session-history.js';
+import { handleWorktreeRisks } from './worktree-risks.js';
 import { saveClipboardImage } from './clipboard-image.js';
 import { openFileLocation, revealFileLocation } from './open-file.js';
 import { listTemplates, saveTemplate, deleteTemplate, importTemplates } from './templates.js';
@@ -114,6 +119,13 @@ import { aggregatePaneResources, createProcessChildrenIndex, paneTreePids } from
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(MODULE_DIR, '../public');
+const WORKBENCH_ROUTES = new Map([
+  ['/api/checkpoints', handleCheckpoints],
+  ['/api/tasks', handleTaskBoard],
+  ['/api/agent-comparison', handleAgentComparison],
+  ['/api/session-history', handleSessionHistory],
+  ['/api/worktree-risks', handleWorktreeRisks],
+]);
 const VERSION = JSON.parse(fs.readFileSync(path.resolve(MODULE_DIR, '../package.json'), 'utf8')).version;
 
 const VENDOR_FILES = {
@@ -1970,6 +1982,14 @@ export async function startServer(options = {}) {
           }
           return;
         }
+        const subpath = pathname.indexOf('/', 5);
+        const workbenchRoute = WORKBENCH_ROUTES.get(subpath === -1 ? pathname : pathname.slice(0, subpath));
+        if (workbenchRoute && await workbenchRoute({
+          pathname, method, url, req, res, env, manager,
+          configDir: runtime.configDir, defaultCwd: manager.defaultCwd,
+          run: options.gitRun || options.githubRun, readJsonBody, sendJson,
+          onMutated: () => githubProjectCache.clear(),
+        })) return;
         if (
           await handleGitApiRoute({
             pathname,
@@ -2729,6 +2749,13 @@ export async function startServer(options = {}) {
         pathname === '/tokens.css' ||
         pathname === '/styles.css' ||
         pathname === '/theme-dark.css' ||
+        pathname === '/attention.css' ||
+        pathname === '/task-board.css' ||
+        pathname === '/task-review.css' ||
+        pathname === '/agent-comparison.css' ||
+        pathname === '/session-history.css' ||
+        pathname === '/checkpoints.css' ||
+        pathname === '/worktree-risks.css' ||
         pathname === '/favicon.svg'
       ) {
         await sendFile(req, res, path.join(PUBLIC_DIR, pathname.slice(1)), method);

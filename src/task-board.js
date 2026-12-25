@@ -1,0 +1,369 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { addWorktree, listWorktrees } from './worktrees.js';
+
+const MAX_TASKS = 5000;
+const MAX_ACTIVITY = 100;
+const STATUSES = new Set(['todo', 'in_progress', 'blocked', 'done']);
+const PRIORITIES = new Set(['low', 'normal', 'high', 'urgent']);
+const FIX_PRIORITY = new Map([['P0', 'urgent'], ['P1', 'high'], ['P2', 'normal'], ['P3', 'low']]);
+const TEXT_FIELDS = {
+  title: 300,
+  description: 12000,
+  projectPath: 2048,
+  branch: 300,
+  issue: 500,
+  paneId: 200,
+  paneCreatedAt: 40,
+  sessionId: 300,
+  agentId: 300,
+  acceptance: 4000,
+  model: 200,
+  usage: 200,
+  checkpointId: 200,
+};
+const locks = new Map();
+
+function cleanText(value, limit = 4000) {
+  return typeof value === 'string' ? value.trim().slice(0, limit) : '';
+}
+function fail(message, status = 400) {
+  return Object.assign(new Error(message), { status });
+}
+function taskFile(configDir) { return path.join(configDir, 'task-board.json'); }
+
+async function load(file) {
+  try {
+    const value = JSON.parse(await fs.readFile(file, 'utf8'));
+    return {
+      revision: Number.isSafeInteger(value.revision) && value.revision >= 0 ? value.revision : 0,
+      tasks: Array.isArray(value.tasks) ? value.tasks.filter((task) => task && typeof task.id === 'string') : [],
+    };
+  } catch (error) {
+    if (error.code === 'ENOENT') return { revision: 0, tasks: [] };
+    throw error;
+  }
+}
+
+function pickText(input, old) {
+  const result = {};
+  for (const [field, limit] of Object.entries(TEXT_FIELDS)) {
+    result[field] = cleanText(input[field] ?? old[field], limit);
+  }
+  return result;
+}
+
+function normalize(input, old, tasks) {
+  const fields = pickText(input, old);
+  const task = {
+    ...old,
+    ...fields,
+    status: input.status ?? old.status ?? 'todo',
+    priority: input.priority ?? old.priority ?? 'normal',
+  };
+  if (!task.title) throw fail('任务标题不能为空');
+  if (!STATUSES.has(task.status)) throw fail('任务状态无效');
+  if (!PRIORITIES.has(task.priority)) throw fail('任务优先级无效');
+  const deps = input.dependencies === undefined ? (old.dependencies || []) : input.dependencies;
+  if (!Array.isArray(deps)) throw fail('任务依赖格式无效');
+  const ids = new Set(tasks.map((t) => t.id));
+  const unique = [...new Set(deps)];
+  if (unique.length > 100) throw fail('依赖数量过多');
+  for (const dep of unique) {
+    if (typeof dep !== 'string' || !dep) throw fail('任务依赖 ID 无效');
+    if (dep === task.id) throw fail('任务不能依赖自身');
+    if (!ids.has(dep)) throw fail(`依赖的任务不存在：${dep}`);
+  }
+  task.dependencies = unique;
+  if (old.worktreePath && (task.projectPath !== old.projectPath || task.branch !== old.branch)) {
+    throw fail('请先解除独立工作区关联，再修改工程或分支');
+  }
+  if (task.checkpointId !== old.checkpointId) task.checkpointPath = old.worktreePath || task.projectPath;
+  return task;
+}
+
+function assertNoCycle(tasks, byId) {
+  const visiting = new Set();
+  const visited = new Set();
+  const visit = (id) => {
+    if (visiting.has(id)) return true;
+    if (visited.has(id)) return false;
+    visiting.add(id);
+    for (const dependency of byId.get(id)?.dependencies || []) {
+      if (byId.has(dependency) && visit(dependency)) return true;
+    }
+    visiting.delete(id);
+    visited.add(id);
+    return false;
+  };
+  if (tasks.some((task) => visit(task.id))) throw fail('任务依赖不能形成循环');
+}
+
+function withActivity(task, text, at = new Date().toISOString()) {
+  return { ...task, activity: [...(task.activity || []), { at, text: cleanText(text, 500) }].slice(-MAX_ACTIVITY) };
+}
+
+function newTask(input, tasks, now) {
+  if (tasks.length >= MAX_TASKS) throw fail('任务数量已达上限', 413);
+  const task = normalize(input, {
+    id: crypto.randomUUID(), createdAt: now, updatedAt: now, activity: [], startedAt: '', finishedAt: '', elapsedMs: 0,
+  }, tasks);
+  if (task.status === 'in_progress' && !task.startedAt) task.startedAt = now;
+  task.finishedAt = task.status === 'done' ? now : '';
+  if (task.startedAt) task.elapsedMs = Math.max(0, Date.parse(task.finishedAt || now) - Date.parse(task.startedAt));
+  return withActivity(task, '创建任务', now);
+}
+
+function reviewText(value, limit, label) {
+  if (typeof value !== 'string' || !value.trim() || value.length > limit) throw fail(`${label}须为 1–${limit} 字符`);
+  return value.trim();
+}
+
+// Only these commands can create review links or record a verdict. Generic task
+// edits never accept review history, resolution flags or child IDs from clients.
+function applyReview(source, command, tasks, byId, now) {
+  const reviews = source.reviews || [];
+  const record = (verdict = command.verdict) => ({
+    at: now,
+    reviewer: reviewText(command.reviewer, 200, '审阅人'),
+    summary: reviewText(command.summary, 4000, '审阅结论'),
+    verdict,
+  });
+  const note = (text) => withActivity({ ...source, reviews, updatedAt: now }, text, now);
+  if (command.action === 'record') {
+    if (reviews.length >= 100) throw fail('每项任务最多保存 100 次审阅', 413);
+    const items = command.findings;
+    if (!Array.isArray(items) || items.length > 50) throw fail('每次审阅最多记录 50 个问题');
+    const seen = new Set();
+    const findings = items.map((item) => {
+      if (!FIX_PRIORITY.has(item?.severity)) throw fail('问题级别须为 P0–P3');
+      const text = reviewText(item?.text, 1000, '问题描述');
+      if (seen.has(text)) throw fail('问题清单包含重复项');
+      seen.add(text);
+      return { id: crypto.randomUUID(), severity: item.severity, text, fixTaskId: '', resolvedAt: '', checks: [] };
+    });
+    const decisions = Array.isArray(command.recheckDecisions) ? command.recheckDecisions : [];
+    const decisionIds = new Set();
+    for (const decision of decisions) {
+      if (!decision || !['approved', 'returned'].includes(decision.verdict) || typeof decision.findingId !== 'string' || decisionIds.has(decision.findingId)) {
+        throw fail('复审决定格式无效');
+      }
+      decisionIds.add(decision.findingId);
+      const entry = reviews.find((item) => item.findings?.some((finding) => finding.id === decision.findingId));
+      const finding = entry?.findings.find((item) => item.id === decision.findingId);
+      const fix = finding?.fixTaskId && byId.get(finding.fixTaskId);
+      if (!finding || finding.resolvedAt || !fix || fix.status !== 'done') throw fail('只有已完成的修复任务才能提交复审决定', 409);
+      finding.checks = Array.isArray(finding.checks) ? finding.checks : [];
+      finding.checks.push({ ...record(decision.verdict), fixTaskId: fix.id });
+      if (decision.verdict === 'approved') {
+        finding.resolvedAt = now;
+      } else {
+        finding.resolvedAt = '';
+        const index = tasks.indexOf(fix);
+        tasks[index] = withActivity({ ...fix, status: 'todo', startedAt: '', finishedAt: '', elapsedMs: 0, updatedAt: now,
+          reviewFeedback: reviewText(command.summary, 4000, '审阅结论') }, `复审退回：${finding.text}`, now);
+      }
+    }
+    const unresolved = reviews.reduce((count, entry) => count + (entry.findings || []).filter((finding) => !finding.resolvedAt).length, 0);
+    const expectedVerdict = unresolved + findings.length ? 'changes_requested' : 'approved';
+    if (command.verdict !== expectedVerdict) throw fail('请先完成既有问题复审，或核对本轮审阅结论');
+    const review = { id: crypto.randomUUID(), round: reviews.length + 1, parentReviewId: reviews.at(-1)?.id || '', ...record(), findings };
+    return withActivity({ ...source, reviews: [...reviews, review], updatedAt: now },
+      `审阅第 ${review.round} 轮 · ${review.reviewer}：${findings.length ? `${findings.length} 个新问题` : unresolved ? '仍有问题待修复' : '本轮通过'}`, now);
+  }
+
+  const review = reviews.find((entry) => entry.id === command.reviewId);
+  const finding = review?.findings.find((entry) => entry.id === command.findingId);
+  if (!finding) throw fail('审阅问题不存在', 404);
+  if (finding.resolvedAt) throw fail('该问题已复审通过', 409);
+  if (command.action === 'createFix') {
+    if (finding.fixTaskId) throw fail('该问题已有修复任务', 409);
+    const fix = newTask({
+      title: `修复 [${finding.severity}] ${finding.text}`,
+      description: `来源任务：${source.title}\n审阅人：${review.reviewer}\n问题：${finding.text}\n审阅结论：${review.summary}`,
+      acceptance: `验证问题已修复并提供证据，提交复审。${source.acceptance ? `\n原验收标准：${source.acceptance}` : ''}`,
+      priority: FIX_PRIORITY.get(finding.severity), projectPath: source.worktreePath || source.projectPath,
+      branch: source.branch, issue: source.issue, dependencies: [source.id],
+    }, tasks, now);
+    fix.reviewSource = { taskId: source.id, reviewId: review.id, findingId: finding.id };
+    tasks.push(fix);
+    finding.fixTaskId = fix.id;
+    return note(`已创建修复任务：${fix.title}`);
+  }
+  throw fail('未知的审阅操作');
+}
+
+function updateFixLink(tasks, byId, old, next, now) {
+  const link = old.reviewSource;
+  const source = byId.get(link.taskId);
+  const review = source.reviews.find((item) => item.id === link.reviewId);
+  const finding = review.findings.find((item) => item.id === link.findingId);
+  let label;
+  if (!next) {
+    finding.fixTaskId = '';
+    label = '删除修复任务';
+  } else if (next.status === 'done') {
+    label = '修复完成，待复审';
+  } else if (old.status === 'done') {
+    finding.resolvedAt = '';
+    label = '重新打开修复任务';
+  } else return;
+  tasks[tasks.indexOf(source)] = withActivity({ ...source, updatedAt: now }, `${label}：${old.title}`, now);
+}
+
+function dependenciesMet(task, byId) {
+  return task.dependencies.every((id) => byId.get(id)?.status === 'done');
+}
+
+// Compare actual edges, not client-supplied flags. Reopening a prerequisite
+// must re-arm the notification without changing a dependent's manual status.
+function updateReadiness(tasks, before, after, now) {
+  const ready = [];
+  for (let i = 0; i < tasks.length; i++) {
+    const task = tasks[i];
+    const old = before.get(task.id);
+    const isReady = task.status !== 'done' && task.dependencies.length && dependenciesMet(task, after);
+    if (!isReady) {
+      if (task.dependenciesReadyAt) tasks[i] = { ...task, dependenciesReadyAt: '', updatedAt: now };
+      continue;
+    }
+    if (old && old.status !== 'done' && old.dependencies.length && dependenciesMet(old, before)) continue;
+    tasks[i] = withActivity({ ...task, dependenciesReadyAt: now, updatedAt: now }, '所有前置任务均已完成，可以开始', now);
+    ready.push({ id: task.id, title: task.title, projectPath: task.projectPath, dependenciesReadyAt: now });
+  }
+  return ready;
+}
+
+async function allocateWorktree(task, options, git) {
+  if (task.status !== 'in_progress') throw fail('请先将任务移到「进行中」再分配工作区');
+  if (!path.isAbsolute(task.projectPath)) throw fail('任务必须关联有效工程路径');
+  const branch = String(options.branch || task.branch || '').trim();
+  if (!branch) throw fail('请输入分支名');
+  if (task.worktreePath) {
+    const { worktrees } = await listWorktrees(task.projectPath, git);
+    const linked = worktrees.find((item) => item.exists && !item.isMain && !item.prunable &&
+      item.branch === task.branch && path.relative(task.worktreePath, item.path) === '');
+    if (!linked || branch !== task.branch) throw fail('关联工作区或分支已变化，请先检查并解除关联', 409);
+    return linked;
+  }
+  const result = await addWorktree(task.projectPath, { branch, base: options.base }, git);
+  const target = result.worktree;
+  if (!target?.exists || target.isMain || target.branch !== branch) {
+    throw fail(`请检查 Git 工作区 ${result.projectPath}，身份核对失败，未更改任务记录`);
+  }
+  return target;
+}
+
+export async function handleTaskBoard({ pathname, method, url, req, res, configDir, env = process.env, run, readJsonBody, sendJson, onMutated }) {
+  if (pathname !== '/api/tasks' && !pathname.startsWith('/api/tasks/')) return false;
+  if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    sendJson(res, 405, { error: '不支持的方法' });
+    return true;
+  }
+  const file = taskFile(configDir);
+  try {
+    await fs.mkdir(configDir, { recursive: true });
+    const runLocked = (fn) => {
+      const previous = locks.get(file) || Promise.resolve();
+      const current = previous.catch(() => {}).then(fn);
+      locks.set(file, current);
+      return current.finally(() => { if (locks.get(file) === current) locks.delete(file); });
+    };
+    if (method === 'GET') {
+      sendJson(res, 200, await load(file));
+      return true;
+    }
+    const route = /^\/api\/tasks(?:\/([^/]+)(\/worktree)?)?$/.exec(pathname);
+    if (!route || (route[2] && method !== 'POST') || (route[1] && !route[2] && method === 'POST')) throw fail('任务接口不存在', 404);
+    let id;
+    try { id = route[1] ? decodeURIComponent(route[1]) : ''; } catch { throw fail('任务 ID 无效'); }
+    if (method !== 'POST' && !id) throw fail('缺少任务 ID');
+    const body = method === 'DELETE' ? {} : await readJsonBody(req);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw fail('任务格式无效');
+    const allocation = route[2] ? body : body.allocateWorktree;
+    const review = body.reviewAction;
+    if (review !== undefined && (!id || !review || typeof review !== 'object' || Array.isArray(review) || allocation ||
+        method !== 'PATCH' || review.action === undefined)) throw fail('审阅请求格式无效');
+    if (allocation && (typeof allocation !== 'object' || Array.isArray(allocation))) throw fail('工作区参数格式无效');
+    const result = await runLocked(async () => {
+      const data = await load(file);
+      const rawRevision = body.revision ?? url.searchParams.get('revision');
+      const revision = typeof rawRevision === 'string' && /^\d+$/.test(rawRevision) ? Number(rawRevision) : rawRevision ?? undefined;
+      if ((id || allocation || review) && revision === undefined) throw fail('缺少任务版本号 revision');
+      if (revision !== undefined && (!Number.isSafeInteger(revision) || revision !== data.revision)) {
+        throw Object.assign(fail('任务列表已被其他窗口修改，请刷新后重试', 409), { code: 'TASK_REVISION' });
+      }
+      const now = new Date().toISOString();
+      const before = new Map(data.tasks.map((task) => [task.id, task]));
+      const old = before.get(id);
+      if (id && !old) throw fail('任务不存在', 404);
+      let tasks = data.tasks;
+      let task;
+      if (review) {
+        if (!old) throw fail('审阅必须关联已有任务', 404);
+        task = applyReview(old, review, tasks, before, now);
+        if (old) tasks[tasks.indexOf(old)] = task;
+        else tasks.push(task);
+      } else if (method === 'DELETE') {
+        if (old.reviews?.some((entry) => entry.findings.some((item) => item.fixTaskId))) {
+          throw fail('该任务仍关联修复任务，请先删除关联的修复任务', 409);
+        }
+        tasks = tasks.filter((item) => item.id !== id).map((item) => item.dependencies.includes(id)
+          ? withActivity({ ...item, dependencies: item.dependencies.filter((dep) => dep !== id), updatedAt: now }, `移除依赖：已删除任务 ${id}`, now)
+          : item);
+      } else {
+        task = old ? normalize(route[2] ? {} : body, old, tasks) : newTask(body, tasks, now);
+        if (task.status === 'in_progress' && !dependenciesMet(task, before)) throw fail('前置任务尚未完成，无法开始', 409);
+        task.updatedAt = now;
+        if (task.status !== old?.status) {
+          if (task.status === 'in_progress' && !task.startedAt) task.startedAt = now;
+          task.finishedAt = task.status === 'done' ? now : '';
+          if (old) task = withActivity(task, `状态：${old.status} → ${task.status}`, now);
+        }
+        if (old && task.paneId !== old.paneId) task = withActivity(task, task.paneId ? `关联窗格：${task.paneId}` : '取消关联窗格', now);
+        if (task.checkpointId && task.checkpointId !== old?.checkpointId) task = withActivity(task, `检查点：${task.checkpointId}`, now);
+        if (!route[2] && body.detachWorktree === true && old?.worktreePath) {
+          if (allocation) throw fail('不能同时分配和解除工作区');
+          task = withActivity({ ...task, worktreePath: '', paneId: '', paneCreatedAt: '' }, `已解除工作区关联，保留目录：${old.worktreePath}`, now);
+        }
+        if (task.startedAt) task.elapsedMs = Math.max(0, Math.min(30 * 24 * 3600 * 1000, Date.parse(task.finishedAt || now) - Date.parse(task.startedAt)));
+        if (old) tasks[tasks.indexOf(old)] = task;
+        else tasks.push(task);
+      }
+      if (old?.reviewSource && old.status !== task?.status) updateFixLink(tasks, before, old, task, now);
+      const after = new Map(tasks.map((item) => [item.id, item]));
+      assertNoCycle(tasks, after);
+      const readyTasks = updateReadiness(tasks, before, after, now);
+      let worktree;
+      if (allocation) {
+        worktree = await allocateWorktree(task, allocation, { env, run });
+        if (route[2] && old.worktreePath) return { ...data, task: old, worktree, readyTasks: [] };
+        if (!task.worktreePath) {
+          onMutated?.();
+          const index = tasks.findIndex((item) => item.id === task.id);
+          tasks[index] = withActivity({
+            ...tasks[index], branch: worktree.branch, worktreePath: worktree.path,
+            paneId: '', paneCreatedAt: '', checkpointPath: task.checkpointPath || task.projectPath,
+          }, `已分配独立 Worktree：${worktree.branch} · ${worktree.path}`, now);
+        }
+      }
+      const next = { revision: data.revision + 1, tasks };
+      const temp = `${file}.${crypto.randomUUID()}.tmp`;
+      try {
+        await fs.writeFile(temp, JSON.stringify(next, null, 2), { mode: 0o600 });
+        await fs.rename(temp, file);
+      } catch (error) {
+        await fs.rm(temp, { force: true }).catch(() => {});
+        if (worktree && !old?.worktreePath) throw fail(`工作区已创建在 ${worktree.path}，但任务保存失败：${error.message}`, 500);
+        throw error;
+      }
+      return { ...next, readyTasks, task: task && tasks.find((item) => item.id === task.id), worktree };
+    });
+    sendJson(res, id ? 200 : 201, result);
+    return true;
+  } catch (error) {
+    sendJson(res, error.status || 500, { error: error.message || '任务存储失败', code: error.code });
+    return true;
+  }
+}
