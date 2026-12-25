@@ -9492,6 +9492,223 @@ select.text-input option {
   }
 }
 
+/* ------------------------------------------------------------ 2026-12-26 gradient & embedded terminal polish
+   Richer ambient gradients, glass chrome and a framed terminal surface.
+   Every colour comes from tokens.css / theme-dark.css; high-contrast mode is
+   excluded by the forced-colors media guard and light terminal tones keep
+   their own warm-paper chrome. */
+
+@media (forced-colors: none) {
+  #app {
+    background: var(--app-bg);
+  }
+
+  .app-rail,
+  .sidebar,
+  .topbar {
+    border-color: var(--chrome-border);
+    background: var(--chrome-grad);
+  }
+
+  .app-rail {
+    box-shadow: inset 0 1px 0 var(--panel-rim), 0 1px 2px rgba(var(--c-navy-950-rgb), 0.05), 0 14px 34px -24px rgba(var(--c-navy-950-rgb), 0.28);
+  }
+
+  .sidebar {
+    box-shadow: inset 0 1px 0 var(--panel-rim), 0 1px 2px rgba(var(--c-navy-950-rgb), 0.05), 0 18px 42px -28px rgba(var(--c-navy-950-rgb), 0.30);
+  }
+
+  .topbar {
+    box-shadow: inset 0 1px 0 var(--panel-rim), 0 1px 2px rgba(var(--c-navy-950-rgb), 0.05), 0 12px 30px -22px rgba(var(--c-navy-950-rgb), 0.26);
+  }
+
+  .workspace-area {
+    border-color: var(--chrome-border);
+    background: var(--workspace-wash);
+    box-shadow: inset 0 1px 0 var(--panel-rim), 0 16px 40px -32px rgba(var(--c-navy-950-rgb), 0.32);
+  }
+
+  .sidebar > .status-summary {
+    border-color: color-mix(in srgb, var(--accent-bright) 20%, var(--border));
+    background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 68%, var(--surface)) 0%, var(--surface-grad) 56%, color-mix(in srgb, var(--accent-soft) 26%, var(--surface-2)) 100%);
+    box-shadow: inset 0 1px 0 var(--panel-rim), var(--shadow-card);
+  }
+
+  .topbar .project-chip.project-chip-primary {
+    border-color: color-mix(in srgb, var(--accent-bright) 18%, var(--border));
+    background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 72%, var(--surface)) 0%, var(--surface-grad) 62%);
+    box-shadow: inset 0 1px 0 var(--panel-rim), var(--shadow-card);
+  }
+
+  .topbar #command-btn {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 84%, var(--accent-soft)) 0%, var(--surface-2) 100%);
+    box-shadow: inset 0 1px 0 var(--panel-rim);
+  }
+
+  .topbar #command-btn:hover {
+    background: linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--surface-2) 82%, var(--accent-soft)) 100%);
+  }
+
+  .sidebar-brand .brand-name {
+    background: linear-gradient(90deg, var(--text) 0%, var(--text) 55%, color-mix(in srgb, var(--accent-strong) 76%, var(--text)) 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  /* Pane shell */
+  .pane {
+    border-color: var(--terminal-shell-border);
+    background: var(--terminal-bg);
+    box-shadow: inset 0 1px 0 var(--panel-rim), 0 1px 2px rgba(var(--c-navy-950-rgb), 0.06), 0 18px 44px -26px rgba(var(--c-navy-950-rgb), 0.38);
+  }
+
+  .pane::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 10%;
+    right: 10%;
+    height: 1px;
+    z-index: 7;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent-bright) 54%, transparent) 34%, color-mix(in srgb, var(--c-cyan-400) 42%, transparent) 68%, transparent);
+    opacity: 0.55;
+    transition: opacity var(--motion-base) ease, left var(--motion-base) ease, right var(--motion-base) ease;
+  }
+
+  .pane:hover {
+    border-color: color-mix(in srgb, var(--accent-bright) 26%, var(--terminal-shell-border));
+  }
+
+  .pane.is-focused,
+  .pane.is-focused:hover {
+    border-color: color-mix(in srgb, var(--accent-bright) 64%, var(--terminal-shell-border));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-bright) 42%, transparent), 0 0 0 4px color-mix(in srgb, var(--accent-bright) 13%, transparent), 0 22px 52px -26px color-mix(in srgb, var(--accent-bright) 34%, transparent), var(--shadow-panel);
+  }
+
+  .pane.is-focused::before,
+  .pane.is-focused:hover::before {
+    left: 5%;
+    right: 5%;
+    height: 2px;
+    opacity: 1;
+  }
+
+  .pane.st-blocked::before {
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--blocked) 62%, transparent) 38%, color-mix(in srgb, var(--blocked) 44%, transparent) 68%, transparent);
+    opacity: 0.85;
+  }
+
+  .pane.st-blocked.is-focused,
+  .pane.st-blocked.is-focused:hover {
+    border-color: color-mix(in srgb, var(--blocked) 76%, var(--terminal-shell-border));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--blocked) 50%, transparent), 0 0 0 4px color-mix(in srgb, var(--blocked) 14%, transparent), var(--shadow-panel);
+  }
+
+  .pane:not([data-terminal-theme-tone='light']) .pane-header {
+    border-bottom-color: color-mix(in srgb, var(--border) 78%, transparent);
+    background: var(--pane-header-grad);
+    box-shadow: inset 0 1px 0 var(--panel-rim), 0 1px 0 color-mix(in srgb, var(--border) 68%, transparent);
+  }
+
+  .pane[data-terminal-theme-tone='light'] .pane-header {
+    border-bottom-color: var(--tone-light-border);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(244, 241, 235, 0.74) 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  }
+
+  .pane:not([data-terminal-theme-tone='light']) .pane-title {
+    color: color-mix(in srgb, var(--text) 92%, var(--accent-strong));
+  }
+
+  .pane-glyph {
+    border-color: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 28%, var(--border));
+    background: linear-gradient(145deg, color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 26%, var(--surface)) 0%, color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 10%, var(--surface-2)) 100%);
+    box-shadow: inset 0 1px 0 var(--panel-rim), 0 2px 6px -3px color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 58%, transparent);
+  }
+
+  .pane[data-terminal-theme-tone='light'] .pane-glyph {
+    border-color: var(--tone-light-border);
+    background: linear-gradient(145deg, color-mix(in srgb, var(--agent-color, var(--tone-light-ink)) 18%, var(--tone-light-surface)) 0%, var(--tone-light-surface-3) 100%);
+    color: color-mix(in srgb, var(--agent-color, var(--tone-light-ink)) 62%, var(--tone-light-ink));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.74);
+  }
+
+  .pane:not([data-terminal-theme-tone='light']) .status-pill,
+  .pane:not([data-terminal-theme-tone='light']) .pane-cmd-badge {
+    border-color: color-mix(in srgb, var(--border-strong) 62%, var(--border));
+    background: linear-gradient(180deg, var(--surface) 0%, var(--surface-2) 100%);
+    box-shadow: inset 0 1px 0 var(--panel-rim);
+  }
+
+  /* Embedded terminal bezel */
+  .pane-body {
+    background: transparent;
+  }
+
+  .terminal-wrap {
+    margin: 6px 6px 7px 8px;
+    padding: 10px 8px 8px 10px;
+    border-radius: var(--radius-lg);
+    background: var(--terminal-frame-grad);
+    box-shadow: inset 0 0 0 1px var(--terminal-frame-rim), inset 0 1px 0 var(--panel-rim);
+    transition: box-shadow var(--motion-base) ease;
+  }
+
+  .pane.is-focused .terminal-wrap {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-bright) 28%, var(--terminal-frame-rim)), inset 0 1px 0 var(--panel-rim);
+  }
+
+  .pane[data-terminal-theme-tone='light'] .terminal-wrap {
+    background: linear-gradient(155deg, rgba(255, 255, 255, 0.84) 0%, rgba(233, 230, 223, 0.48) 100%);
+    box-shadow: inset 0 0 0 1px var(--tone-light-border), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  }
+
+  .terminal-host .xterm-viewport {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--accent-bright) 44%, var(--border-strong)) transparent;
+  }
+
+  .terminal-host .xterm-viewport::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .terminal-host .xterm-viewport::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--accent-bright) 36%, var(--border-strong));
+    background-clip: padding-box;
+  }
+
+  .terminal-host .xterm-viewport::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--accent-bright) 54%, var(--border-strong));
+    background-clip: padding-box;
+  }
+
+  .pane-scroll-bottom {
+    border-color: color-mix(in srgb, var(--accent-bright) 30%, var(--border));
+    background: var(--chrome-grad);
+    box-shadow: inset 0 1px 0 var(--panel-rim), var(--shadow-card);
+  }
+
+  .pane:not([data-terminal-theme-tone='light']) .pane-search {
+    border-color: color-mix(in srgb, var(--accent-bright) 24%, var(--border));
+    background: var(--chrome-grad);
+    box-shadow: inset 0 1px 0 var(--panel-rim), var(--shadow-card);
+  }
+
+  /* Modals inherit the softer gradient surface */
+  .modal {
+    background: var(--surface-grad);
+  }
+
+  .modal-head {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 90%, var(--accent-soft)) 0%, var(--surface) 100%);
+  }
+}
+
 @media (max-width: 640px) {
   .empty-step {
     padding: 8px 0;
