@@ -166,6 +166,10 @@ const BROWSER_ZOOM_KEY = 'agentsplit.zoom.v1';
 const SHELL_PROFILE_KEY = 'agentsplit.shellProfile.v1';
 const LAUNCH_PLACEMENT_KEY = 'agentsplit.launchPlacement.v1';
 const RECENT_SCRIPTS_KEY = 'agentsplit.scripts.recent.v1';
+const QUICK_OPEN_RECENT_KEY = 'agentsplit.quickOpenRecent.v1';
+const PALETTE_RECENT_KEY = 'agentsplit.paletteRecent.v1';
+const QUICK_OPEN_RECENT_LIMIT = 8;
+const PALETTE_RECENT_LIMIT = 6;
 const NOTIFY_MUTE_KEY = 'agentsplit.notify-mute.v1';
 const ONBOARDING_KEY = 'agentsplit.onboarding.v1';
 const RECENT_AGENTS_KEY = 'agentsplit.agents.recent.v1';
@@ -6422,10 +6426,10 @@ function openFilePreviewModal(relPath, line = 1) {
         const rawLines = String(fileData.content || '').split(/\r?\n/);
         if (rawLines.length && rawLines[rawLines.length - 1] === '') rawLines.pop();
         const maxLines = 4000;
-        const shown = rawLines.slice(0, maxLines);
-        const linesHtml = shown
+        const start = Math.max(0, Math.min(targetLine - 1 - maxLines / 2, rawLines.length - maxLines));
+        const linesHtml = rawLines.slice(start, start + maxLines)
           .map((text, index) => {
-            const number = index + 1;
+            const number = start + index + 1;
             return `<span class="file-preview-line ${number === targetLine ? 'is-target' : ''}" data-line="${number}"><span class="file-preview-num">${number}</span><span class="file-preview-text">${esc(text || ' ')}</span></span>`;
           })
           .join('');
@@ -6433,7 +6437,8 @@ function openFilePreviewModal(relPath, line = 1) {
           <div class="file-preview-meta">${esc(formatFileSize(fileData.size))}${rawLines.length ? ` · ${rawLines.length} 行` : ''}${fileData.truncated ? ' · 已截断' : ''}</div>
           ${fileData.truncated ? '<div class="gh-notice">文件超过 2 MB，仅预览部分内容，无法在应用内编辑。</div>' : ''}
           <pre class="file-preview" tabindex="0" aria-label="文件预览">${linesHtml || '<span class="project-empty">（空文件）</span>'}</pre>
-          ${rawLines.length > maxLines ? `<div class="window-hint">仅显示前 ${maxLines} 行（共 ${rawLines.length} 行）。</div>` : ''}`;
+          ${rawLines.length > maxLines ? `<div class="window-hint">显示第 ${start + 1}–${start + maxLines} 行（共 ${rawLines.length} 行）。</div>` : ''}
+          ${targetLine > 1 && targetLine > rawLines.length ? `<div class="gh-notice" role="status">第 ${targetLine} 行不在可预览范围内。</div>` : ''}`;
         const targetEl = bodyEl.querySelector('.file-preview-line.is-target');
         if (targetEl) setTimeout(() => targetEl.scrollIntoView({ block: 'center' }), 0);
       };
@@ -6670,13 +6675,9 @@ function openFilePreviewModal(relPath, line = 1) {
         else renderPreview();
       });
       fetchFile()
-        .then((data) => {
+        .then(() => {
           if (!modal.isConnected) return;
-          if (data.binary) {
-            fileData = data;
-            renderPreview();
-            return;
-          }
+          rememberQuickOpenRecentFile(projectPath, relPath);
           renderPreview();
         })
         .catch((err) => {
@@ -6687,26 +6688,88 @@ function openFilePreviewModal(relPath, line = 1) {
   });
 }
 
+function parseQuickOpenQuery(raw) {
+  const value = String(raw || '').trim();
+  const match = /^(.+?):(\d+)(?::\d+)?$/.exec(value);
+  if (match && match[1].trim()) return { term: match[1].trim(), line: Math.max(1, Number(match[2]) || 1) };
+  return { term: value, line: 0 };
+}
+
+function readQuickOpenRecentMap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(QUICK_OPEN_RECENT_KEY) || '{}');
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function quickOpenRecentFiles(projectPath) {
+  if (!projectPath) return [];
+  const list = readQuickOpenRecentMap()[projectPath];
+  return Array.isArray(list) ? list.filter((item) => typeof item === 'string' && item) : [];
+}
+
+function rememberQuickOpenRecentFile(projectPath, relPath) {
+  if (!projectPath) return;
+  const normalized = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!normalized || normalized.startsWith('/') || /^[a-zA-Z]:\//.test(normalized) || normalized.split('/').includes('..')) return;
+  try {
+    const map = readQuickOpenRecentMap();
+    const prev = Array.isArray(map[projectPath]) ? map[projectPath] : [];
+    map[projectPath] = [normalized, ...prev.filter((item) => item !== normalized)].slice(0, QUICK_OPEN_RECENT_LIMIT);
+    const keys = Object.keys(map);
+    if (keys.length > 20) {
+      const keep = new Set([projectPath, ...(state.recentCwds || []).slice(0, 19)]);
+      for (const key of keys) if (!keep.has(key)) delete map[key];
+    }
+    localStorage.setItem(QUICK_OPEN_RECENT_KEY, JSON.stringify(map));
+  } catch {
+    // Recent files are best-effort; storage can be unavailable.
+  }
+}
+
+function readPaletteRecentCommands() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PALETTE_RECENT_KEY) || '[]');
+    return Array.isArray(raw) ? raw.filter((item) => typeof item === 'string' && item) : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberPaletteCommand(id) {
+  if (!id) return;
+  try {
+    const prev = readPaletteRecentCommands();
+    localStorage.setItem(PALETTE_RECENT_KEY, JSON.stringify([id, ...prev.filter((item) => item !== id)].slice(0, PALETTE_RECENT_LIMIT)));
+  } catch {
+    // Recent commands are best-effort; storage can be unavailable.
+  }
+}
+
 function openQuickOpenModal() {
   const projectPath = state.projectPath || '';
   if (!projectPath) {
     showToast({ tone: 'warning', title: '未选择工程', text: '请先选择工程后再快速打开文件。' });
     return;
   }
-  let requestSeq = 0;
+  let request = null;
   let timer = null;
   let results = [];
   let selected = 0;
-  let loading = false;
+  let openOnReady = false;
   let error = '';
+  let explicitLine = 0;
   const html = `
-    ${modalHeader('快速打开工程文件', `工程：${projectNameOf(projectPath)} · ↑↓ 选择 · Enter 打开 · Esc 关闭`)}
+    ${modalHeader('快速打开工程文件', `工程：${projectNameOf(projectPath)} · 支持 file:line 跳转 · ↑↓ 选择 · Enter 打开 · Esc 关闭`)}
     <div class="modal-body">
-      <input class="text-input command-input" id="quick-open-input" type="text" placeholder="输入文件名或路径片段…" autocomplete="off" spellcheck="false" autofocus role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="quick-open-list" aria-activedescendant="" aria-label="搜索工程文件" />
+      <input class="text-input command-input" id="quick-open-input" type="text" placeholder="输入文件名或路径片段（支持 file:line 跳转）…" autocomplete="off" spellcheck="false" autofocus role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="quick-open-list" aria-activedescendant="" aria-label="搜索工程文件" />
       <div class="command-list" id="quick-open-list" role="listbox" aria-label="文件列表"></div>
     </div>
     <div class="modal-foot">
-      <span class="window-hint">在应用内打开文件预览；可在预览中切换到编辑器或直接编辑</span>
+      <span class="window-hint" id="quick-open-status" role="status"></span>
+      <button class="link-btn" type="button" id="quick-open-clear" hidden>清空本工程记录</button>
       <span class="foot-spacer"></span>
       <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
     </div>`;
@@ -6715,14 +6778,18 @@ function openQuickOpenModal() {
     small: true,
     onClose() {
       clearTimeout(timer);
-      timer = null;
+      request?.abort();
     },
     onMount(modal, close) {
       const input = modal.querySelector('#quick-open-input');
       const list = modal.querySelector('#quick-open-list');
+      const status = modal.querySelector('#quick-open-status');
+      const clearBtn = modal.querySelector('#quick-open-clear');
       const render = () => {
-        if (!modal.isConnected || !list) return;
-        if (loading) {
+        const recent = !input.value.trim();
+        clearBtn.hidden = !recent || !results.length;
+        status.textContent = results.length ? `${recent ? '最近打开' : '搜索结果'} · ${results.length}` : '';
+        if (request) {
           list.removeAttribute('role');
           list.innerHTML = '<div class="command-empty" role="status">正在搜索工程文件…</div>';
           input.setAttribute('aria-expanded', 'false');
@@ -6736,16 +6803,9 @@ function openQuickOpenModal() {
           input.removeAttribute('aria-activedescendant');
           return;
         }
-        if (!input.value.trim()) {
-          list.removeAttribute('role');
-          list.innerHTML = '<div class="command-empty" role="status">输入文件名或路径片段开始搜索</div>';
-          input.setAttribute('aria-expanded', 'false');
-          input.removeAttribute('aria-activedescendant');
-          return;
-        }
         if (!results.length) {
           list.removeAttribute('role');
-          list.innerHTML = '<div class="command-empty" role="status">没有匹配的文件</div>';
+          list.innerHTML = `<div class="command-empty" role="status">${recent ? '输入文件名或路径片段开始搜索（支持 file:line 指定行号）' : '没有匹配的文件'}</div>`;
           input.setAttribute('aria-expanded', 'false');
           input.removeAttribute('aria-activedescendant');
           return;
@@ -6754,13 +6814,16 @@ function openQuickOpenModal() {
         if (selected < 0) selected = 0;
         list.setAttribute('role', 'listbox');
         list.innerHTML = results
-          .map(
-            (item, index) => `
-          <button class="command-item ${index === selected ? 'is-selected' : ''}" type="button" role="option" id="quick-open-option-${index}" aria-selected="${index === selected ? 'true' : 'false'}" data-quick-open-index="${index}">
-            <span class="command-title">${esc(item.path)}${item.line ? `:${item.line}` : ''}</span>
-            <span class="command-hint">${esc(item.kind === 'filename' ? '文件名' : item.text || '内容匹配')}</span>
-          </button>`,
-          )
+          .map((item, index) => {
+            const lineLabel = explicitLine || item.line || 0;
+            const split = item.path.lastIndexOf('/') + 1;
+            const folder = item.path.slice(0, split) || '工程根目录';
+            return `
+          <button class="command-item ${index === selected ? 'is-selected' : ''}" type="button" role="option" tabindex="-1" title="${esc(item.path)}" id="quick-open-option-${index}" aria-selected="${index === selected ? 'true' : 'false'}" data-quick-open-index="${index}">
+            <span class="command-title">${esc(item.path.slice(split))}${lineLabel ? `:${lineLabel}` : ''}</span>
+            <span class="command-hint">${esc(folder)}${item.text ? ` · ${esc(item.text)}` : ''}</span>
+          </button>`;
+          })
           .join('');
         input.setAttribute('aria-expanded', 'true');
         input.setAttribute('aria-activedescendant', `quick-open-option-${selected}`);
@@ -6772,77 +6835,80 @@ function openQuickOpenModal() {
         clearTimeout(timer);
         timer = null;
         close({ restoreFocus: false, silent: true });
-        openFilePreviewModal(item.path, item.line || 1);
+        openFilePreviewModal(item.path, explicitLine || item.line || 1);
       };
-      const search = async () => {
-        const query = input.value.trim();
-        if (!query) {
-          requestSeq += 1;
-          loading = false;
-          error = '';
-          results = [];
-          selected = 0;
-          render();
-          return;
-        }
-        const seq = ++requestSeq;
-        loading = true;
-        error = '';
-        render();
+      const search = async (query, signal) => {
         try {
           const data = await apiFetch(
             `/api/project/search?path=${encodeURIComponent(projectPath)}&q=${encodeURIComponent(query)}&limit=50`,
+            { signal },
           );
-          if (seq !== requestSeq || !modal.isConnected) return;
-          results = (Array.isArray(data?.results) ? data.results : []).filter((item) => item?.path).slice(0, 50);
-          selected = 0;
-          loading = false;
-          render();
+          if (signal.aborted || !modal.isConnected) return;
+          // A file:line target must not resolve to a file merely mentioning that name.
+          results = (data.results || []).filter((item) => item.path && (!explicitLine || item.kind === 'filename'));
+          const exact = results.findIndex((item) => item.path === query && item.kind === 'filename');
+          if (exact > 0) results.unshift(...results.splice(exact, 1));
         } catch (err) {
-          if (seq !== requestSeq || !modal.isConnected) return;
-          results = [];
-          loading = false;
+          if (signal.aborted || !modal.isConnected) return;
           error = err?.message || '搜索工程文件失败';
-          render();
         }
+        request = null;
+        if (openOnReady && results.length) choose(0);
+        else render();
       };
-      input.addEventListener('input', () => {
+      const updateQuery = () => {
         clearTimeout(timer);
-        timer = setTimeout(search, 120);
+        request?.abort();
+        const { term, line } = parseQuickOpenQuery(input.value);
+        explicitLine = line;
+        selected = 0;
+        error = '';
+        openOnReady = false;
+        results = term ? [] : quickOpenRecentFiles(projectPath).map((path) => ({ path }));
+        request = term ? new AbortController() : null;
+        if (request) timer = setTimeout(search, 120, term.replace(/\\/g, '/').replace(/^\.\//, ''), request.signal);
+        render();
+      };
+      clearBtn.addEventListener('click', () => {
+        const map = readQuickOpenRecentMap();
+        delete map[projectPath];
+        try {
+          localStorage.setItem(QUICK_OPEN_RECENT_KEY, JSON.stringify(map));
+          updateQuery();
+          input.focus();
+        } catch {
+          showToast({ tone: 'warning', title: '无法清空最近打开的文件' });
+        }
       });
+      input.addEventListener('input', updateQuery);
       input.addEventListener('keydown', (event) => {
         if (event.isComposing) return;
-        if (event.key === 'ArrowDown') {
+        if (event.key === 'Enter') {
           event.preventDefault();
-          if (results.length) {
-            selected = (selected + 1) % results.length;
-            render();
-          }
-        } else if (event.key === 'ArrowUp') {
-          event.preventDefault();
-          if (results.length) {
-            selected = (selected - 1 + results.length) % results.length;
-            render();
-          }
-        } else if (event.key === 'Home') {
-          event.preventDefault();
-          selected = 0;
-          render();
-        } else if (event.key === 'End') {
-          event.preventDefault();
-          selected = Math.max(0, results.length - 1);
-          render();
-        } else if (event.key === 'Enter') {
-          event.preventDefault();
-          choose(selected);
+          if (request) openOnReady = true;
+          else choose(selected);
+          return;
         }
+        if (!results.length || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const prev = list.children[selected];
+        if (event.key === 'Home') selected = 0;
+        else if (event.key === 'End') selected = results.length - 1;
+        else selected = (selected + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length;
+        const next = list.children[selected];
+        prev.classList.remove('is-selected');
+        prev.setAttribute('aria-selected', 'false');
+        next.classList.add('is-selected');
+        next.setAttribute('aria-selected', 'true');
+        input.setAttribute('aria-activedescendant', next.id);
+        next.scrollIntoView({ block: 'nearest' });
       });
       list.addEventListener('click', (event) => {
         const row = event.target.closest('[data-quick-open-index]');
         if (!row) return;
         choose(Number(row.dataset.quickOpenIndex));
       });
-      render();
+      updateQuery();
     },
   });
 }
@@ -9027,22 +9093,18 @@ function renderDiffWithHunkActions(diff, { action = 'stage' } = {}) {
   return `${html}${lines.length > limited.length ? `\n<span class="diff-line is-meta">… 其余 ${lines.length - limited.length} 行已省略</span>` : ''}`;
 }
 
-function renderPullRequestDiff(diff, inlineComments = [], { pendingComments = [], viewedFiles = null } = {}) {
+function renderPullRequestDiff(blocks, inlineComments, viewedFiles) {
   const commentCounts = new Map();
   for (const comment of Array.isArray(inlineComments) ? inlineComments : []) {
     if (comment?.outdated) continue;
     const key = `${comment.path}:${comment.side || 'RIGHT'}:${comment.line}`;
     commentCounts.set(key, (commentCounts.get(key) || 0) + 1);
   }
-  const pendingCounts = new Map();
-  for (const item of Array.isArray(pendingComments) ? pendingComments : []) {
-    const key = `${item.path}:${item.side || 'RIGHT'}:${item.line}`;
-    pendingCounts.set(key, (pendingCounts.get(key) || 0) + 1);
-  }
-  const blocks = parsePullRequestDiff(diff);
   return blocks
     .map((item) => {
-      const viewed = Boolean(item.file && viewedFiles instanceof Set && viewedFiles.has(item.file));
+      const viewed = viewedFiles.has(item.file);
+      let hunk = 0;
+      let firstRow = true;
       const renameHint =
         item.oldFile && item.newFile && item.oldFile !== item.newFile
           ? `<span class="gh-meta-sub">重命名自 ${esc(item.oldFile)}</span>`
@@ -9054,17 +9116,18 @@ function renderPullRequestDiff(diff, inlineComments = [], { pendingComments = []
       const linesHtml = item.lines
         .map((line) => {
           if (line.type === 'meta' || line.type === 'hunk') {
+            if (line.type === 'hunk') hunk += 1;
             return `<span class="diff-line ${line.type === 'hunk' ? 'is-hunk' : 'is-meta'}">${esc(line.text || ' ')}</span>`;
           }
           const cls = line.type === 'add' ? 'is-add' : line.type === 'del' ? 'is-del' : '';
           const commentable = Boolean(line.file && Number.isFinite(line.line));
           const key = commentable ? `${line.file}:${line.side}:${line.line}` : '';
           const count = key ? commentCounts.get(key) || 0 : 0;
-          const pending = key ? pendingCounts.get(key) || 0 : 0;
           const attrs = commentable
-            ? ` data-pr-diff-file="${esc(line.file)}" data-pr-diff-line="${line.line}" data-pr-diff-side="${line.side}" data-pr-diff-raw="${esc(line.rawCode ?? '')}"`
+            ? ` role="button" tabindex="${firstRow ? 0 : -1}" data-pr-hunk="${hunk}" data-pr-diff-file="${esc(line.file)}" data-pr-diff-line="${line.line}" data-pr-diff-side="${line.side}" data-pr-diff-raw="${esc(line.rawCode ?? '')}"`
             : '';
-          const badges = `${count ? `<span class="pr-inline-marker">评论 ${count}</span>` : ''}${pending ? `<span class="pr-inline-marker is-pending">待提 ${pending}</span>` : ''}`;
+          if (commentable) firstRow = false;
+          const badges = count ? `<span class="pr-inline-marker">评论 ${count}</span>` : '';
           return `<span class="diff-line pr-diff-line ${cls} ${commentable ? 'is-commentable' : ''}"${attrs}><span class="pr-diff-gutter is-old">${line.oldLine ?? ''}</span><span class="pr-diff-gutter is-new">${line.newLine ?? ''}</span><span class="pr-diff-code">${esc(line.text || ' ')}</span>${badges}</span>`;
         })
         .join('');
@@ -9074,10 +9137,10 @@ function renderPullRequestDiff(diff, inlineComments = [], { pendingComments = []
         : '';
       return `<div class="pr-diff-block ${viewed ? 'is-viewed' : ''}" data-pr-diff-file="${esc(item.file)}">
         <div class="pr-diff-file-head">
-          <span class="pr-diff-file-title"><code>${esc(fileLabel)}</code>${renameHint}</span>
-          <span class="pr-diff-file-actions"><span class="gh-meta-sub">点击选行 · Shift+点击多行</span>${viewedControl}</span>
+          <span class="pr-diff-file-title" title="${esc(fileLabel)}"><code>${esc(fileLabel)}</code>${renameHint}</span>
+          <span class="pr-diff-file-actions">${viewedControl}<button type="button" class="link-btn" data-pr-fold aria-expanded="${!viewed}">${viewed ? '展开' : '收起'}</button></span>
         </div>
-        <pre class="gh-diff pr-diff" ${viewed ? 'hidden' : ''}>${linesHtml}</pre>
+        <pre class="gh-diff pr-diff" ${firstRow ? 'tabindex="0"' : ''} ${viewed ? 'hidden' : ''}>${linesHtml}</pre>
       </div>`;
     })
     .join('');
@@ -9175,6 +9238,10 @@ function updateNotificationsBadge() {
       title = `${base} · GitHub 通知已静音 ${mutedPresent} 条`;
     }
     button.title = title;
+    const unreadLabel = unread > 99 ? '99+' : String(unread);
+    if (unread > 0) button.dataset.unread = unreadLabel;
+    else delete button.dataset.unread;
+    button.setAttribute('aria-label', unread > 0 ? `更多功能 · GitHub ${unreadLabel} 条未读` : '更多功能');
     button.classList.toggle('has-unread', unread > 0);
   }
   const badge = els.appMenu?.querySelector('[data-app-action="github-notifications"] .menu-badge');
@@ -10284,9 +10351,21 @@ function openCommandPalette() {
       const inputEl = modal.querySelector('#command-input');
       const listEl = modal.querySelector('#command-list');
       const commands = buildPaletteCommands();
-      let visible = commands;
+      const recentIds = readPaletteRecentCommands();
+      const recentIdSet = new Set(recentIds);
       let selected = 0;
-      const filter = (query) => filterCommandPalette(commands, query, 30);
+      const markRecent = (list) => list.map((item) => ({ ...item, recent: recentIdSet.has(item.id) }));
+      const filter = (query) => {
+        const q = String(query || '').trim();
+        if (!q) {
+          const byId = new Map(commands.map((item) => [item.id, item]));
+          const recent = recentIds.map((id) => byId.get(id)).filter(Boolean);
+          const seen = new Set(recent.map((item) => item.id));
+          return markRecent([...recent, ...commands.filter((item) => !seen.has(item.id))].slice(0, 30));
+        }
+        return markRecent(filterCommandPalette(commands, query, 30));
+      };
+      let visible = filter('');
       const render = () => {
         if (!modal.isConnected) return;
         if (!visible.length) {
@@ -10304,7 +10383,7 @@ function openCommandPalette() {
             (item, index) => `
           <button class="command-item ${index === selected ? 'is-selected' : ''}" type="button" role="option" id="command-option-${index}" aria-selected="${index === selected ? 'true' : 'false'}" data-command-index="${index}">
             <span class="command-title">${esc(item.title)}</span>
-            <span class="command-hint">${esc(item.hint || '')}</span>
+            <span class="command-hint">${item.recent ? '<span class="command-recent">最近</span> · ' : ''}${esc(item.hint || '')}</span>
           </button>`,
           )
           .join('');
@@ -10314,6 +10393,7 @@ function openCommandPalette() {
       };
       const runCommand = (item) => {
         if (!item) return;
+        rememberPaletteCommand(item.id);
         close({ restoreFocus: false, silent: true });
         Promise.resolve()
           .then(() => item.run())
@@ -12446,9 +12526,20 @@ function openCreatePrModal(projectPath, repoData) {
   });
 }
 
+// Unsent review text stays in this window only; never persist code snippets to disk.
+const prReviewDrafts = new Map();
+
 function openPullRequestModal(projectPath, number) {
+  let mutationBusy = false;
   const html = `
     ${modalHeader(`Pull Request #${number}`, `仓库：${projectNameOf(projectPath)}`)}
+    <nav class="pr-nav" aria-label="审查导航" hidden>
+      <button type="button" class="link-btn" data-pr-section="pr-detail-head">概览</button>
+      <button type="button" class="link-btn" data-pr-section="pr-changes">文件变更</button>
+      <button type="button" class="link-btn" data-pr-section="pr-threads-section">审查线程</button>
+      <button type="button" class="link-btn" data-pr-section="pr-review-section">提交审查</button>
+      <span class="gh-meta-sub" id="pr-draft-state" role="status"></span>
+    </nav>
     <div class="modal-body" id="pr-detail-body"><div class="project-empty">正在读取 Pull Request…</div></div>
     <div class="modal-foot">
       <button class="btn btn-ghost" type="button" id="pr-send-context" title="将 PR 描述、未解决审阅意见与 Diff 发送到 Agent 窗格">发给 Agent</button>
@@ -12458,12 +12549,49 @@ function openPullRequestModal(projectPath, number) {
     </div>`;
   openModal({
     html,
+    onBeforeClose() {
+      if (mutationBusy) showToast({ tone: 'info', title: '操作进行中，请稍候' });
+      return !mutationBusy;
+    },
     onMount(modal) {
       const bodyEl = modal.querySelector('#pr-detail-body');
       const openExternalBtn = modal.querySelector('#pr-open-external');
+      const nav = modal.querySelector('.pr-nav');
+      const draftKey = JSON.stringify([normalizeProjectKey(projectPath), number]);
+      const draft = prReviewDrafts.get(draftKey) || { summary: '', inline: '', pending: [], replies: new Map() };
+      const pendingComments = draft.pending;
+      const syncDraft = () => {
+        const dirty = Boolean(draft.summary || draft.inline || pendingComments.length || draft.replies.size);
+        if (dirty) prReviewDrafts.set(draftKey, draft);
+        else prReviewDrafts.delete(draftKey);
+        const hint = modal.querySelector('#pr-draft-state');
+        const message = dirty ? '草稿保留在本窗口' : '';
+        if (hint.textContent !== message) hint.textContent = message;
+      };
+      nav.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-pr-section]');
+        if (!button) return;
+        const section = bodyEl.querySelector(`.${button.dataset.prSection}`);
+        section.tabIndex = -1;
+        section.focus({ preventScroll: true });
+        section.scrollIntoView({ block: 'start' });
+      });
+      bodyEl.addEventListener('input', (event) => {
+        const field = event.target;
+        if (field.id === 'pr-review-body') draft.summary = field.value;
+        else if (field.id === 'pr-inline-body') {
+          draft.inline = field.value;
+          draft.target = field.value ? inlineTarget : null;
+        } else {
+          const id = field.closest('[data-pr-reply-box]')?.dataset.prReplyBox;
+          if (!id || field.tagName !== 'TEXTAREA') return;
+          if (field.value) draft.replies.set(id, field.value);
+          else draft.replies.delete(id);
+        }
+        syncDraft();
+      });
       let data = null;
       let loadSeq = 0;
-      let mutationBusy = false;
       const runMutation = async (url, options) => {
         if (mutationBusy) {
           const busyError = new Error('操作进行中，请稍候');
@@ -12471,27 +12599,22 @@ function openPullRequestModal(projectPath, number) {
           throw busyError;
         }
         mutationBusy = true;
+        bodyEl.inert = true;
         try {
           return await apiFetch(url, options);
         } finally {
           mutationBusy = false;
+          bodyEl.inert = false;
         }
       };
-      bodyEl.addEventListener(
-        'click',
-        (event) => {
-          if (mutationBusy && event.target.closest?.('button')) {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-          }
-        },
-        true,
-      );
       let inlineTarget = null;
       let inlineAnchor = null;
-      let pendingComments = [];
       let threadFilter = 'all';
       let diffFileFilter = '';
+      let onlyUnviewed = false;
+      let wrapLines = false;
+      let revision = null;
+      const staleQueue = () => pendingComments.length > 0 && draft.queueRevision !== revision;
       const viewedFiles = new Set();
       let viewedHeadSha = '';
       const viewedStorageKey = (headSha) =>
@@ -12585,102 +12708,118 @@ function openPullRequestModal(projectPath, number) {
           title: '发送 PR 上下文到 Agent',
         });
       });
-      bodyEl.addEventListener('change', (event) => {
-        const viewedToggle = event.target.closest('input[data-pr-file-viewed]');
-        if (!viewedToggle) return;
-        const filePath = viewedToggle.dataset.prFileViewed;
-        if (!filePath) return;
-        if (viewedToggle.checked) viewedFiles.add(filePath);
-        else viewedFiles.delete(filePath);
-        persistViewedStorage();
-        const block = viewedToggle.closest('.pr-diff-block');
-        if (block) {
-          block.classList.toggle('is-viewed', viewedToggle.checked);
-          const pre = block.querySelector('.pr-diff');
-          if (pre) pre.hidden = viewedToggle.checked;
+      const setFolded = (block, folded) => {
+        block.querySelector('.pr-diff').hidden = folded;
+        const button = block.querySelector('[data-pr-fold]');
+        button.textContent = folded ? '展开' : '收起';
+        button.setAttribute('aria-expanded', String(!folded));
+      };
+      const updateFiles = () => {
+        const container = bodyEl.querySelector('#pr-diff-container');
+        if (!container) return;
+        let viewed = 0;
+        let total = 0;
+        let visible = 0;
+        for (const block of container.children) {
+          const path = block.dataset.prDiffFile;
+          const done = viewedFiles.has(path);
+          if (path) total++;
+          if (done) viewed++;
+          block.hidden = (onlyUnviewed && done) || Boolean(diffFileFilter && path !== diffFileFilter);
+          if (!block.hidden) visible++;
         }
-        const progressEl = bodyEl.querySelector('#pr-viewed-progress');
-        if (progressEl) {
-          const totalBlocks = bodyEl.querySelectorAll('.pr-diff-block[data-pr-diff-file]').length;
-          progressEl.textContent = totalBlocks ? `已审阅 ${viewedFiles.size}/${totalBlocks}` : '';
+        bodyEl.querySelector('#pr-viewed-progress').textContent = `已审阅 ${viewed}/${total}`;
+        bodyEl.querySelector('#pr-filter-empty').hidden = visible > 0;
+        container.hidden = visible === 0;
+        container.classList.toggle('wrap-lines', wrapLines);
+      };
+      bodyEl.addEventListener('change', (event) => {
+        const field = event.target;
+        if (field.id === 'pr-diff-file-filter') diffFileFilter = field.value;
+        else if (field.id === 'pr-unviewed') onlyUnviewed = field.checked;
+        else if (field.id === 'pr-wrap') wrapLines = field.checked;
+        else if (field.matches('input[data-pr-file-viewed]')) {
+          const path = field.dataset.prFileViewed;
+          if (field.checked) viewedFiles.add(path);
+          else viewedFiles.delete(path);
+          persistViewedStorage();
+          const block = field.closest('.pr-diff-block');
+          block.classList.toggle('is-viewed', field.checked);
+          setFolded(block, field.checked);
+        } else return;
+        updateFiles();
+        if (field.closest('.pr-diff-block')?.hidden) {
+          (bodyEl.querySelector('.pr-diff-block:not([hidden]) [data-pr-file-viewed]') || bodyEl.querySelector('#pr-unviewed')).focus();
         }
       });
-      bodyEl.addEventListener('click', (event) => {
-        const lastInline = event.target.closest('.pr-diff-line[data-pr-diff-file]');
-        if (!lastInline) return;
-        event.preventDefault();
-        const clicked = {
-          el: lastInline,
-          file: lastInline.dataset.prDiffFile,
-          line: Number(lastInline.dataset.prDiffLine),
-          side: lastInline.dataset.prDiffSide || 'RIGHT',
-          raw: lastInline.dataset.prDiffRaw ?? '',
-        };
-        bodyEl.querySelectorAll('.pr-diff-line.is-selected').forEach((el) => el.classList.remove('is-selected'));
+      const selectLine = (lastInline, extend) => {
         const blockEl = lastInline.closest('.pr-diff-block');
-        if (
-          event.shiftKey &&
-          inlineAnchor &&
-          blockEl &&
-          inlineAnchor.file === clicked.file &&
-          inlineAnchor.blockEl === blockEl
-        ) {
-          const rows = Array.from(blockEl.querySelectorAll('.pr-diff-line[data-pr-diff-file]'));
-          const idxA = rows.indexOf(inlineAnchor.el);
-          const idxB = rows.indexOf(lastInline);
-          if (idxA !== -1 && idxB !== -1) {
-            const [fromIdx, toIdx] = idxA <= idxB ? [idxA, idxB] : [idxB, idxA];
-            const slice = rows.slice(fromIdx, toIdx + 1);
-            const firstRow = slice[0];
-            const endRow = slice[slice.length - 1];
-            const firstLine = Number(firstRow.dataset.prDiffLine);
-            const endLine = Number(endRow.dataset.prDiffLine);
-            const firstSide = firstRow.dataset.prDiffSide || 'RIGHT';
-            const endSide = endRow.dataset.prDiffSide || 'RIGHT';
-            if (firstLine < endLine) {
-              slice.forEach((row) => row.classList.add('is-selected'));
-              const rightOnly = slice.every((row) => (row.dataset.prDiffSide || 'RIGHT') === 'RIGHT');
-              inlineTarget = {
-                file: clicked.file,
-                line: endLine,
-                side: endSide,
-                startLine: firstLine,
-                startSide: firstSide,
-                codeLines: rightOnly ? slice.map((row) => row.dataset.prDiffRaw ?? '') : null,
-              };
-            } else {
-              lastInline.classList.add('is-selected');
-              inlineTarget = {
-                file: clicked.file,
-                line: clicked.line,
-                side: clicked.side,
-                startLine: null,
-                startSide: null,
-                codeLines: clicked.side === 'RIGHT' ? [clicked.raw] : null,
-              };
-            }
+        let rows = [lastInline];
+        if (extend && inlineAnchor && inlineAnchor !== lastInline) {
+          if (!blockEl.contains(inlineAnchor) || inlineAnchor.dataset.prHunk !== lastInline.dataset.prHunk) {
+            showToast({ tone: 'warning', title: '多行评论只能选择同一文件的同一段变更' });
+            return;
           }
-        } else {
-          lastInline.classList.add('is-selected');
-          inlineAnchor = { ...clicked, blockEl };
-          inlineTarget = {
-            file: clicked.file,
-            line: clicked.line,
-            side: clicked.side,
-            startLine: null,
-            startSide: null,
-            codeLines: clicked.side === 'RIGHT' ? [clicked.raw] : null,
-          };
+          const lines = Array.from(blockEl.querySelectorAll('.pr-diff-line.is-commentable'));
+          const a = lines.indexOf(inlineAnchor);
+          const b = lines.indexOf(lastInline);
+          rows = lines.slice(Math.min(a, b), Math.max(a, b) + 1);
+          if (Number(rows[0].dataset.prDiffLine) >= Number(rows.at(-1).dataset.prDiffLine)) {
+            showToast({ tone: 'warning', title: '该范围的起止行号无法提交，请在同一侧选行' });
+            return;
+          }
+        } else inlineAnchor = lastInline;
+        bodyEl.querySelectorAll('.pr-diff-line.is-selected').forEach((el) => el.classList.remove('is-selected'));
+        rows.forEach((row) => row.classList.add('is-selected'));
+        const last = rows.at(-1).dataset;
+        inlineTarget = {
+          revision,
+          file: last.prDiffFile,
+          line: Number(last.prDiffLine),
+          side: last.prDiffSide,
+          startLine: rows.length > 1 ? Number(rows[0].dataset.prDiffLine) : null,
+          startSide: rows.length > 1 ? rows[0].dataset.prDiffSide : null,
+          codeLines: rows.every((row) => row.dataset.prDiffSide === 'RIGHT') ? rows.map((row) => row.dataset.prDiffRaw) : null,
+        };
+        if (draft.inline) draft.target = inlineTarget;
+        bodyEl.querySelector('#pr-inline-hint').textContent = '';
+        bodyEl.querySelector('#pr-inline-error').hidden = true;
+        bodyEl.querySelector('#pr-inline-target').textContent = formatInlineLocation(inlineTarget);
+        bodyEl.querySelector('#pr-inline-suggest').disabled = !inlineTarget.codeLines;
+        bodyEl.querySelector('#pr-inline-body').focus();
+      };
+      bodyEl.addEventListener('keydown', (event) => {
+        const row = event.target.closest('.pr-diff-line.is-commentable');
+        if (!row) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          selectLine(row, event.shiftKey);
+          return;
         }
-        const targetEl = bodyEl.querySelector('#pr-inline-target');
-        if (targetEl && inlineTarget) targetEl.textContent = formatInlineLocation(inlineTarget);
-        const suggestBtn = bodyEl.querySelector('#pr-inline-suggest');
-        if (suggestBtn) suggestBtn.disabled = !inlineTarget?.codeLines;
-        bodyEl.querySelector('#pr-inline-body')?.focus();
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+        event.preventDefault();
+        const direction = event.key === 'ArrowDown' ? 'nextElementSibling' : 'previousElementSibling';
+        let next = row[direction];
+        while (next && !next.classList.contains('is-commentable')) next = next[direction];
+        if (next) {
+          row.tabIndex = -1;
+          next.tabIndex = 0;
+          next.focus();
+        }
       });
       bodyEl.addEventListener('click', async (event) => {
         const pr = data?.pr;
         if (!pr) return;
+        const line = event.target.closest('.pr-diff-line.is-commentable');
+        if (line) {
+          selectLine(line, event.shiftKey);
+          return;
+        }
+        const fold = event.target.closest('[data-pr-fold]');
+        if (fold) {
+          setFolded(fold.closest('.pr-diff-block'), fold.getAttribute('aria-expanded') === 'true');
+          return;
+        }
         const externalRow = event.target.closest('[data-open-url]');
         if (externalRow) {
           const target = externalRow.dataset.openUrl;
@@ -12692,36 +12831,34 @@ function openPullRequestModal(projectPath, number) {
           const jumpFile = jumpBtn.dataset.prJumpFile;
           const jumpLine = Number(jumpBtn.dataset.prJumpLine);
           const jumpSide = jumpBtn.dataset.prJumpSide || 'RIGHT';
-          const filterSelect = bodyEl.querySelector('#pr-diff-file-filter');
-          if (filterSelect && filterSelect.value && filterSelect.value !== jumpFile) {
-            filterSelect.value = '';
+          const block = bodyEl.querySelector(`.pr-diff-block[data-pr-diff-file="${CSS.escape(jumpFile)}"]`);
+          if (!block) {
+            showToast({ tone: 'info', title: '当前 Diff 未包含此文件', text: jumpFile });
+            return;
+          }
+          if (diffFileFilter && diffFileFilter !== jumpFile) {
             diffFileFilter = '';
-            bodyEl.querySelectorAll('.pr-diff-block').forEach((b) => {
-              b.hidden = false;
-            });
+            bodyEl.querySelector('#pr-diff-file-filter').value = '';
           }
-          const block = Array.from(bodyEl.querySelectorAll('.pr-diff-block')).find(
-            (b) => b.dataset.prDiffFile === jumpFile,
-          );
-          if (block) {
-            const pre = block.querySelector('.pr-diff');
-            if (pre && pre.hidden) pre.hidden = false;
-            const lineEl =
-              Array.from(block.querySelectorAll('.pr-diff-line[data-pr-diff-line]')).find(
-                (el) => Number(el.dataset.prDiffLine) === jumpLine && (el.dataset.prDiffSide || 'RIGHT') === jumpSide,
-              ) || block;
-            lineEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            if (lineEl.classList.contains('pr-diff-line')) {
-              bodyEl.querySelectorAll('.pr-diff-line.is-selected').forEach((el) => el.classList.remove('is-selected'));
-              lineEl.classList.add('is-selected');
-            }
+          if (onlyUnviewed && viewedFiles.has(jumpFile)) {
+            onlyUnviewed = false;
+            bodyEl.querySelector('#pr-unviewed').checked = false;
           }
+          updateFiles();
+          setFolded(block, false);
+          const row = jumpLine && block.querySelector(`[data-pr-diff-line="${jumpLine}"][data-pr-diff-side="${jumpSide}"]`);
+          bodyEl.querySelector('.pr-diff-line.is-jump')?.classList.remove('is-jump');
+          if (row) row.classList.add('is-jump');
+          else if (jumpLine) showToast({ tone: 'info', title: '当前 Diff 无对应行，已定位到文件' });
+          const dest = row || block.querySelector('[data-pr-fold]');
+          dest.focus({ preventScroll: true });
+          dest.scrollIntoView({ block: 'center', inline: 'nearest' });
           return;
         }
         const filterTab = event.target.closest('[data-pr-thread-filter]');
         if (filterTab) {
-          threadFilter = filterTab.dataset.prThreadFilter || 'all';
-          render();
+          threadFilter = filterTab.dataset.prThreadFilter;
+          updateThreadFilter();
           return;
         }
         const removePendingBtn = event.target.closest('[data-pr-remove-pending]');
@@ -12729,13 +12866,16 @@ function openPullRequestModal(projectPath, number) {
           const idx = Number(removePendingBtn.dataset.prRemovePending);
           if (Number.isInteger(idx) && idx >= 0 && idx < pendingComments.length) {
             pendingComments.splice(idx, 1);
-            render();
+            updateQueue();
+            const buttons = bodyEl.querySelectorAll('[data-pr-remove-pending]');
+            (buttons[idx] || buttons[idx - 1] || bodyEl.querySelector('#pr-review-body')).focus();
           }
           return;
         }
         if (event.target.closest('#pr-clear-pending')) {
-          pendingComments = [];
-          render();
+          pendingComments.length = 0;
+          updateQueue();
+          bodyEl.querySelector('#pr-review-body').focus();
           return;
         }
         const resolveBtn = event.target.closest('[data-pr-thread-resolve]');
@@ -12796,6 +12936,8 @@ function openPullRequestModal(projectPath, number) {
               method: 'POST',
               body: { path: projectPath, number, commentId, body: replyText },
             });
+            draft.replies.delete(String(commentId));
+            syncDraft();
             showToast({ tone: 'success', title: '回复已发表', text: `#${number}`, timeout: 2400 });
             await load();
           } catch (err) {
@@ -12919,6 +13061,64 @@ function openPullRequestModal(projectPath, number) {
           setMetaError(err?.message || '更新标签 / 审查人失败');
         }
       });
+      const updateThreadFilter = () => {
+        const section = bodyEl.querySelector('.pr-threads-section');
+        if (!section) return;
+        for (const button of section.querySelectorAll('[data-pr-thread-filter]')) {
+          const active = button.dataset.prThreadFilter === threadFilter;
+          button.classList.toggle('is-active', active);
+          button.setAttribute('aria-pressed', String(active));
+        }
+        let visible = 0;
+        for (const card of section.querySelectorAll('.pr-thread-card')) {
+          card.hidden = threadFilter !== 'all' && card.classList.contains('is-resolved') !== (threadFilter === 'resolved');
+          if (!card.hidden) visible++;
+        }
+        section.querySelector('.project-empty').hidden = visible > 0;
+      };
+      const updateQueue = () => {
+        const count = pendingComments.length;
+        const stale = staleQueue();
+        const list = bodyEl.querySelector('#pr-queue');
+        list.hidden = !count;
+        list.innerHTML = pendingComments.map((item, index) => {
+          const loc = esc(formatInlineLocation(item));
+          return `<div class="pr-comment pr-pending-item">
+            <div class="pr-thread-head">
+              ${stale ? `<code>${loc}</code>` : `<button class="link-btn pr-thread-jump" type="button" data-pr-jump-file="${esc(item.path)}" data-pr-jump-line="${item.line}" data-pr-jump-side="${item.side}">${loc}</button>`}
+              <button class="link-btn is-danger" type="button" data-pr-remove-pending="${index}">移除</button>
+            </div>
+            <div class="pr-comment-body">${esc(item.body)}</div>
+          </div>`;
+        }).join('');
+        bodyEl.querySelector('#pr-clear-pending').hidden = !count;
+        bodyEl.querySelector('#pr-queue-warning').hidden = !stale;
+        bodyEl.querySelector('#pr-review-required').textContent = count ? '已包含行内评论，总评可选' : '批准时可选，评论 / 请求修改必填';
+        const submit = bodyEl.querySelector('#pr-review-submit');
+        submit.textContent = count ? `提交审查（含 ${count} 条行内评论）` : '提交审查';
+        submit.disabled = stale;
+        const queue = bodyEl.querySelector('#pr-inline-queue');
+        queue.disabled = stale;
+        queue.textContent = count ? `加入待提交审查（${count}）` : '加入待提交审查';
+        nav.querySelector('[data-pr-section="pr-review-section"]').textContent = count ? `提交审查 · ${count}` : '提交审查';
+        bodyEl.querySelectorAll('.pr-inline-marker.is-pending').forEach((badge) => badge.remove());
+        if (!stale && count) {
+          const counts = new Map();
+          for (const item of pendingComments) {
+            const key = `[data-pr-diff-file="${CSS.escape(item.path)}"][data-pr-diff-side="${item.side}"][data-pr-diff-line="${item.line}"]`;
+            counts.set(key, (counts.get(key) || 0) + 1);
+          }
+          for (const [selector, total] of counts) {
+            const row = bodyEl.querySelector(selector);
+            if (!row) continue;
+            const badge = document.createElement('span');
+            badge.className = 'pr-inline-marker is-pending';
+            badge.textContent = `待提 ${total}`;
+            row.appendChild(badge);
+          }
+        }
+        syncDraft();
+      };
       const render = () => {
         const pr = data.pr || {};
         syncViewedStorage(pr.headSha);
@@ -12944,12 +13144,10 @@ function openPullRequestModal(projectPath, number) {
               comments: [item],
             }));
         const unresolvedCount = reviewThreads.filter((item) => !item.resolved).length;
-        const resolvedCount = reviewThreads.filter((item) => item.resolved).length;
-        const visibleThreads = reviewThreads.filter((item) => {
-          if (threadFilter === 'unresolved') return !item.resolved;
-          if (threadFilter === 'resolved') return item.resolved;
-          return true;
-        });
+        const resolvedCount = reviewThreads.length - unresolvedCount;
+        const threadNav = nav.querySelector('[data-pr-section="pr-threads-section"]');
+        threadNav.hidden = !reviewThreads.length;
+        threadNav.textContent = `线程 · ${unresolvedCount} 未解决`;
         const repoLabels = Array.isArray(data.repoLabels) ? data.repoLabels : [];
         const partialErrors = (Array.isArray(data.apiErrors) ? data.apiErrors : []).filter(
           (item) => item && item.area !== 'diff',
@@ -12964,16 +13162,10 @@ function openPullRequestModal(projectPath, number) {
         const checks = Array.isArray(pr.checks) ? pr.checks : [];
         const commits = Array.isArray(pr.commits) ? pr.commits : [];
         const isOpen = String(pr.state || '').toUpperCase() === 'OPEN';
-        const parsedBlocks = data.diff ? parsePullRequestDiff(data.diff) : [];
-        const diffFiles = [
-          ...new Set([
-            ...(Array.isArray(pr.files) ? pr.files.map((file) => file.path) : []),
-            ...parsedBlocks.map((b) => b.file),
-            ...inlineComments.map((item) => item.path),
-          ]),
-        ].filter(Boolean);
-        if (diffFileFilter && !diffFiles.includes(diffFileFilter)) diffFileFilter = '';
-        const viewedCount = parsedBlocks.filter((b) => b.file && viewedFiles.has(b.file)).length;
+        const parsedBlocks = data.diff && !data.diffError ? parsePullRequestDiff(data.diff) : [];
+        const diffFiles = new Set(parsedBlocks.map((block) => block.file).filter(Boolean));
+        if (!diffFiles.has(diffFileFilter)) diffFileFilter = '';
+        nav.querySelector('[data-pr-section="pr-changes"]').textContent = `文件变更 · ${diffFiles.size}`;
         const discussion = [
           ...(Array.isArray(pr.reviews) ? pr.reviews.map((item) => ({ ...item, kind: 'review' })) : []),
           ...(Array.isArray(pr.comments) ? pr.comments.map((item) => ({ ...item, kind: 'comment' })) : []),
@@ -12982,7 +13174,13 @@ function openPullRequestModal(projectPath, number) {
           .slice(-20);
         const filesHtml =
           Array.isArray(pr.files) && pr.files.length
-            ? `<details class="pr-files"><summary>变更文件（${pr.files.length}）</summary><ul>${pr.files.map((file) => `<li><code>${esc(file.path)}</code> <span class="gh-meta-sub">+${file.additions} -${file.deletions}</span></li>`).join('')}</ul></details>`
+            ? `<details class="pr-files"><summary>变更文件（${pr.files.length}）</summary><ul>${pr.files.map((file) => {
+                const path = esc(file.path);
+                const link = diffFiles.has(file.path)
+                  ? `<button class="link-btn pr-thread-jump" type="button" data-pr-jump-file="${path}"><code>${path}</code></button>`
+                  : `<code>${path}</code> <span class="gh-meta-sub">无可用 Diff</span>`;
+                return `<li>${link} <span class="gh-meta-sub">+${file.additions} −${file.deletions}</span></li>`;
+              }).join('')}</ul></details>`
             : '';
         const commitsHtml = commits.length
           ? `<details class="pr-commits" open><summary>提交（${commits.length}）</summary><div class="gh-list">${commits
@@ -13039,7 +13237,7 @@ function openPullRequestModal(projectPath, number) {
               <span>标签、审查人与状态</span>
               <span class="gh-section-actions">
                 <button class="link-btn" type="button" id="pr-draft-toggle" data-next-draft="${pr.draft ? '0' : '1'}" ${isOpen ? '' : 'disabled'}>${pr.draft ? '标记为可审查' : '转为草稿'}</button>
-                <button class="link-btn" type="button" id="pr-state-toggle" data-next-state="${isOpen ? 'close' : 'reopen'}">${isOpen ? '关闭 PR' : '重新打开 PR'}</button>
+                ${pr.state === 'MERGED' ? '' : `<button class="link-btn" type="button" id="pr-state-toggle" data-next-state="${isOpen ? 'close' : 'reopen'}">${isOpen ? '关闭 PR' : '重新打开 PR'}</button>`}
               </span>
             </div>
             <div class="pr-meta-line">
@@ -13080,35 +13278,33 @@ function openPullRequestModal(projectPath, number) {
             <div class="window-hint" id="pr-meta-hint"></div>
             <div class="form-error" id="pr-meta-error" hidden></div>
           </div>
-          <div class="gh-section">
+          <div class="gh-section pr-changes">
             <div class="gh-section-head">
-              <span>Diff</span>
-              <span class="gh-diff-head-tools">
-                ${parsedBlocks.length ? `<span class="gh-meta-sub" id="pr-viewed-progress">已审阅 ${viewedCount}/${parsedBlocks.length}</span>` : ''}
-                ${
-                  diffFiles.length > 1
-                    ? `<select class="text-input pr-diff-filter" id="pr-diff-file-filter" aria-label="按文件过滤 Diff"><option value="">全部文件（${diffFiles.length}）</option>${diffFiles.map((file) => `<option value="${esc(file)}" ${diffFileFilter === file ? 'selected' : ''}>${esc(file)}</option>`).join('')}</select>`
-                    : ''
-                }
-                ${data.truncated ? '<span class="gh-meta-sub">已截断</span>' : ''}
-              </span>
+              <span>Diff ${data.truncated ? '· 已截断' : ''}</span>
+              ${parsedBlocks.length ? `<div class="gh-diff-head-tools">
+                <span class="gh-meta-sub" id="pr-viewed-progress" role="status"></span>
+                <label class="pr-file-viewed"><input type="checkbox" id="pr-unviewed" ${onlyUnviewed ? 'checked' : ''}>只看未审</label>
+                <label class="pr-file-viewed"><input type="checkbox" id="pr-wrap" ${wrapLines ? 'checked' : ''}>自动换行</label>
+                ${diffFiles.size > 1 ? `<select class="text-input pr-diff-filter" id="pr-diff-file-filter" aria-label="按文件过滤 Diff"><option value="">全部文件（${diffFiles.size}）</option>${[...diffFiles].map((file) => `<option value="${esc(file)}" ${diffFileFilter === file ? 'selected' : ''}>${esc(file)}</option>`).join('')}</select>` : ''}
+              </div>` : ''}
             </div>
+            <div class="project-empty" id="pr-filter-empty" role="status" hidden>当前范围已全部审阅，取消「只看未审」可重新查看。</div>
             ${
               data.diffError
                 ? `<div class="gh-notice is-error">读取 Diff 失败：${esc(data.diffError)}</div>`
                 : data.diff
-                  ? `<div id="pr-diff-container" class="pr-diff-blocks">${renderPullRequestDiff(data.diff, inlineComments, { pendingComments, viewedFiles })}</div>`
+                  ? `<div id="pr-diff-container" class="pr-diff-blocks" tabindex="0" aria-label="代码变更">${renderPullRequestDiff(parsedBlocks, inlineComments, viewedFiles)}</div>`
                   : '<div class="project-empty">没有可显示的 Diff</div>'
             }
             <div class="pr-inline-composer">
-              <div class="form-label">
+              <label class="form-label" for="pr-inline-body">
                 <span>行内评论</span>
-                <span class="hint" id="pr-inline-target">点击上方 Diff 行选择文件与行号（Shift+点击选择多行范围）</span>
-              </div>
+                <span class="hint" id="pr-inline-target">点击或 ↑↓ + Enter 选行 · 按住 Shift 选多行</span>
+              </label>
               <textarea class="text-input pr-textarea" id="pr-inline-body" rows="3" placeholder="针对所选行的审查评论，或插入代码修改建议…"></textarea>
               <div class="config-actions">
                 <button class="btn btn-primary btn-mini" type="button" id="pr-inline-submit">立即发表</button>
-                <button class="btn btn-mini" type="button" id="pr-inline-queue">加入待提交审查${pendingComments.length ? `（${pendingComments.length}）` : ''}</button>
+                <button class="btn btn-mini" type="button" id="pr-inline-queue">加入待提交审查</button>
                 <button class="btn btn-mini" type="button" id="pr-inline-suggest" disabled title="将所选新代码行插入 GitHub suggestion 块">插入代码建议</button>
                 <span class="window-hint" id="pr-inline-hint"></span>
               </div>
@@ -13126,9 +13322,7 @@ function openPullRequestModal(projectPath, number) {
                       <button class="link-btn ${threadFilter === 'resolved' ? 'is-active' : ''}" type="button" data-pr-thread-filter="resolved">已解决（${resolvedCount}）</button>
                     </span>
                   </div>
-                  ${
-                    visibleThreads.length
-                      ? `<div class="gh-list">${visibleThreads
+                  <div class="gh-list">${reviewThreads
                           .map((thread) => {
                             const loc = formatInlineLocation(thread);
                             const commentsList = (thread.comments || [])
@@ -13145,7 +13339,7 @@ function openPullRequestModal(projectPath, number) {
                             <div class="pr-comment pr-thread-card ${thread.resolved ? 'is-resolved' : ''}">
                               <div class="pr-thread-head">
                                 <span class="pr-thread-loc">
-                                  <button class="link-btn pr-thread-jump" type="button" data-pr-jump-file="${esc(thread.path)}" data-pr-jump-line="${thread.line}" data-pr-jump-side="${esc(thread.side || 'RIGHT')}" title="跳转到 Diff 对应位置"><code>${esc(loc)}</code></button>
+                                  <button class="link-btn pr-thread-jump" type="button" data-pr-jump-file="${esc(thread.path)}" data-pr-jump-line="${thread.outdated ? '' : thread.line}" data-pr-jump-side="${esc(thread.side || 'RIGHT')}" title="${thread.outdated ? '已过期，仅定位文件' : '跳转到 Diff 对应位置'}"><code>${esc(loc)}</code></button>
                                   ${thread.resolved ? '<span class="gh-label is-resolved">已解决</span>' : '<span class="gh-label is-unresolved">未解决</span>'}
                                   ${thread.outdated ? '<span class="gh-draft">已过期</span>' : ''}
                                 </span>
@@ -13162,7 +13356,7 @@ function openPullRequestModal(projectPath, number) {
                               ${
                                 replyId
                                   ? `<div class="pr-reply-box" data-pr-reply-box="${replyId}" hidden>
-                                      <textarea class="text-input pr-textarea" rows="2" placeholder="回复此审查线程…"></textarea>
+                                      <textarea class="text-input pr-textarea" rows="2" aria-label="回复 ${esc(loc)}" placeholder="回复此审查线程…"></textarea>
                                       <div class="config-actions">
                                         <button class="btn btn-primary btn-mini" type="button" data-pr-reply-submit="${replyId}">发送回复</button>
                                       </div>
@@ -13172,9 +13366,8 @@ function openPullRequestModal(projectPath, number) {
                               }
                             </div>`;
                           })
-                          .join('')}</div>`
-                      : '<div class="project-empty">当前筛选条件下没有审查线程</div>'
-                  }
+                          .join('')}</div>
+                  <div class="project-empty" role="status" hidden>当前筛选条件下没有审查线程</div>
                 </div>`
               : ''
           }
@@ -13194,24 +13387,10 @@ function openPullRequestModal(projectPath, number) {
           <div class="gh-section pr-review-section">
             <div class="gh-section-head">
               <span>提交审查</span>
-              ${pendingComments.length ? `<span class="gh-section-actions"><span class="magpie-badge">待提交行内评论 ${pendingComments.length}</span><button class="link-btn is-danger" type="button" id="pr-clear-pending">清空队列</button></span>` : ''}
+              <button class="link-btn is-danger" type="button" id="pr-clear-pending" hidden>清空队列</button>
             </div>
-            ${
-              pendingComments.length
-                ? `<div class="gh-list pr-pending-list">${pendingComments
-                    .map(
-                      (item, idx) => `
-                    <div class="pr-comment pr-pending-item">
-                      <div class="pr-thread-head">
-                        <code>${esc(formatInlineLocation(item))}</code>
-                        <button class="link-btn is-danger" type="button" data-pr-remove-pending="${idx}">移除</button>
-                      </div>
-                      <div class="pr-comment-body">${esc(item.body)}</div>
-                    </div>`,
-                    )
-                    .join('')}</div>`
-                : ''
-            }
+            <div class="gh-notice" role="alert" id="pr-queue-warning" hidden>PR 版本已变化，旧版评论不会提交到新代码。请复制需要保留的内容，移除旧评论后重新选行。</div>
+            <div class="gh-list pr-pending-list" id="pr-queue"></div>
             <div class="settings-grid">
               <div>
                 <label class="form-label" for="pr-review-action"><span>操作</span></label>
@@ -13222,10 +13401,10 @@ function openPullRequestModal(projectPath, number) {
                 </select>
               </div>
             </div>
-            <label class="form-label" for="pr-review-body"><span>审查总评</span><span class="hint">${pendingComments.length ? '已包含待提交行内评论，总评可选' : '批准时可选，评论 / 请求修改必填'}</span></label>
+            <label class="form-label" for="pr-review-body"><span>审查总评</span><span class="hint" id="pr-review-required"></span></label>
             <textarea class="text-input pr-textarea" id="pr-review-body" rows="3" placeholder="写下审查总评…"></textarea>
             <div class="config-actions">
-              <button class="btn btn-primary btn-mini" type="button" id="pr-review-submit">${pendingComments.length ? `提交审查（含 ${pendingComments.length} 条行内评论）` : '提交审查'}</button>
+              <button class="btn btn-primary btn-mini" type="button" id="pr-review-submit">提交审查</button>
               <span class="window-hint" id="pr-review-hint"></span>
             </div>
             <div class="form-error" id="pr-review-error" hidden></div>
@@ -13252,28 +13431,32 @@ function openPullRequestModal(projectPath, number) {
             </div>
             <div class="form-error" id="pr-merge-error" hidden></div>
           </div>`;
-        inlineTarget = null;
+        revision = pr.headSha || Symbol('unverified PR revision');
+        inlineTarget = draft.target?.revision === revision ? draft.target : null;
         inlineAnchor = null;
-        if (diffFileFilter) {
-          bodyEl.querySelectorAll('.pr-diff-block').forEach((block) => {
-            block.hidden = block.dataset.prDiffFile !== diffFileFilter;
-          });
-        }
-        const diffFilterEl = bodyEl.querySelector('#pr-diff-file-filter');
-        if (diffFilterEl) {
-          diffFilterEl.addEventListener('change', () => {
-            diffFileFilter = diffFilterEl.value;
-            bodyEl.querySelectorAll('.pr-diff-block').forEach((block) => {
-              block.hidden = Boolean(diffFileFilter) && block.dataset.prDiffFile !== diffFileFilter;
-            });
-          });
+        nav.hidden = false;
+        updateFiles();
+        updateThreadFilter();
+        updateQueue();
+        for (const box of bodyEl.querySelectorAll('[data-pr-reply-box]')) {
+          const reply = draft.replies.get(box.dataset.prReplyBox);
+          if (!reply) continue;
+          box.hidden = false;
+          box.querySelector('textarea').value = reply;
         }
         const inlineBodyEl = bodyEl.querySelector('#pr-inline-body');
+        inlineBodyEl.value = draft.inline;
         const inlineSubmitBtn = bodyEl.querySelector('#pr-inline-submit');
         const inlineQueueBtn = bodyEl.querySelector('#pr-inline-queue');
         const inlineSuggestBtn = bodyEl.querySelector('#pr-inline-suggest');
         const inlineHintEl = bodyEl.querySelector('#pr-inline-hint');
         const inlineErrorEl = bodyEl.querySelector('#pr-inline-error');
+        if (inlineTarget) {
+          bodyEl.querySelector('#pr-inline-target').textContent = formatInlineLocation(inlineTarget);
+          inlineSuggestBtn.disabled = !inlineTarget.codeLines;
+        } else if (draft.inline) {
+          inlineHintEl.textContent = '已恢复草稿，请重新选择要评论的行';
+        }
         inlineSuggestBtn?.addEventListener('click', () => {
           inlineErrorEl.hidden = true;
           if (!inlineTarget?.codeLines) {
@@ -13285,6 +13468,7 @@ function openPullRequestModal(projectPath, number) {
           const current = inlineBodyEl.value;
           const prefix = current && !current.endsWith('\n') ? `${current}\n` : current;
           inlineBodyEl.value = `${prefix}${blockText}\n`;
+          inlineBodyEl.dispatchEvent(new Event('input', { bubbles: true }));
           inlineBodyEl.focus();
         });
         inlineQueueBtn?.addEventListener('click', () => {
@@ -13306,6 +13490,7 @@ function openPullRequestModal(projectPath, number) {
             inlineErrorEl.hidden = false;
             return;
           }
+          draft.queueRevision = revision;
           pendingComments.push({
             path: inlineTarget.file,
             line: inlineTarget.line,
@@ -13321,7 +13506,10 @@ function openPullRequestModal(projectPath, number) {
             text: formatInlineLocation(inlineTarget),
             timeout: 2200,
           });
-          render();
+          draft.inline = '';
+          inlineBodyEl.value = '';
+          draft.target = null;
+          updateQueue();
         });
         inlineSubmitBtn.addEventListener('click', async () => {
           inlineErrorEl.hidden = true;
@@ -13362,10 +13550,13 @@ function openPullRequestModal(projectPath, number) {
               text: formatInlineLocation(inlineTarget),
               timeout: 2800,
             });
+            draft.inline = '';
+            draft.target = null;
+            syncDraft();
             await load();
           } catch (err) {
             inlineSubmitBtn.disabled = false;
-            if (inlineQueueBtn) inlineQueueBtn.disabled = false;
+            if (inlineQueueBtn) inlineQueueBtn.disabled = staleQueue();
             inlineHintEl.textContent = '';
             inlineErrorEl.textContent = err?.message || '发表行内评论失败';
             inlineErrorEl.hidden = false;
@@ -13373,6 +13564,7 @@ function openPullRequestModal(projectPath, number) {
         });
         const actionEl = bodyEl.querySelector('#pr-review-action');
         const reviewBodyEl = bodyEl.querySelector('#pr-review-body');
+        reviewBodyEl.value = draft.summary;
         const submitBtn = bodyEl.querySelector('#pr-review-submit');
         const reviewErrorEl = bodyEl.querySelector('#pr-review-error');
         submitBtn.addEventListener('click', async () => {
@@ -13399,7 +13591,9 @@ function openPullRequestModal(projectPath, number) {
                 ...(queuedCount ? { comments: pendingComments, commitId: pr.headSha || '' } : {}),
               },
             });
-            pendingComments = [];
+            pendingComments.length = 0;
+            draft.summary = '';
+            syncDraft();
             showToast({
               tone: 'success',
               title: '审查已提交',
@@ -13421,6 +13615,14 @@ function openPullRequestModal(projectPath, number) {
         const mergeErrorEl = bodyEl.querySelector('#pr-merge-error');
         const mergeHintEl = bodyEl.querySelector('#pr-merge-hint');
         let mergeArmed = false;
+        const disarmMerge = () => {
+          mergeArmed = false;
+          mergeBtn.classList.remove('btn-danger', 'is-armed');
+          mergeBtn.textContent = '合并 PR';
+          mergeHintEl.textContent = '';
+        };
+        mergeMethodEl.addEventListener('change', disarmMerge);
+        mergeDeleteEl.addEventListener('change', disarmMerge);
         const setMergeError = (message = '') => {
           mergeErrorEl.textContent = message;
           mergeErrorEl.hidden = !message;
@@ -13432,7 +13634,7 @@ function openPullRequestModal(projectPath, number) {
             mergeArmed = true;
             mergeBtn.textContent = `确认合并（${mergeMethodEl.value}）`;
             mergeBtn.classList.add('btn-danger', 'is-armed');
-            mergeHintEl.textContent = '再次点击确认合并';
+            mergeHintEl.textContent = mergeDeleteEl.checked ? '再次点击确认合并并删除本地及远程分支' : '再次点击确认合并';
             return;
           }
           mergeBtn.disabled = true;
@@ -13451,10 +13653,7 @@ function openPullRequestModal(projectPath, number) {
             await load();
           } catch (err) {
             mergeBtn.disabled = false;
-            mergeArmed = false;
-            mergeBtn.classList.remove('btn-danger', 'is-armed');
-            mergeBtn.textContent = '合并 PR';
-            mergeHintEl.textContent = '';
+            disarmMerge();
             setMergeError(err?.message || '合并 PR 失败');
           }
         });
@@ -13487,6 +13686,7 @@ function openPullRequestModal(projectPath, number) {
         if (!modal.isConnected) return;
         const seq = ++loadSeq;
         bodyEl.innerHTML = '<div class="project-empty">正在读取 Pull Request…</div>';
+        nav.hidden = true;
         openExternalBtn.hidden = true;
         try {
           const nextData = await apiFetch(`/api/github/pr?path=${encodeURIComponent(projectPath)}&number=${number}`);
@@ -13495,7 +13695,8 @@ function openPullRequestModal(projectPath, number) {
           render();
         } catch (err) {
           if (!modal.isConnected || seq !== loadSeq) return;
-          bodyEl.innerHTML = `<div class="form-error">${esc(err?.message || '读取 Pull Request 失败')}</div>`;
+          bodyEl.innerHTML = `<div class="form-error" role="alert">${esc(err?.message || '读取 Pull Request 失败')}</div><button class="btn btn-mini" type="button">重新加载</button>`;
+          bodyEl.querySelector('button').addEventListener('click', load);
         }
       };
       load();

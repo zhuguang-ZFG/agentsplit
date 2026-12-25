@@ -185,6 +185,16 @@ async function setViewport(cdp, width, height) {
 }
 
 async function capturePng(cdp) {
+  // A resize can reveal xterm's scrollbar, and hovering keeps it visible.
+  // Capture the idle terminal without overriding its cursor or scrollbar styles.
+  await cdp.command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+  await waitForEval(
+    cdp,
+    `!document.querySelector('.xterm .xterm-scrollable-element > .scrollbar.visible')`,
+    Boolean,
+    3000,
+    'terminal scrollbar to settle',
+  );
   const result = await cdp.command('Page.captureScreenshot', { format: 'png', fromSurface: true });
   return Buffer.from(result.data, 'base64');
 }
@@ -293,13 +303,29 @@ async function main() {
   const localAppData = path.join(temp, 'localappdata');
   fs.mkdirSync(appData, { recursive: true });
   fs.mkdirSync(localAppData, { recursive: true });
+  const ghConfig = path.join(temp, 'ghconfig');
+  const xdgConfig = path.join(temp, 'xdgconfig');
+  fs.mkdirSync(ghConfig, { recursive: true });
+  fs.mkdirSync(xdgConfig, { recursive: true });
   const childEnv = { ...process.env };
   for (const key of Object.keys(childEnv)) {
-    if (/^AGENTSPLIT/i.test(key) || key === 'ELECTRON_RUN_AS_NODE' || key === 'NODE_OPTIONS') delete childEnv[key];
+    // Keep host GitHub credentials out of the screenshots: the unread notification
+    // badge reflects live account state and would make baselines host-dependent.
+    if (
+      /^AGENTSPLIT/i.test(key) ||
+      /^GH_/i.test(key) ||
+      /^GITHUB_(TOKEN|ENTERPRISE_TOKEN)$/i.test(key) ||
+      key === 'ELECTRON_RUN_AS_NODE' ||
+      key === 'NODE_OPTIONS'
+    ) {
+      delete childEnv[key];
+    }
   }
   Object.assign(childEnv, {
     APPDATA: appData,
     LOCALAPPDATA: localAppData,
+    GH_CONFIG_DIR: ghConfig,
+    XDG_CONFIG_HOME: xdgConfig,
     AGENTSPLIT_HOME: path.join(temp, 'config'),
     AGENTSPLIT_NO_DAEMON: '1',
     AGENTSPLIT_MAGPIE_AUTOSTART: '0',

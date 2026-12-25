@@ -194,7 +194,7 @@
 | 发现 | 状态 | 落地内容 |
 | --- | --- | --- |
 | F-01 | 完成 | 新增 `public/tokens.css`（101 行）作为唯一色值来源；`theme-dark.css` 从 1,222 行降至 88 行、组件级覆盖 301 → 0；终代组件硬编码色改为令牌；终端浅 / 深背景对齐令牌 |
-| F-02 | 部分（安全去重层已落地） | 级联去重：删除被后续规则覆盖的声明 963 条、死选择器 111 个、整条规则 50 条；清理多余空行与空 at-rule，单声明规则单行化；`styles.css` 13,688 → 9,435 行（-31.1%），`!important` 19 → 5（[hidden] / 全局 reduced-motion / forced-colors 焦点与 xterm）；组件 CSS 裸色值（#hex / 数值 rgb）836 处 / 788 行 → 0，固定色板收进 `tokens.css`（101 → 222 行，`--c-*` 与 `--c-*-rgb` 令牌，双主题恒定值保持像素等价）；`theme-dark.css` 保持 88 行纯令牌覆盖。未做跨代规则合并：剩余 252 个重复顶层选择器存在级联顺序依赖（移动声明会改变 `.btn` 变体等计算结果），需按组件重写后逐批合并 |
+| F-02 | 完成 | 级联去重：删除被后续规则覆盖的声明 963 条、死选择器 111 个、整条规则 50 条；清理多余空行与空 at-rule，单声明规则单行化；`styles.css` 13,688 → 9,435 行（-31.1%），`!important` 19 → 5（[hidden] / 全局 reduced-motion / forced-colors 焦点与 xterm）；组件 CSS 裸色值（#hex / 数值 rgb）836 处 / 788 行 → 0，固定色板收进 `tokens.css`（101 → 222 行，`--c-*` 与 `--c-*-rgb` 令牌，双主题恒定值保持像素等价）；`theme-dark.css` 保持 88 行纯令牌覆盖。跨代收尾再聚合（2026-12-25 再续）：按顶层规则级联模型合并重复选择器规则 317 条，并将 133 个重复选择器从分组规则中提取后合并；重复顶层选择器 252 → 54（< 60），`styles.css` 9,990 → 9,442 行（较原始 13,688 行 -31.0%），`!important` 保持 5、组件裸色值保持 0；1,187 个选择器 × 14,136 个属性分量的有效声明快照比对 0 差异 |
 | F-03 | 完成 | 字号 21 → 6 种（11 / 12 / 13 / 14 / 16 / 20px），字重 11 → 4 档；实测 6 个状态中 ≤10.5px 文本节点为 0 |
 | F-04 | 完成 | 侧栏移除「本机已安装工具」，改为底部「已安装 N 个工具 · 启动新 Agent」入口；rail 工具图标直达启动器，顶部锚点 3 → 2；「更多」菜单 5 组 12 项 → 4 组 8 项，设置 / 帮助 / 引导入口去重 |
 | F-05 | 完成 | 浅色 idle / unknown / danger 修订至 4.68 / 4.94 / 5.66:1；选中行改中性底 + 2px 强调左条；新增 `scripts/ui-contrast.mjs` 与 `npm run test:contrast` |
@@ -222,8 +222,11 @@
 - **层次令牌**：新增 `--surface-glass`（顶栏 / 侧栏 / 菜单 / Toast 毛玻璃）、`--surface-grad`（卡片渐变）、`--app-bg`（画布径向光晕 + 渐变）、`--scrim`（弹窗 / 启动遮罩）；圆角收敛为 6 / 8 / 10 / 14 / 18 / pill；阴影升级为三层浮起（`--shadow-card / --shadow-panel / --shadow-float`）。终端深色主题背景 / 光标 / 前景对齐新令牌（`#0d0f14` / `#8fb4ff` / `#eef1f8`）。
 - **组件刷新**：顶栏、侧栏、rail 改为毛玻璃 chrome 与卡片化列表（状态汇总卡、Agent / 窗格行卡片、底部启动器入口卡）；窗格焦点改 3px 光晕描边；输入框与下拉统一 10px 圆角 + `--focus-ring` 聚焦环；主按钮全部使用渐变 + 彩色投影，弹窗主操作 36px；弹窗 18px 圆角 + 模糊遮罩，设置分区卡片化、导航激活左侧光条；命令面板选中项左侧光条；菜单 / Toast / 启动器卡片玻璃化与 hover 浮起；空状态渐变 Logo。
 - **对照截图**：`docs/assets/ui-refresh-2026-12-25/`（light / dark workspace、settings、launcher、palette、project-picker、520 窄屏共 9 张）。
-- **验证**：light / dark 全 token 对比度 ≥ 4.5:1（含渐变主按钮白字 5.80–6.46:1）；39 个 axe 状态（浅/深/深色+浅色终端 × workspace/settings/palette/picker/launcher/menus/help/6 个弹窗/520 窄屏）0 违规；win32 截图基线已更新（8 张）并复跑 `npm run test:a11y` 0 像素差异；`styles.css` 现 9,958 行（追加 523 行视觉层后较原始 13,688 行仍 -27.3%），裸色值 0、`!important` 5、字号 6 档、字重 4 档保持不变。
+- **验证**：light / dark 全 token 对比度 ≥ 4.5:1（含渐变主按钮白字 5.80–6.46:1）；39 个 axe 状态（浅/深/深色+浅色终端 × workspace/settings/palette/picker/launcher/menus/help/6 个弹窗/520 窄屏）0 违规；win32 截图基线已更新（8 张）并复跑 `npm run test:a11y` 0 像素差异；`styles.css` 当时 9,958 行（追加 523 行视觉层后较原始 13,688 行 -27.3%），裸色值 0、`!important` 5、字号 6 档、字重 4 档保持不变。
 - **遗留深底面板清理（2026-12-25 续）**：文件预览 / 编辑器、Git 分支 / stash / commit、Ports、GitHub Diff / PR 正文 / Actions 日志、Magpie 配额 / 日志、粘贴确认、窗格内搜索与回到底部按钮等 18 处仍用深色半透明底 `rgba(navy-975/925)` 的面板全部改为 `--surface-2` / `--field-bg` / 毛玻璃令牌；`.branch-current` 与 `.branch-row.is-current` 改用 `--accent-soft/--accent-strong`；文件预览 `<pre>` 增加 `tabindex="0" aria-label` 支持键盘滚动，编辑器 `<textarea>` 补 `aria-label`；修复文件预览浅色 60 处对比度（最低 1.28:1）、编辑器对比度与 critical `label` 违规。对照截图新增 `light-file-preview.png`、`dark-file-edit.png`（共 11 张）。扩展 axe 审计（文件预览 / 编辑、GitHub 概览/PR/Issue/Actions/提交、分支、Magpie、首次引导，浅/深主题）全部 0 违规。
+- **功能优化 · 搜索与打开体验（2026-12-25 续）**：快速打开空输入展示当前工程最近打开文件（按工程保存 localStorage，最多 8 个），输入支持 `file:line`（忽略可选 `:column`）并将行号传入预览定位；打开预览即记录最近文件。命令面板记录最近执行命令（最多 6 条，localStorage），空查询将其置顶并标注「最近」，模糊过滤仍复用 `filterCommandPalette` 纯函数。顶部 rail「更多」未读提示由红点升级为数字徽标（>99 显示 `99+`，`aria-label`/`title` 同步未读数量，`--danger` 令牌配色满足对比度）。浅/深主题下 axe（快速打开最近项、命令面板最近项、未读徽标）0 违规。
+- **CSS 收尾去重（F-02，2026-12-25 再续）**：按选择器特异性、属性简写与展开、来源顺序和 `!important` 合并跨代重复规则，保留条件规则的作用域。对 1,187 个选择器的 14,136 个属性分量比对有效声明，未发现差异。跨选择器顺序变动涉及父子元素、互斥状态或未使用类；例如 `embit-chip` 的 `is-ok` 和 `is-warn` 不会同时出现。
+- **截图可复现性**：`npm run test:a11y` 使用独立的 GitHub 配置，避免将本机账号的未读通知带入工作区基线。截图前移开鼠标，等待终端滚动条自然收起，不通过样式隐藏滚动条或终端光标。四个宽度的工作区基线改为无通知状态，设置页沿用原基线。
 
 ## 附：实测数据来源
 
