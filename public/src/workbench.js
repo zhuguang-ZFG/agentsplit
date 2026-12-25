@@ -70,7 +70,7 @@ export function workbenchContext(options) {
     ...options,
     openTasks: (prefill) => openTaskBoard(ctx, prefill),
     openTemplates: () => openCollaborationTemplates(ctx),
-    openEffectiveness: () => openAgentEffectiveness(ctx),
+    openEffectiveness: (returnView) => openAgentEffectiveness(ctx, returnView),
     openMergePreflight: () => openMergePreflight(ctx),
     openReview: (task) => openTaskReview(ctx, task),
     openComparison: (brief) => openAgentComparison(ctx, brief),

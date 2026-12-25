@@ -1,4 +1,5 @@
 import { comparisonTarget, isAvailableAgent, matchesTarget } from './comparison-target.js';
+import { formatLocalTimestamp } from './format-utils.js';
 import { linkedWorktree, recommendTaskStart } from './task-recommendation.js';
 
 const STATUSES = [
@@ -109,7 +110,7 @@ export function openTaskBoard(ctx, prefill = {}) {
       <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
       <span class="foot-spacer"></span>
       <button class="btn btn-ghost" type="button" id="tb-templates">协作模板…</button>
-      <button class="btn btn-ghost" type="button" id="tb-effectiveness">效能统计…</button>
+      <button class="btn btn-ghost" type="button" id="tb-effectiveness">${prefill.effectiveness ? '返回效能统计' : '效能统计…'}</button>
       <button class="btn" type="button" id="tb-refresh">刷新</button>
     </div>`;
 
@@ -500,7 +501,7 @@ export function openTaskBoard(ctx, prefill = {}) {
         const state = task.paneId ? paneState(meta) : null;
         const output = meta ? ctx.getOutput(meta.id) : '';
         detailEl.innerHTML = `
-          <div class="form-label"><span>${esc(task.title)}</span><span class="hint">${esc(STATUS_LABEL[task.status])} · 更新于 ${esc(task.updatedAt || '')}</span></div>
+          <div class="form-label"><span>${esc(task.title)}</span><span class="hint">${esc(STATUS_LABEL[task.status])} · 更新于 ${esc(formatLocalTimestamp(Date.parse(task.updatedAt)) || '—')}</span></div>
           ${['todo', 'in_progress'].includes(task.status) && ready(task) ? '<section class="tb-recommendation" aria-live="polite"></section>' : ''}
           <dl class="tb-detail-list">
             <dt>工程</dt><dd>${esc(task.projectPath || '未指定')}</dd>
@@ -608,7 +609,7 @@ export function openTaskBoard(ctx, prefill = {}) {
       });
 
       $('#tb-templates').addEventListener('click', ctx.openTemplates);
-      $('#tb-effectiveness').addEventListener('click', ctx.openEffectiveness);
+      $('#tb-effectiveness').addEventListener('click', () => ctx.openEffectiveness(prefill.effectiveness));
       $('#tb-new').addEventListener('click', () => renderEditor());
       $('#tb-refresh').addEventListener('click', () => load());
       $('#tb-filter-text').addEventListener('input', (e) => { filter.text = e.target.value; render(); });
@@ -634,9 +635,14 @@ export function openTaskBoard(ctx, prefill = {}) {
         }
       }, 5000);
 
-      load().then(() => {
-        if (modal.isConnected && editorEl.hidden && (prefill.title || prefill.paneId)) renderEditor(null, prefill);
-        else if (modal.isConnected && byId.has(prefill.detailId)) renderDetail(byId.get(prefill.detailId));
+      load().then((loaded) => {
+        if (!modal.isConnected || !editorEl.hidden) return;
+        if (prefill.title || prefill.paneId) renderEditor(null, prefill);
+        else if (loaded && prefill.detailId) {
+          const task = byId.get(prefill.detailId);
+          if (task) renderDetail(task);
+          else setError('未找到该任务，可能已被其他窗口删除。');
+        }
       });
     },
     onClose() {

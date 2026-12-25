@@ -135,7 +135,7 @@ function taskDetail({ task, elapsed, updated, reviewed, passed, open, returned }
     <button class="link-btn" type="button" data-ae-open="${esc(task.id)}">打开任务</button></article>`;
 }
 
-export function openAgentEffectiveness(ctx) {
+export function openAgentEffectiveness(ctx, returnView) {
   ctx.openModal({
     html: `${ctx.modalHeader('Agent 效能统计', '按看板记录的 Agent 分组。完成由用户确认，不根据终端状态推断。')}
       <div class="modal-body ae-body">
@@ -155,7 +155,7 @@ export function openAgentEffectiveness(ctx) {
           </tr></thead><tbody id="ae-tbody"></tbody></table>
         </div>
         <p class="window-hint ae-footnote">按本地更新日期筛选，包含关联修复任务。仅已完成且有开始、完成时间的任务计入耗时（含等待）；首轮通过率只统计已审阅任务。退回按问题复审次数计，不代表 Agent 自身错误率。</p>
-        <div class="form-label" id="ae-detail-hint"></div>
+        <div class="form-label" id="ae-detail-hint" role="status"></div>
         <div class="ae-detail" id="ae-detail" hidden></div>
       </div>
       <div class="modal-foot"><button class="btn btn-ghost" type="button" data-modal-close>关闭</button><span class="foot-spacer"></span>
@@ -167,8 +167,13 @@ export function openAgentEffectiveness(ctx) {
       const refresh = $('refresh');
       let tasks;
       let groups;
-      let selected = null;
+      let selected = returnView?.agent ?? null;
       let selectedRow;
+      if (returnView) {
+        $('scope').value = returnView.scope;
+        $('period').value = returnView.period;
+        $('unassigned').checked = returnView.includeUnassigned;
+      }
 
       function select(row) {
         selectedRow?.classList.remove('is-selected');
@@ -217,8 +222,15 @@ export function openAgentEffectiveness(ctx) {
         try {
           const next = await ctx.apiFetch('/api/tasks');
           if (!modal.isConnected) return;
+          const returning = returnView && !tasks;
           tasks = next.tasks;
           render();
+          if (returning) {
+            const button = detail.querySelector(`[data-ae-open="${CSS.escape(returnView.taskId)}"]`);
+            // Let the modal's initial focus run before restoring the task button.
+            if (button) setTimeout(() => button.focus(), 0);
+            else $('detail-hint').textContent = `原任务已不在当前筛选结果中。${$('detail-hint').textContent}`;
+          }
         } catch (error) {
           $('error').hidden = false;
           $('error').textContent = `${error.message}${tasks ? '（仍显示上次读取的数据）' : ''}`;
@@ -239,7 +251,15 @@ export function openAgentEffectiveness(ctx) {
       };
       detail.onclick = (event) => {
         const button = event.target.closest('[data-ae-open]');
-        if (button) ctx.openTasks({ detailId: button.dataset.aeOpen });
+        if (!button) return;
+        const taskId = button.dataset.aeOpen;
+        ctx.openTasks({
+          detailId: taskId,
+          effectiveness: {
+            taskId, agent: selected, scope: $('scope').value,
+            period: $('period').value, includeUnassigned: $('unassigned').checked,
+          },
+        });
       };
       load();
     },
