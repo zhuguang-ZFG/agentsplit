@@ -49,6 +49,7 @@ test('prepareAgentMcpConfig writes Claude, Codex and OMP configs without touchin
     const hint = fs.readFileSync(prepared.hintFile, 'utf8');
     assert.match(hint, /agentsplit-mcp|agentsplit-mcp\.js/);
     assert.match(hint, /list_panes/);
+    assert.match(hint, /delegate_prompt/);
     assert.match(hint, /run_workbuddy/);
 
     const profile = path.join(codexHome, `${CODEX_MCP_PROFILE}.config.toml`);

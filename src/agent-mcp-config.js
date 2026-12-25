@@ -43,7 +43,7 @@ export function toolHintText(spec) {
     'AgentSplit is running on this machine and exposes multi-agent workspace tools through a CLI:',
     `- List tools: ${command} list`,
     `- Call a tool: ${command} call <tool> '<json>' (or pipe JSON on stdin: ... call <tool> -)`,
-    'Key tools: list_panes, read_pane, send_input, wait_for_pane, list_attention, spawn_pane, list_tasks, create_task, preview_dispatch, dispatch_tasks, search_project, read_file, write_file, git_status, git_diff, run_workbuddy, run_zcode.',
+    'Key tools: list_panes, read_pane, delegate_prompt, send_input, wait_for_pane, list_attention, spawn_pane, list_tasks, create_task, preview_dispatch, dispatch_tasks, search_project, read_file, write_file, git_status, git_diff, run_workbuddy, run_zcode.',
     'Use them to coordinate with other agents and panes.',
     '',
   ].join('\n');

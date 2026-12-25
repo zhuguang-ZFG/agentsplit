@@ -29,8 +29,9 @@ MCP 接入示例:
 
 CLI 调用示例（任何有终端权限的 Agent 都可直接执行）:
   agentsplit-mcp call list_panes '{"projectPath":"D:/work/app"}'
+  agentsplit-mcp call delegate_prompt '{"paneId":"p2","prompt":"请修复登录测试并运行相关测试","timeoutMs":120000}'
   agentsplit-mcp call send_input '{"paneId":"p2","data":"请修复登录测试","submit":true}'
-  agentsplit-mcp call wait_for_pane '{"paneId":"p2","until":"idle","timeoutMs":120000}'
+  agentsplit-mcp call wait_for_pane '{"paneId":"p2","until":"idle","requireChange":true,"timeoutMs":120000}'
 `;
 
 const argv = process.argv.slice(2);

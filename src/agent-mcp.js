@@ -19,7 +19,7 @@ const DEFAULT_PROTOCOL_VERSION = '2025-11-25';
 const SUPPORTED_VERSIONS = [...LEGACY_PROTOCOL_VERSIONS, '2026-07-28'];
 const SERVER_INSTRUCTIONS = [
   'AgentSplit exposes a local multi-agent terminal workspace.',
-  'Discover peer panes with list_panes, read them with read_pane, send prompts with send_input, and wait with wait_for_pane or list_attention.',
+  'Discover peer panes with list_panes, read them with read_pane, and delegate a subtask to an idle peer with delegate_prompt (send_input + wait_for_pane(requireChange) + read_pane in one call); use send_input / wait_for_pane / list_attention for finer control.',
   'Use list_tasks / create_task / update_task and preview_dispatch / dispatch_tasks to coordinate work on the task board.',
   'Use search_project, list_project_files, read_file, write_file, list_scripts, run_script and list_ports for project work, and git_status / git_diff / git_log / git_branches for git context.',
   'Inspect sessions with session_history / session_detail / session_usage, and parallel worktrees with worktree_risks / merge_preflight.',
@@ -174,6 +174,7 @@ function createApi(server, fetchImpl = fetch) {
 }
 
 const paneIdSchema = { type: 'string', description: 'Pane id from list_panes, e.g. "p1".' };
+const SINGLE_LINE_CONTROL = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 
 export const MCP_TOOLS = [
   {
@@ -284,7 +285,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'wait_for_pane',
-    description: 'Wait until a pane reaches a state: working, blocked (asks for input/approval), idle, stopped (exited), or attention (blocked/error/failed command/non-zero exit). Polls /api/state until matched or timeoutMs elapses.',
+    description: 'Wait until a pane reaches a state: working, blocked (asks for input/approval), idle, stopped (exited), or attention (blocked/error/failed command/non-zero exit). Polls /api/state until matched or timeoutMs elapses. With requireChange=true the pane must first leave its current status/stateChangedAt before until can match, which avoids returning immediately after send_input while the status debounce is still pending.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -292,6 +293,7 @@ export const MCP_TOOLS = [
         until: { type: 'string', enum: ['working', 'blocked', 'idle', 'stopped', 'attention'] },
         timeoutMs: { type: 'integer', minimum: 0, maximum: 600000, description: 'Default 60000; 0 checks once.' },
         pollMs: { type: 'integer', minimum: 100, maximum: 5000, description: 'Default 500.' },
+        requireChange: { type: 'boolean', description: 'Ignore the initial state; wait until status or stateChangedAt changes before matching until. Default false.' },
       },
       required: ['paneId', 'until'],
       additionalProperties: false,
@@ -304,18 +306,115 @@ export const MCP_TOOLS = [
       }
       const timeoutMs = optionalInteger(args, 'timeoutMs', { min: 0, max: 600000 }) ?? 60000;
       const pollMs = optionalInteger(args, 'pollMs', { min: 100, max: 5000 }) ?? 500;
+      const requireChange = args?.requireChange === true;
       const started = Date.now();
+      let initial = null;
       for (;;) {
         const state = await api('GET', '/api/state');
         const pane = (state.panes || []).find((item) => item.id === paneId);
         if (!pane) throw toolError(`窗格不存在：${paneId}`, 404, 'PANE_NOT_FOUND');
-        const matched = paneMatches(pane, until);
+        if (!initial) initial = { status: pane.status, stateChangedAt: pane.stateChangedAt, running: pane.running };
+        const changed = pane.status !== initial.status || pane.stateChangedAt !== initial.stateChangedAt || pane.running !== initial.running;
+        const matched = paneMatches(pane, until) && (!requireChange || changed);
         const elapsedMs = Date.now() - started;
         if (matched || elapsedMs >= timeoutMs) {
-          return { matched, until, elapsedMs, pane: paneSummary(pane), attention: attentionEvent(pane) };
+          return { matched, until, changed, elapsedMs, pane: paneSummary(pane), attention: attentionEvent(pane) };
         }
         await delay(Math.min(pollMs, Math.max(50, timeoutMs - elapsedMs)));
       }
+    },
+  },
+  {
+    name: 'delegate_prompt',
+    description: 'Send a single-line prompt to an idle local agent pane, wait until it leaves idle and finishes, then return its final terminal output. One call replaces send_input + wait_for_pane(requireChange: true) + read_pane. outcome is "idle" when the agent settled back to idle, "attention" when it blocked or reported an error (see attention), "stopped" when the pane exited, "closed" when the pane was removed, "unchanged" when its status never changed within startTimeoutMs, or "timeout" when it was still working at timeoutMs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        paneId: paneIdSchema,
+        prompt: { type: 'string', minLength: 1, maxLength: 6000, description: 'Single-line prompt (no line breaks or control characters).' },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'Maximum wait after sending (default 120000).' },
+        startTimeoutMs: { type: 'integer', minimum: 1000, maximum: 120000, description: 'How long to wait for the pane to leave idle before returning unchanged (default 15000).' },
+        pollMs: { type: 'integer', minimum: 100, maximum: 5000, description: 'Polling interval (default 500).' },
+        lines: { type: 'integer', minimum: 1, maximum: 2000, description: 'Terminal lines to return as output (default 200).' },
+      },
+      required: ['paneId', 'prompt'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const paneId = requireString(args, 'paneId', 200);
+      const prompt = requireString(args, 'prompt', 6000);
+      if (!prompt.trim()) throw toolError('prompt 必须是非空字符串');
+      if (SINGLE_LINE_CONTROL.test(prompt)) throw toolError('prompt 必须是单行文本，不能包含换行或控制字符');
+      const timeoutMs = optionalInteger(args, 'timeoutMs', { min: 1000, max: 600000 }) ?? 120000;
+      const startTimeoutMs = optionalInteger(args, 'startTimeoutMs', { min: 1000, max: 120000 }) ?? 15000;
+      const pollMs = optionalInteger(args, 'pollMs', { min: 100, max: 5000 }) ?? 500;
+      const lines = optionalInteger(args, 'lines', { min: 1, max: 2000 }) ?? 200;
+      const state = await api('GET', '/api/state');
+      const pane = (state.panes || []).find((item) => item.id === paneId);
+      if (!pane) throw toolError(`窗格不存在：${paneId}`, 404, 'PANE_NOT_FOUND');
+      if (!pane.running) throw toolError(`窗格未在运行：${paneId}`, 409, 'PANE_NOT_RUNNING');
+      if (pane.inputLocked) throw toolError(`窗格输入已锁定：${paneId}`, 409, 'INPUT_LOCKED');
+      if (!pane.agent) throw toolError(`窗格不是 Agent：${paneId}`, 409, 'PANE_NOT_AGENT');
+      if (pane.status !== 'idle') throw toolError(`窗格当前状态为 ${pane.status}，请先等待其空闲`, 409, 'PANE_BUSY');
+      const initial = { status: pane.status, stateChangedAt: pane.stateChangedAt, running: pane.running };
+      const sent = await api('POST', `/api/panes/${encodeURIComponent(paneId)}/input`, { body: { data: prompt, submit: true } });
+      const started = Date.now();
+      let outcome = 'timeout';
+      let final = null;
+      for (;;) {
+        const current = await api('GET', '/api/state');
+        const next = (current.panes || []).find((item) => item.id === paneId);
+        if (!next) {
+          outcome = 'closed';
+          final = null;
+          break;
+        }
+        final = next;
+        const elapsedMs = Date.now() - started;
+        if (!next.running) {
+          outcome = 'stopped';
+          break;
+        }
+        if (next.status === 'blocked') {
+          outcome = 'attention';
+          break;
+        }
+        const programError = next.statusSource === 'program-status' && next.programStatus?.state === 'error' && next.stateChangedAt !== initial.stateChangedAt;
+        if (programError) {
+          outcome = 'attention';
+          break;
+        }
+        const changed = next.status !== initial.status || next.stateChangedAt !== initial.stateChangedAt || next.running !== initial.running;
+        if (changed) {
+          if (next.status === 'idle') {
+            outcome = 'idle';
+            break;
+          }
+        } else if (elapsedMs >= startTimeoutMs) {
+          outcome = 'unchanged';
+          break;
+        }
+        if (elapsedMs >= timeoutMs) {
+          outcome = 'timeout';
+          break;
+        }
+        const limit = changed ? timeoutMs : Math.min(timeoutMs, startTimeoutMs);
+        await delay(Math.max(50, Math.min(pollMs, limit - elapsedMs)));
+      }
+      const elapsedMs = Date.now() - started;
+      const screen = final ? await api('GET', `/api/panes/${encodeURIComponent(paneId)}/screen`, { query: { lines } }) : null;
+      const finalPane = screen?.pane || final;
+      return {
+        ok: outcome === 'idle',
+        outcome,
+        elapsedMs,
+        bytes: sent.bytes,
+        pane: finalPane ? paneSummary(finalPane) : null,
+        attention: finalPane ? attentionEvent(finalPane) : null,
+        output: screen?.text ?? '',
+        totalLines: screen?.totalLines ?? 0,
+        truncated: screen?.truncated ?? false,
+      };
     },
   },
   {

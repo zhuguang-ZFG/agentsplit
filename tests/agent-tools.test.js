@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/server.js';
 import { readWebSession, resolveAgentServer, writeWebSession } from '../src/agent-discovery.js';
+import { callTool } from '../src/agent-mcp.js';
 import { attentionEvent } from '../public/src/attention-event.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -151,6 +152,169 @@ async function callMcp(client, name, args = {}) {
   return { isError: response.result.isError === true, payload };
 }
 
+function fakeAgentPane(overrides = {}) {
+  return {
+    id: 'p1',
+    title: 'Claude',
+    cwd: 'C:/repo',
+    projectPath: 'C:/repo',
+    agent: { id: 'claude', name: 'Claude', source: 'process', via: 'process' },
+    status: 'idle',
+    statusSource: 'process',
+    statusRule: null,
+    statusMessage: null,
+    programStatus: null,
+    running: true,
+    exitCode: null,
+    inputLocked: false,
+    remote: null,
+    agentSession: null,
+    pid: 4321,
+    createdAt: 1,
+    restarts: 0,
+    stateChangedAt: 10,
+    commandFailure: null,
+    ...overrides,
+  };
+}
+
+function fakeJson(data, status = 200) {
+  return { ok: status >= 200 && status < 300, status, json: async () => data, text: async () => JSON.stringify(data) };
+}
+
+function scriptedAgentFetch(states, { screen = 'agent final output', onInput } = {}) {
+  const calls = [];
+  let index = 0;
+  const fetchImpl = async (url, options = {}) => {
+    const target = new URL(String(url));
+    const method = options.method || 'GET';
+    const body = options.body ? JSON.parse(options.body) : undefined;
+    calls.push({ method, path: target.pathname, body, query: Object.fromEntries(target.searchParams) });
+    if (target.pathname === '/api/state') {
+      const state = states[Math.min(index, states.length - 1)];
+      index += 1;
+      return fakeJson({ panes: [state] });
+    }
+    if (target.pathname === '/api/panes/p1/input' && method === 'POST') {
+      onInput?.(body);
+      return fakeJson({ ok: true, paneId: 'p1', bytes: Buffer.byteLength(body.data) });
+    }
+    if (target.pathname === '/api/panes/p1/screen') {
+      return fakeJson({ paneId: 'p1', text: screen, totalLines: 3, truncated: false, pane: states[states.length - 1] });
+    }
+    return fakeJson({ error: 'not found' }, 404);
+  };
+  return { fetchImpl, calls };
+}
+
+const FAKE_MCP_ENV = { AGENTSPLIT_URL: 'http://127.0.0.1:43123', AGENTSPLIT_TOKEN: 'fake-token' };
+
+test('delegate_prompt waits through the status debounce and returns final output', async () => {
+  const { fetchImpl, calls } = scriptedAgentFetch([
+    fakeAgentPane(),
+    fakeAgentPane(),
+    fakeAgentPane(),
+    fakeAgentPane({ status: 'working', stateChangedAt: 20 }),
+    fakeAgentPane({ status: 'working', stateChangedAt: 20 }),
+    fakeAgentPane({ status: 'idle', stateChangedAt: 30 }),
+  ]);
+  const result = await callTool('delegate_prompt', {
+    paneId: 'p1', prompt: 'fix the failing test', timeoutMs: 5000, startTimeoutMs: 1000, pollMs: 100,
+  }, { env: FAKE_MCP_ENV, fetchImpl });
+  assert.equal(result.ok, true);
+  assert.equal(result.outcome, 'idle');
+  assert.equal(result.output, 'agent final output');
+  assert.equal(result.truncated, false);
+  assert.equal(result.pane.id, 'p1');
+  const input = calls.find((call) => call.path === '/api/panes/p1/input');
+  assert.equal(input.method, 'POST');
+  assert.deepEqual(input.body, { data: 'fix the failing test', submit: true });
+  // Discovery + initial read + three polls (idle debounce, working, working, idle).
+  assert.equal(calls.filter((call) => call.path === '/api/state').length, 6);
+  assert.equal(calls.at(-1).path, '/api/panes/p1/screen');
+  assert.equal(calls.at(-1).query.lines, '200');
+});
+
+test('delegate_prompt stops on blocked panes and rejects unsafe targets', async () => {
+  const blocked = fakeAgentPane({
+    status: 'blocked', statusSource: 'manifest', statusRule: 'approval_prompt', statusMessage: 'Approve?', stateChangedAt: 40,
+  });
+  const blockedRun = scriptedAgentFetch([
+    fakeAgentPane(), fakeAgentPane(), fakeAgentPane({ status: 'working', stateChangedAt: 20 }), blocked,
+  ]);
+  const blockedResult = await callTool('delegate_prompt', {
+    paneId: 'p1', prompt: 'run tests', timeoutMs: 5000, startTimeoutMs: 1000, pollMs: 100,
+  }, { env: FAKE_MCP_ENV, fetchImpl: blockedRun.fetchImpl });
+  assert.equal(blockedResult.ok, false);
+  assert.equal(blockedResult.outcome, 'attention');
+  assert.equal(blockedResult.attention.kind, 'permission');
+  assert.equal(blockedResult.output, 'agent final output');
+
+  const busy = scriptedAgentFetch([fakeAgentPane({ status: 'working', stateChangedAt: 20 })]);
+  await assert.rejects(
+    callTool('delegate_prompt', { paneId: 'p1', prompt: 'x' }, { env: FAKE_MCP_ENV, fetchImpl: busy.fetchImpl }),
+    (error) => error.status === 409 && error.code === 'PANE_BUSY',
+  );
+  const locked = scriptedAgentFetch([fakeAgentPane({ inputLocked: true })]);
+  await assert.rejects(
+    callTool('delegate_prompt', { paneId: 'p1', prompt: 'x' }, { env: FAKE_MCP_ENV, fetchImpl: locked.fetchImpl }),
+    (error) => error.status === 409 && error.code === 'INPUT_LOCKED',
+  );
+  const shell = scriptedAgentFetch([fakeAgentPane({ agent: null, statusSource: 'shell' })]);
+  await assert.rejects(
+    callTool('delegate_prompt', { paneId: 'p1', prompt: 'x' }, { env: FAKE_MCP_ENV, fetchImpl: shell.fetchImpl }),
+    (error) => error.status === 409 && error.code === 'PANE_NOT_AGENT',
+  );
+  const multiline = scriptedAgentFetch([fakeAgentPane()]);
+  await assert.rejects(
+    callTool('delegate_prompt', { paneId: 'p1', prompt: 'line one\nline two' }, { env: FAKE_MCP_ENV, fetchImpl: multiline.fetchImpl }),
+    (error) => error.code === 'INVALID_ARGUMENTS' && /单行/.test(error.message),
+  );
+});
+
+test('delegate_prompt reports unchanged and timeout outcomes without hanging', async () => {
+  const unchangedRun = scriptedAgentFetch([fakeAgentPane(), fakeAgentPane()]);
+  const unchanged = await callTool('delegate_prompt', {
+    paneId: 'p1', prompt: 'ping', timeoutMs: 5000, startTimeoutMs: 1000, pollMs: 100,
+  }, { env: FAKE_MCP_ENV, fetchImpl: unchangedRun.fetchImpl });
+  assert.equal(unchanged.ok, false);
+  assert.equal(unchanged.outcome, 'unchanged');
+  assert.equal(unchanged.output, 'agent final output');
+
+  const timeoutRun = scriptedAgentFetch([
+    fakeAgentPane(), fakeAgentPane(), fakeAgentPane({ status: 'working', stateChangedAt: 20 }),
+  ]);
+  const timedOut = await callTool('delegate_prompt', {
+    paneId: 'p1', prompt: 'long task', timeoutMs: 1000, startTimeoutMs: 1000, pollMs: 100,
+  }, { env: FAKE_MCP_ENV, fetchImpl: timeoutRun.fetchImpl });
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.outcome, 'timeout');
+  assert.equal(timedOut.pane.status, 'working');
+});
+
+test('wait_for_pane requireChange ignores the initial state until the pane transitions', async () => {
+  const { fetchImpl, calls } = scriptedAgentFetch([
+    fakeAgentPane(),
+    fakeAgentPane(),
+    fakeAgentPane({ status: 'working', stateChangedAt: 20 }),
+    fakeAgentPane({ status: 'idle', stateChangedAt: 30 }),
+  ]);
+  const waited = await callTool('wait_for_pane', {
+    paneId: 'p1', until: 'idle', requireChange: true, timeoutMs: 5000, pollMs: 100,
+  }, { env: FAKE_MCP_ENV, fetchImpl });
+  assert.equal(waited.matched, true);
+  assert.equal(waited.changed, true);
+  assert.equal(calls.filter((call) => call.path === '/api/state').length, 4);
+
+  const immediateRun = scriptedAgentFetch([fakeAgentPane(), fakeAgentPane()]);
+  const immediate = await callTool('wait_for_pane', {
+    paneId: 'p1', until: 'idle', timeoutMs: 5000, pollMs: 100,
+  }, { env: FAKE_MCP_ENV, fetchImpl: immediateRun.fetchImpl });
+  assert.equal(immediate.matched, true);
+  assert.equal(immediate.changed, false);
+  assert.equal(immediateRun.calls.filter((call) => call.path === '/api/state').length, 2);
+});
+
 test('attentionEvent classifies blocked, error and exited panes', () => {
   assert.equal(attentionEvent({ id: 'p1', running: true, status: 'idle', exitCode: 0 }), null);
   const blocked = attentionEvent({
@@ -289,7 +453,7 @@ test('pane screen/input endpoints, MCP stdio tools and CLI share the running ser
     assert.equal(listed.result.cacheScope, 'private');
     const names = listed.result.tools.map((tool) => tool.name);
     for (const expected of [
-      'list_panes', 'read_pane', 'send_input', 'spawn_pane', 'wait_for_pane', 'list_attention', 'agent_comparison',
+      'list_panes', 'read_pane', 'send_input', 'spawn_pane', 'wait_for_pane', 'delegate_prompt', 'list_attention', 'agent_comparison',
       'list_tasks', 'create_task', 'update_task', 'preview_dispatch', 'dispatch_tasks',
       'session_history', 'session_usage', 'worktree_risks', 'merge_preflight',
       'list_checkpoints', 'create_checkpoint', 'restore_checkpoint',
