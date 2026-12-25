@@ -5829,6 +5829,7 @@ function updateTopbar() {
   const full = atPaneLimit();
   els.paneCounter.textContent = `${panes.length} / ${state.maxPanes}`;
   els.paneCounter.title = `窗格数量（最多 ${state.maxPanes} 个）`;
+  els.paneMenuBtn?.setAttribute('aria-label', `窗格 ${panes.length} / ${state.maxPanes}`);
   els.paneCounter.classList.toggle('is-full', full);
   els.newPaneBtn.disabled = full;
   els.newPaneBtn.title = full ? `已达 ${state.maxPanes} 个窗格上限，请先关闭一个窗格` : '启动智能体或新终端';
