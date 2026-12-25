@@ -498,12 +498,17 @@ test('pane screen/input endpoints, MCP stdio tools and CLI share the running ser
     assert.equal(initNew.result.protocolVersion, '2026-07-28');
     assert.equal(init.result.serverInfo.name, 'agentsplit');
     assert.ok(init.result.capabilities.tools);
+    assert.match(init.result.instructions, /delegate_prompt/);
+    assert.match(init.result.instructions, /idleAgent/);
+    assert.match(init.result.instructions, /Proactive collaboration/);
     mcp.notify('notifications/initialized', {});
 
     const discover = await mcp.request('server/discover', {});
     assert.ok(discover.result.supportedVersions.includes('2026-07-28'));
     assert.equal(discover.result.resultType, 'complete');
     assert.equal(discover.result.cacheScope, 'private');
+    assert.match(discover.result.instructions, /delegate_prompt/);
+    assert.match(discover.result.instructions, /Proactive collaboration/);
     const ping = await mcp.request('ping', {});
     assert.deepEqual(ping.result, {});
 

@@ -52,6 +52,8 @@ test('prepareAgentMcpConfig writes Claude, Codex and OMP configs without touchin
     assert.match(hint, /list_panes/);
     assert.match(hint, /delegate_prompt/);
     assert.match(hint, /run_workbuddy/);
+    assert.match(hint, /When to collaborate proactively/);
+    assert.match(hint, /idleAgent/);
 
     const profile = path.join(codexHome, `${CODEX_MCP_PROFILE}.config.toml`);
     assert.equal(prepared.codexProfile, profile);

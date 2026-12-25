@@ -18,14 +18,18 @@ const LEGACY_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '202
 const DEFAULT_PROTOCOL_VERSION = '2025-11-25';
 const SUPPORTED_VERSIONS = [...LEGACY_PROTOCOL_VERSIONS, '2026-07-28'];
 const SERVER_INSTRUCTIONS = [
-  'AgentSplit exposes a local multi-agent terminal workspace.',
-  'Discover peer panes with list_panes, read them with read_pane, and delegate a subtask to an idle peer with delegate_prompt (send_input + wait_for_pane(requireChange) + read_pane in one call); use send_input / wait_for_pane / list_attention for finer control.',
-  'Use list_tasks / create_task / update_task and preview_dispatch / dispatch_tasks to coordinate work on the task board.',
-  'Use search_project, list_project_files, read_file, write_file, list_scripts, run_script and list_ports for project work, and git_status / git_diff / git_log / git_branches for git context.',
-  'Inspect sessions with session_history / session_detail / session_usage, and parallel worktrees with worktree_risks / merge_preflight.',
-  'run_workbuddy and run_zcode invoke WorkBuddy AI (CodeBuddy CLI) and ZCode CLI headless as extra agents.',
-  'send_input, dispatch_tasks(send=true), run_script and restore_checkpoint write to real terminals or files; verify targets first.',
-].join(' ');
+  'AgentSplit is a local multi-agent terminal workspace with panes running Claude Code, Codex, OpenCode, Pi, OMP, WorkBuddy, ZCode or shells.',
+  '',
+  'Proactive collaboration: when the user asks to hand off, split, parallelize or fan out work, asks for another agent or model to implement or review something, or an independent subtask can run in another agent while an idle peer pane exists, delegate it. Keep quick reads, searches, edits and work that needs shared context in your own pane; do not delegate trivial steps or duplicate work.',
+  '',
+  'How to delegate:',
+  '1. Call list_panes (optionally with projectPath) and pick an idle local agent pane (idleAgent: true). If none is idle, spawn_pane with adapterId claude/codex/opencode/pi/omp and wait_for_pane(until: "idle"). Use list_attention or wait_for_pane(until: "idle", requireChange: true) when waiting on a busy pane.',
+  '2. Write a self-contained single-line task: goal, files/scope, constraints, acceptance criteria and required evidence. Prefer delegate_prompt({paneId, prompt}), which sends the prompt, waits for the agent to leave idle and settle, and returns its final output (outcome idle/attention/stopped/closed/unchanged/timeout). For stepwise control use send_input + wait_for_pane(requireChange: true) + read_pane.',
+  '3. If outcome is attention/blocked, read_pane and resolve or report the blocker. Never treat timeout, unchanged, blocked or stopped as success. Report each worker outcome, evidence and open blockers to the user; avoid several agents editing the same files concurrently (use separate worktrees).',
+  '',
+  'Other tools: list_tasks/create_task/update_task and preview_dispatch/dispatch_tasks/task_monitor for the task board; agent_comparison to race 2-6 idle agents; worktree_risks/merge_preflight and list_checkpoints/create_checkpoint/checkpoint_diff/restore_checkpoint for parallel workspaces; search_project/list_project_files/read_file/write_file/list_scripts/run_script/list_ports and git_status/git_diff/git_log/git_branches for project work; session_history/session_detail/session_usage; run_workbuddy/run_zcode headless.',
+  'Safety: send_input, delegate_prompt, dispatch_tasks(send=true), run_script, restore_checkpoint, run_workbuddy and run_zcode write to real terminals/files or start external agents; verify targets first. Input-locked panes return 409 INPUT_LOCKED.',
+].join('\n');
 
 function toolError(message, status, code = 'INVALID_ARGUMENTS') {
   return Object.assign(new Error(message), { status, code });
@@ -197,7 +201,7 @@ const SINGLE_LINE_CONTROL = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 export const MCP_TOOLS = [
   {
     name: 'list_panes',
-    description: 'List AgentSplit panes with agent identity, status (working/blocked/idle), cwd, project, session, input lock and dispatch target. Use this to find peer agents for multi-agent work.',
+    description: 'List AgentSplit panes with agent identity, status (working/blocked/idle), cwd, project, session, input lock, MCP injection warning and dispatch target. Call this before delegating: panes with idleAgent=true are safe idle local agent targets for delegate_prompt.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -344,7 +348,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'delegate_prompt',
-    description: 'Send a single-line prompt to an idle local agent pane, wait until it leaves idle and finishes, then return its final terminal output. One call replaces send_input + wait_for_pane(requireChange: true) + read_pane. outcome is "idle" when the agent settled back to idle, "attention" when it blocked or reported an error (see attention), "stopped" when the pane exited, "closed" when the pane was removed, "unchanged" when its status never changed within startTimeoutMs, or "timeout" when it was still working at timeoutMs.',
+    description: 'Delegate a self-contained single-line subtask to an idle local agent pane (idleAgent: true from list_panes): sends the prompt, waits for the agent to leave idle and settle, then returns its final terminal output. Use it when the user asks to hand off/parallelize work, another agent or model is better suited, or an independent subtask can run in parallel; keep quick reads/searches/edits in your own pane. Include goal, files/scope, constraints, acceptance criteria and required evidence. One call replaces send_input + wait_for_pane(requireChange: true) + read_pane. outcome is "idle" when the agent settled back to idle, "attention" when it blocked or reported an error (see attention), "stopped" when the pane exited, "closed" when the pane was removed, "unchanged" when its status never changed within startTimeoutMs, or "timeout" when it was still working at timeoutMs.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1188,6 +1192,7 @@ export function createMcpServer({ env = process.env, configDir, fetchImpl = fetc
             protocolVersion,
             capabilities: { tools: { listChanged: false } },
             serverInfo: { name: 'agentsplit', version },
+            instructions: SERVER_INSTRUCTIONS,
           },
         };
       }
