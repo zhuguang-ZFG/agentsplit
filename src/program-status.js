@@ -3,9 +3,10 @@
  * its own PTY (idle / working / done / blocked / error / clear) plus optional
  * app, kind, progress, title and message fields.
  *
- * AgentSplit consumes root-record reports (empty/absent id), matching herdr's
- * current behavior, and answers feature-detection queries so reporting
- * programs know the terminal understands the protocol.
+ * AgentSplit consumes root-record reports (empty/absent id) and child
+ * sub-records (a valid `id`), keeping child state separate from the root
+ * record, and answers feature-detection queries so reporting programs know the
+ * terminal understands the protocol.
  */
 const MAX_SEQUENCE_BYTES = 4096;
 const OSC_PREFIX = '\x1b]7501;';
@@ -21,6 +22,7 @@ const STATES = new Set(['idle', 'working', 'done', 'blocked', 'error']);
 const VALID_STATES = new Set([...STATES, 'clear']);
 const VALID_KINDS = new Set(['permission', 'question', 'auth']);
 const EMPTY_PADDING_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+export const PROGRAM_STATUS_CHILD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$/;
 
 export const PROGRAM_STATUS_QUERY_REPLY =
   '\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\';
@@ -52,14 +54,18 @@ function decodeBase64Text(raw, maxEncodedBytes, maxDecodedBytes) {
  * Parse an OSC 7501 report payload (the part after `ESC ] 7501;` and before
  * BEL/ST). Returns:
  *   { type: 'clear' }
+ *   { type: 'clear', id }                       (child clear)
  *   { type: 'report', state, app, kind, progress, title, message }
+ *   { type: 'report', id, state, app, kind, progress, title, message }
  * or null when the report must be ignored per the protocol limits/grammar.
+ * Root reports never carry an `id` property.
  */
 export function parseProgramStatus(payload) {
   if (typeof payload !== 'string' || !payload) return null;
   if (Buffer.byteLength(payload, 'utf8') > MAX_PAYLOAD_BYTES) return null;
   if (CONTROL_RE.test(payload)) return null;
 
+  let id = null;
   const fields = new Map();
   for (const part of payload.split(':')) {
     const eq = part.indexOf('=');
@@ -69,10 +75,16 @@ export function parseProgramStatus(payload) {
     if (!key) continue;
     if (key.length > 16) return null;
     if (!KEY_RE.test(key)) continue;
-    // Non-root records are not modeled: ignoring them avoids a child report
-    // overwriting the root record (same root-only behavior as herdr).
+    // An empty id is the root record; a non-empty id must satisfy the child
+    // grammar before any other field is trusted. Rejecting the whole payload
+    // keeps malformed ids from silently becoming root reports.
     if (key === 'id') {
-      if (value) return null;
+      if (!value) {
+        id = null;
+        continue;
+      }
+      if (!PROGRAM_STATUS_CHILD_ID_RE.test(value)) return null;
+      id = value;
       continue;
     }
     if (!VALUE_RE.test(value)) continue;
@@ -81,7 +93,7 @@ export function parseProgramStatus(payload) {
 
   const state = fields.get('state');
   if (!state || !VALID_STATES.has(state)) return null;
-  if (state === 'clear') return { type: 'clear' };
+  if (state === 'clear') return id ? { type: 'clear', id } : { type: 'clear' };
 
   let app = null;
   const rawApp = fields.get('app');
@@ -113,7 +125,7 @@ export function parseProgramStatus(payload) {
     if (message === null) return null;
   }
 
-  return {
+  const report = {
     type: 'report',
     state,
     app,
@@ -122,6 +134,7 @@ export function parseProgramStatus(payload) {
     title: title || null,
     message: message || null,
   };
+  return id ? { type: 'report', id, ...report } : report;
 }
 
 export const PROGRAM_STATUS_STATES = Object.freeze(Array.from(STATES));

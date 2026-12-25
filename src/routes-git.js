@@ -23,7 +23,7 @@ import {
   applyFileHunk,
 } from './git-changes.js';
 import { resolveWorkingDirectory } from './shell.js';
-import { addWorktree, listWorktrees, removeWorktree } from './worktrees.js';
+import { addWorktree, listWorktrees, pruneWorktrees, removeWorktree } from './worktrees.js';
 
 export async function handleGitApiRoute({
   pathname,
@@ -317,6 +317,26 @@ export async function handleGitApiRoute({
       sendJson(res, 200, data);
     } catch (err) {
       sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Stash 操作失败', code: err?.code });
+    }
+    return true;
+  }
+
+  if (pathname === '/api/git/worktrees/prune' && method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const target = resolveWorkingDirectory(body.path || url.searchParams.get('path') || defaultCwd, defaultCwd);
+      const data = await pruneWorktrees(
+        target,
+        { dryRun: body.dryRun === true || url.searchParams.get('dryRun') === '1' },
+        { env, run },
+      );
+      if (!data.dryRun) onMutated?.();
+      sendJson(res, 200, data);
+    } catch (err) {
+      sendJson(res, Number(err?.status) || 400, {
+        error: err?.message || '清理 Worktree 记录失败',
+        code: err?.code,
+      });
     }
     return true;
   }

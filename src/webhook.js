@@ -386,15 +386,26 @@ export function createWebhookNotifier({
   minIntervalMs = 1200,
   dedupeWindowMs = 5000,
   maxQueue = 16,
+  outbox,
 } = {}) {
   let chain = Promise.resolve();
   let queued = 0;
   let lastSentAt = 0;
+  let draining = null;
   const recent = new Map();
 
   const pruneRecent = (now) => {
     for (const [key, at] of recent) {
       if (now - at > dedupeWindowMs) recent.delete(key);
+    }
+  };
+
+  const enqueueOutbox = async (event, result) => {
+    if (!outbox || typeof outbox.enqueue !== 'function') return;
+    try {
+      await outbox.enqueue(event, { error: result?.error, status: result?.status });
+    } catch (err) {
+      logger?.warn?.(`[agentsplit] webhook 重试入队失败：${err?.message || err}`);
     }
   };
 
@@ -421,6 +432,7 @@ export function createWebhookNotifier({
           const result = await sendWebhook(normalized, safe, { fetchImpl, resolveHost });
           if (!result.ok && !result.skipped) {
             logger?.warn?.(`[agentsplit] webhook 发送失败：${result.error || result.status || '未知错误'}`);
+            await enqueueOutbox(safe, result);
           }
           return result;
         } catch (err) {
@@ -433,6 +445,46 @@ export function createWebhookNotifier({
       const next = chain.then(run, run);
       chain = next.catch(() => {});
       return next;
+    },
+
+    /** Retry due outbox entries with the current config; single-flight per notifier. */
+    async drainOutbox() {
+      if (!outbox || typeof outbox.drain !== 'function') return { processed: 0 };
+      if (draining) return draining;
+      draining = (async () => {
+        try {
+          const config = typeof getConfig === 'function' ? await getConfig() : getConfig;
+          const normalized = normalizeWebhookConfig(config);
+          return await outbox.drain(async (entry) => {
+            const result = await sendWebhook(normalized, entry.event, { fetchImpl, resolveHost });
+            if (!result.ok && !result.skipped) {
+              logger?.warn?.(`[agentsplit] webhook 重试失败：${result.error || result.status || '未知错误'}`);
+            }
+            return result;
+          });
+        } catch (err) {
+          logger?.warn?.(`[agentsplit] webhook 重试异常：${err?.message || err}`);
+          return { processed: 0, error: String(err?.message || err) };
+        } finally {
+          draining = null;
+        }
+      })();
+      return draining;
+    },
+
+    async listOutbox() {
+      if (!outbox || typeof outbox.list !== 'function') return [];
+      return outbox.list();
+    },
+
+    async retryOutbox(id) {
+      if (!outbox || typeof outbox.retry !== 'function') return { retried: false, reason: 'no-outbox' };
+      return outbox.retry(id);
+    },
+
+    async purgeDeadOutbox() {
+      if (!outbox || typeof outbox.purgeDead !== 'function') return { removed: 0 };
+      return outbox.purgeDead();
     },
   };
 }

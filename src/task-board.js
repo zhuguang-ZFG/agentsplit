@@ -7,6 +7,7 @@ import { isPathInsideProject } from './sessions.js';
 import { comparisonTarget, isAvailableAgent, matchesTarget } from '../public/src/comparison-target.js';
 import { recommendInWorkspace, workspacesOverlap } from '../public/src/task-recommendation.js';
 import { deliveryLabel, taskPane, taskSignal } from '../public/src/task-execution.js';
+import { budgetExceededMessage, checkProjectBudget } from './project-budgets.js';
 
 const MAX_TASKS = 5000;
 const MAX_ACTIVITY = 100;
@@ -412,7 +413,7 @@ function monitorSnapshot(data, params, manager) {
   return result;
 }
 
-async function dispatchTasks(data, body, manager, git, file) {
+async function dispatchTasks(data, body, manager, git, file, configDir) {
   const { action, items } = body;
   const sending = action === 'send';
   if (!['preview', 'assign', 'send'].includes(action) || !Array.isArray(items) || !items.length || items.length > 6 ||
@@ -460,7 +461,25 @@ async function dispatchTasks(data, body, manager, git, file) {
     targets.add(pane.id);
     return { id: task.id, target: comparisonTarget(pane), reason, root, branch, head };
   });
-  if (action === 'preview') return { revision: data.revision, plan };
+  const budgetProjects = [...new Map(selected.map((task) => [workspaceKey(task.projectPath), task.projectPath])).values()];
+  const budgetChecks = await Promise.all(budgetProjects.map((projectPath) => checkProjectBudget({
+    configDir,
+    projectPath,
+    env: git.env,
+  })));
+  const budget = {
+    projects: budgetChecks,
+    exceeded: budgetChecks.some((item) => item.exceeded),
+    warning: budgetChecks.some((item) => item.warning),
+  };
+  if (action === 'preview') return { revision: data.revision, plan, budget };
+  const exceeded = budgetChecks.find((item) => item.exceeded);
+  if (exceeded && body.overrideBudget !== true) {
+    const error = fail(budgetExceededMessage(exceeded), 409);
+    error.code = 'BUDGET_EXCEEDED';
+    error.details = { budget };
+    throw error;
+  }
 
   const now = new Date().toISOString();
   const batchId = crypto.randomUUID();
@@ -481,7 +500,7 @@ async function dispatchTasks(data, body, manager, git, file) {
 
   // Crash after assignment must leave an uncertain receipt, never an implicit
   // success or an invitation to replay the input. Do not store the prompts.
-  const result = { revision: data.revision, batchId, sent: [], deliveries: {} };
+  const result = { revision: data.revision, batchId, sent: [], deliveries: {}, budget };
   const live = ({ target }) => {
     const pane = manager.getMeta(target.id);
     return isAvailableAgent(pane) && matchesTarget(pane, target);
@@ -566,7 +585,7 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
       if (revision !== undefined && (!Number.isSafeInteger(revision) || revision !== data.revision)) {
         throw Object.assign(fail('任务列表已被其他窗口修改，请刷新后重试', 409), { code: 'TASK_REVISION' });
       }
-      if (dispatch) return dispatchTasks(data, body, manager, { env, run }, file);
+      if (dispatch) return dispatchTasks(data, body, manager, { env, run }, file, configDir);
       const now = new Date().toISOString();
       if (templates) {
         const result = changeTemplates(data, project, body, now);

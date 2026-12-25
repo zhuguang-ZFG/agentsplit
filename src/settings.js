@@ -228,6 +228,7 @@ function normalizeSshHosts(raw) {
         user: item.user,
         port: item.port,
         identityFile: item.identityFile,
+        cwd: item.cwd,
       });
     } catch {
       continue;
@@ -246,6 +247,7 @@ function normalizeSshHosts(raw) {
       user: target.user,
       port: target.port,
       identityFile: target.identityFile,
+      ...(target.cwd ? { cwd: target.cwd } : {}),
     });
   }
   return result;

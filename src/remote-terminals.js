@@ -46,7 +46,11 @@ function normalizeSsh(raw) {
   if (identityFile && !path.isAbsolute(identityFile)) {
     throw remoteError('SSH 私钥路径必须是绝对路径');
   }
-  return { kind: 'ssh', host, user, port, identityFile };
+  const cwd = cleanOptionalString(raw.cwd, 'SSH 远程目录', 1024);
+  if (cwd && !cwd.startsWith('/')) {
+    throw remoteError('SSH 远程目录必须是绝对路径（以 / 开头）');
+  }
+  return { kind: 'ssh', host, user, port, identityFile, ...(cwd ? { cwd } : {}) };
 }
 
 function normalizeDocker(raw) {
@@ -76,6 +80,10 @@ export function normalizeRemoteTarget(raw) {
   throw remoteError('不支持的远程终端类型（仅支持 ssh / docker）');
 }
 
+function shellQuotePosix(value) {
+  return `'${String(value).replace(/'/g, "'\\''")}'`;
+}
+
 /** Build a direct node-pty spawn spec; arguments are passed as an array (no shell interpolation). */
 export function buildRemoteSpawnSpec(remote, { env = process.env } = {}) {
   if (remote?.kind === 'ssh') {
@@ -83,6 +91,11 @@ export function buildRemoteSpawnSpec(remote, { env = process.env } = {}) {
     if (remote.port) args.push('-p', String(remote.port));
     if (remote.identityFile) args.push('-i', remote.identityFile);
     args.push(`${remote.user ? `${remote.user}@` : ''}${remote.host}`);
+    if (remote.cwd) {
+      // The directory is POSIX-quoted inside the single remote command argument;
+      // it is never interpolated into the local argv or a local shell.
+      args.push(`cd -- ${shellQuotePosix(remote.cwd)} && exec "\${SHELL:-/bin/sh}" -l`);
+    }
     return { file: env.AGENTSPLIT_SSH || 'ssh', args };
   }
   if (remote?.kind === 'docker') {
@@ -104,6 +117,7 @@ export function describeRemoteTarget(remote) {
     if (remote.port) parts.push('-p', String(remote.port));
     if (remote.identityFile) parts.push('-i', remote.identityFile);
     parts.push(`${remote.user ? `${remote.user}@` : ''}${remote.host}`);
+    if (remote.cwd) parts.push(`(cd ${remote.cwd})`);
     return parts.join(' ');
   }
   if (remote.kind === 'docker') {

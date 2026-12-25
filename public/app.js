@@ -15504,6 +15504,10 @@ function openSettingsModal(options = {}) {
               <label class="form-label" for="settings-ssh-identity"><span>私钥文件（可选）</span><span class="hint">绝对路径，例如 C:\\Users\\you\\.ssh\\id_ed25519</span></label>
               <input class="text-input" id="settings-ssh-identity" type="text" placeholder="/home/you/.ssh/id_ed25519" spellcheck="false" autocomplete="off" />
             </div>
+            <div>
+              <label class="form-label" for="settings-ssh-cwd"><span>远程目录（可选）</span><span class="hint">绝对路径，例如 /srv/app</span></label>
+              <input class="text-input" id="settings-ssh-cwd" type="text" placeholder="/srv/app" spellcheck="false" autocomplete="off" />
+            </div>
           </div>
           <div class="config-actions">
             <button class="btn btn-mini" type="button" id="settings-ssh-add">添加 SSH 主机</button>
@@ -15533,6 +15537,19 @@ function openSettingsModal(options = {}) {
           <div class="config-actions">
             <button class="btn btn-primary btn-mini" type="button" id="settings-docker-open">打开 Docker 窗格</button>
             <span class="window-hint" id="settings-docker-hint"></span>
+          </div>
+        </div>
+        <div class="settings-subpanel">
+          <div class="settings-title-row">
+            <strong>远程开发工作区</strong>
+            <span class="magpie-badge" id="settings-remote-ws-count">0 个</span>
+          </div>
+          <div id="settings-remote-ws-list" class="settings-remote-list"></div>
+          <div class="window-hint">保存上方 SSH（含远程目录）或 Docker（含容器工作目录）为工作区，打开时直接进入对应环境。</div>
+          <div class="config-actions">
+            <button class="btn btn-mini" type="button" id="settings-remote-ws-save-ssh">保存当前 SSH 为工作区</button>
+            <button class="btn btn-mini" type="button" id="settings-remote-ws-save-docker">保存当前 Docker 为工作区</button>
+            <span class="window-hint" id="settings-remote-ws-hint"></span>
           </div>
         </div>
       </section>
@@ -15717,6 +15734,7 @@ function openSettingsModal(options = {}) {
       const sshHostEl = modal.querySelector('#settings-ssh-host');
       const sshPortEl = modal.querySelector('#settings-ssh-port');
       const sshIdentityEl = modal.querySelector('#settings-ssh-identity');
+      const sshCwdEl = modal.querySelector('#settings-ssh-cwd');
       const sshAddBtn = modal.querySelector('#settings-ssh-add');
       const sshHintEl = modal.querySelector('#settings-ssh-hint');
       const dockerContainerEl = modal.querySelector('#settings-docker-container');
@@ -15725,6 +15743,11 @@ function openSettingsModal(options = {}) {
       const dockerWorkdirEl = modal.querySelector('#settings-docker-workdir');
       const dockerOpenBtn = modal.querySelector('#settings-docker-open');
       const dockerHintEl = modal.querySelector('#settings-docker-hint');
+      const remoteWsListEl = modal.querySelector('#settings-remote-ws-list');
+      const remoteWsCountEl = modal.querySelector('#settings-remote-ws-count');
+      const remoteWsSaveSshBtn = modal.querySelector('#settings-remote-ws-save-ssh');
+      const remoteWsSaveDockerBtn = modal.querySelector('#settings-remote-ws-save-docker');
+      const remoteWsHintEl = modal.querySelector('#settings-remote-ws-hint');
       const configExportBtn = modal.querySelector('#settings-config-export');
       const configImportInput = modal.querySelector('#settings-config-import-file');
       const configImportModeEl = modal.querySelector('#settings-config-import-mode');
@@ -15899,6 +15922,113 @@ function openSettingsModal(options = {}) {
           webhookTestBtn.disabled = false;
         }
       });
+      const readSshForm = (hintEl) => {
+        const host = (sshHostEl?.value || '').trim();
+        const user = (sshUserEl?.value || '').trim();
+        const portRaw = (sshPortEl?.value || '').trim();
+        const port = portRaw ? Number(portRaw) : 22;
+        const identityFile = (sshIdentityEl?.value || '').trim();
+        const cwd = (sshCwdEl?.value || '').trim();
+        if (!host) {
+          if (hintEl) hintEl.textContent = '请填写主机地址。';
+          sshHostEl?.focus();
+          return null;
+        }
+        if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$/.test(host)) {
+          if (hintEl) hintEl.textContent = '主机格式不合法（仅支持域名、IPv4 或 IPv6）。';
+          sshHostEl?.focus();
+          return null;
+        }
+        if (user && !/^[A-Za-z0-9._-]{1,64}$/.test(user)) {
+          if (hintEl) hintEl.textContent = '用户名格式不合法。';
+          sshUserEl?.focus();
+          return null;
+        }
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          if (hintEl) hintEl.textContent = '端口必须是 1–65535 的整数。';
+          sshPortEl?.focus();
+          return null;
+        }
+        if (identityFile && !/^(\/|[A-Za-z]:[\\/])/.test(identityFile)) {
+          if (hintEl) hintEl.textContent = '私钥文件必须是绝对路径。';
+          sshIdentityEl?.focus();
+          return null;
+        }
+        if (cwd && (cwd.length > 1024 || /[\x00-\x1f\x7f]/.test(cwd) || !cwd.startsWith('/'))) {
+          if (hintEl) hintEl.textContent = '远程目录必须是绝对路径（以 / 开头，例如 /srv/app）。';
+          sshCwdEl?.focus();
+          return null;
+        }
+        return { kind: 'ssh', host, user, port, identityFile, ...(cwd ? { cwd } : {}) };
+      };
+      const readDockerForm = (hintEl) => {
+        const container = (dockerContainerEl?.value || '').trim();
+        if (!container) {
+          if (hintEl) hintEl.textContent = '请填写容器名或 ID。';
+          dockerContainerEl?.focus();
+          return null;
+        }
+        if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(container)) {
+          if (hintEl) hintEl.textContent = '容器名格式不合法（仅支持字母、数字、_ . -）。';
+          dockerContainerEl?.focus();
+          return null;
+        }
+        return {
+          kind: 'docker',
+          container,
+          shell: (dockerShellEl?.value || '').trim() || undefined,
+          user: (dockerUserEl?.value || '').trim() || undefined,
+          workdir: (dockerWorkdirEl?.value || '').trim() || undefined,
+        };
+      };
+      let remoteWorkspaces = [];
+      const renderRemoteWorkspaces = () => {
+        if (!remoteWsListEl) return;
+        if (remoteWsCountEl) remoteWsCountEl.textContent = `${remoteWorkspaces.length} 个`;
+        if (!remoteWorkspaces.length) {
+          remoteWsListEl.innerHTML =
+            '<div class="window-hint">还没有保存的远程开发工作区，填写上方 SSH 或 Docker 表单后点击“保存当前…为工作区”。</div>';
+          return;
+        }
+        remoteWsListEl.innerHTML = remoteWorkspaces
+          .map((workspace) => {
+            const r = workspace.remote || {};
+            const target = r.kind === 'ssh'
+              ? `${r.user ? `${r.user}@` : ''}${r.host || ''}${r.port ? `:${r.port}` : ''}${r.cwd ? ` · ${r.cwd}` : ''}`
+              : `docker:${r.container || ''}${r.workdir ? ` · ${r.workdir}` : ''}`;
+            return `<div class="settings-remote-item">
+              <span class="settings-remote-meta"><strong>${esc(workspace.name || target)}</strong><small>${esc(target)}</small></span>
+              <span class="settings-remote-actions">
+                <button class="btn btn-primary btn-mini" type="button" data-remote-ws-open="${esc(workspace.id)}">打开窗格</button>
+                <button class="btn btn-mini" type="button" data-remote-ws-remove="${esc(workspace.id)}">删除</button>
+              </span>
+            </div>`;
+          })
+          .join('');
+      };
+      const loadRemoteWorkspaces = async () => {
+        try {
+          const data = await apiFetch('/api/remote-workspaces');
+          remoteWorkspaces = Array.isArray(data.workspaces) ? data.workspaces : [];
+          renderRemoteWorkspaces();
+        } catch (error) {
+          if (remoteWsHintEl) remoteWsHintEl.textContent = `读取远程工作区失败：${error?.message || '未知错误'}`;
+        }
+      };
+      const saveRemoteWorkspace = async (name, remote) => {
+        try {
+          const data = await apiFetch('/api/remote-workspaces', {
+            method: 'POST',
+            body: { ...(name ? { name } : {}), remote },
+          });
+          remoteWorkspaces = Array.isArray(data.workspaces) ? data.workspaces : remoteWorkspaces;
+          renderRemoteWorkspaces();
+          if (remoteWsHintEl) remoteWsHintEl.textContent = data.workspace?.name ? `已保存工作区：${data.workspace.name}` : '已保存远程工作区';
+        } catch (error) {
+          if (remoteWsHintEl) remoteWsHintEl.textContent = `保存远程工作区失败：${error?.message || '未知错误'}`;
+          showToast({ tone: 'error', title: '保存远程工作区失败', text: error?.message || '未知错误' });
+        }
+      };
       const renderSshHosts = () => {
         if (!sshListEl) return;
         const hosts = Array.isArray(state.settings.sshHosts) ? state.settings.sshHosts : [];
@@ -15912,7 +16042,7 @@ function openSettingsModal(options = {}) {
           .map((host) => {
             const target = `${host.user ? `${host.user}@` : ''}${host.host}${host.port ? `:${host.port}` : ''}`;
             return `<div class="settings-remote-item">
-              <span class="settings-remote-meta"><strong>${esc(host.name || target)}</strong><small>${esc(target)}${host.identityFile ? ` · 私钥 ${esc(host.identityFile)}` : ''}</small></span>
+              <span class="settings-remote-meta"><strong>${esc(host.name || target)}</strong><small>${esc(target)}${host.cwd ? ` · 目录 ${esc(host.cwd)}` : ''}${host.identityFile ? ` · 私钥 ${esc(host.identityFile)}` : ''}</small></span>
               <span class="settings-remote-actions">
                 <button class="btn btn-primary btn-mini" type="button" data-ssh-open="${esc(host.id)}">打开窗格</button>
                 <button class="btn btn-mini" type="button" data-ssh-remove="${esc(host.id)}">删除</button>
@@ -15922,6 +16052,8 @@ function openSettingsModal(options = {}) {
           .join('');
       };
       renderSshHosts();
+      renderRemoteWorkspaces();
+      loadRemoteWorkspaces();
       sshListEl?.addEventListener('click', async (event) => {
         const openBtn = event.target.closest('[data-ssh-open]');
         if (openBtn) {
@@ -15934,6 +16066,7 @@ function openSettingsModal(options = {}) {
               user: host.user,
               port: host.port,
               identityFile: host.identityFile,
+              ...(host.cwd ? { cwd: host.cwd } : {}),
             },
             { title: host.name && host.name !== host.id ? host.name : undefined },
           );
@@ -15951,48 +16084,27 @@ function openSettingsModal(options = {}) {
         }
       });
       sshAddBtn?.addEventListener('click', async () => {
-        const host = (sshHostEl?.value || '').trim();
-        const user = (sshUserEl?.value || '').trim();
-        const portRaw = (sshPortEl?.value || '').trim();
-        const port = portRaw ? Number(portRaw) : 22;
-        const identityFile = (sshIdentityEl?.value || '').trim();
-        if (!host) {
-          if (sshHintEl) sshHintEl.textContent = '请填写主机地址。';
-          sshHostEl?.focus();
-          return;
-        }
-        if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$/.test(host)) {
-          if (sshHintEl) sshHintEl.textContent = '主机格式不合法（仅支持域名、IPv4 或 IPv6）。';
-          sshHostEl?.focus();
-          return;
-        }
-        if (user && !/^[A-Za-z0-9._-]{1,64}$/.test(user)) {
-          if (sshHintEl) sshHintEl.textContent = '用户名格式不合法。';
-          sshUserEl?.focus();
-          return;
-        }
-        if (!Number.isInteger(port) || port < 1 || port > 65535) {
-          if (sshHintEl) sshHintEl.textContent = '端口必须是 1–65535 的整数。';
-          sshPortEl?.focus();
-          return;
-        }
-        if (identityFile && !/^(\/|[A-Za-z]:[\\/])/.test(identityFile)) {
-          if (sshHintEl) sshHintEl.textContent = '私钥文件必须是绝对路径。';
-          sshIdentityEl?.focus();
-          return;
-        }
+        const remote = readSshForm(sshHintEl);
+        if (!remote) return;
         const existing = Array.isArray(state.settings.sshHosts) ? state.settings.sshHosts : [];
         const saved = await persist(
           {
             sshHosts: [
               ...existing,
-              { name: (sshNameEl?.value || '').trim(), user, host, port, identityFile },
+              {
+                name: (sshNameEl?.value || '').trim(),
+                user: remote.user,
+                host: remote.host,
+                port: remote.port,
+                identityFile: remote.identityFile,
+                ...(remote.cwd ? { cwd: remote.cwd } : {}),
+              },
             ],
           },
           '已添加 SSH 主机',
         );
         if (saved) {
-          for (const el of [sshNameEl, sshUserEl, sshHostEl, sshPortEl, sshIdentityEl]) {
+          for (const el of [sshNameEl, sshUserEl, sshHostEl, sshPortEl, sshIdentityEl, sshCwdEl]) {
             if (el) el.value = '';
           }
           if (sshHintEl) sshHintEl.textContent = '';
@@ -16000,29 +16112,42 @@ function openSettingsModal(options = {}) {
         }
       });
       dockerOpenBtn?.addEventListener('click', async () => {
-        const container = (dockerContainerEl?.value || '').trim();
-        if (!container) {
-          if (dockerHintEl) dockerHintEl.textContent = '请填写容器名或 ID。';
-          dockerContainerEl?.focus();
-          return;
-        }
-        if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(container)) {
-          if (dockerHintEl) dockerHintEl.textContent = '容器名格式不合法（仅支持字母、数字、_ . -）。';
-          dockerContainerEl?.focus();
-          return;
-        }
-        const pane = await spawnRemotePane(
-          {
-            kind: 'docker',
-            container,
-            shell: (dockerShellEl?.value || '').trim() || undefined,
-            user: (dockerUserEl?.value || '').trim() || undefined,
-            workdir: (dockerWorkdirEl?.value || '').trim() || undefined,
-          },
-          { title: `docker:${container}` },
-        );
+        const remote = readDockerForm(dockerHintEl);
+        if (!remote) return;
+        const pane = await spawnRemotePane(remote, { title: `docker:${remote.container}` });
         if (pane) closeModal({ restoreFocus: false });
         else if (dockerHintEl) dockerHintEl.textContent = '打开失败，请检查容器名与本机 Docker 是否可用。';
+      });
+      remoteWsListEl?.addEventListener('click', async (event) => {
+        const openBtn = event.target.closest('[data-remote-ws-open]');
+        if (openBtn) {
+          const workspace = remoteWorkspaces.find((item) => item.id === openBtn.dataset.remoteWsOpen);
+          if (!workspace) return;
+          const pane = await spawnRemotePane(workspace.remote, { title: workspace.name });
+          if (pane) closeModal({ restoreFocus: false });
+          return;
+        }
+        const removeBtn = event.target.closest('[data-remote-ws-remove]');
+        if (removeBtn) {
+          try {
+            const data = await apiFetch(`/api/remote-workspaces?id=${encodeURIComponent(removeBtn.dataset.remoteWsRemove)}`, { method: 'DELETE' });
+            remoteWorkspaces = Array.isArray(data.workspaces) ? data.workspaces : remoteWorkspaces;
+            renderRemoteWorkspaces();
+            if (remoteWsHintEl) remoteWsHintEl.textContent = '已删除远程工作区。';
+          } catch (error) {
+            if (remoteWsHintEl) remoteWsHintEl.textContent = `删除失败：${error?.message || '未知错误'}`;
+          }
+        }
+      });
+      remoteWsSaveSshBtn?.addEventListener('click', async () => {
+        const remote = readSshForm(remoteWsHintEl);
+        if (!remote) return;
+        await saveRemoteWorkspace((sshNameEl?.value || '').trim(), remote);
+      });
+      remoteWsSaveDockerBtn?.addEventListener('click', async () => {
+        const remote = readDockerForm(remoteWsHintEl);
+        if (!remote) return;
+        await saveRemoteWorkspace('', remote);
       });
       configExportBtn?.addEventListener('click', async () => {
         if (configHintEl) configHintEl.textContent = '正在导出…';

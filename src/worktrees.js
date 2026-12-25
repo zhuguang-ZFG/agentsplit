@@ -331,3 +331,46 @@ export async function removeWorktree(
     worktrees: after.worktrees,
   };
 }
+
+/**
+ * Prune stale Git worktree administration records whose target directories no
+ * longer exist. Live worktrees, branches and locked entries are never deleted.
+ * Uses `--expire now` so matching `git worktree list --porcelain` prunable
+ * entries can be cleaned immediately; callers can pass `dryRun` to preview.
+ */
+export async function pruneWorktrees(
+  rawPath,
+  { dryRun = false } = {},
+  { env = process.env, run = defaultRun } = {},
+) {
+  const { projectPath, gitRoot } = await requireGitRoot(rawPath);
+  const args = ['worktree', 'prune', '--verbose', '--expire', 'now'];
+  if (dryRun) args.push('--dry-run');
+  let result;
+  try {
+    result = await run(gitCommand(env), args, { env, cwd: gitRoot, timeout: 60000 });
+  } catch (err) {
+    throw httpError(400, `清理 Worktree 记录失败：${commandFailure(err)}`, 'GIT_FAILED');
+  }
+  const entries = `${result.stderr || ''}\n${result.stdout || ''}`
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, MAX_WORKTREES)
+    .map((line) => {
+      const match = /^(?:Would remove|Removing)\s+(.+?)(?::\s*(.*))?$/i.exec(line);
+      return match
+        ? { name: match[1], path: match[1], reason: match[2] || '' }
+        : { name: '', path: '', reason: line };
+    });
+  const after = dryRun ? null : await listWorktrees(projectPath, { env, run });
+  return {
+    projectPath,
+    gitRoot,
+    dryRun,
+    candidates: entries,
+    pruned: dryRun ? [] : entries,
+    count: entries.length,
+    worktrees: after ? after.worktrees : null,
+  };
+}

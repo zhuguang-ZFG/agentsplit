@@ -3,6 +3,15 @@ import path from 'node:path';
 import os from 'node:os';
 import { readClaudeSessions, readCodexHistory, claudeConfigDir, codexHomeDir } from './agent-sessions.js';
 import { parseSessionUsage } from './session-usage.js';
+import {
+  createUsageIndex,
+  createUsageSeenProbe,
+  USAGE_INDEX_MAX_KEYS_PER_ENTRY,
+  isUsageCacheReusable,
+  usageCacheKey,
+  usageDay,
+  usageRowsFromEvents,
+} from './usage-index.js';
 
 const MAX_SESSIONS = 80;
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -117,7 +126,13 @@ async function sessionTail(session, env, limit) {
       if (!stat.isFile()) return null;
       const buffer = Buffer.alloc(Math.min(stat.size, limit));
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, stat.size - buffer.length);
-      return { text: buffer.toString('utf8', 0, bytesRead), bytesRead, truncated: bytesRead < stat.size };
+      return {
+        text: buffer.toString('utf8', 0, bytesRead),
+        bytesRead,
+        truncated: bytesRead < stat.size,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+      };
     } finally { await handle.close(); }
   } catch { return null; }
 }
@@ -128,51 +143,68 @@ async function sessionPreview(session, env) {
   return parseConversation(tail.text).slice(-20).map((row) => row.text).join(' ').slice(0, 8000);
 }
 
-function usageDay(at) {
-  if (at == null) return '';
-  const d = new Date(at);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-async function projectUsage(sessions, env, res) {
+async function projectUsage(sessions, env, res, configDir) {
+  let store = configDir ? createUsageIndex(configDir) : null;
+  if (store) {
+    // The cache is an optimization: an unreadable index must never fail the request.
+    try { await store.load(); } catch { store = null; }
+  }
   const seen = new Set();
   const rows = [];
   let remaining = USAGE_SCAN_BYTES;
   let scanned = 0, truncated = 0, unreadable = 0;
   for (const session of sessions.slice(0, MAX_SESSIONS)) {
     if (remaining <= 0 || res.destroyed) break;
-    const tail = await sessionTail(session, env, Math.min(USAGE_FILE_BYTES, remaining));
+    const limit = Math.min(USAGE_FILE_BYTES, remaining);
+    const cacheKey = store ? usageCacheKey(session.tool, session.path) : '';
+    let cached = store ? store.index.entries[cacheKey] : null;
+    if (cached) {
+      let stat = null;
+      try { stat = await fs.stat(session.path); } catch { stat = null; }
+      const reusable = stat?.isFile()
+        && isUsageCacheReusable(cached, { tool: session.tool, size: stat.size, mtimeMs: stat.mtimeMs, limit })
+        // Claude replays are deduped across sessions: reuse only when no earlier session claimed a key.
+        && !cached.keys.some((key) => seen.has(key));
+      if (reusable) {
+        // Charge the bytes a live read would have consumed so budget accounting stays identical.
+        remaining -= Math.min(cached.size, limit);
+        scanned++;
+        if (cached.truncated) truncated++;
+        for (const key of cached.keys) seen.add(key);
+        for (const row of cached.rows) rows.push(row);
+        continue;
+      }
+    }
+    const tail = await sessionTail(session, env, limit);
     if (!tail) { unreadable++; continue; }
     remaining -= tail.bytesRead;
     scanned++;
     if (tail.truncated) truncated++;
+    const probe = createUsageSeenProbe(seen);
     // Aggregate before returning: no conversation, source paths or raw events in this response.
-    const groups = new Map();
-    for (const event of parseSessionUsage(session.tool, tail.text, { truncated: tail.truncated, seen })) {
-      const day = usageDay(event.at);
-      const key = `${day}:${event.model}`;
-      let row = groups.get(key);
-      if (!row) {
-        row = { tool: session.tool, id: session.sessionId, day, model: event.model,
-          input: 0, output: 0, cacheRead: 0, cacheWrite: 0, events: 0,
-          reportedUsd: 0, estimatedUsd: 0, reported: 0, estimated: 0 };
-        groups.set(key, row);
-      }
-      row.events++;
-      row.input += event.input;
-      row.output += event.output;
-      row.cacheRead += event.cacheRead;
-      row.cacheWrite += event.cacheWrite;
-      if (event.costUsd != null) {
-        const source = event.estimated ? 'estimated' : 'reported';
-        row[source]++;
-        row[`${source}Usd`] += event.costUsd;
-      }
+    const events = parseSessionUsage(session.tool, tail.text, { truncated: tail.truncated, seen: probe });
+    const fileRows = usageRowsFromEvents(session.tool, session.sessionId, events);
+    for (const row of fileRows) rows.push(row);
+    // Rows suppressed by an earlier session depend on scan order; keep the previous entry for those.
+    if (store && probe.skipped === 0 && probe.keys.length <= USAGE_INDEX_MAX_KEYS_PER_ENTRY) {
+      store.set(cacheKey, { tool: session.tool, size: tail.size, mtimeMs: tail.mtimeMs,
+        bytesRead: tail.bytesRead, truncated: tail.truncated, rows: fileRows, keys: probe.keys, updatedAt: 0 });
     }
-    for (const row of groups.values()) rows.push(row);
   }
-  return { rows, scanned, truncated, unreadable, limited: scanned + unreadable < sessions.length || sessions.length >= MAX_SESSIONS,
+  const usage = { rows, scanned, truncated, unreadable, limited: scanned + unreadable < sessions.length || sessions.length >= MAX_SESSIONS,
     today: usageDay(Date.now()) };
+  if (store && !res.destroyed) {
+    // Atomic, serialized and merged with concurrent writers; failures only skip the cache update.
+    try { await store.save(); } catch { /* usage reporting must still answer 200 */ }
+  }
+  return usage;
+}
+
+/** Collect aggregated usage rows for a project without requiring an HTTP response. */
+export async function collectProjectUsage(projectPath, env = process.env, { configDir, res = { destroyed: false } } = {}) {
+  const cwd = path.resolve(projectPath);
+  const indexed = await projectSessions(cwd, env);
+  return projectUsage(indexed, env, res, configDir);
 }
 
 function parseConversation(text) {
@@ -196,8 +228,7 @@ export async function handleSessionHistory({ pathname, method, url, req, res, en
   try { if (!(await fs.stat(cwd)).isDirectory()) throw new Error(); } catch { sendJson(res, 400, { error: '工程目录不可用' }); return true; }
   const endpoint = pathname.slice('/api/session-history'.length) || '/';
   if (endpoint === '/usage' && method === 'GET') {
-    const indexed = await projectSessions(cwd, env);
-    const usage = await projectUsage(indexed, env, res);
+    const usage = await collectProjectUsage(cwd, env, { configDir, res });
     if (!res.destroyed) sendJson(res, 200, usage);
     return true;
   }

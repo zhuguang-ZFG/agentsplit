@@ -48,7 +48,7 @@ function updateBudgetStatus(element, data, budget) {
   if (!data) { element.textContent = '已设置预算，等待读取用量。'; return; }
   element.textContent = periods.map(([period, limit, label]) =>
     budgetLine(label, limit, budgetTotals(data, data.today, period === 'month'))).join(' · ') +
-    '。按上报与估算费用合计，达到 80% 和 100% 时提醒，不会停止 Agent。';
+    '。按上报与估算费用合计，达到 80% 和 100% 时提醒；任务调度、并行对比和委派在 100% 时默认阻止，仅用户明确授权 overrideBudget 可例外。';
 }
 function evaluateBudget(ctx, data, budget, key) {
   const day = data.today;
@@ -177,6 +177,29 @@ export function openSessionUsage(ctx) {
       if (budget.day) budgetDay.value = budget.day;
       if (budget.month) budgetMonth.value = budget.month;
       let data;
+      const serverProjectPath = ctx.projectPath || projectKey;
+      (async () => {
+        try {
+          const saved = await apiFetch(`/api/project-budgets?path=${encodeURIComponent(serverProjectPath)}`);
+          if (controller.signal.aborted || !ctx.isCurrentProject()) return;
+          const serverDay = saved?.budget?.dayLimitUsd ?? null;
+          const serverMonth = saved?.budget?.monthLimitUsd ?? null;
+          if (serverDay || serverMonth) {
+            budget = { ...budget, day: serverDay, month: serverMonth };
+            writeBudget(projectKey, budget);
+            budgetDay.value = serverDay || '';
+            budgetMonth.value = serverMonth || '';
+            if (data) updateBudgetStatus(budgetStatus, data, budget);
+          } else if (budget.day || budget.month) {
+            await apiFetch('/api/project-budgets', {
+              method: 'PUT',
+              body: { projectPath: serverProjectPath, dayLimitUsd: budget.day, monthLimitUsd: budget.month },
+            }).catch(() => {});
+          }
+        } catch {
+          // Keep localStorage budgets when the server store is unavailable.
+        }
+      })();
       function render() {
         if (!data) return;
         updateBudgetStatus(budgetStatus, data, budget);
@@ -227,12 +250,21 @@ export function openSessionUsage(ctx) {
         if (!budgetDay.checkValidity() || !budgetMonth.checkValidity()) {
           ctx.showToast?.({ tone: 'error', title: '预算无效', text: '请输入正数，或清空输入以关闭。' }); return;
         }
+        try {
+          await apiFetch('/api/project-budgets', {
+            method: 'PUT',
+            body: { projectPath: serverProjectPath, dayLimitUsd: day, monthLimitUsd: month },
+          });
+        } catch (err) {
+          ctx.showToast?.({ tone: 'error', title: '预算保存失败', text: err?.message || '服务端预算存储不可用' });
+          return;
+        }
         const next = { ...readBudget(projectKey), day, month };
         if (!writeBudget(projectKey, next)) { ctx.showToast({ tone: 'error', title: '预算保存失败', text: '浏览器存储不可用。' }); return; }
         budget = next;
         updateBudgetStatus(budgetStatus, data, budget);
         await checkUsageBudget(ctx, data);
-        ctx.showToast?.({ title: day || month ? '预算已保存' : '预算提醒已关闭' });
+        ctx.showToast?.({ title: day || month ? '预算已保存并启用调度护栏' : '预算已关闭' });
       });
       modal.querySelector('#su-history').addEventListener('click', () => openSessionHistory(ctx));
       breakdown.addEventListener('click', (event) => {

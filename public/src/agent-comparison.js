@@ -4,6 +4,19 @@ import { comparisonTarget, isAvailableAgent, matchesComparisonPane, matchesTarge
 const MAX_PROMPT = 6000;
 const MAX_HISTORY = 8;
 const comparisons = new Map();
+const archiveWrites = new Map();
+
+// Queue archive writes per project so rapid mutations cannot interleave on disk.
+function queueArchiveWrite(key, task) {
+  const previous = archiveWrites.get(key) || Promise.resolve();
+  const next = previous.then(task, task);
+  const settled = next.then(() => {}, () => {});
+  archiveWrites.set(key, settled);
+  settled.then(() => {
+    if (archiveWrites.get(key) === settled) archiveWrites.delete(key);
+  });
+  return next;
+}
 
 function elapsed(ms) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -81,9 +94,13 @@ export function openAgentComparison(ctx, brief = '') {
       <button class="btn" type="button" data-ac-usage>刷新会话用量</button><button class="btn btn-ghost" type="button" data-ac-clear>清除本工程记录</button></div>`;
   let timer, active;
   let sending = false;
+  let archiveTimer = null;
+  let persistArchive = () => {};
   ctx.openModal({ html, onBeforeClose: () => !sending, onClose() {
     clearInterval(timer);
+    clearTimeout(archiveTimer);
     if (active) { sample(ctx, active); freeze(active); }
+    persistArchive();
   }, onMount(modal) {
     const $ = (selector) => modal.querySelector(selector);
     const targets = $('[data-ac-targets]');
@@ -98,6 +115,46 @@ export function openAgentComparison(ctx, brief = '') {
     const clear = $('[data-ac-clear]');
     let candidates = [], pending = null;
     prompt.value = brief;
+
+    function archivePayload() {
+      return records.map((record) => ({
+        id: record.id, at: record.at, updatedAt: Date.now(), prompt: record.prompt,
+        panes: record.panes.map((item) => ({
+          name: item.name, target: item.target, session: item.session,
+          output: item.output, usage: item.usage, stopped: item.stopped,
+        })),
+      }));
+    }
+    persistArchive = () => {
+      clearTimeout(archiveTimer);
+      archiveTimer = null;
+      const projectPath = ctx.projectPath;
+      const payload = archivePayload();
+      return queueArchiveWrite(key, async () => {
+        try {
+          await ctx.apiFetch('/api/agent-comparison/archive', { method: 'PUT', body: { projectPath, records: payload } });
+        } catch (error) {
+          if (modal.isConnected && ctx.isCurrentProject()) status.textContent = `对比记录未能写入归档：${error.message}`;
+        }
+      });
+    };
+    function scheduleArchive() {
+      if (archiveTimer) return;
+      archiveTimer = setTimeout(() => {
+        archiveTimer = null;
+        persistArchive();
+      }, 2000);
+    }
+    function clearArchive() {
+      const projectPath = ctx.projectPath;
+      return queueArchiveWrite(key, async () => {
+        try {
+          await ctx.apiFetch(`/api/agent-comparison/archive?projectPath=${encodeURIComponent(projectPath)}`, { method: 'DELETE' });
+        } catch (error) {
+          if (modal.isConnected && ctx.isCurrentProject()) status.textContent = `未能清除对比归档：${error.message}`;
+        }
+      });
+    }
 
     function invalidate() {
       pending = null;
@@ -124,13 +181,37 @@ export function openAgentComparison(ctx, brief = '') {
           <h4>${ctx.esc(item.name)} <small>${ctx.esc(item.target.id)}</small></h4>
           <div class="ac-meta">${item.stopped ? '已冻结' : '已派发'} · ${elapsed((item.stopped || Date.now()) - record.at)}</div>
           <pre>${ctx.esc(item.output || '暂无新输出')}</pre><div class="ac-usage">${ctx.esc(item.usage || '会话用量未知')}</div>
-          ${item.stopped ? '' : `<button class="btn btn-ghost" type="button" data-ac-finish="${i}">完成 / 冻结</button>`}
+          ${item.stopped || !active ? '' : `<button class="btn btn-ghost" type="button" data-ac-finish="${i}">完成 / 冻结</button>`}
         </article>`).join('')}</div></section>`).join('');
+    }
+    async function loadArchive() {
+      try {
+        const data = await ctx.apiFetch(`/api/agent-comparison/archive?projectPath=${encodeURIComponent(ctx.projectPath)}&limit=${MAX_HISTORY}`);
+        if (!modal.isConnected || !ctx.isCurrentProject() || active || sending) return;
+        const archived = Array.isArray(data?.records) ? data.records : [];
+        if (!archived.length) return;
+        // Keep newer local rounds whose archive write may still be in flight;
+        // archived copies only fill gaps and never overwrite live local state.
+        const merged = [...records];
+        for (const record of archived) {
+          if (merged.some((item) => item.id === record.id)) continue;
+          for (const item of record.panes || []) item.stopped ||= record.updatedAt || record.at || Date.now();
+          merged.push(record);
+        }
+        merged.sort((a, b) => (b.at || 0) - (a.at || 0) || (b.updatedAt || 0) - (a.updatedAt || 0));
+        records.length = 0;
+        for (const record of merged.slice(0, MAX_HISTORY)) records.push(record);
+        comparisons.set(key, records);
+        renderHistory();
+      } catch (error) {
+        if (modal.isConnected && ctx.isCurrentProject()) status.textContent = `读取对比归档失败，使用当前窗口记录：${error.message}`;
+      }
     }
     function refresh() {
       if (!active || !modal.isConnected) { clearInterval(timer); return; }
       const previousSessions = active.panes.map((item) => item.session);
       sample(ctx, active);
+      scheduleArchive();
       const columns = history.querySelectorAll('.ac-record:first-child .ac-pane');
       active.panes.forEach((item, i) => {
         const column = columns[i];
@@ -167,14 +248,18 @@ export function openAgentComparison(ctx, brief = '') {
       item.stopped = Date.now();
       item.boundary = '';
       refresh();
+      persistArchive();
       if (!active && item.session) loadUsage();
     });
     clear.addEventListener('click', () => {
       clearInterval(timer);
+      clearTimeout(archiveTimer);
+      archiveTimer = null;
       active = null;
       records.length = 0;
       comparisons.delete(key);
       renderHistory();
+      clearArchive();
       status.textContent = '已清除本工程的对比记录。';
     });
     usage.addEventListener('click', loadUsage);
@@ -219,6 +304,7 @@ export function openAgentComparison(ctx, brief = '') {
           if (records.length > MAX_HISTORY) records.pop();
           comparisons.set(key, records);
           renderHistory();
+          persistArchive();
           timer = setInterval(refresh, 1000);
           if (active.panes.some((item) => item.session)) loadUsage();
         }
@@ -232,5 +318,6 @@ export function openAgentComparison(ctx, brief = '') {
     });
     loadTargets();
     renderHistory();
+    loadArchive();
   } });
 }

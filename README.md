@@ -124,7 +124,7 @@ npm run release -- --build --publish            # 本地直接创建正式 Relea
 - **窗格与布局**：横 / 竖分屏、拖动分隔条（双击等分、聚焦后方向键微调）、拖动把手重排或拖到中央交换、最大化、等分、重命名、重启、关闭；单窗格广播输入；窗格标题栏实时显示进程树 CPU / 内存（约每 8–20 秒，窗口失焦后更低频）；多客户端显示「协作 N」与输入活跃窗格；标题栏锁按钮 / 右键菜单 / 命令面板可切换「锁定窗格输入」（锁定后服务端与前端都会拒绝键盘输入和粘贴，适合只读观察或多人协作防误触），多客户端下由最近输入的客户端持有 PTY 尺寸所有权，其他客户端 resize 会被忽略，断线后自动释放。
 - **搜索与导出**：窗格搜索支持区分大小写、全词、正则、最近 10 条历史、5000+ 高亮提示、新输出到达时自动刷新且保持滚动位置；命令面板「在所有窗格中搜索」跨窗格搜索并跳转；可导出 `.log`、保留 ANSI 颜色的独立 HTML、可播放 / 暂停 / 拖动的回放 HTML（每窗格 1 秒采样，最多 300 帧 / 2 MB）以及导出搜索结果匹配行。
 - **输入增强**：命令片段库保存在 `<AGENTSPLIT_HOME>/snippets.json`，命令面板可搜索、插入或执行；桌面版支持拖放文件插入按 Shell 转义的路径、剪贴板截图保存为 PNG 并插入路径（≤ 8 MB）、点击终端里的 `file:line:col` / `file://` 链接（优先 VS Code / Cursor `--goto` 或 CLion `--line/--column`，否则系统默认程序打开）。
-- **远程终端**：设置中心「远程终端」可保存 SSH 主机（名称 / 用户 / 主机 / 端口 / 私钥绝对路径）并一键打开 SSH 窗格，或填写 Docker 容器名与可选 shell、用户、工作目录打开容器窗格；服务端逐项校验后以参数数组直接启动 `ssh -t` / `docker exec -it`（不经 shell 拼接），远程窗格持久化 `remote` 元数据并显示在标题与元数据中；`AGENTSPLIT_SSH` / `AGENTSPLIT_DOCKER` 可覆盖可执行文件，`AGENTSPLIT_MAGPIE_PLATFORM` / `AGENTSPLIT_MAGPIE_ARCH` 或 `fetch:magpie --platform --arch` 可指定拉取目标架构。
+- **远程终端**：设置中心「远程终端」可保存 SSH 主机（名称 / 用户 / 主机 / 端口 / 私钥绝对路径 / 可选远程目录）并一键打开 SSH 窗格，或填写 Docker 容器名与可选 shell、用户、工作目录打开容器窗格；还可把 SSH 或 Docker 配置保存为「远程开发工作区」，通过 `GET/POST/DELETE /api/remote-workspaces` 或 MCP `remote_workspaces` 管理。SSH 远程目录以 POSIX 单引号安全转义后作为远端命令传入，服务端逐项校验后以参数数组直接启动 `ssh -t` / `docker exec -it`（不经本地 shell 拼接），远程窗格持久化 `remote` 元数据并显示在标题与元数据中；`AGENTSPLIT_SSH` / `AGENTSPLIT_DOCKER` 可覆盖可执行文件，`AGENTSPLIT_MAGPIE_PLATFORM` / `AGENTSPLIT_MAGPIE_ARCH` 或 `fetch:magpie --platform --arch` 可指定拉取目标架构。
 - **轻量文件编辑器**：应用内预览 / 编辑带行号、目标行定位、sha256 冲突检测、重新加载磁盘版本 / 强制保存、转入外部编辑器；支持撤销 / 重做（`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`，连续输入合并为一步，最多 64 步 / 4 MB 历史），未保存退出需要二次确认。
 
 ### Agent 识别、启动与适配
@@ -166,7 +166,7 @@ npm run release -- --build --publish            # 本地直接创建正式 Relea
 - **会话持久化守护**：服务端可作为后台守护运行（`bin/agentsplit-daemon.js`），关闭窗口后窗格与 Magpie 继续存活，重新打开自动连接并回放；桌面版每 10 秒检查守护 `/healthz`，异常自动拉起并重载窗口。设置中心可开启「重启 / 自动更新后恢复窗格最近输出」（默认关闭）：保存各窗格主屏幕最近最多 1000 行（≤192 KB 字符）到 `<AGENTSPLIT_HOME>/pane-history/<窗格ID>.json`，恢复时校验版本 / 窗格 ID / cwd 并写入回放缓冲与服务端镜像，附「上次会话输出已恢复」标记；关闭窗格、彻底退出或关闭开关会清理历史。
 - **布局模板**：顶栏「窗格」菜单 → 布局模板把当前分屏布局、各窗格智能体、目录与 Shell 启动命令保存到 `<AGENTSPLIT_HOME>/templates.json`；应用时可选择替换当前窗格（确认后重建，失败尽量恢复原布局）或追加到现有布局（按叶数比例合并，受每工程最多 6 个窗格限制；应用前校验智能体已安装）。
 - **命令面板与快捷键**：`Ctrl+Shift+P` 打开命令面板，支持关键词过滤与键盘操作，空查询时优先展示最近执行过的命令并标注「最近」（本机记录最近 6 条），覆盖新建窗格、窗格切换 / 关闭 / 重启 / 最大化、导出、片段、恢复工程窗格、切换工程、运行脚本、模板、GitHub / Git / Magpie、设置、帮助、广播、搜索与检查更新等；设置中心「快捷键」可修改全部应用内快捷键（修饰键组合校验、冲突提示、恢复默认、`settings.json` 持久化，终端聚焦时同样生效）。
-- **系统通知与设置中心**：等待输入 / 空闲切换、Shell 命令完成 / 失败通知（可仅失焦通知、关闭系统提示音、配置长命令阈值；失败命令立即通知，成功命令达到阈值后通知）；点击通知显示窗口并聚焦对应窗格；**Webhook 推送**（等待输入 / 任务完成 / 窗格退出，支持飞书 / 钉钉 / Slack / ntfy / 通用 JSON 自动识别格式，可发送测试；仅允许 https，本机回环可用 http，拦截云元数据地址与内嵌凭据，串行队列 + 去重 + 最小发送间隔，不跟随重定向）；设置中心集中管理外观（浅色 / 深色 / 跟随系统）、终端外观、通知与 Webhook、远程终端（SSH 主机 / Docker）、快捷键、Shell 自动集成、窗格异常自动重启（仅非零退出码，连续 3 次后停止）、Magpie 自动启动、配置备份、后台守护状态与更新；所有弹窗支持 `Esc` 关闭与 `Tab` 焦点循环。
+- **系统通知与设置中心**：等待输入 / 空闲切换、Shell 命令完成 / 失败通知（可仅失焦通知、关闭系统提示音、配置长命令阈值；失败命令立即通知，成功命令达到阈值后通知）；点击通知显示窗口并聚焦对应窗格；**Webhook 推送**（等待输入 / 任务完成 / 窗格退出，支持飞书 / 钉钉 / Slack / ntfy / 通用 JSON 自动识别格式，可发送测试；仅允许 https，本机回环可用 http，拦截云元数据地址与内嵌凭据，串行队列 + 去重 + 最小发送间隔，不跟随重定向；失败事件写入 `<AGENTSPLIT_HOME>/webhook-outbox.json` 自动指数退避重试，默认 5 次后 dead-letter，可通过 `GET/POST /api/webhook/outbox` 或 MCP `webhook_outbox` 查看、立即重试、重试单条或清理 dead-letter，队列不保存 URL/令牌）；设置中心集中管理外观（浅色 / 深色 / 跟随系统）、终端外观、通知与 Webhook、远程终端（SSH 主机 / Docker / 远程开发工作区）、快捷键、Shell 自动集成、窗格异常自动重启（仅非零退出码，连续 3 次后停止）、Magpie 自动启动、配置备份、后台守护状态与更新；所有弹窗支持 `Esc` 关闭与 `Tab` 焦点循环。
 - **配置备份**：设置中心「配置备份」可导出设置、命令片段与布局模板为 JSON（导出时自动剔除 `settings.webhookUrl` 等令牌并记录 `redacted`）；导入支持合并（默认，保留现有条目）或替换模式，服务端逐项校验 `settings` / `snippets` / `templates` 并统计忽略的无效条目，导入的备份不含 Webhook URL 时保留本机已配置的 Webhook。
 - **系统托盘**：关闭主窗口默认隐藏到托盘；托盘菜单显示当前工程与窗格 / 工作 / 等待输入数量，支持显示主窗口、新建智能体 / 窗格、打开命令面板、选择 / 切换最近工程、设置、Magpie 管理与退出。
 - **窗口与缩放**：50%–200% 原生缩放、全屏、始终置顶、移动到下一显示器、回到主屏居中与可选全局快捷键（`Ctrl+Alt+↑/↓` 缩放、`Ctrl+Alt+0` 重置、`Ctrl+Alt+F` 全屏、`Ctrl+Alt+T` 置顶）；状态保存到 `<AGENTSPLIT_HOME>/window-state.json`。详见 [窗口与缩放](#窗口与缩放)。
@@ -179,18 +179,18 @@ npm run release -- --build --publish            # 本地直接创建正式 Relea
 
 - **待处理中心**：点击侧栏状态汇总可查看所有工程中等待输入、需要审批或登录的窗格，以及明确上报的执行错误、非零退出和带命令标记的 Shell 失败。可按失败优先或等待时长排序、搜索、稍后提醒、忽略或标为已处理。`Ctrl+Shift+Y` 跳转到下一个待处理窗格，可在设置里改键。状态解除后自动移出；记录与提醒仅在本窗口生效，最多保留 80 条记录。标记已处理不会发送任何输入，也不代表任务成功。
 - **终端错误诊断**：从待处理中心的失败项点「诊断」，或直接选择当前工程的窗格。应用在本机从最近 16000 字符中提取报错和相邻行，提示文件位置、权限、网络或构建等排查方向。可编辑摘要后创建任务或预览交接。常见密钥会尝试隐藏，分享前仍请检查；刷新会重新生成摘要，不会执行命令或标记已处理。
-- **工程用量统计**：查看当前工程本机 Claude、Codex、Pi 和 OMP 会话的输入、输出、缓存读写和费用。按时间和工具筛选，按模型、工具、日期或会话汇总；点击会话 ID 可打开原会话。日期按服务所在机器的本地时间统计，无日期的记录只计入「全部采样」。从最近索引到的会话中最多取 80 个，每份取末尾 2 MiB，合计最多 32 MiB。费用只展示记录中提供的上报值和估算值，不按模型名推算；缺失用「—」标出，统计不能替代账单。
-- **工程预算**：在用量统计中按工程设置每日、每月美元预算，留空关闭。可见窗口定期检查本机采样的已上报及估算费用；达到 80% 和 100% 时提醒。预算与提醒记录保存在本机浏览器中，不会阻止 Agent 继续工作。
+- **工程用量统计**：查看当前工程本机 Claude、Codex、Pi 和 OMP 会话的输入、输出、缓存读写和费用。按时间和工具筛选，按模型、工具、日期或会话汇总；点击会话 ID 可打开原会话。日期按服务所在机器的本地时间统计，无日期的记录只计入「全部采样」。从最近索引到的会话中最多取 80 个，每份取末尾 2 MiB，合计最多 32 MiB；未变化文件复用 `<AGENTSPLIT_HOME>/session-usage-index.json` 增量缓存（按工具+路径哈希、size/mtime/读取窗口校验，损坏隔离）。费用只展示记录中提供的上报值和估算值，不按模型名推算；缺失用「—」标出，统计不能替代账单。
+- **工程预算**：在用量统计中按工程设置每日、每月美元预算，留空关闭；预算通过 `GET/PUT/DELETE /api/project-budgets`、`GET /api/project-budgets/check` 或 MCP `project_budget` 保存在服务端 `<AGENTSPLIT_HOME>/project-budgets.json`（首次打开会迁移浏览器中的旧预算）。达到 80% 提醒；达到 100% 时任务调度、并行对比与 `delegate_prompt` 默认返回 `409 BUDGET_EXCEEDED`，只有用户明确授权 `overrideBudget=true` 才可继续。
 - **会话历史与交接**：选择当前工程的会话，整理目标、进展、失败原因和下一步。可收藏、标记、导出 Markdown、创建任务，也可从正在运行的窗格提取最近输出。交接前核对文本与目标 Agent，特别是路径、密钥和私人信息。预览不会执行命令；目标锁定或正在向多个窗格广播时，请先解除锁定或关闭广播。
 - **任务看板**：为任务填写目标、依赖、优先级和验收标准，关联分支、Issue、会话或窗格。可跳到执行窗格、查看关联检查点，或预览任务后发送给 Agent。默认不附带原始日志；需要时，先在详情核对最近输出，再点「附上以上输出预览」。任务状态由用户管理，终端空闲不等于验收通过。
-- **审阅闭环**：在任务变更审阅中回写摘要与 P0–P3 问题清单，按问题创建修复任务。修复完成后逐项选择「通过复审」或「退回修复」，可分别填写验证证据或退回意见，留空使用本轮摘要。退回会重新打开对应的修复任务，通过才关闭问题。刷新或创建另一项修复任务时保留未变更的复审草稿；修复任务有变动则需重新核对。任务详情可翻查全部轮次、筛选未关闭问题并展开每次复审记录。交接预览优先列出跨轮次未关闭的问题，超长内容仍受预览长度限制。结果只写入本地任务记录，不自动修改文件。
+- **审阅闭环**：在任务变更审阅中回写摘要与 P0–P3 问题清单，按问题创建修复任务。修复完成后逐项选择「通过复审」或「退回修复」，可分别填写验证证据或退回意见，留空使用本轮摘要。退回会重新打开对应的修复任务，通过才关闭问题。刷新或创建另一项修复任务时保留未变更的复审草稿；修复任务有变动则需重新核对。任务详情可翻查全部轮次、筛选未关闭问题并展开每次复审记录。交接预览优先列出跨轮次未关闭的问题，超长内容仍受预览长度限制。结果只写入本地任务记录，不自动修改文件。Agent 可通过 MCP `record_task_review`（默认自动创建修复任务）、`create_task_fix`、`recheck_task_findings`、`list_task_findings` 自洽完成审阅闭环。
 - **依赖追踪**：在任务看板筛选「等待前置（按优先级）」，查看尚有前置任务未完成的待办，与手动标记的「受阻」分开。点击详情中的前置或后续任务，可沿依赖关系跨工程查看，不改变看板筛选。「完成本项即可开工」表示该后续待办只差当前任务。前置任务全部完成后提醒，不自动开工。
 - **多 Agent 任务调度中心**：从看板「任务调度」或命令面板打开，按当前工程或全部工程选择 1–6 项可开工待办，每个工作区一项。预览会核对占用、分支、指定会话及空闲 Agent，确认时再查一次；看板或目标变化时需重新预览。默认只关联窗格并改为进行中。勾选发送后，请逐项核对单行提示（每项最多 6,000 字符）和目标窗格，确认后才写入并按回车。整批分配先保存，终端写入不能回滚；若某项未写入，请先检查对应窗格，避免重复发送。
 - **调度执行监控**：按工程或批次查看窗格状态与每项任务的调度回执。只关联、已写入、跳过、写入失败和结果未确认分开显示。关闭窗口后可在看板或监控中再查；早期批次没有回执。用「写入异常 / 未确认」筛选需核对的窗格。已写入不代表 Agent 已执行，空闲不代表验收通过；结果不明时请先核对，系统不会自动重发。
 - **独立工作区**：新建或编辑任务时勾选「分配独立 Worktree」并填写分支，保存后可打开独立目录。已有本地分支会直接检出，新分支默认基于 HEAD。分配会取消原窗格关联；解除关联或删除任务均不会删除分支或目录。
 - **开工建议**：在看板筛选「可开工（按优先级）」，查看没有未完成依赖的待办。打开详情核对工作区和分支；其他进行中或受阻任务占用目录时，优先建议独立 Worktree。仅推荐同目录、未锁定的本地空闲 Agent，保留指定会话，优先原关联窗格和指定 Agent。点击「关联并开工」才保存关联并改为进行中，不会发送内容；再点「预览发送」核对任务。
 - **交叉审阅**：从任务详情、完成提醒或「工作区变更审阅」选择最多 12 项暂存区和工作区差异；未跟踪、疑似敏感文件需单独允许。只审阅当前目录未提交的变更，不推断作者。交接前可核对任务目标、验收标准和实际发送内容，排除任务关联的执行窗格。只读是给 Agent 的指令，不是文件系统权限限制。
-- **并行 Agent 对比**：在任务详情或「并行 Agent 对比」选择 2–6 个本地空闲 Agent，先预览，再确认发送同一行提示和回车。请核对各自工作目录，避免同时改写同一文件。记录只保留在当前窗口，每个工程最近 8 轮；可手动冻结输出和耗时，或刷新会话采样总用量。关闭面板或开始下一轮会冻结当前结果，不会停止 Agent，也不会自动合并。
+- **并行 Agent 对比**：在任务详情或「并行 Agent 对比」选择 2–6 个本地空闲 Agent，先预览，再确认发送同一行提示和回车。请核对各自工作目录，避免同时改写同一文件。记录自动持久化到 `<AGENTSPLIT_HOME>/agent-comparison.json`（每个工程最近 8 轮），重新打开窗口自动恢复；可手动冻结输出和耗时，或刷新会话采样总用量。关闭面板或开始下一轮会冻结当前结果，不会停止 Agent，也不会自动合并。`delegate_prompt` 的委派结果自动写入 `<AGENTSPLIT_HOME>/delegation-archive.json`（每工程最多 100 条），可通过 MCP `delegation_history` 或 `/api/delegation-archive` 查看/清除。
 - **开发检查点**：在 Git 工作区保存具名快照，恢复前核对文件清单与差异。先暂停相关 Agent 的写入，确认后再恢复选中的文件；检查点不代替提交或异地备份。工作区快照可能包含未跟踪文件的敏感内容，请保护本机配置目录。
 - **文件冲突预警**：对照同一仓库各 Worktree 的修改。当前工程有多个本地 Agent 时，前台窗口还会定期检查重叠文件。重叠是人工核对的线索，不等于 Git 一定会冲突；同一目录的写入者不能靠文件变更确定。
 - **Worktree 合并预检**：选定来源与目标工作区，检查两侧独有提交、来源变更、冲突文件和未提交内容。仅预演本地分支的提交，不拉取、不合并。分叉分支需要 Git 支持 `merge-tree --write-tree`，使用默认策略且不加载自定义合并驱动。未提交的修改不参与预演；实际合并前请刷新并核对两侧状态。
@@ -315,7 +315,7 @@ npm run release -- --build --publish            # 本地直接创建正式 Relea
 - `skip_state_update` 规则（如 transcript viewer）保持上一状态。
 - **不猜测**：没有清单的 agent 显示「已识别」；清单无规则命中时显示「空闲（兜底）」，不误报等待输入。
 - 服务端还会代答 OSC 10/11 前景色/背景色查询（xterm.js 不应答），帮助 TUI 正确选择深色主题。
-- **OSC 7501 自报状态**：程序输出 `ESC ] 7501;state=...` 报告自身状态，`app` 命中内置 agent id/命令/别名时直接确定身份与状态（`done` 映射为空闲并在提示中标注「已完成」、`error` 标注「失败」）；收到 `ESC ] 7501;?` 时回复支持的状态/阻塞类型列表；新 Shell 提示符（OSC 133 A）清除瞬态 `working / blocked / idle`，`done / error` 保留到被新报告替换或 `clear`，进程退出时清除。
+- **OSC 7501 自报状态**：程序输出 `ESC ] 7501;state=...` 报告自身状态，`app` 命中内置 agent id/命令/别名时直接确定身份与状态（`done` 映射为空闲并在提示中标注「已完成」、`error` 标注「失败」）；支持带合法 `id` 的子记录（最多 16 条，通过窗格元数据 `programStatusChildren` 与 MCP `list_panes` 暴露，不覆盖根状态）；收到 `ESC ] 7501;?` 时回复支持的状态/阻塞类型列表；新 Shell 提示符（OSC 133 A）清除瞬态 `working / blocked / idle` 及子记录，`done / error` 保留到被新报告替换或 `clear`，进程退出时清除。
 
 ### 扩展状态通道（Pi / Oh My Pi）
 
@@ -576,7 +576,13 @@ flowchart LR
 | `POST` | `/api/embit/test` | `{ path }`：按 Embit `model test` 语义对已配置端点执行只读 `/models` 检查（禁止重定向、1 MiB 响应上限、超时与 Key 脱敏） |
 | `GET` | `/api/embit/status?path=` | Embit 专项就绪检查：解析 shim 后的安装根、版本/引擎与运行时布局（`runtime/embit` / `runtime/kimi-code`）、工程配置/初始化、模型完整性与 `launchReady`、凭据来源（环境变量/Windows DPAPI/本地明文）、ESP-IDF/CMake 工程名与目标芯片、MCP 桥、网关摘要、`EMBIT_MODEL`/`EMBIT_BASE_URL` 配对与配置目录 |
 | `GET` | `/api/omp/status?path=` / `/api/pi/status?path=` | Oh My Pi / Pi 就绪检查：版本、配置目录/Profile、工程配置、模型角色/默认思考等级/主题、Provider、扩展/MCP/LSP/技能/Agents/hooks、状态通道模式、Herdr/AgentSplit 扩展、凭据数量（Pi）、是否主目录 |
-| `POST` | `/api/panes` | `{ adapterId?, cwd?, projectPath?, cols?, rows?, title?, shellProfileId?, initialCommand?, resumeSession?, remote? }`；`remote` 为 `{ kind: "ssh", host, user?, port?, identityFile? }` 或 `{ kind: "docker", container, shell?, user?, workdir? }`（仅 Shell 窗格，参数逐项校验，非法返回 `400 INVALID_REMOTE`）；每个 `projectPath` 最多 6 个窗格、全局最多 24 个，超过返回 409 `MAX_PANES`；未提供 `projectPath` 时保持旧版全局 6 窗格限制 |
+| `GET` / `POST` / `DELETE` | `/api/remote-workspaces` | 远程开发工作区：`GET` 列表；`POST` `{ name?, remote: { kind: "ssh", host, user?, port?, identityFile?, cwd? } | { kind: "docker", container, shell?, user?, workdir? } }` 保存/更新；`DELETE ?id=` 或 `/api/remote-workspaces/:id` 删除；保存在 `<AGENTSPLIT_HOME>/remote-workspaces.json` |
+| `GET` / `PUT` / `DELETE` | `/api/project-budgets`，`GET /api/project-budgets/check?path=` | 工程每日/每月 USD 预算：`GET` 读取，`PUT` `{ projectPath, dayLimitUsd, monthLimitUsd }` 保存（0 或空关闭），`DELETE ?path=` 清除，`check` 返回当前用量是否达到 80% / 100% 或超出；调度、对比、委派在 100% 时返回 `409 BUDGET_EXCEEDED`，仅显式 `overrideBudget: true` 例外 |
+| `GET` / `PUT` / `DELETE` | `/api/agent-comparison/archive?projectPath=` | 并行 Agent 对比轮次持久化（每工程最近 8 轮，单条 ≤128 KiB，输出上限 20k，损坏文件自动隔离） |
+| `GET` / `POST` / `DELETE` | `/api/delegation-archive?projectPath=` | `delegate_prompt` 结果自动归档（每工程 ≤100 条、全局 ≤500 条，输出上限 20k，损坏隔离） |
+| `GET` / `POST` | `/api/webhook/outbox` | Webhook 持久化重试队列：`GET` 查看；`POST { action: "drain" | "retry" | "purge-dead", id? }` 立即重试、复活单条或清理 dead-letter；队列不保存 URL/令牌 |
+| `POST` | `/api/git/worktrees/prune` | `{ path, dryRun? }`：清理目标目录已不存在的 Git worktree 管理记录；保留现有 worktree、分支与锁定项 |
+| `POST` | `/api/panes` | `{ adapterId?, cwd?, projectPath?, cols?, rows?, title?, shellProfileId?, initialCommand?, resumeSession?, remote? }`；`remote` 为 `{ kind: "ssh", host, user?, port?, identityFile?, cwd? }` 或 `{ kind: "docker", container, shell?, user?, workdir? }`（仅 Shell 窗格，参数逐项校验，非法返回 `400 INVALID_REMOTE`）；每个 `projectPath` 最多 6 个窗格、全局最多 24 个，超过返回 409 `MAX_PANES`；未提供 `projectPath` 时保持旧版全局 6 窗格限制 |
 | `GET` | `/api/panes/:id/screen?lines=` | 从最后一行非空输出往前读窗格镜像（回滚 + 可见行，`lines` 默认 120、上限 2000，正文内空行计数）。返回 `{ paneId, text, totalLines, truncated, pane }`；`totalLines` 是原缓冲区行数，末尾空行不占读取额度。 |
 | `POST` | `/api/panes/:id/input` | `{ data, submit? }`：向窗格 PTY 写入原始输入（1–100000 字符；`submit: true` 追加回车 `\r`），输入锁定返回 `409 INPUT_LOCKED`、已停止返回 `409 PANE_NOT_RUNNING`；返回 `{ ok, paneId, bytes }` |
 | `POST` | `/api/panes/:id/restart` | 重启窗格（同一 ID，重置终端） |
@@ -665,7 +671,7 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 - 内置状态扩展：完整模式覆盖 session/agent start/end、UI prompt、工具审批、ask、permissions:ui_prompt/decision、可重试错误与会话路径/ID；桥接模式转发 `herdr:blocked`；启动命令注入/全局安装两种路径，验证 Pi `--session` / `--session-id` 与 OMP `--resume` / `--session-id` 恢复参数。
 - 应用重启恢复：`panes.json` 写入与读取、窗格 ID/标题/目录/会话引用恢复、服务重启后自动重建 Shell 窗格（集成测试）；全局扩展仅写入已存在的 Pi/OMP 扩展目录、不修改配置，禁用开关生效。
 - OscScanner：OSC 52 写入/读取的 BEL/ST 终止、分块拼接、base64/Unicode、超过 8 KiB 的大负载，以及其他 selection、空/非法/超限负载忽略；WebSocket `clipboard-read` 广播与 `clipboard-reply` 写回协议集成测试。
-- OSC 7501 程序状态：root report 解析（state/app/kind/progress/base64 title+msg）、clear、feature-detection 回复、非法/超限/非 root id 丢弃、bidi 控制符清理、跨 chunk 扫描，以及 PaneManager 状态覆盖/通知消息/Shell 提示符与 clear 清理。
+- OSC 7501 程序状态：root report 与子记录解析（state/app/kind/progress/base64 title+msg/id）、clear、feature-detection 回复、非法/超限 id 丢弃、bidi 控制符清理、跨 chunk 扫描，以及 PaneManager 状态覆盖/通知消息/Shell 提示符与 clear 清理、子记录隔离与元数据暴露。
 - Kitty 图形桥接：直接 PNG/RGB/RGBA、zlib 压缩、分块与跨 chunk 的 ESC/ST、存储/放置/查询/删除、错误与静默模式、非 Kitty APC 透传，以及 `PaneManager` 输出管线将 APC 转换为 IIP 并写入回放缓冲。
 - 终端插件资源：`xterm.js` 与 6 个 `@xterm/addon-*` 脚本（fit/webgl/search/web-links/unicode11/image）均通过 `/vendor/` 正确提供。
 - 布局：1–6 窗格默认布局、分屏/删除折叠、新增窗格与拖动重排时的路径比例均衡、损坏 prefs 恢复、比例钳制。
@@ -729,8 +735,8 @@ npm run test:a11y         # Electron 截图基线（1365/860/680/520；tests/ui-
 - 内置状态扩展默认安装到已存在的 Pi/OMP 全局扩展目录，手动在 Shell 中运行也会生效；若设置 `AGENTSPLIT_INSTALL_EXTENSIONS=0`、启动时对应 agent 配置目录尚不存在，或用户以 `--no-extensions` 启动 agent，则回退到已有 herdr 扩展/屏幕规则（Oh My Pi 无内置屏幕清单时仅识别身份）。真实 Pi TUI 的 UI 提示阻塞态已用临时提示扩展验证（无需付费模型）；权限系统/工具审批链路由本地 socket 事件模拟与桥接单测覆盖，未使用付费模型触发完整模型工具调用。
 - 外部会话仅做发现与位置展示，不接管或镜像已有 PTY，也不嵌入外部进程；终端类型（Windows Terminal、VS Code / Insiders、CLion 等）由父进程链推断，未知时显示「外部终端」，Windows Terminal 内部的具体 pane 编号无法获取。外部会话的「继续此会话」只会在新窗格中按匹配到的会话 ID 恢复对话（当前支持 Claude Code / Codex / OpenCode；找不到会话记录或同一目录存在多个同时运行的会话时可能无法匹配或匹配到最近活跃的会话），不会向原外部进程发送输入或改变其状态。OpenCode 会话探测依赖 `opencode session list --format json`，首次调用可能需要启动 OpenCode 后台服务而较慢（冷启动可达十余秒），后续调用通常很快。
 - 回放缓冲溢出后的屏幕快照取自服务端 `@xterm/headless` 镜像（保留 1000 行回滚 + 当前屏幕，快照最多输出 1000 行），因此客户端更早的完整回滚历史（默认 8000 行）在该场景下无法完全恢复；快照恢复后继续接收实时输出。
-- OSC 7501 当前仅建模 root record（无 `id` 或空 `id`）；带子记录 `id` 的上报会被忽略，`done / error` 映射为空闲并在提示/通知中保留原始状态文字，不新增独立状态筛选。Windows ConPTY 若过滤 OSC 7501 序列，则程序无法通过该协议上报，仍回退到进程/标题/屏幕/扩展识别。
-- 远程终端仅支持调用本机 `ssh` / `docker` 可执行文件启动交互式 SSH / Docker 窗格（不提供 SFTP、端口转发、跳板机配置管理或内嵌 SSH 客户端；需本机已配置好 ssh 密钥 / ssh-agent 或 Docker 权限）；Webhook 为单向尽力推送（发送失败仅记录警告，不持久化重试队列；导出配置不包含 Webhook URL，导入备份时不会覆盖本机已配置的 Webhook）；Agent 间编排需由 Agent 通过 MCP / CLI 工具（`delegate_prompt`、`send_input`、`wait_for_pane`、任务看板等）主动发起，应用本身不会自动调度、合并或验收 Agent 的改动；`delegate_prompt` 依赖窗格状态识别，状态始终不变时按 `startTimeoutMs` 返回 `unchanged` 并附当前输出。Git Worktree 仅管理本机仓库的 worktree（不支持远程仓库）；不能移除主工作区或当前工程所在的 worktree，移除 worktree 不会删除对应分支；创建的目标目录必须位于所有现有工作区之外且不能已存在。
+- OSC 7501 支持 root record 与最多 16 条带 `id` 子记录；子记录仅进入 `programStatusChildren` 元数据，不覆盖根状态，`done / error` 仍映射为空闲并在提示/通知中保留原始状态文字，不新增独立状态筛选。Windows ConPTY 若过滤 OSC 7501 序列，则程序无法通过该协议上报，仍回退到进程/标题/屏幕/扩展识别。
+- 远程终端仅支持调用本机 `ssh` / `docker` 可执行文件启动交互式 SSH / Docker 窗格（不提供 SFTP、端口转发、跳板机配置管理或内嵌 SSH 客户端；需本机已配置好 ssh 密钥 / ssh-agent 或 Docker 权限）；SSH 远程目录会作为远端登录命令执行 `cd -- <POSIX 单引号转义路径> && exec "$SHELL" -l`。Webhook 失败事件持久化重试（默认 5 次后 dead-letter，队列不保存 URL/令牌；导出配置不包含 Webhook URL，导入备份时不会覆盖本机已配置的 Webhook）；Agent 间编排需由 Agent 通过 MCP / CLI 工具（`delegate_prompt`、`send_input`、`wait_for_pane`、任务看板、审阅闭环、`remote_workspaces` 等）主动发起，应用本身不会自动合并或验收 Agent 的改动；预算在 100% 时作为调度护栏阻止任务调度/对比/委派，需显式 `overrideBudget=true` 例外。Git Worktree 仅管理本机仓库的 worktree（不支持远程仓库）；不能移除主工作区或当前工程所在的 worktree，移除 worktree 不会删除对应分支；创建的目标目录必须位于所有现有工作区之外且不能已存在。
 - OSC 52 读写默认每次询问，可在帮助中设为始终允许/拒绝，单次数据上限 96 KiB base64（约 72 KiB 文本）。Kitty 图形协议仅支持常用静态图像子集：直接传输 `t=d`、PNG/RGB/RGBA、`o=z`、分块 `m=1/0`、动作 `a=t/T/p/d/q`、`c/r` 单元尺寸与 `C=1` 光标保持；不支持文件/共享内存传输、动画、源裁剪/偏移、placement id、z-index 与 Unicode 占位符，删除或覆盖操作不会擦除已渲染像素。图像由 `@xterm/addon-image` 渲染（Sixel 为 beta、iTerm2 IIP 为 alpha），限制单图 4M 像素、单张 PNG 8 MB（base64 载荷上限 12 MB）、每窗格图像存储 32 MB。Windows ConPTY 实测会过滤 DCS（Sixel）、APC（Kitty）与 OSC 52 查询序列，因此这些协议在 Windows 上能否到达应用取决于 ConPTY（OSC 52 写入与 iTerm2 IIP 可正常穿过）；WebGL 渲染在驱动/GPU 不可用或 WebGL 上下文丢失时会回退到 xterm 默认渲染器（性能较低但功能不受影响）。
 - 极窄窗格中若用户 PowerShell 开启了 PSReadLine 预测式 IntelliSense，PowerShell 会打印窗口过小的提示（原生终端在同样尺寸下行为一致）。
 - Web 模式受浏览器安全策略限制（剪贴板权限、部分快捷键可能被浏览器占用、无原生文件夹对话框）；桌面版不受这些限制。

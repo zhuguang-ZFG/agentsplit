@@ -1,0 +1,220 @@
+import crypto from 'node:crypto';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { renameWithRetry, serializeFileMutation, writeFileAtomic } from './file-store.js';
+import { defaultRemoteTitle, normalizeRemoteTarget } from './remote-terminals.js';
+
+// Saved remote development workspaces: an SSH host + remote directory, or a
+// Docker container + working directory/shell. Targets are re-normalized on
+// every write so stored files cannot bypass argv validation.
+// Envelope: { version: 1, revision, workspaces: [...] }
+
+export const REMOTE_WORKSPACES_VERSION = 1;
+export const MAX_REMOTE_WORKSPACES = 100;
+const MAX_NAME_LENGTH = 80;
+const CONTROL_RE = /[\x00-\x1f\x7f]/;
+
+function httpError(status, message, code) {
+  const err = new Error(message);
+  err.status = status;
+  if (code) err.code = code;
+  return err;
+}
+
+function logWarn(log, message, error) {
+  const target = log || console;
+  if (target && typeof target.warn === 'function') target.warn(message, error?.message || error || '');
+}
+
+function cleanName(value, remote) {
+  if (value !== undefined && value !== null && typeof value !== 'string') {
+    throw httpError(400, '工作区名称必须是字符串', 'INVALID_WORKSPACE_NAME');
+  }
+  const name = typeof value === 'string' ? value.replace(CONTROL_RE, '').trim().slice(0, MAX_NAME_LENGTH) : '';
+  return name || defaultRemoteTitle(remote);
+}
+
+function remoteSignature(remote) {
+  return JSON.stringify(remote);
+}
+
+function normalizeStoredWorkspace(raw, now = Date.now()) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  let remote;
+  try {
+    remote = normalizeRemoteTarget(raw.remote);
+  } catch {
+    return null;
+  }
+  const id = typeof raw.id === 'string' && /^rw_[A-Za-z0-9_-]{1,80}$/.test(raw.id) ? raw.id : `rw_${crypto.randomUUID()}`;
+  const createdAt = Number.isFinite(raw.createdAt) ? Math.trunc(raw.createdAt) : now;
+  const updatedAt = Number.isFinite(raw.updatedAt) ? Math.trunc(raw.updatedAt) : createdAt;
+  return { id, name: cleanName(raw.name, remote), remote, createdAt, updatedAt };
+}
+
+function emptyData() {
+  return { version: REMOTE_WORKSPACES_VERSION, revision: 0, workspaces: [] };
+}
+
+function normalizeData(parsed) {
+  const data = emptyData();
+  data.revision = Number.isFinite(parsed.revision) && parsed.revision >= 0 ? Math.floor(parsed.revision) : 0;
+  const seen = new Set();
+  for (const raw of Array.isArray(parsed.workspaces) ? parsed.workspaces : []) {
+    const workspace = normalizeStoredWorkspace(raw);
+    if (!workspace || seen.has(workspace.id)) continue;
+    seen.add(workspace.id);
+    data.workspaces.push(workspace);
+    if (data.workspaces.length >= MAX_REMOTE_WORKSPACES) break;
+  }
+  return data;
+}
+
+async function quarantine(file, log, error) {
+  const target = `${file}.corrupt-${Date.now()}`;
+  logWarn(log, `[remote-workspaces] 远程工作区文件损坏，已隔离到 ${target}`, error);
+  await renameWithRetry(file, target).catch((renameError) => {
+    logWarn(log, `[remote-workspaces] 无法隔离损坏文件：${file}`, renameError);
+  });
+}
+
+async function readData(file, { log } = {}) {
+  let text;
+  try {
+    text = await fsp.readFile(file, 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT') return emptyData();
+    throw httpError(503, `无法读取远程工作区：${error?.message || error}`, 'WORKSPACES_UNREADABLE');
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    await quarantine(file, log, error);
+    return emptyData();
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+      parsed.version !== REMOTE_WORKSPACES_VERSION || !Array.isArray(parsed.workspaces)) {
+    await quarantine(file, log, new Error('远程工作区文件结构或版本不合法'));
+    return emptyData();
+  }
+  return normalizeData(parsed);
+}
+
+async function writeData(file, data) {
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  await writeFileAtomic(file, `${JSON.stringify(data, null, 2)}\n`);
+  if (process.platform !== 'win32') await fsp.chmod(file, 0o600).catch(() => {});
+}
+
+/** List saved remote workspaces. */
+export async function listRemoteWorkspaces(file, { log } = {}) {
+  const data = await serializeFileMutation(file, () => readData(file, { log }));
+  return { revision: data.revision, workspaces: data.workspaces };
+}
+
+/** Create or update a saved remote workspace; identical targets reuse one record. */
+export async function saveRemoteWorkspace(file, input, { log, now = Date.now() } = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw httpError(400, '远程工作区参数不合法', 'INVALID_WORKSPACE');
+  }
+  let remote;
+  try {
+    remote = normalizeRemoteTarget(input.remote);
+  } catch (error) {
+    throw httpError(Number(error?.status) || 400, error?.message || '远程工作区目标不合法', error?.code || 'INVALID_REMOTE');
+  }
+  const name = cleanName(input.name, remote);
+  const requestedId = typeof input.id === 'string' && /^rw_[A-Za-z0-9_-]{1,80}$/.test(input.id) ? input.id : '';
+  return serializeFileMutation(file, async () => {
+    const data = await readData(file, { log });
+    const signature = remoteSignature(remote);
+    let existing = requestedId
+      ? data.workspaces.find((item) => item.id === requestedId)
+      : data.workspaces.find((item) => remoteSignature(item.remote) === signature);
+    if (existing) {
+      existing.name = name;
+      existing.remote = remote;
+      existing.updatedAt = now;
+    } else {
+      if (data.workspaces.length >= MAX_REMOTE_WORKSPACES) {
+        throw httpError(413, `远程工作区最多保存 ${MAX_REMOTE_WORKSPACES} 个`, 'WORKSPACE_LIMIT');
+      }
+      existing = {
+        id: `rw_${crypto.randomUUID()}`,
+        name,
+        remote,
+        createdAt: now,
+        updatedAt: now,
+      };
+      data.workspaces.push(existing);
+    }
+    data.revision += 1;
+    await writeData(file, data);
+    return { revision: data.revision, workspace: existing, workspaces: data.workspaces };
+  });
+}
+
+/** Delete one saved remote workspace by id. */
+export async function removeRemoteWorkspace(file, id, { log } = {}) {
+  const target = typeof id === 'string' ? id.trim() : '';
+  if (!target || !/^rw_[A-Za-z0-9_-]{1,80}$/.test(target)) {
+    throw httpError(400, '远程工作区 ID 不合法', 'INVALID_WORKSPACE_ID');
+  }
+  return serializeFileMutation(file, async () => {
+    const data = await readData(file, { log });
+    const next = data.workspaces.filter((item) => item.id !== target);
+    const deleted = next.length !== data.workspaces.length;
+    if (deleted) {
+      data.workspaces = next;
+      data.revision += 1;
+      await writeData(file, data);
+    }
+    return { revision: data.revision, deleted, workspaces: data.workspaces };
+  });
+}
+
+/** HTTP handler mounted at /api/remote-workspaces. */
+export async function handleRemoteWorkspaces({
+  pathname, method, url, req, res, configDir, readJsonBody, sendJson, log = console,
+}) {
+  if (pathname !== '/api/remote-workspaces' && !pathname.startsWith('/api/remote-workspaces/')) return false;
+  const file = typeof configDir === 'string' && configDir.trim()
+    ? path.join(configDir, 'remote-workspaces.json')
+    : null;
+  if (!file) {
+    sendJson(res, 503, { error: '未配置数据目录，无法保存远程工作区', code: 'WORKSPACES_UNAVAILABLE' });
+    return true;
+  }
+  try {
+    if (pathname === '/api/remote-workspaces' && method === 'GET') {
+      sendJson(res, 200, await listRemoteWorkspaces(file, { log }));
+      return true;
+    }
+    if (pathname === '/api/remote-workspaces' && method === 'POST') {
+      const body = (await readJsonBody(req)) || {};
+      sendJson(res, 200, await saveRemoteWorkspace(file, body, { log }));
+      return true;
+    }
+    if (pathname === '/api/remote-workspaces' && method === 'DELETE') {
+      const id = url?.searchParams?.get('id') || '';
+      sendJson(res, 200, await removeRemoteWorkspace(file, id, { log }));
+      return true;
+    }
+    const match = /^\/api\/remote-workspaces\/([^/]+)$/.exec(pathname);
+    if (match && method === 'DELETE') {
+      let id;
+      try { id = decodeURIComponent(match[1]); } catch { throw httpError(400, '远程工作区 ID 不合法', 'INVALID_WORKSPACE_ID'); }
+      sendJson(res, 200, await removeRemoteWorkspace(file, id, { log }));
+      return true;
+    }
+    if (pathname === '/api/remote-workspaces' || match) {
+      sendJson(res, 405, { error: '不支持的请求方法' });
+      return true;
+    }
+    sendJson(res, 404, { error: '远程工作区接口不存在' });
+  } catch (error) {
+    sendJson(res, Number(error?.status) || 500, { error: error?.message || '远程工作区操作失败', code: error?.code });
+  }
+  return true;
+}

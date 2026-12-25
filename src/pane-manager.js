@@ -11,7 +11,7 @@ import {
   normalizeRemoteTarget,
 } from './remote-terminals.js';
 import { OscScanner, TERMINAL_COLOR_REPLIES } from './osc.js';
-import { PROGRAM_STATUS_QUERY_REPLY } from './program-status.js';
+import { PROGRAM_STATUS_QUERY_REPLY, PROGRAM_STATUS_CHILD_ID_RE } from './program-status.js';
 import { executableKey } from './catalog.js';
 import { detectState } from './manifest.js';
 import { selectForegroundAgent, detectAgentFromSignals, identifyProcess } from './identity.js';
@@ -91,6 +91,7 @@ const EMPTY_OSC_EVENTS = Object.freeze({
 // Agents whose session reference can be restored via CLI arguments.
 const RESUMABLE_SESSION_AGENTS = new Set(['pi', 'omp', 'embit', 'claude', 'codex', 'opencode']);
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/;
+const MAX_PROGRAM_STATUS_CHILDREN = 16;
 const PANE_HISTORY_VERSION = 1;
 const PANE_HISTORY_MAX_LINES = 1000;
 const PANE_HISTORY_MAX_CHARS = 192 * 1024;
@@ -2522,6 +2523,7 @@ export class PaneManager extends EventEmitter {
     pane.processInfo = null;
     pane.agentReport = null;
     pane.programStatus = null;
+    pane.programStatusChildren = null;
     pane.agentSession = null;
     pane.resumeSession = resumeSession;
     pane.exitedSession = null;
@@ -3078,11 +3080,27 @@ export class PaneManager extends EventEmitter {
     return mapped && catalog.byId?.has(mapped) ? mapped : null;
   }
 
+  _programStatusChildren(pane, create = false) {
+    let children = pane.programStatusChildren;
+    if (children instanceof Map) return children;
+    if (!create) return null;
+    children = new Map();
+    pane.programStatusChildren = children;
+    return children;
+  }
+
   _applyProgramStatusReport(pane, report) {
     if (!pane || pane.deleted || !report || typeof report !== 'object') return;
+    const reportId = typeof report.id === 'string' && PROGRAM_STATUS_CHILD_ID_RE.test(report.id) ? report.id : null;
     if (report.type === 'clear') {
-      if (pane.programStatus) {
+      if (reportId) {
+        const children = this._programStatusChildren(pane);
+        if (children?.delete(reportId)) this._scheduleEval(pane, 0);
+        return;
+      }
+      if (pane.programStatus || pane.programStatusChildren) {
         pane.programStatus = null;
+        pane.programStatusChildren = null;
         this._scheduleEval(pane, 0);
       }
       return;
@@ -3090,25 +3108,59 @@ export class PaneManager extends EventEmitter {
     const rawState = report.state;
     if (!['idle', 'working', 'done', 'blocked', 'error'].includes(rawState)) return;
     const app = typeof report.app === 'string' && report.app ? report.app.slice(0, 32) : null;
+    const state = rawState === 'working' ? 'working' : rawState === 'blocked' ? 'blocked' : 'idle';
+    const kind = report.kind || null;
+    const progress = Number.isInteger(report.progress) ? report.progress : null;
+    const title = report.title || null;
+    const message = report.message || null;
+    if (reportId) {
+      const children = this._programStatusChildren(pane, true);
+      if (!children.has(reportId) && children.size >= MAX_PROGRAM_STATUS_CHILDREN) {
+        let oldestId = null;
+        let oldestAt = Infinity;
+        for (const [childId, child] of children) {
+          if (child.receivedAt < oldestAt) {
+            oldestAt = child.receivedAt;
+            oldestId = childId;
+          }
+        }
+        if (oldestId !== null) children.delete(oldestId);
+      }
+      children.set(reportId, {
+        id: reportId,
+        rawState,
+        state,
+        app,
+        kind,
+        progress,
+        title,
+        message,
+        receivedAt: Date.now(),
+      });
+      this._scheduleEval(pane, 0);
+      return;
+    }
     pane.programStatus = {
       rawState,
-      state: rawState === 'working' ? 'working' : rawState === 'blocked' ? 'blocked' : 'idle',
+      state,
       app,
       agentId: this._programStatusAgentId(app),
-      kind: report.kind || null,
-      progress: Number.isInteger(report.progress) ? report.progress : null,
-      title: report.title || null,
-      message: report.message || null,
+      kind,
+      progress,
+      title,
+      message,
       receivedAt: Date.now(),
     };
     this._scheduleEval(pane, 0);
   }
 
   _clearTransientProgramStatus(pane) {
-    if (!pane?.programStatus) return;
-    const rawState = pane.programStatus.rawState;
+    if (!pane) return;
+    const rawState = pane.programStatus?.rawState;
     if (rawState === 'done' || rawState === 'error') return;
+    if (!pane.programStatus && !pane.programStatusChildren) return;
     pane.programStatus = null;
+    pane.programStatusChildren = null;
     this._scheduleEval(pane, 0);
   }
 
@@ -3385,6 +3437,7 @@ export class PaneManager extends EventEmitter {
     pane.processInfo = null;
     pane.agentReport = null;
     pane.programStatus = null;
+    pane.programStatusChildren = null;
     const exitSession = pane.agentSession || pane.resumeSession || null;
     const exitAgent = exitSession?.agent || pane.identity?.agentId || null;
     const resumableExit =
@@ -3482,6 +3535,7 @@ export class PaneManager extends EventEmitter {
             message: pane.programStatus.message || null,
           }
         : null,
+      programStatusChildren: this._programStatusChildrenMeta(pane),
       agentSession: pane.agentSession
         ? {
             agent: pane.agentSession.agent || null,
@@ -3503,6 +3557,22 @@ export class PaneManager extends EventEmitter {
         profileId: pane.shellProfile?.id || 'default',
       },
     };
+  }
+
+  _programStatusChildrenMeta(pane) {
+    const children = pane.programStatusChildren;
+    if (!(children instanceof Map) || children.size === 0) return EMPTY_LIST;
+    return Array.from(children.values())
+      .sort((a, b) => a.receivedAt - b.receivedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map((child) => ({
+        id: child.id,
+        state: child.state,
+        app: child.app || null,
+        kind: child.kind || null,
+        progress: child.progress,
+        title: child.title || null,
+        message: child.message || null,
+      }));
   }
 
   _emitPane(pane) {

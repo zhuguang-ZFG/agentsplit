@@ -203,6 +203,9 @@ function scriptedAgentFetch(states, { screen = 'agent final output', onInput } =
     if (target.pathname === '/api/panes/p1/screen') {
       return fakeJson({ paneId: 'p1', text: screen, totalLines: 3, truncated: false, pane: states[states.length - 1] });
     }
+    if (target.pathname === '/api/project-budgets/check') {
+      return fakeJson({ enabled: false, exceeded: false, warning: false, level: 0, periods: [] });
+    }
     return fakeJson({ error: 'not found' }, 404);
   };
   return { fetchImpl, calls };
@@ -232,8 +235,14 @@ test('delegate_prompt waits through the status debounce and returns final output
   assert.deepEqual(input.body, { data: 'fix the failing test', submit: true });
   // Discovery + initial read + three polls (idle debounce, working, working, idle).
   assert.equal(calls.filter((call) => call.path === '/api/state').length, 6);
-  assert.equal(calls.at(-1).path, '/api/panes/p1/screen');
-  assert.equal(calls.at(-1).query.lines, '200');
+  const screenCall = calls.find((call) => call.path === '/api/panes/p1/screen');
+  assert.ok(screenCall);
+  assert.equal(screenCall.query.lines, '200');
+  assert.equal(calls.at(-1).path, '/api/delegation-archive');
+  assert.equal(calls.at(-1).method, 'POST');
+  assert.equal(calls.at(-1).body.projectPath, 'C:/repo');
+  assert.equal(calls.at(-1).body.record.outcome, 'idle');
+  assert.equal(calls.at(-1).body.record.output, 'agent final output');
 });
 
 test('delegate_prompt stops on blocked panes and rejects unsafe targets', async () => {
@@ -306,6 +315,39 @@ test('delegate_prompt rejects idle panes that are not idleAgent targets', async 
     );
     assert.equal(run.calls.some((call) => call.path.endsWith('/input')), false);
   }
+});
+
+test('delegate_prompt blocks over-budget projects unless overrideBudget is explicit', async () => {
+  const exceeded = {
+    enabled: true,
+    exceeded: true,
+    warning: true,
+    level: 100,
+    periods: [{ label: '今日', limit: 5, spent: 5.5, ratio: 1.1, level: 100, exceeded: true }],
+  };
+  const wrap = (states) => {
+    const base = scriptedAgentFetch(states);
+    return {
+      calls: base.calls,
+      fetchImpl: async (url, options = {}) => {
+        if (new URL(String(url)).pathname === '/api/project-budgets/check') return fakeJson(exceeded);
+        return base.fetchImpl(url, options);
+      },
+    };
+  };
+  const blocked = wrap([fakeAgentPane()]);
+  await assert.rejects(
+    callTool('delegate_prompt', { paneId: 'p1', prompt: 'x', pollMs: 100 }, { env: FAKE_MCP_ENV, fetchImpl: blocked.fetchImpl }),
+    (error) => error.status === 409 && error.code === 'BUDGET_EXCEEDED' && /预算/.test(error.message),
+  );
+  assert.equal(blocked.calls.some((call) => call.path.endsWith('/input')), false);
+
+  const allowed = wrap([fakeAgentPane(), fakeAgentPane(), fakeAgentPane({ status: 'idle', stateChangedAt: 30 })]);
+  const result = await callTool('delegate_prompt', {
+    paneId: 'p1', prompt: 'x', pollMs: 100, overrideBudget: true,
+  }, { env: FAKE_MCP_ENV, fetchImpl: allowed.fetchImpl });
+  assert.equal(result.ok, true);
+  assert.equal(result.outcome, 'idle');
 });
 
 test('spawn_pane uses projectPath as the default working directory', async () => {

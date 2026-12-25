@@ -50,6 +50,9 @@ import { handleGitApiRoute } from './routes-git.js';
 import { handleCheckpoints } from './checkpoints.js';
 import { handleTaskBoard } from './task-board.js';
 import { handleAgentComparison } from './agent-comparison.js';
+import { handleDelegationArchive } from './delegation-archive.js';
+import { handleRemoteWorkspaces } from './remote-workspaces.js';
+import { handleProjectBudgets } from './project-budgets.js';
 import { handleSessionHistory } from './session-history.js';
 import { handleWorktreeRisks } from './worktree-risks.js';
 import { saveClipboardImage } from './clipboard-image.js';
@@ -109,6 +112,7 @@ import { readProjectScripts, resolveProjectScript } from './project-scripts.js';
 import { listListeningPorts } from './ports.js';
 import { deleteSnippet, importSnippets, readSnippets, upsertSnippet } from './snippets.js';
 import { createWebhookNotifier, sendWebhook, validateWebhookUrl } from './webhook.js';
+import { createWebhookOutbox } from './webhook-outbox.js';
 import { buildConfigExport, parseConfigImport } from './config-backup.js';
 import {
   deleteProjectWorkspace,
@@ -126,6 +130,9 @@ const WORKBENCH_ROUTES = new Map([
   ['/api/checkpoints', handleCheckpoints],
   ['/api/tasks', handleTaskBoard],
   ['/api/agent-comparison', handleAgentComparison],
+  ['/api/delegation-archive', handleDelegationArchive],
+  ['/api/remote-workspaces', handleRemoteWorkspaces],
+  ['/api/project-budgets', handleProjectBudgets],
   ['/api/session-history', handleSessionHistory],
   ['/api/worktree-risks', handleWorktreeRisks],
 ]);
@@ -750,11 +757,30 @@ export async function startServer(options = {}) {
       resourceTimeoutMs: options.agentResourceTimeoutMs,
     });
 
+  const webhookOutbox = createWebhookOutbox({
+    file: path.join(runtime.configDir, 'webhook-outbox.json'),
+    logger,
+  });
+  try {
+    await webhookOutbox.init();
+  } catch (err) {
+    logger.warn?.(`[agentsplit] could not initialize webhook outbox: ${err?.message || err}`);
+  }
   const webhookNotifier = createWebhookNotifier({
     getConfig: () => readSettings(settingsFile),
     fetchImpl: options.webhookFetch,
     resolveHost: options.webhookResolveHost,
     logger,
+    outbox: webhookOutbox,
+  });
+  const webhookDrainTimer = setInterval(() => {
+    webhookNotifier.drainOutbox().catch((err) => {
+      logger.warn?.(`[agentsplit] webhook outbox drain failed: ${err?.message || err}`);
+    });
+  }, 15000);
+  webhookDrainTimer.unref?.();
+  webhookNotifier.drainOutbox().catch((err) => {
+    logger.warn?.(`[agentsplit] webhook outbox startup drain failed: ${err?.message || err}`);
   });
 
   const applySettingsToRuntime = (settings, patch = {}) => {
@@ -1096,6 +1122,52 @@ export async function startServer(options = {}) {
               code: error?.code,
             });
           }
+          return;
+        }
+        if (pathname === '/api/webhook/outbox') {
+          if (method === 'GET') {
+            const entries = await webhookNotifier.listOutbox();
+            sendJson(res, 200, {
+              entries,
+              pending: entries.filter((entry) => entry.state === 'pending').length,
+              dead: entries.filter((entry) => entry.state === 'dead').length,
+            });
+            return;
+          }
+          if (method === 'POST') {
+            const body = (await readJsonBody(req)) || {};
+            const action = String(body.action || 'drain');
+            if (action === 'drain') {
+              const result = await webhookNotifier.drainOutbox();
+              const entries = await webhookNotifier.listOutbox();
+              sendJson(res, 200, {
+                ...result,
+                entries,
+                pending: entries.filter((entry) => entry.state === 'pending').length,
+                dead: entries.filter((entry) => entry.state === 'dead').length,
+              });
+              return;
+            }
+            if (action === 'retry') {
+              if (typeof body.id !== 'string' || !body.id.trim()) {
+                sendJson(res, 400, { error: 'retry 需要条目 id', code: 'OUTBOX_ID_REQUIRED' });
+                return;
+              }
+              const result = await webhookNotifier.retryOutbox(body.id.trim());
+              const entries = await webhookNotifier.listOutbox();
+              sendJson(res, result.retried ? 200 : 404, { ...result, entries });
+              return;
+            }
+            if (action === 'purge-dead') {
+              const result = await webhookNotifier.purgeDeadOutbox();
+              const entries = await webhookNotifier.listOutbox();
+              sendJson(res, 200, { ...result, entries });
+              return;
+            }
+            sendJson(res, 400, { error: '不支持的 outbox 操作', code: 'INVALID_OUTBOX_ACTION' });
+            return;
+          }
+          sendJson(res, 405, { error: '不支持的请求方法' });
           return;
         }
         if (pathname === '/api/webhook/test' && method === 'POST') {
@@ -3312,6 +3384,7 @@ export async function startServer(options = {}) {
     // background services; release them so a failed bind (EADDRINUSE) exits
     // cleanly instead of hanging the CLI with orphan panes.
     clearInterval(heartbeat);
+    clearInterval(webhookDrainTimer);
     clearTimeout(deferredPaneTimer);
     deferredPaneTimer = null;
     for (const ws of clients) {
@@ -3362,6 +3435,7 @@ export async function startServer(options = {}) {
     if (closing) return closing;
     closing = new Promise((resolve) => {
       clearInterval(heartbeat);
+      clearInterval(webhookDrainTimer);
       clearTimeout(deferredPaneTimer);
       deferredPaneTimer = null;
       clearPendingOutput();

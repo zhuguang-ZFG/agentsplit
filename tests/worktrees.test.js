@@ -10,6 +10,7 @@ import {
   defaultWorktreePath,
   listWorktrees,
   parseWorktreeList,
+  pruneWorktrees,
   removeWorktree,
 } from '../src/worktrees.js';
 
@@ -264,9 +265,83 @@ test('worktree API lists, creates and removes worktrees', { timeout: 30000 }, as
       assert.equal(removed.removed, true);
       assert.equal(removed.worktrees.length, 1);
       assert.equal(fs.existsSync(created.projectPath), false);
+
+      const staleResponse = await fetch(`${base}/api/git/worktrees`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: repo, branch: 'stale-api' }),
+      });
+      assert.equal(staleResponse.status, 201);
+      const staleCreated = await staleResponse.json();
+      fs.rmSync(staleCreated.projectPath, { recursive: true, force: true });
+      const dryPrune = await fetch(`${base}/api/git/worktrees/prune`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: repo, dryRun: true }),
+      });
+      assert.equal(dryPrune.status, 200);
+      const dryData = await dryPrune.json();
+      assert.equal(dryData.dryRun, true);
+      assert.equal(dryData.count, 1);
+      const pruneResponse = await fetch(`${base}/api/git/worktrees/prune`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: repo }),
+      });
+      assert.equal(pruneResponse.status, 200);
+      const pruneData = await pruneResponse.json();
+      assert.equal(pruneData.count, 1);
+      assert.equal(pruneData.worktrees.some((item) => item.branch === 'stale-api'), false);
     } finally {
       await handle?.close();
     }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('pruneWorktrees removes only stale metadata and lists candidates on dry run', async (t) => {
+  const root = makeTempDir();
+  let repo;
+  try {
+    try {
+      repo = createRepo(root);
+    } catch (err) {
+      t.skip(`git unavailable: ${err.message}`);
+      return;
+    }
+    const env = { ...process.env };
+    const stalePath = path.join(root, 'wt-stale');
+    const livePath = path.join(root, 'wt-live');
+    await addWorktree(repo, { branch: 'stale-branch', targetPath: stalePath }, { env });
+    await addWorktree(repo, { branch: 'live-branch', targetPath: livePath }, { env });
+    fs.rmSync(stalePath, { recursive: true, force: true });
+
+    const before = await listWorktrees(repo, { env });
+    const stale = before.worktrees.find((item) => item.path === stalePath);
+    assert.ok(stale?.prunable === true);
+
+    const dry = await pruneWorktrees(repo, { dryRun: true }, { env });
+    assert.equal(dry.dryRun, true);
+    assert.equal(dry.count, 1);
+    assert.equal(dry.pruned.length, 0);
+    assert.equal(dry.candidates.length, 1);
+    assert.match(dry.candidates[0].reason, /non-existent|prunable/i);
+    assert.equal((await listWorktrees(repo, { env })).worktrees.length, 3);
+
+    const pruned = await pruneWorktrees(repo, {}, { env });
+    assert.equal(pruned.dryRun, false);
+    assert.equal(pruned.count, 1);
+    assert.equal(pruned.pruned.length, 1);
+    const after = pruned.worktrees;
+    assert.equal(after.some((item) => item.path === stalePath), false);
+    assert.equal(after.some((item) => item.path === livePath), true);
+    assert.equal(fs.existsSync(livePath), true);
+    assert.equal(branchExists(repo, 'stale-branch'), true);
+    assert.equal(branchExists(repo, 'live-branch'), true);
+
+    const again = await pruneWorktrees(repo, {}, { env });
+    assert.equal(again.count, 0);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

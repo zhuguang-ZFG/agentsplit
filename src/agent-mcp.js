@@ -27,12 +27,23 @@ const SERVER_INSTRUCTIONS = [
   '2. Write a self-contained single-line task: goal, files/scope, constraints, acceptance criteria and required evidence. Prefer delegate_prompt({paneId, prompt}), which sends the prompt, waits for the agent to leave idle and settle, and returns its final output (outcome idle/attention/stopped/closed/unchanged/timeout). For stepwise control use send_input + wait_for_pane(requireChange: true) + read_pane.',
   '3. If outcome is attention/blocked, read_pane and resolve or report the blocker. Never treat timeout, unchanged, blocked or stopped as success. Report each worker outcome, evidence and open blockers to the user; avoid several agents editing the same files concurrently (use separate worktrees).',
   '',
-  'Other tools: list_tasks/create_task/update_task and preview_dispatch/dispatch_tasks/task_monitor for the task board; agent_comparison to race 2-6 idle agents; worktree_risks/merge_preflight and list_checkpoints/create_checkpoint/checkpoint_diff/restore_checkpoint for parallel workspaces; search_project/list_project_files/read_file/write_file/list_scripts/run_script/list_ports and git_status/git_diff/git_log/git_branches for project work; session_history/session_detail/session_usage; run_workbuddy/run_zcode headless.',
-  'Safety: send_input, delegate_prompt, dispatch_tasks(send=true), run_script, restore_checkpoint, run_workbuddy and run_zcode write to real terminals/files or start external agents; verify targets first. Input-locked panes return 409 INPUT_LOCKED.',
+  'Other tools: list_tasks/create_task/update_task, preview_dispatch/dispatch_tasks/task_monitor and record_task_review/create_task_fix/recheck_task_findings/list_task_findings for the task board; agent_comparison/comparison_archive to race 2-6 idle agents and read or clear persisted comparison rounds; delegation_history to read or clear automatically archived delegate_prompt results; remote_workspaces to list/save/open/remove saved SSH or Docker development workspaces (spawn_pane also accepts a remote target); project_budget to read/set/clear/check server-persisted project USD budgets (task dispatch, comparison and delegate_prompt block at 100% unless the user explicitly authorizes overrideBudget=true); worktree_risks/merge_preflight/worktree_prune and list_checkpoints/create_checkpoint/checkpoint_diff/restore_checkpoint for parallel workspaces; agent_catalog/agent_resources to inspect installed agents and their skills/MCP/plugins; webhook_outbox to inspect or retry durable webhook deliveries; search_project/list_project_files/read_file/write_file/list_scripts/run_script/list_ports and git_status/git_diff/git_log/git_branches for project work; session_history/session_detail/session_usage; run_workbuddy/run_zcode headless.',
+  'Safety: send_input, spawn_pane(remote), remote_workspaces(open/remove/save), delegate_prompt, dispatch_tasks(send=true), record_task_review, create_task_fix, recheck_task_findings, comparison_archive(clear), project_budget(set/clear), worktree_prune, webhook_outbox(retry/drain), run_script, restore_checkpoint, run_workbuddy and run_zcode write to real terminals, files or the task board, retry network deliveries, or start external agents; verify targets first. Budget overrides require explicit user authorization. Input-locked panes return 409 INPUT_LOCKED.',
 ].join('\n');
 
 function toolError(message, status, code = 'INVALID_ARGUMENTS') {
   return Object.assign(new Error(message), { status, code });
+}
+
+function budgetExceededError(status) {
+  const parts = (status?.periods || [])
+    .filter((item) => item.exceeded)
+    .map((item) => `${item.label}已用 $${Number(item.spent).toFixed(6)} / 预算 $${Number(item.limit).toFixed(6)}`);
+  return toolError(
+    `工程预算已达上限：${parts.join('；') || '已超出预算'}。请调整预算，或由用户明确授权后使用 overrideBudget=true。`,
+    409,
+    'BUDGET_EXCEEDED',
+  );
 }
 
 function optionalString(args, key, max = 4000) {
@@ -69,6 +80,117 @@ function requireStringArray(args, key, { min = 0, max = 100 } = {}) {
   }
   if (value.some((item) => typeof item !== 'string' || !item)) throw toolError(`${key} 只能包含非空字符串`);
   return value;
+}
+
+const FINDING_SEVERITIES = ['P0', 'P1', 'P2', 'P3'];
+const REVIEW_VERDICTS = ['approved', 'changes_requested'];
+const DECISION_VERDICTS = ['approved', 'returned'];
+const FINDING_STATUSES = ['open', 'resolved', 'all'];
+
+const FINDING_SCHEMA = {
+  type: 'object',
+  properties: {
+    severity: { type: 'string', enum: FINDING_SEVERITIES },
+    text: { type: 'string', maxLength: 1000 },
+  },
+  required: ['severity', 'text'],
+  additionalProperties: false,
+};
+
+const DECISION_SCHEMA = {
+  type: 'object',
+  properties: {
+    findingId: { type: 'string', maxLength: 200 },
+    verdict: { type: 'string', enum: DECISION_VERDICTS },
+    summary: { type: 'string', maxLength: 1000 },
+  },
+  required: ['findingId', 'verdict'],
+  additionalProperties: false,
+};
+
+function reviewFindings(value, label = 'findings') {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > 50) throw toolError(`${label} 必须是 0–50 项的数组`);
+  return value.map((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw toolError(`${label}[${index}] 必须是对象`);
+    if (!FINDING_SEVERITIES.includes(item.severity)) throw toolError(`${label}[${index}].severity 必须是 P0–P3`);
+    if (typeof item.text !== 'string' || !item.text.trim() || item.text.length > 1000) {
+      throw toolError(`${label}[${index}].text 必须是 1–1000 字符`);
+    }
+    return { severity: item.severity, text: item.text };
+  });
+}
+
+function reviewDecisions(value, label = 'decisions', { required = false } = {}) {
+  if (value === undefined || value === null) {
+    if (required) throw toolError(`${label} 必须是 0–100 项的数组`);
+    return [];
+  }
+  if (!Array.isArray(value) || value.length > 100) throw toolError(`${label} 必须是 0–100 项的数组`);
+  const seen = new Set();
+  return value.map((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw toolError(`${label}[${index}] 必须是对象`);
+    if (typeof item.findingId !== 'string' || !item.findingId || item.findingId.length > 200) {
+      throw toolError(`${label}[${index}].findingId 无效`);
+    }
+    if (seen.has(item.findingId)) throw toolError(`${label} 包含重复的问题 ID`);
+    seen.add(item.findingId);
+    if (!DECISION_VERDICTS.includes(item.verdict)) throw toolError(`${label}[${index}].verdict 必须是 approved 或 returned`);
+    const summary = optionalString(item, 'summary', 1000);
+    if (summary !== undefined && !summary.trim()) throw toolError(`${label}[${index}].summary 不能为空`);
+    return summary === undefined
+      ? { findingId: item.findingId, verdict: item.verdict }
+      : { findingId: item.findingId, verdict: item.verdict, summary };
+  });
+}
+
+function requireReviewVerdict(args, key = 'verdict') {
+  const value = optionalString(args, key, 40);
+  if (!REVIEW_VERDICTS.includes(value)) throw toolError(`${key} 必须是 approved 或 changes_requested`);
+  return value;
+}
+
+function optionalBoolean(args, key, fallback) {
+  const value = args?.[key];
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== 'boolean') throw toolError(`${key} 必须是布尔值`);
+  return value;
+}
+
+// Flatten review findings across the board so agents can pick finding IDs
+// without reading every task's review history.
+function reviewRows(tasks) {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const rows = [];
+  for (const task of tasks) {
+    for (const review of task.reviews || []) {
+      for (const finding of review.findings || []) {
+        const fix = finding.fixTaskId ? byId.get(finding.fixTaskId) : undefined;
+        rows.push({
+          taskId: task.id,
+          taskTitle: task.title,
+          reviewId: review.id,
+          round: review.round,
+          findingId: finding.id,
+          severity: finding.severity,
+          text: finding.text,
+          fixTaskId: finding.fixTaskId || '',
+          fixStatus: fix?.status || '',
+          resolvedAt: finding.resolvedAt || '',
+          checks: Array.isArray(finding.checks) ? finding.checks : [],
+        });
+      }
+    }
+  }
+  return rows;
+}
+
+function fixTaskFor(data, { taskId, reviewId, findingId }) {
+  const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+  const linked = (task) => task?.reviewSource?.taskId === taskId &&
+    task.reviewSource.reviewId === reviewId && task.reviewSource.findingId === findingId;
+  return tasks.find(linked) ||
+    tasks.find((task) => task.id !== taskId && task.reviewSource?.findingId === findingId) || null;
 }
 
 function delay(ms, signal) {
@@ -119,6 +241,7 @@ function paneSummary(pane) {
     statusSource: pane.statusSource || null,
     statusMessage: pane.statusMessage || null,
     programStatus: pane.programStatus || null,
+    programStatusChildren: Array.isArray(pane.programStatusChildren) ? pane.programStatusChildren : [],
     running: pane.running,
     exitCode: pane.exitCode,
     inputLocked: pane.inputLocked === true,
@@ -273,6 +396,23 @@ export const MCP_TOOLS = [
         title: { type: 'string' },
         initialCommand: { type: 'string', description: 'Command to run in the pane instead of the default adapter command.' },
         shellProfileId: { type: 'string' },
+        remote: {
+          type: 'object',
+          description: 'Optional remote shell target (adapterId must be shell): SSH host with optional remote cwd, or Docker container with optional workdir/shell/user.',
+          properties: {
+            kind: { type: 'string', enum: ['ssh', 'docker'] },
+            host: { type: 'string' },
+            user: { type: 'string' },
+            port: { type: 'integer', minimum: 1, maximum: 65535 },
+            identityFile: { type: 'string' },
+            cwd: { type: 'string', description: 'SSH remote absolute directory, e.g. /srv/app.' },
+            container: { type: 'string' },
+            shell: { type: 'string' },
+            workdir: { type: 'string' },
+          },
+          required: ['kind'],
+          additionalProperties: false,
+        },
         cols: { type: 'integer', minimum: 20, maximum: 400 },
         rows: { type: 'integer', minimum: 5, maximum: 200 },
       },
@@ -283,6 +423,12 @@ export const MCP_TOOLS = [
       for (const key of ['adapterId', 'cwd', 'projectPath', 'title', 'initialCommand', 'shellProfileId']) {
         const value = optionalString(args, key, key === 'initialCommand' ? 4000 : 2048);
         if (value !== undefined) body[key] = value;
+      }
+      if (args?.remote !== undefined) {
+        if (!args.remote || typeof args.remote !== 'object' || Array.isArray(args.remote)) {
+          throw toolError('remote 必须是对象');
+        }
+        body.remote = args.remote;
       }
       if (!body.cwd && body.projectPath) body.cwd = body.projectPath;
       const cols = optionalInteger(args, 'cols', { min: 20, max: 400 });
@@ -359,6 +505,7 @@ export const MCP_TOOLS = [
         startTimeoutMs: { type: 'integer', minimum: 1000, maximum: 120000, description: 'How long to wait for the pane to leave idle before returning unchanged (default 15000).' },
         pollMs: { type: 'integer', minimum: 100, maximum: 5000, description: 'Polling interval (default 500).' },
         lines: { type: 'integer', minimum: 1, maximum: 2000, description: 'Terminal lines to return as output (default 200).' },
+        overrideBudget: { type: 'boolean', description: 'Only with explicit user authorization: allow sending when the project budget is at/over 100%.' },
       },
       required: ['paneId', 'prompt'],
       additionalProperties: false,
@@ -382,6 +529,11 @@ export const MCP_TOOLS = [
       if (pane.status !== 'idle') throw toolError(`窗格当前状态为 ${pane.status}，请先等待其空闲`, 409, 'PANE_BUSY');
       if (!isAvailableAgent(pane)) {
         throw toolError(`窗格不是可委派的本地空闲 Agent（idleAgent=false）：${paneId}`, 409, 'PANE_NOT_READY');
+      }
+      const budgetPath = pane.projectPath || pane.cwd || '';
+      if (budgetPath) {
+        const budget = await api('GET', '/api/project-budgets/check', { query: { path: budgetPath } });
+        if (budget?.exceeded && args?.overrideBudget !== true) throw budgetExceededError(budget);
       }
       const initial = { status: pane.status, stateChangedAt: pane.stateChangedAt, running: pane.running, programState: pane.programStatus?.state || '' };
       const sent = await api('POST', `/api/panes/${encodeURIComponent(paneId)}/input`, { body: { data: prompt, submit: true } });
@@ -436,7 +588,7 @@ export const MCP_TOOLS = [
       const elapsedMs = Date.now() - started;
       const screen = final ? await api('GET', `/api/panes/${encodeURIComponent(paneId)}/screen`, { query: { lines } }) : null;
       const finalPane = screen?.pane || final;
-      return {
+      const result = {
         ok: outcome === 'idle',
         outcome,
         elapsedMs,
@@ -447,6 +599,45 @@ export const MCP_TOOLS = [
         totalLines: screen?.totalLines ?? 0,
         truncated: screen?.truncated ?? false,
       };
+      const archiveProject = finalPane?.projectPath || finalPane?.cwd || pane.projectPath || pane.cwd || '';
+      let archiveId = null;
+      let archiveError = null;
+      if (archiveProject) {
+        const sourcePane = finalPane || pane;
+        try {
+          const archived = await api('POST', '/api/delegation-archive', {
+            body: {
+              projectPath: archiveProject,
+              record: {
+                at: started,
+                projectPath: archiveProject,
+                prompt,
+                outcome,
+                ok: result.ok,
+                elapsedMs,
+                bytes: sent.bytes,
+                output: result.output,
+                truncated: result.truncated,
+                pane: {
+                  id: paneId,
+                  title: sourcePane.title,
+                  cwd: sourcePane.cwd,
+                  projectPath: sourcePane.projectPath,
+                  agentId: sourcePane.agent?.id,
+                  agentName: sourcePane.agent?.name,
+                  status: finalPane ? sourcePane.status : 'closed',
+                },
+                attention: result.attention,
+              },
+            },
+          });
+          archiveId = archived?.record?.id || null;
+        } catch (error) {
+          // Archiving is best-effort; the delegation outcome itself must still be returned.
+          archiveError = error?.message || String(error);
+        }
+      }
+      return { ...result, archiveId, archiveError };
     },
   },
   {
@@ -493,6 +684,7 @@ export const MCP_TOOLS = [
         projectPath: { type: 'string', description: 'Absolute project directory; all target panes must belong to it.' },
         prompt: { type: 'string', minLength: 1, maxLength: 6000, description: 'Single-line prompt (no control characters or line breaks).' },
         paneIds: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 6, description: 'Pane ids of idle local agents from list_panes.' },
+        overrideBudget: { type: 'boolean', description: 'Only with explicit user authorization: allow sending when the project budget is at/over 100%.' },
       },
       required: ['projectPath', 'prompt', 'paneIds'],
       additionalProperties: false,
@@ -508,8 +700,177 @@ export const MCP_TOOLS = [
         if (!pane?.agent) throw toolError(`窗格不存在或不是 Agent：${id}`, 404, 'PANE_NOT_FOUND');
         return comparisonTarget(pane);
       });
-      return api('POST', '/api/agent-comparison', { body: { projectPath, prompt, targets } });
+      return api('POST', '/api/agent-comparison', {
+        body: { projectPath, prompt, targets, ...(args?.overrideBudget === true ? { overrideBudget: true } : {}) },
+      });
     },
+  },
+  {
+    name: 'comparison_archive',
+    description: 'List or clear automatically persisted parallel-agent comparison rounds for a project. Rounds are archived by the UI with up to 8 per project; action="clear" deletes that project archive.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectPath: { type: 'string', description: 'Absolute project directory.' },
+        action: { type: 'string', enum: ['list', 'clear'], description: 'Default list.' },
+        limit: { type: 'integer', minimum: 1, maximum: 8, description: 'Max rounds to list (default 8).' },
+      },
+      required: ['projectPath'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const projectPath = requireString(args, 'projectPath', 2048);
+      const action = optionalString(args, 'action', 20) ?? 'list';
+      if (!['list', 'clear'].includes(action)) throw toolError('action 必须是 list 或 clear');
+      if (action === 'clear') return api('DELETE', '/api/agent-comparison/archive', { query: { projectPath } });
+      return api('GET', '/api/agent-comparison/archive', {
+        query: { projectPath, limit: optionalInteger(args, 'limit', { min: 1, max: 8 }) },
+      });
+    },
+  },
+  {
+    name: 'delegation_history',
+    description: 'List or clear automatically archived delegate_prompt results for a project (prompt, outcome, elapsed time, final output, pane and attention metadata). action="clear" deletes that project archive.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectPath: { type: 'string', description: 'Absolute project directory.' },
+        action: { type: 'string', enum: ['list', 'clear'], description: 'Default list.' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Max results to list (default 50).' },
+      },
+      required: ['projectPath'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const projectPath = requireString(args, 'projectPath', 2048);
+      const action = optionalString(args, 'action', 20) ?? 'list';
+      if (!['list', 'clear'].includes(action)) throw toolError('action 必须是 list 或 clear');
+      if (action === 'clear') return api('DELETE', '/api/delegation-archive', { query: { projectPath } });
+      return api('GET', '/api/delegation-archive', {
+        query: { projectPath, limit: optionalInteger(args, 'limit', { min: 1, max: 100 }) },
+      });
+    },
+  },
+  {
+    name: 'remote_workspaces',
+    description: 'Manage saved remote development workspaces (SSH host + optional remote directory, or Docker container + optional workdir/shell/user). action list is read-only; save creates/updates a preset; remove deletes one; open starts a remote shell pane from a saved preset (optional projectPath associates the pane).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'save', 'remove', 'open'], description: 'Default list.' },
+        id: { type: 'string', maxLength: 200, description: 'Workspace id for remove/open.' },
+        name: { type: 'string', maxLength: 80, description: 'Display name for save.' },
+        projectPath: { type: 'string', description: 'Optional absolute local project path to associate when opening.' },
+        remote: {
+          type: 'object',
+          description: 'Remote target for save.',
+          properties: {
+            kind: { type: 'string', enum: ['ssh', 'docker'] },
+            host: { type: 'string' },
+            user: { type: 'string' },
+            port: { type: 'integer', minimum: 1, maximum: 65535 },
+            identityFile: { type: 'string' },
+            cwd: { type: 'string' },
+            container: { type: 'string' },
+            shell: { type: 'string' },
+            workdir: { type: 'string' },
+          },
+          required: ['kind'],
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const action = optionalString(args, 'action', 40) ?? 'list';
+      if (!['list', 'save', 'remove', 'open'].includes(action)) {
+        throw toolError('action 必须是 list / save / remove / open');
+      }
+      if (action === 'list') return api('GET', '/api/remote-workspaces');
+      if (action === 'save') {
+        if (!args?.remote || typeof args.remote !== 'object' || Array.isArray(args.remote)) {
+          throw toolError('remote 必须是对象');
+        }
+        return api('POST', '/api/remote-workspaces', {
+          body: {
+            id: optionalString(args, 'id', 200),
+            name: optionalString(args, 'name', 80),
+            remote: args.remote,
+          },
+        });
+      }
+      const id = requireString(args, 'id', 200);
+      if (action === 'remove') {
+        return api('DELETE', '/api/remote-workspaces', { query: { id } });
+      }
+      const list = await api('GET', '/api/remote-workspaces');
+      const workspace = (list.workspaces || []).find((item) => item.id === id);
+      if (!workspace) throw toolError(`远程工作区不存在：${id}`, 404, 'WORKSPACE_NOT_FOUND');
+      const body = { adapterId: 'shell', title: workspace.name, remote: workspace.remote };
+      const projectPath = optionalString(args, 'projectPath', 2048);
+      if (projectPath) {
+        body.projectPath = projectPath;
+        body.cwd = projectPath;
+      }
+      return api('POST', '/api/panes', { body });
+    },
+  },
+  {
+    name: 'project_budget',
+    description: 'Read, set, clear or check server-persisted per-project USD budgets. action get (default) reads limits; check evaluates current local session usage; set writes dayLimitUsd/monthLimitUsd (omit or 0 to disable a period); clear removes the budget. At 100%, task dispatch, agent comparison and delegate_prompt return 409 BUDGET_EXCEEDED unless overrideBudget=true is explicitly authorized by the user.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['get', 'check', 'set', 'clear'], description: 'Default get.' },
+        path: { type: 'string', description: 'Absolute project directory.' },
+        dayLimitUsd: { type: 'number', minimum: 0, description: 'Daily budget in USD (set action).' },
+        monthLimitUsd: { type: 'number', minimum: 0, description: 'Monthly budget in USD (set action).' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const projectPath = requireString(args, 'path', 2048);
+      const action = optionalString(args, 'action', 20) ?? 'get';
+      if (!['get', 'check', 'set', 'clear'].includes(action)) throw toolError('action 必须是 get / check / set / clear');
+      if (action === 'get') return api('GET', '/api/project-budgets', { query: { path: projectPath } });
+      if (action === 'check') return api('GET', '/api/project-budgets/check', { query: { path: projectPath } });
+      if (action === 'clear') return api('DELETE', '/api/project-budgets', { query: { path: projectPath } });
+      const day = args?.dayLimitUsd;
+      const month = args?.monthLimitUsd;
+      if (day !== undefined && (typeof day !== 'number' || !Number.isFinite(day) || day < 0)) throw toolError('dayLimitUsd 必须是非负数字');
+      if (month !== undefined && (typeof month !== 'number' || !Number.isFinite(month) || month < 0)) throw toolError('monthLimitUsd 必须是非负数字');
+      return api('PUT', '/api/project-budgets', {
+        body: {
+          projectPath,
+          dayLimitUsd: day === undefined ? null : day,
+          monthLimitUsd: month === undefined ? null : month,
+        },
+      });
+    },
+  },
+  {
+    name: 'agent_catalog',
+    description: 'List installed agents with install/update capability flags and resource support (skills, MCP, plugins). Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/agents/catalog'),
+  },
+  {
+    name: 'agent_resources',
+    description: 'Inspect one installed agent resources: skills, MCP servers and plugins. Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: { agentId: { type: 'string', description: 'Agent id from agent_catalog or list_panes.' } },
+      required: ['agentId'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/agents/resources', {
+      query: { agentId: requireString(args, 'agentId', 80) },
+    }),
   },
   {
     name: 'list_tasks',
@@ -664,6 +1025,7 @@ export const MCP_TOOLS = [
         items: { type: 'array', items: { type: 'object' }, minItems: 1, maxItems: 6, description: 'Plan items from preview_dispatch (id, target, root, branch, head).' },
         send: { type: 'boolean', description: 'Also write prompts to the panes. Requires prompts for every item.' },
         prompts: { type: 'object', additionalProperties: { type: 'string' }, description: 'Map of task id to single-line prompt (1–6000 chars).' },
+        overrideBudget: { type: 'boolean', description: 'Only with explicit user authorization: allow dispatch when a selected task project is at/over budget.' },
       },
       required: ['revision', 'items'],
       additionalProperties: false,
@@ -687,7 +1049,14 @@ export const MCP_TOOLS = [
         }
         return next;
       });
-      return api('POST', '/api/tasks/dispatch', { body: { action: args?.send === true ? 'send' : 'assign', revision, items } });
+      return api('POST', '/api/tasks/dispatch', {
+        body: {
+          action: args?.send === true ? 'send' : 'assign',
+          revision,
+          items,
+          ...(args?.overrideBudget === true ? { overrideBudget: true } : {}),
+        },
+      });
     },
   },
   {
@@ -701,6 +1070,175 @@ export const MCP_TOOLS = [
     handler: async (args, { api }) => {
       const revision = optionalInteger(args, 'revision', { min: 0, max: Number.MAX_SAFE_INTEGER });
       return api('GET', '/api/tasks/monitor', { query: { revision, live: 1 } });
+    },
+  },
+  {
+    name: 'record_task_review',
+    description: 'Record one review round on a task (reviewer, summary, verdict, findings, optional recheck decisions) and, by default, create a linked fix task for every new finding. Fetches the current board revision when omitted. Verdict must match the server expectation (changes_requested while any finding stays open). A failed fix-task write stops the loop and returns errors plus the last revision.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', maxLength: 200 },
+        reviewer: { type: 'string', maxLength: 200 },
+        summary: { type: 'string', maxLength: 4000 },
+        verdict: { type: 'string', enum: REVIEW_VERDICTS },
+        findings: { type: 'array', maxItems: 50, items: FINDING_SCHEMA, description: 'New findings for this round.' },
+        recheckDecisions: { type: 'array', maxItems: 100, items: DECISION_SCHEMA, description: 'Verdicts for previously reported findings whose fix tasks are done.' },
+        revision: { type: 'integer', minimum: 0, description: 'Board revision; fetched when omitted.' },
+        autoCreateFixTasks: { type: 'boolean', description: 'Create a linked fix task for each new finding (default true).' },
+      },
+      required: ['taskId', 'reviewer', 'summary', 'verdict'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const taskId = requireString(args, 'taskId', 200);
+      const reviewer = requireString(args, 'reviewer', 200);
+      const summary = requireString(args, 'summary', 4000);
+      const verdict = requireReviewVerdict(args);
+      const findings = reviewFindings(args?.findings);
+      const decisions = reviewDecisions(args?.recheckDecisions, 'recheckDecisions');
+      const requestedRevision = optionalInteger(args, 'revision', { min: 0, max: Number.MAX_SAFE_INTEGER });
+      const autoCreateFixTasks = optionalBoolean(args, 'autoCreateFixTasks', true);
+      let revision = requestedRevision;
+      if (revision === undefined) {
+        const board = await api('GET', '/api/tasks');
+        if (!(board.tasks || []).some((task) => task.id === taskId)) {
+          throw toolError(`任务不存在：${taskId}`, 404, 'TASK_NOT_FOUND');
+        }
+        revision = board.revision;
+      }
+      const reviewAction = { action: 'record', reviewer, summary, verdict, findings };
+      if (decisions.length) reviewAction.recheckDecisions = decisions;
+      const recorded = await api('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, { body: { revision, reviewAction } });
+      let task = recorded.task;
+      let review = task.reviews.at(-1);
+      revision = recorded.revision;
+      const fixTasks = [];
+      const errors = [];
+      const pending = autoCreateFixTasks ? review.findings.filter((finding) => !finding.fixTaskId) : [];
+      for (const finding of pending) {
+        try {
+          const fixed = await api('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, {
+            body: { revision, reviewAction: { action: 'createFix', reviewId: review.id, findingId: finding.id } },
+          });
+          revision = fixed.revision;
+          task = fixed.task;
+          const fixTask = fixTaskFor(fixed, { taskId, reviewId: review.id, findingId: finding.id });
+          fixTasks.push({ findingId: finding.id, taskId: fixTask?.id, task: fixTask });
+        } catch (error) {
+          const message = error?.message || String(error);
+          errors.push({ findingId: finding.id, error: message, status: error?.status, code: error?.code });
+          fixTasks.push({ findingId: finding.id, error: message });
+          break;
+        }
+      }
+      review = task.reviews?.find((entry) => entry.id === review.id) || review;
+      return { revision, task, review, reviewId: review.id, findings: review.findings, fixTasks, errors };
+    },
+  },
+  {
+    name: 'create_task_fix',
+    description: 'Create a linked fix task for one recorded finding. Requires the current board revision; duplicate or already-resolved findings return 409.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', maxLength: 200 },
+        revision: { type: 'integer', minimum: 0 },
+        reviewId: { type: 'string', maxLength: 200 },
+        findingId: { type: 'string', maxLength: 200 },
+      },
+      required: ['taskId', 'revision', 'reviewId', 'findingId'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const taskId = requireString(args, 'taskId', 200);
+      const revision = requireInteger(args, 'revision', { min: 0, max: Number.MAX_SAFE_INTEGER });
+      const reviewId = requireString(args, 'reviewId', 200);
+      const findingId = requireString(args, 'findingId', 200);
+      const data = await api('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, {
+        body: { revision, reviewAction: { action: 'createFix', reviewId, findingId } },
+      });
+      return { revision: data.revision, task: data.task, fixTask: fixTaskFor(data, { taskId, reviewId, findingId }) };
+    },
+  },
+  {
+    name: 'recheck_task_findings',
+    description: 'Record a recheck round for open findings. Approving a finding requires its fix task to be done; returning reopens the fix task. Computes the verdict (changes_requested while any decision is returned, any new finding is reported or any finding stays open) and returns the open findings after the round.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', maxLength: 200 },
+        reviewer: { type: 'string', maxLength: 200 },
+        summary: { type: 'string', maxLength: 4000 },
+        decisions: { type: 'array', maxItems: 100, items: DECISION_SCHEMA },
+        findings: { type: 'array', maxItems: 50, items: FINDING_SCHEMA, description: 'New findings discovered during the recheck.' },
+        revision: { type: 'integer', minimum: 0, description: 'Expected board revision; a mismatch returns 409.' },
+      },
+      required: ['taskId', 'reviewer', 'summary', 'decisions'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const taskId = requireString(args, 'taskId', 200);
+      const reviewer = requireString(args, 'reviewer', 200);
+      const summary = requireString(args, 'summary', 4000);
+      const decisions = reviewDecisions(args?.decisions, 'decisions', { required: true });
+      const findings = reviewFindings(args?.findings);
+      const requestedRevision = optionalInteger(args, 'revision', { min: 0, max: Number.MAX_SAFE_INTEGER });
+      const board = await api('GET', '/api/tasks');
+      const task = (board.tasks || []).find((entry) => entry.id === taskId);
+      if (!task) throw toolError(`任务不存在：${taskId}`, 404, 'TASK_NOT_FOUND');
+      if (requestedRevision !== undefined && requestedRevision !== board.revision) {
+        throw toolError('任务列表已被其他窗口修改，请刷新后重试', 409, 'TASK_REVISION');
+      }
+      const openIds = new Set(reviewRows([task]).filter((row) => !row.resolvedAt).map((row) => row.findingId));
+      for (const decision of decisions) {
+        if (!openIds.has(decision.findingId)) throw toolError(`问题不存在或不在待复审状态：${decision.findingId}`, 409, 'FINDING_NOT_OPEN');
+      }
+      const remaining = new Set(openIds);
+      for (const decision of decisions) {
+        if (decision.verdict === 'approved') remaining.delete(decision.findingId);
+      }
+      const verdict = remaining.size || findings.length ? 'changes_requested' : 'approved';
+      const reviewAction = { action: 'record', reviewer, summary, verdict, findings };
+      if (decisions.length) reviewAction.recheckDecisions = decisions;
+      const data = await api('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, { body: { revision: board.revision, reviewAction } });
+      return {
+        revision: data.revision,
+        task: data.task,
+        review: data.task.reviews.at(-1),
+        verdict,
+        openFindings: reviewRows([data.task]).filter((row) => !row.resolvedAt),
+      };
+    },
+  },
+  {
+    name: 'list_task_findings',
+    description: 'List review findings across the task board (taskId, reviewId, round, severity, text, fix task and status, checks) filtered by projectPath, taskId and status. Read-only; pending counts open findings in scope.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectPath: { type: 'string', description: 'Exact task projectPath filter.' },
+        taskId: { type: 'string', maxLength: 200 },
+        status: { type: 'string', enum: FINDING_STATUSES, description: 'open (default), resolved or all.' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const projectPath = optionalString(args, 'projectPath', 2048);
+      const taskId = optionalString(args, 'taskId', 200);
+      const status = optionalString(args, 'status', 20) ?? 'open';
+      if (!FINDING_STATUSES.includes(status)) throw toolError('status 必须是 open/resolved/all');
+      const data = await api('GET', '/api/tasks');
+      let tasks = Array.isArray(data.tasks) ? data.tasks : [];
+      if (projectPath) tasks = tasks.filter((task) => samePath(task.projectPath, projectPath));
+      if (taskId) tasks = tasks.filter((task) => task.id === taskId);
+      const rows = reviewRows(tasks);
+      return {
+        revision: data.revision,
+        status,
+        pending: rows.filter((row) => !row.resolvedAt).length,
+        findings: status === 'all' ? rows : rows.filter((row) => (status === 'open' ? !row.resolvedAt : Boolean(row.resolvedAt))),
+      };
     },
   },
   {
@@ -783,6 +1321,22 @@ export const MCP_TOOLS = [
         source: requireString(args, 'source', 2048),
         destination: requireString(args, 'destination', 2048),
       },
+    }),
+  },
+  {
+    name: 'worktree_prune',
+    description: 'Clean stale Git worktree administration records whose directories no longer exist (for example after manual deletion). Never removes live worktrees, branches or locked entries; pass dryRun=true to preview candidates.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Repository or worktree path.' },
+        dryRun: { type: 'boolean', description: 'Only list stale records without pruning (default false).' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/git/worktrees/prune', {
+      body: { path: requireString(args, 'path', 2048), dryRun: args?.dryRun === true },
     }),
   },
   {
@@ -1108,6 +1662,30 @@ export const MCP_TOOLS = [
     handler: async (args, { api }) => {
       const paneId = requireString(args, 'paneId', 200);
       return api('POST', `/api/panes/${encodeURIComponent(paneId)}/restart`, { body: {} });
+    },
+  },
+  {
+    name: 'webhook_outbox',
+    description: 'Inspect or act on the durable webhook retry outbox. Failed deliveries persist without URLs or secrets and retry automatically; action list (default) is read-only, drain retries due entries now, retry revives one dead/pending entry by id, purge-dead deletes dead entries.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'drain', 'retry', 'purge-dead'], description: 'Default list.' },
+        id: { type: 'string', maxLength: 200, description: 'Outbox entry id (required for retry).' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const action = optionalString(args, 'action', 40) ?? 'list';
+      if (!['list', 'drain', 'retry', 'purge-dead'].includes(action)) {
+        throw toolError('action 必须是 list / drain / retry / purge-dead');
+      }
+      if (action === 'list') return api('GET', '/api/webhook/outbox');
+      if (action === 'retry') {
+        const id = requireString(args, 'id', 200);
+        return api('POST', '/api/webhook/outbox', { body: { action, id } });
+      }
+      return api('POST', '/api/webhook/outbox', { body: { action } });
     },
   },
   {
