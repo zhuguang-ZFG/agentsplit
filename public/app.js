@@ -42,6 +42,7 @@ import {
 import { PendingOutputStore } from '/src/pending-output.js';
 import { createAttentionCenter } from '/src/attention.js';
 import { createRiskMonitor, workbenchCommands, workbenchContext } from '/src/workbench.js';
+import { openWorkbenchHub } from '/src/workbench-hub.js';
 import { checkUsageBudget } from '/src/session-usage.js';
 import {
   DEFAULT_SHORTCUTS,
@@ -7977,12 +7978,16 @@ function openPaneMenu(anchor) {
   showAppMenuAt(anchor, 'pane');
 }
 
+function openWorkbenchHubModal() {
+  openWorkbenchHub(currentWorkbench(), workbenchActions, { attentionCount: attention.count });
+}
+
 function openMoreMenu(anchor) {
   const { unread } = notificationStateSummary();
   const project = state.projectPath || state.defaultCwd || '';
   els.appMenu.innerHTML = `
-    <div class="menu-label">Agent 工作台</div>
-    ${workbenchActions.map(({ id, title }) => `<button class="menu-item" type="button" data-app-action="${id}">${esc(title)}${id === 'attention' ? `<span class="menu-badge" ${attention.count ? '' : 'hidden'}>${attention.count}</span>` : ''}</button>`).join('')}
+    <div class="menu-label">工作台</div>
+    <button class="menu-item" type="button" data-app-action="workbench-hub">Agent 工作台…<span class="menu-badge" ${attention.count ? '' : 'hidden'}>${attention.count ? `待处理 ${attention.count > 99 ? '99+' : attention.count}` : ''}</span></button>
     <div class="menu-sep"></div>
     <div class="menu-label">项目</div>
     <button class="menu-item" type="button" data-app-action="pick-project">切换工程…</button>
@@ -8031,6 +8036,9 @@ function handleAppMenuAction(action) {
       break;
     case 'close-pane':
       if (paneId) requestClosePane(paneId);
+      break;
+    case 'workbench-hub':
+      openWorkbenchHubModal();
       break;
     case 'pick-project':
       openProjectPickerFromTopbar();
@@ -8594,7 +8602,7 @@ function openHelpModal() {
             <tr><td>${shortcutKbd('paneSearch')}</td><td>在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭；搜索历史自动补全；高亮上限 5000 条并提示；Aa / W / .* 或 Alt+C / Alt+W / Alt+R 切换选项，可导出当前筛选结果；命令面板「在所有窗格中搜索」支持跨窗格搜索）</td></tr>
             <tr><td>${shortcutKbd('commandPalette')}</td><td>打开命令面板：快速切换工程、启动窗格、打开模板 / GitHub / Magpie / 设置，或切换侧栏 / 广播 / 最大化 / 搜索（可在设置中心「快捷键」中自定义）</td></tr>
             <tr><td>${shortcutKbd('newShell')} / ${shortcutKbd('prevPane')} / ${shortcutKbd('nextPane')}</td><td>直接新建 Shell 窗格 / 在窗格间循环聚焦（均可在设置中心自定义）</td></tr>
-            <tr><td>${shortcutKbd('nextAttention')}</td><td>跨工程聚焦下一个待处理窗格。点击侧栏状态汇总或从「更多 → Agent 工作台」查看所有事项。</td></tr>
+            <tr><td>${shortcutKbd('nextAttention')}</td><td>跨工程聚焦下一个待处理窗格。点击侧栏状态汇总，或从「更多 → Agent 工作台」进入待处理中心。</td></tr>
             <tr><td>${shortcutKbd('toggleBroadcast')} / ${shortcutKbd('maximizePane')} / ${shortcutKbd('restartPane')} / ${shortcutKbd('closePane')}</td><td>广播输入 / 最大化 / 重启当前窗格 / 关闭当前窗格（可在设置中心自定义）</td></tr>
             <tr><td>${shortcutKbd('prevCommand')} / ${shortcutKbd('nextCommand')}</td><td>按 OSC 133 命令标记跳到上一条 / 下一条命令（可在设置中心「快捷键」中自定义）</td></tr>
             <tr><td>其余按键</td><td>原样送入 PTY：<kbd>Ctrl</kbd>+<kbd>D</kbd>、<kbd>Ctrl</kbd>+<kbd>Z</kbd>、<kbd>Tab</kbd>、方向键、<kbd>Shift</kbd>+<kbd>Enter</kbd>、<kbd>Esc</kbd>、IME 组合输入等均不被应用劫持</td></tr>
@@ -9316,7 +9324,7 @@ function updateNotificationsBadge() {
   const { info, unread, mutedPresent } = notificationStateSummary();
   const button = els.appMenuBtn;
   if (button) {
-    const base = '更多：项目 / GitHub / 窗口 / 设置';
+    const base = '更多：工作台 / 项目 / GitHub / 窗口';
     let title = base;
     if (unread > 0) {
       title = `${base} · GitHub 通知 ${unread} 条未读${mutedPresent ? `（已静音 ${mutedPresent} 条）` : ''}`;
@@ -9333,10 +9341,10 @@ function updateNotificationsBadge() {
     button.setAttribute('aria-label', (unread > 0 ? `更多功能 · GitHub ${unread} 条未读` : '更多功能') + pending);
     button.classList.toggle('has-unread', total > 0);
   }
-  const pendingBadge = els.appMenu?.querySelector('[data-app-action="attention"] .menu-badge');
+  const pendingBadge = els.appMenu?.querySelector('[data-app-action="workbench-hub"] .menu-badge');
   if (pendingBadge) {
     pendingBadge.hidden = !attention.count;
-    pendingBadge.textContent = String(attention.count);
+    pendingBadge.textContent = attention.count ? `待处理 ${attention.count > 99 ? '99+' : attention.count}` : '';
   }
   const badge = els.appMenu?.querySelector('[data-app-action="github-notifications"] .menu-badge');
   if (badge) {
@@ -9867,6 +9875,13 @@ function buildPaletteCommands() {
       hint: `跨工程跳转 · ${shortcutDisplayLabel('nextAttention')}`,
       keywords: 'next pending 跳转 等待输入',
       run: () => attention.next(currentWorkbench()),
+    },
+    {
+      id: 'workbench-hub',
+      title: 'Agent 工作台…',
+      hint: '按类别浏览或搜索任务、审阅、会话与 Git 工具',
+      keywords: 'workbench hub 工作台 工具 功能 分类 导航',
+      run: () => openWorkbenchHubModal(),
     },
     ...workbenchActions,
     {

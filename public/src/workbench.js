@@ -12,64 +12,65 @@ import { openMergePreflight } from './merge-preflight.js';
 import { openAgentEffectiveness } from './agent-effectiveness.js';
 import { openCollaborationTemplates } from './collaboration-templates.js';
 
-// Share one set of actions between the app menu and the command palette.
+// Shared by the workbench hub and the command palette. Group metadata keeps
+// the launcher categories and its single source of tools in sync.
 // Resolve the project and focused pane on invocation, not at module load.
 export function workbenchCommands(context, attention) {
   return [
     {
-      id: 'attention', title: '待处理中心…', keywords: 'inbox 全局 等待输入 审批 失败 提问',
-      hint: '查看所有工程中需要你处理的窗格', run: () => attention.open(context()),
-    },
-    {
-      id: 'error-diagnosis', title: '终端错误诊断…', keywords: 'error debug traceback log 失败 报错 排查 日志',
-      hint: '提取当前工程窗格中的错误，核对后交给 Agent', run: () => openErrorDiagnosis(context()),
-    },
-    {
-      id: 'tasks', title: '任务看板…', keywords: 'task board kanban 任务 分工 依赖 验收',
+      id: 'tasks', group: 'tasks', title: '任务看板…', keywords: 'task board kanban 任务 分工 依赖 验收',
       hint: '分配任务、关联窗格并跟踪验收', run: () => openTaskBoard(context()),
     },
     {
-      id: 'task-dispatch', title: '多 Agent 任务调度中心…', keywords: 'dispatch schedule 调度 分配 批量 开工 派发 空闲',
-      hint: '匹配独立工作区的空闲 Agent，核对后批量关联或发送任务', run: () => openTaskDispatch(context()),
-    },
-    {
-      id: 'task-monitor', title: '调度执行监控…', keywords: 'monitor dispatch 调度 运行 批次 进度 异常 耗时',
-      hint: '按调度批次或工程查看任务和窗格状态，定位等待与异常', run: () => openTaskMonitor(context()),
-    },
-    {
-      id: 'collaboration-templates', title: '工程协作模板…', keywords: 'workflow template 工程级协作模板 分工 依赖 批量任务',
+      id: 'collaboration-templates', group: 'tasks', title: '工程协作模板…', keywords: 'workflow template 工程级协作模板 分工 依赖 批量任务',
       hint: '预览并为当前工程创建一组相互依赖的任务', run: () => openCollaborationTemplates(context()),
     },
     {
-      id: 'agent-effectiveness', title: 'Agent 效能统计…', keywords: 'agent performance 效率 耗时 完成率 返工 复审',
-      hint: '按 Agent 对比任务进度、完成耗时和审阅结果', run: () => openAgentEffectiveness(context()),
+      id: 'task-dispatch', group: 'tasks', title: '多 Agent 任务调度中心…', keywords: 'dispatch schedule 调度 分配 批量 开工 派发 空闲',
+      hint: '匹配独立工作区的空闲 Agent，核对后批量关联或发送任务', run: () => openTaskDispatch(context()),
     },
     {
-      id: 'task-review', title: '工作区变更审阅…', keywords: 'review diff git 审查 审阅 交叉检查',
+      id: 'task-monitor', group: 'tasks', title: '调度执行监控…', keywords: 'monitor dispatch 调度 运行 批次 进度 异常 耗时',
+      hint: '按调度批次或工程查看任务和窗格状态，定位等待与异常', run: () => openTaskMonitor(context()),
+    },
+    {
+      id: 'attention', group: 'review', title: '待处理中心…', keywords: 'inbox 全局 等待输入 审批 失败 提问',
+      hint: '查看所有工程中需要你处理的窗格', run: () => attention.open(context()),
+    },
+    {
+      id: 'error-diagnosis', group: 'review', title: '终端错误诊断…', keywords: 'error debug traceback log 失败 报错 排查 日志',
+      hint: '提取当前工程窗格中的错误，核对后交给 Agent', run: () => openErrorDiagnosis(context()),
+    },
+    {
+      id: 'task-review', group: 'review', title: '工作区变更审阅…', keywords: 'review diff git 审查 审阅 交叉检查',
       hint: '选择工作区或暂存区差异，预览后交给 Agent 审阅', run: () => openTaskReview(context()),
     },
     {
-      id: 'agent-comparison', title: '并行 Agent 对比…', keywords: 'compare model 并行 对比 多模型',
+      id: 'agent-comparison', group: 'review', title: '并行 Agent 对比…', keywords: 'compare model 并行 对比 多模型',
       hint: '向多个空闲 Agent 发送同一提示，比较输出、耗时和会话用量', run: () => openAgentComparison(context()),
     },
     {
-      id: 'session-history', title: '会话历史与交接…', keywords: 'history agent handoff 恢复 对话 交接',
+      id: 'session-history', group: 'insight', title: '会话历史与交接…', keywords: 'history agent handoff 恢复 对话 交接',
       hint: '搜索对话，预览上下文后交给其他 Agent', run: () => openSessionHistory(context()),
     },
     {
-      id: 'session-usage', title: '工程用量统计…', keywords: 'usage tokens cost budget 模型 费用 缓存 消耗 预算 提醒',
+      id: 'session-usage', group: 'insight', title: '工程用量统计…', keywords: 'usage tokens cost budget 模型 费用 缓存 消耗 预算 提醒',
       hint: '按日期、工具、模型或会话查看 Token 与费用记录', run: () => openSessionUsage(context()),
     },
     {
-      id: 'checkpoints', title: '开发检查点…', keywords: 'git checkpoint 快照 还原 回滚 比较',
+      id: 'agent-effectiveness', group: 'insight', title: 'Agent 效能统计…', keywords: 'agent performance 效率 耗时 完成率 返工 复审',
+      hint: '按 Agent 对比任务进度、完成耗时和审阅结果', run: () => openAgentEffectiveness(context()),
+    },
+    {
+      id: 'checkpoints', group: 'git', title: '开发检查点…', keywords: 'git checkpoint 快照 还原 回滚 比较',
       hint: '保存当前工作区，对比或恢复文件', run: () => openCheckpoints(context()),
     },
     {
-      id: 'worktree-risks', title: '文件冲突预警…', keywords: 'git worktree overlap 重叠',
+      id: 'worktree-risks', group: 'git', title: '文件冲突预警…', keywords: 'git worktree overlap 重叠',
       hint: '检查并行工作区是否改到了相同的文件', run: () => openWorktreeRisks(context()),
     },
     {
-      id: 'merge-preflight', title: 'Worktree 合并预检…', keywords: 'git worktree merge preflight 分支 合并预检 冲突',
+      id: 'merge-preflight', group: 'git', title: 'Worktree 合并预检…', keywords: 'git worktree merge preflight 分支 合并预检 冲突',
       hint: '选择来源与目标工作区，预演已提交变更的合并结果', run: () => openMergePreflight(context()),
     },
   ];
