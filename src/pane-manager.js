@@ -1461,6 +1461,11 @@ export class PaneManager extends EventEmitter {
     if (adapterId === 'claude') return `--mcp-config ${this._quoteArg(config.claudeFile)}`;
     if (adapterId === 'codex') return config.codexProfile ? `-p ${CODEX_MCP_PROFILE}` : '';
     if (adapterId === 'omp') return `--append-system-prompt ${this._quoteArg(config.hintFile)}`;
+    // OpenCode's default CLI connects to a shared background service that
+    // does not inherit the pane's OPENCODE_CONFIG_CONTENT env, so injected
+    // MCP servers would be invisible. A private standalone server reads the
+    // pane environment and connects the AgentSplit MCP server.
+    if (adapterId === 'opencode') return '--standalone';
     return '';
   }
 
@@ -1915,7 +1920,7 @@ export class PaneManager extends EventEmitter {
       if (adapter?.id === 'opencode') {
         const config = this._agentMcp();
         if (config) {
-          const injection = describeOpenCodeInjection(config.spec, childEnv.OPENCODE_CLI_CONFIG_CONTENT);
+          const injection = describeOpenCodeInjection(config.spec, childEnv.OPENCODE_CONFIG_CONTENT);
           if (injection.env) Object.assign(childEnv, injection.env);
           if (injection.warning) pane.mcpWarning = injection.warning;
         }

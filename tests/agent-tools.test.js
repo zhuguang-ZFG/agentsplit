@@ -293,6 +293,52 @@ test('delegate_prompt reports unchanged and timeout outcomes without hanging', a
   assert.equal(timedOut.pane.status, 'working');
 });
 
+test('delegate_prompt rejects idle panes that are not idleAgent targets', async () => {
+  for (const [overrides, code] of [
+    [{ remote: { kind: 'ssh', host: 'h' } }, 'PANE_REMOTE'],
+    [{ agent: { id: 'claude', name: 'Claude', source: 'manual', via: 'manual' } }, 'PANE_NOT_READY'],
+    [{ agent: { id: 'claude', name: 'Claude', source: 'signal', via: 'title' } }, 'PANE_NOT_READY'],
+  ]) {
+    const run = scriptedAgentFetch([fakeAgentPane(overrides)]);
+    await assert.rejects(
+      callTool('delegate_prompt', { paneId: 'p1', prompt: 'x' }, { env: FAKE_MCP_ENV, fetchImpl: run.fetchImpl }),
+      (error) => error.status === 409 && error.code === code,
+    );
+    assert.equal(run.calls.some((call) => call.path.endsWith('/input')), false);
+  }
+});
+
+test('spawn_pane uses projectPath as the default working directory', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    const target = new URL(String(url));
+    const method = options.method || 'GET';
+    const body = options.body ? JSON.parse(options.body) : undefined;
+    calls.push({ method, path: target.pathname, body });
+    if (target.pathname === '/api/state') return fakeJson({ panes: [] });
+    if (target.pathname === '/api/panes' && method === 'POST') return fakeJson({ pane: { id: 'p2' } });
+    return fakeJson({ error: 'not found' }, 404);
+  };
+  const result = await callTool('spawn_pane', { adapterId: 'omp', projectPath: 'C:/repo' }, { env: FAKE_MCP_ENV, fetchImpl });
+  assert.equal(result.pane.id, 'p2');
+  const spawnCall = calls.find((call) => call.path === '/api/panes');
+  assert.equal(spawnCall.body.projectPath, 'C:/repo');
+  assert.equal(spawnCall.body.cwd, 'C:/repo');
+
+  const explicit = [];
+  const explicitFetch = async (url, options = {}) => {
+    const target = new URL(String(url));
+    const method = options.method || 'GET';
+    const body = options.body ? JSON.parse(options.body) : undefined;
+    explicit.push({ method, path: target.pathname, body });
+    if (target.pathname === '/api/state') return fakeJson({ panes: [] });
+    if (target.pathname === '/api/panes' && method === 'POST') return fakeJson({ pane: { id: 'p3' } });
+    return fakeJson({ error: 'not found' }, 404);
+  };
+  await callTool('spawn_pane', { adapterId: 'omp', projectPath: 'C:/repo', cwd: 'C:/other' }, { env: FAKE_MCP_ENV, fetchImpl: explicitFetch });
+  assert.equal(explicit.find((call) => call.path === '/api/panes').body.cwd, 'C:/other');
+});
+
 test('wait_for_pane requireChange ignores the initial state until the pane transitions', async () => {
   const { fetchImpl, calls } = scriptedAgentFetch([
     fakeAgentPane(),

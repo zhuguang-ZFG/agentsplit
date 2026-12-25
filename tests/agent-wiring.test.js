@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +12,7 @@ import {
   codexProfileToml,
   describeOpenCodeInjection,
   mcpLaunchSpec,
+  mcpWrapperScript,
   openCodeConfigEnv,
   prepareAgentMcpConfig,
 } from '../src/agent-mcp-config.js';
@@ -49,6 +51,12 @@ test('prepareAgentMcpConfig writes Claude, Codex and OMP configs without touchin
 
     const hint = fs.readFileSync(prepared.hintFile, 'utf8');
     assert.match(hint, /agentsplit-mcp|agentsplit-mcp\.js/);
+    assert.ok(prepared.wrapper && fs.existsSync(prepared.wrapper));
+    assert.ok(hint.includes(`"${prepared.wrapper}"`), 'hint must invoke the wrapper so Electron runs as Node');
+    const wrapper = fs.readFileSync(prepared.wrapper, 'utf8');
+    assert.match(wrapper, /ELECTRON_RUN_AS_NODE/);
+    assert.match(wrapper, /AGENTSPLIT_HOME/);
+    assert.match(wrapper, /agentsplit-mcp\.js/);
     assert.match(hint, /list_panes/);
     assert.match(hint, /delegate_prompt/);
     assert.match(hint, /run_workbuddy/);
@@ -85,20 +93,58 @@ test('codexProfileToml quotes paths with forward slashes and env values', () => 
 test('openCodeConfigEnv merges inline config and preserves user-defined servers', () => {
   const spec = { command: 'node', args: ['/repo/bin/agentsplit-mcp.js'], env: { AGENTSPLIT_HOME: '/cfg' } };
   const fresh = openCodeConfigEnv(spec, undefined);
-  const parsed = JSON.parse(fresh.OPENCODE_CLI_CONFIG_CONTENT);
+  const parsed = JSON.parse(fresh.OPENCODE_CONFIG_CONTENT);
   assert.deepEqual(parsed.mcp.servers.agentsplit.command, ['node', '/repo/bin/agentsplit-mcp.js']);
   assert.deepEqual(parsed.mcp.servers.agentsplit.environment, { AGENTSPLIT_HOME: '/cfg' });
 
   const existing = JSON.stringify({ model: 'x/y', mcp: { servers: { other: { type: 'local', command: ['a'] } } } });
-  const merged = JSON.parse(openCodeConfigEnv(spec, existing).OPENCODE_CLI_CONFIG_CONTENT);
+  const merged = JSON.parse(openCodeConfigEnv(spec, existing).OPENCODE_CONFIG_CONTENT);
   assert.equal(merged.model, 'x/y');
   assert.ok(merged.mcp.servers.other);
   assert.ok(merged.mcp.servers.agentsplit);
 
   const custom = JSON.stringify({ mcp: { servers: { agentsplit: { type: 'local', command: ['custom'] } } } });
-  assert.deepEqual(JSON.parse(openCodeConfigEnv(spec, custom).OPENCODE_CLI_CONFIG_CONTENT).mcp.servers.agentsplit, { type: 'local', command: ['custom'] });
+  assert.deepEqual(JSON.parse(openCodeConfigEnv(spec, custom).OPENCODE_CONFIG_CONTENT).mcp.servers.agentsplit, { type: 'local', command: ['custom'] });
 
   assert.equal(openCodeConfigEnv(spec, '{not json'), null);
+});
+
+test('mcpWrapperScript generates shell wrappers and executes the CLI', () => {
+  const spec = { command: 'C:/Program Files/nodejs/node.exe', args: ['C:/repo/bin/agentsplit-mcp.js'], env: { AGENTSPLIT_HOME: 'C:/cfg dir', ELECTRON_RUN_AS_NODE: '1' } };
+  const cmd = mcpWrapperScript(spec, 'win32');
+  assert.match(cmd, /set "ELECTRON_RUN_AS_NODE=1"/);
+  assert.match(cmd, /set "AGENTSPLIT_HOME=C:\/cfg dir"/);
+  assert.match(cmd, /"C:\/Program Files\/nodejs\/node\.exe" "C:\/repo\/bin\/agentsplit-mcp\.js" %\*/);
+  const sh = mcpWrapperScript(spec, 'linux');
+  assert.match(sh, /^#!\/bin\/sh\n/);
+  assert.match(sh, /export AGENTSPLIT_HOME='C:\/cfg dir'/);
+  assert.match(sh, /export ELECTRON_RUN_AS_NODE='1'/);
+  assert.match(sh, /exec 'C:\/Program Files\/nodejs\/node\.exe' 'C:\/repo\/bin\/agentsplit-mcp\.js' "\$@"/);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-mcp-wrapper-'));
+  try {
+    const configDir = path.join(root, 'config');
+    const prepared = prepareAgentMcpConfig({
+      env: { AGENTSPLIT_HOME: configDir },
+      configDir,
+      codexHome: path.join(root, 'missing-codex'),
+      execPath: process.execPath,
+      isElectron: false,
+    });
+    const version = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')).version;
+    const run =
+      process.platform === 'win32'
+        ? spawnSync(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-Command', `& '${prepared.wrapper.replace(/'/g, "''")}' --version`],
+            { encoding: 'utf8', env: cleanEnv({}) },
+          )
+        : spawnSync(prepared.wrapper, ['--version'], { encoding: 'utf8', env: cleanEnv({}) });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout.trim(), version);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('PaneManager injects MCP flags into claude, codex and omp launches', () => {
@@ -135,7 +181,8 @@ test('PaneManager injects MCP flags into claude, codex and omp launches', () => 
     assert.match(ompLaunch, /tools-hint\.md/);
 
     const opencode = runtime.catalog.byId.get('opencode');
-    assert.equal(manager._agentMcpLaunchArgs('opencode'), '');
+    assert.equal(manager._agentMcpLaunchArgs('opencode'), '--standalone');
+    assert.match(manager._launchCommandFor(opencode, root, null), /--standalone/);
     assert.ok(manager._agentMcp().spec.args[0].endsWith('agentsplit-mcp.js'));
     assert.ok(opencode);
   } finally {

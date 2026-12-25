@@ -26,18 +26,67 @@ export function mcpLaunchSpec({
   return { command: execPath, args: [MCP_SCRIPT_PATH], env: envVars };
 }
 
-function writeIfChanged(file, content) {
+function writeIfChanged(file, content, mode = 0o600) {
   try {
-    if (fs.readFileSync(file, 'utf8') === content) return;
+    if (fs.readFileSync(file, 'utf8') === content) {
+      if (process.platform !== 'win32') {
+        try {
+          fs.chmodSync(file, mode);
+        } catch {
+          // best-effort permission sync
+        }
+      }
+      return;
+    }
   } catch {
     // Missing file: write below.
   }
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, content, { encoding: 'utf8', mode: 0o600 });
+  fs.writeFileSync(file, content, { encoding: 'utf8', mode });
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(file, mode);
+    } catch {
+      // best-effort permission sync
+    }
+  }
 }
 
-export function toolHintText(spec) {
-  const command = `"${spec.command}" "${spec.args[0]}"`;
+function quotePosix(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+function cmdSetValue(value) {
+  return String(value).replace(/%/g, '%%').replace(/"/g, '^"');
+}
+
+/**
+ * Shell wrapper that sets the MCP process environment before launching the
+ * CLI. OMP agents receive this path in their system prompt and run it through
+ * their own shell; a packaged Electron binary needs ELECTRON_RUN_AS_NODE=1
+ * even when the caller's shell does not set it.
+ */
+export function mcpWrapperScript(spec, platform = process.platform) {
+  const envEntries = Object.entries(spec.env || {}).filter(
+    ([key, value]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && typeof value === 'string',
+  );
+  const args = Array.isArray(spec.args) ? spec.args.map((arg) => String(arg)) : [];
+  if (platform === 'win32') {
+    const lines = ['@echo off', 'setlocal'];
+    for (const [key, value] of envEntries) lines.push(`set "${key}=${cmdSetValue(value)}"`);
+    const command = [spec.command, ...args].map((part) => `"${String(part).replace(/%/g, '%%')}"`).join(' ');
+    lines.push(`${command} %*`);
+    lines.push('exit /b %ERRORLEVEL%');
+    return `${lines.join('\r\n')}\r\n`;
+  }
+  const lines = ['#!/bin/sh'];
+  for (const [key, value] of envEntries) lines.push(`export ${key}=${quotePosix(value)}`);
+  lines.push(`exec ${[spec.command, ...args].map(quotePosix).join(' ')} "$@"`);
+  return `${lines.join('\n')}\n`;
+}
+
+export function toolHintText(spec, { cliPath } = {}) {
+  const command = cliPath ? `"${cliPath}"` : `"${spec.command}" "${spec.args[0]}"`;
   return [
     '## AgentSplit workspace tools',
     'AgentSplit is running on this machine and exposes multi-agent workspace tools through a CLI:',
@@ -86,14 +135,23 @@ export function codexProfileToml(spec) {
  * these paths/flags on their launch command line, so existing user config is
  * never rewritten.
  */
-export function prepareAgentMcpConfig({ env = process.env, configDir, codexHome, execPath, isElectron } = {}) {
+export function prepareAgentMcpConfig({
+  env = process.env,
+  configDir,
+  codexHome,
+  execPath,
+  isElectron,
+  platform = process.platform,
+} = {}) {
   const dir = path.join(resolveAgentConfigDir({ env, configDir }), 'agent-mcp');
   const spec = mcpLaunchSpec({ env, configDir, execPath, isElectron });
   const claudeFile = path.join(dir, 'claude.json');
   const mcpServers = { agentsplit: { command: spec.command, args: spec.args, env: spec.env } };
   writeIfChanged(claudeFile, `${JSON.stringify({ mcpServers }, null, 2)}\n`);
+  const wrapperFile = path.join(dir, platform === 'win32' ? 'agentsplit-mcp.cmd' : 'agentsplit-mcp');
+  writeIfChanged(wrapperFile, mcpWrapperScript(spec, platform), platform === 'win32' ? 0o600 : 0o755);
   const hintFile = path.join(dir, 'tools-hint.md');
-  writeIfChanged(hintFile, toolHintText(spec));
+  writeIfChanged(hintFile, toolHintText(spec, { cliPath: wrapperFile }));
   let codexProfile = null;
   if (codexHome && fs.existsSync(codexHome)) {
     try {
@@ -103,7 +161,7 @@ export function prepareAgentMcpConfig({ env = process.env, configDir, codexHome,
       codexProfile = null;
     }
   }
-  return { dir, claudeFile, hintFile, codexProfile, spec };
+  return { dir, claudeFile, hintFile, codexProfile, spec, wrapper: wrapperFile };
 }
 
 /** Return both the injected env and a user-facing warning when injection is skipped. */
@@ -113,10 +171,10 @@ export function describeOpenCodeInjection(spec, existing) {
     try {
       parsed = JSON.parse(existing);
     } catch {
-      return { env: null, warning: '现有 OPENCODE_CLI_CONFIG_CONTENT 不是合法 JSON，未注入 AgentSplit MCP 配置' };
+      return { env: null, warning: '现有 OPENCODE_CONFIG_CONTENT 不是合法 JSON，未注入 AgentSplit MCP 配置' };
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { env: null, warning: '现有 OPENCODE_CLI_CONFIG_CONTENT 不是 JSON 对象，未注入 AgentSplit MCP 配置' };
+      return { env: null, warning: '现有 OPENCODE_CONFIG_CONTENT 不是 JSON 对象，未注入 AgentSplit MCP 配置' };
     }
   }
   const env = openCodeConfigEnv(spec, existing);
@@ -124,7 +182,7 @@ export function describeOpenCodeInjection(spec, existing) {
 }
 
 /**
- * OpenCode merges OPENCODE_CLI_CONFIG_CONTENT over its global/project config.
+ * OpenCode merges OPENCODE_CONFIG_CONTENT over its global/project config.
  * Preserve any existing inline config and a user-defined agentsplit server.
  */
 export function openCodeConfigEnv(spec, existing) {
@@ -139,14 +197,14 @@ export function openCodeConfigEnv(spec, existing) {
     }
   }
   const mcp = base.mcp && typeof base.mcp === 'object' && !Array.isArray(base.mcp) ? { ...base.mcp } : {};
-  if (mcp.agentsplit) return { OPENCODE_CLI_CONFIG_CONTENT: JSON.stringify(base) };
+  if (mcp.agentsplit) return { OPENCODE_CONFIG_CONTENT: JSON.stringify(base) };
   const servers = mcp.servers && typeof mcp.servers === 'object' && !Array.isArray(mcp.servers) ? { ...mcp.servers } : {};
-  if (servers.agentsplit) return { OPENCODE_CLI_CONFIG_CONTENT: JSON.stringify(base) };
+  if (servers.agentsplit) return { OPENCODE_CONFIG_CONTENT: JSON.stringify(base) };
   servers.agentsplit = {
     type: 'local',
     command: [spec.command, ...spec.args],
     environment: { ...spec.env },
   };
   base.mcp = { ...mcp, servers };
-  return { OPENCODE_CLI_CONFIG_CONTENT: JSON.stringify(base) };
+  return { OPENCODE_CONFIG_CONTENT: JSON.stringify(base) };
 }

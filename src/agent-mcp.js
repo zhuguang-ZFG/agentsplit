@@ -268,7 +268,7 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: {
         adapterId: { type: 'string', description: 'Agent or shell adapter id (default "shell").' },
-        cwd: { type: 'string', description: 'Working directory (absolute).' },
+        cwd: { type: 'string', description: 'Working directory (absolute). Defaults to projectPath when omitted.' },
         projectPath: { type: 'string', description: 'Project directory to associate with the pane.' },
         title: { type: 'string' },
         initialCommand: { type: 'string', description: 'Command to run in the pane instead of the default adapter command.' },
@@ -284,6 +284,7 @@ export const MCP_TOOLS = [
         const value = optionalString(args, key, key === 'initialCommand' ? 4000 : 2048);
         if (value !== undefined) body[key] = value;
       }
+      if (!body.cwd && body.projectPath) body.cwd = body.projectPath;
       const cols = optionalInteger(args, 'cols', { min: 20, max: 400 });
       const rows = optionalInteger(args, 'rows', { min: 5, max: 200 });
       if (cols !== undefined) body.cols = cols;
@@ -377,7 +378,11 @@ export const MCP_TOOLS = [
       if (!pane.running) throw toolError(`窗格未在运行：${paneId}`, 409, 'PANE_NOT_RUNNING');
       if (pane.inputLocked) throw toolError(`窗格输入已锁定：${paneId}`, 409, 'INPUT_LOCKED');
       if (!pane.agent) throw toolError(`窗格不是 Agent：${paneId}`, 409, 'PANE_NOT_AGENT');
+      if (pane.remote) throw toolError(`远程窗格不支持委派：${paneId}`, 409, 'PANE_REMOTE');
       if (pane.status !== 'idle') throw toolError(`窗格当前状态为 ${pane.status}，请先等待其空闲`, 409, 'PANE_BUSY');
+      if (!isAvailableAgent(pane)) {
+        throw toolError(`窗格不是可委派的本地空闲 Agent（idleAgent=false）：${paneId}`, 409, 'PANE_NOT_READY');
+      }
       const initial = { status: pane.status, stateChangedAt: pane.stateChangedAt, running: pane.running };
       const sent = await api('POST', `/api/panes/${encodeURIComponent(paneId)}/input`, { body: { data: prompt, submit: true } });
       const started = Date.now();
