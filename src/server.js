@@ -119,6 +119,7 @@ import { aggregatePaneResources, createProcessChildrenIndex, paneTreePids } from
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(MODULE_DIR, '../public');
+const MAX_PANE_INPUT_CHARS = 100000;
 const WORKBENCH_ROUTES = new Map([
   ['/api/checkpoints', handleCheckpoints],
   ['/api/tasks', handleTaskBoard],
@@ -2678,11 +2679,64 @@ export async function startServer(options = {}) {
           sendJson(res, 201, { pane });
           return;
         }
-        const paneMatch = /^\/api\/panes\/([^/]+)(?:\/(restart|input-lock))?$/.exec(pathname);
+        const paneMatch = /^\/api\/panes\/([^/]+)(?:\/(restart|input-lock|screen|input))?$/.exec(pathname);
         if (paneMatch) {
           const paneId = paneMatch[1];
           const isRestart = paneMatch[2] === 'restart';
           const isInputLock = paneMatch[2] === 'input-lock';
+          const isScreen = paneMatch[2] === 'screen';
+          const isInput = paneMatch[2] === 'input';
+          if (isScreen) {
+            if (method !== 'GET') {
+              sendJson(res, 405, { error: '不支持的请求方法' });
+              return;
+            }
+            const meta = manager.getMeta(paneId);
+            if (!meta) {
+              sendJson(res, 404, { error: '窗格不存在' });
+              return;
+            }
+            const parsed = Number.parseInt(url.searchParams.get('lines') || '', 10);
+            const screen = manager.getScreenText(paneId, { lines: Number.isFinite(parsed) ? parsed : 120 });
+            if (!screen) {
+              sendJson(res, 404, { error: '窗格不存在' });
+              return;
+            }
+            sendJson(res, 200, { paneId, ...screen, pane: meta });
+            return;
+          }
+          if (isInput) {
+            if (method !== 'POST') {
+              sendJson(res, 405, { error: '不支持的请求方法' });
+              return;
+            }
+            const body = await readJsonBody(req);
+            const data = typeof body?.data === 'string' ? body.data : '';
+            if (!data.length || data.length > MAX_PANE_INPUT_CHARS) {
+              sendJson(res, 400, { error: `输入内容须为 1–${MAX_PANE_INPUT_CHARS} 字符` });
+              return;
+            }
+            const meta = manager.getMeta(paneId);
+            if (!meta) {
+              sendJson(res, 404, { error: '窗格不存在' });
+              return;
+            }
+            if (!meta.running) {
+              sendJson(res, 409, { error: '窗格未在运行', code: 'PANE_NOT_RUNNING' });
+              return;
+            }
+            if (meta.inputLocked) {
+              sendJson(res, 409, { error: '窗格输入已锁定', code: 'INPUT_LOCKED' });
+              return;
+            }
+            const payload = body?.submit === true && !data.endsWith('\r') ? `${data}\r` : data;
+            if (!manager.write(paneId, payload)) {
+              sendJson(res, 409, { error: '窗格未接受输入', code: 'WRITE_FAILED' });
+              return;
+            }
+            sendJson(res, 200, { ok: true, paneId, bytes: Buffer.byteLength(payload) });
+            return;
+          }
           if (isRestart && method === 'POST') {
             sendJson(res, 200, { pane: manager.restart(paneId) });
             return;

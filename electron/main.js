@@ -19,6 +19,7 @@ import {
 } from '../src/daemon.js';
 import { isRendererPermissionAllowed, isTrustedAppOrigin, normalizeUpdateFeedUrl } from './security.js';
 import { writeFileAtomicSync } from '../src/file-store.js';
+import { writeWebSession, clearWebSession } from '../src/agent-discovery.js';
 import {
   clampZoom,
   normalizeWindowState,
@@ -1639,6 +1640,11 @@ async function shutdownServer() {
   const handle = serverHandle;
   serverHandle = null;
   try {
+    clearWebSession(path.join(handle.runtime.configDir, 'web-session.json'), process.pid);
+  } catch {
+    // ignore
+  }
+  try {
     await handle.close();
   } catch {
     // Best-effort cleanup on quit.
@@ -1676,6 +1682,17 @@ if (gotLock) {
           env: process.env,
         });
         openAppWindow(serverHandle.url, serverHandle.baseUrl);
+        try {
+          writeWebSession(path.join(serverHandle.runtime.configDir, 'web-session.json'), {
+            pid: process.pid,
+            baseUrl: serverHandle.baseUrl,
+            url: serverHandle.url,
+            token: serverHandle.token,
+            startedAt: Date.now(),
+          });
+        } catch {
+          // Agent discovery is best-effort; the app still works without it.
+        }
       }
       createTray();
       initializeAutoUpdater().catch(() => {});

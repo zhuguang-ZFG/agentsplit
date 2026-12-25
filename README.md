@@ -23,6 +23,7 @@
 - [功能总览](#功能总览)
 - [功能详解](#功能详解)
 - [Agent 工作台](#agent-工作台)
+- [Agent 工具接口（MCP / CLI）](#agent-工具接口mcp--cli)
 - [选择工程](#选择工程)
 - [打开工程后自动发现运行中的 Agent](#打开工程后自动发现运行中的-agent)
 - [终端操作（与原生终端一致）](#终端操作与原生终端一致)
@@ -109,6 +110,7 @@ npm run release -- --build --publish            # 本地直接创建正式 Relea
 | 工程与 GitHub | 目录 / Git 工程发现、GitHub 仓库克隆 / 搜索 / 高星推荐；GitHub 工程概览、PR / Issue / Actions、通知（应用内跳转）、Git 写操作与 Diff；Git fetch / pull / 分支删除；Git Worktree 并行工作区创建 / 切换 / 移除与批量并行 Agent 窗格；上下文桥一键把搜索结果 / 命令输出 / Diff / PR / Issue / Actions 交给 Agent |
 | 文件与任务 | 工程文件树、轻量编辑、全文搜索（遵循 `.gitignore`、分页加载、ripgrep 优先 / Node Worker 回退）、快速打开；`package.json` / Deno / Makefile / justfile 任务运行；监听端口检测 |
 | 模型网关 | 内置 Magpie 网关（OpenAI / Anthropic / Gemini 兼容）；插件、Provider、Profile 管理与 CC Switch 迁移导入 |
+| Agent 工具接口 | `agentsplit-mcp` MCP stdio 服务器 / 一次性 CLI：向 Agent 暴露窗格读写与等待、多 Agent 派发与对比、任务看板与调度、会话历史与用量、Worktree 检查与合并预检、开发检查点 |
 | 体验与运维 | 命令面板、自定义快捷键、浅色 / 深色主题、系统通知与 Webhook 推送（飞书 / 钉钉 / Slack / ntfy / 通用 JSON）、配置导入导出、系统托盘、后台守护、自动更新、Windows / macOS（x64 + arm64）/ Linux 打包 |
 
 ## 功能详解
@@ -193,6 +195,18 @@ npm run release -- --build --publish            # 本地直接创建正式 Relea
 - **Worktree 合并预检**：选定来源与目标工作区，检查两侧独有提交、来源变更、冲突文件和未提交内容。仅预演本地分支的提交，不拉取、不合并。分叉分支需要 Git 支持 `merge-tree --write-tree`，使用默认策略且不加载自定义合并驱动。未提交的修改不参与预演；实际合并前请刷新并核对两侧状态。
 - **Agent 效能统计**：从任务看板或工作台按当前工程、全部工程及最近更新日期筛选，点击 Agent 查看明细并打开任务。点击「返回效能统计」会保留筛选条件和选中的 Agent，按最新数据定位原任务。缺少有效更新日期的任务只在「全部时间」中显示，排在有日期的任务之后。完成率按看板状态计算；平均及中位耗时只计有起止时间的已完成任务，包含等待。首轮通过率仅计已审阅任务，退回按问题复审次数计。会话用量另查，不推算每项任务的费用。
 - **工程协作模板**：内置「前后端并行交付」「缺陷修复与复核」，可复制修改或新建本工程模板。为 1–20 项任务指定首选 Agent、优先级、分工、验收和前置依赖。填写本次目标并预览后，整组创建为待办；重复使用生成独立的任务及依赖。模板按工程路径保存在本机，不记录执行窗格、会话或审阅历史，不会自动派发任务。删除模板不影响已创建的任务。
+
+## Agent 工具接口（MCP / CLI）
+
+除了在界面里操作，Agent 工作台的能力还可以直接交给 Agent 使用：`agentsplit-mcp` 以 MCP stdio 服务器运行，也可以作为一次性 CLI 调用；所有工具都通过本机正在运行的 AgentSplit REST 服务执行，不另起终端。
+
+- **连接发现**：按顺序尝试环境变量 `AGENTSPLIT_URL`（或 `AGENTSPLIT_BASE_URL`）+ `AGENTSPLIT_TOKEN`、`<AGENTSPLIT_HOME>/daemon.json`（桌面守护）、`<AGENTSPLIT_HOME>/web-session.json`（Web CLI / 桌面内置服务），取第一个能通过 `/api/state` 鉴权探测的实例。`AGENTSPLIT_HOME` 默认 `~/.agentsplit`。
+- **MCP 接入**：`claude mcp add agentsplit -- node "<repo>/bin/agentsplit-mcp.js"`；或在支持 MCP 的 Agent 配置中写入 `{ "mcpServers": { "agentsplit": { "command": "node", "args": ["<repo>/bin/agentsplit-mcp.js"] } } }`（Codex：`[mcp_servers.agentsplit]` 下 `command = "node"`、`args = ["<repo>/bin/agentsplit-mcp.js"]`）。支持 `initialize` 握手（2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25）与 `server/discover`，只使用 `tools/list` / `tools/call`。
+- **CLI 调用**：`agentsplit-mcp list` 列出工具；`agentsplit-mcp status` 显示当前连接（不输出 token）；`agentsplit-mcp call <tool> '<json>'` 输出 JSON（支持 `@file` 与 `-` 从 stdin 读取）。任何有终端权限的 Agent 都可以直接执行，无需 MCP 配置。
+- **多 Agent 交互**：`list_panes` 发现同工程窗格与空闲 Agent；`spawn_pane` 启动新的 Agent 窗格；`send_input` 写入提示并回车（尊重窗格输入锁）；`read_pane` 读取终端最近文本；`wait_for_pane` 等待 `working / blocked / idle / stopped / attention`；`list_attention` 汇总等待审批 / 错误 / 非零退出（可带 `timeoutMs` 阻塞等待）。例如：主控 Agent 用 `spawn_pane` 启动一个 `codex` 窗格，`send_input` 派发子任务，`wait_for_pane`（`until: "idle"`）等待完成，再用 `read_pane` 收集结果。
+- **任务与调度**：`list_tasks` / `create_task` / `update_task` / `delete_task` 操作任务看板；`preview_dispatch` 生成匹配计划；`dispatch_tasks` 按预览返回的 `revision` 与 `items` 关联窗格（`send: true` 时同时写入提示）；`task_monitor` 读取调度状态。
+- **审阅、会话与工作区**：`agent_comparison` 向 2–6 个空闲 Agent 发送同一提示；`session_history` / `session_detail` / `session_usage` 读取本机会话与用量；`worktree_risks` / `merge_preflight` 检查并行 Worktree 与合并预演；`list_checkpoints` / `create_checkpoint` / `checkpoint_diff` / `restore_checkpoint` 操作开发检查点（恢复前校验 HEAD 与文件哈希）。
+- **边界与安全**：只连接本机服务，token 来自会话文件或环境变量；`send_input`、`dispatch_tasks(send=true)`、`restore_checkpoint` 会真实写入终端或文件，调用前需核对目标；输入锁定的窗格返回 `409 INPUT_LOCKED`。
 
 ## 选择工程
 
@@ -413,6 +427,9 @@ flowchart LR
 | `electron/main.js` | 启动内置服务（随机端口 + 随机 token）、创建窗口、系统剪贴板 / 文件夹选择器 IPC、外链拦截、单实例锁、退出时清理 PTY |
 | `electron/preload.cjs` | `contextIsolation` 沙箱桥：`readClipboard` / `writeClipboard` / `pickDirectory` / `openExternal` / `getInfo` |
 | `bin/agentsplit.js` | CLI / Web 入口 |
+| `bin/agentsplit-mcp.js` | Agent 工具 MCP stdio 服务器 / 一次性 CLI 入口 |
+| `src/agent-mcp.js` | MCP 工具注册与 JSON-RPC 处理、REST 桥接（窗格、任务、会话、Worktree、检查点） |
+| `src/agent-discovery.js` | 发现本机运行中的 AgentSplit 服务（env / daemon.json / web-session.json） |
 | `src/server.js` | HTTP 静态资源、REST、WebSocket（Origin 校验）、鉴权、6 窗格上限 |
 | `src/pane-manager.js` | PTY 生命周期、回放缓冲（256KB 环形）、headless 屏幕、身份/状态跟踪与事件 |
 | `src/identity.js` | argv 分词、包装器穿透、进程树前景 agent 选择、标题/屏幕回退 |
@@ -438,6 +455,7 @@ flowchart LR
 | `src/webhook.js` | Webhook URL 安全校验、飞书 / 钉钉 / Slack / ntfy / JSON 请求构造、超时与重定向保护、串行去重通知队列 |
 | `src/config-backup.js` | 配置导出（剔除 Webhook URL 令牌）与导入校验（settings / snippets / templates 部分无效统计） |
 | `src/gitignore.js` | `.gitignore` / `.git/info/exclude` 规则解析与路径忽略判断（含反选、锚定、目录限定与 `**`） |
+| `public/src/attention-event.js` | 待处理事件判定（浏览器待处理中心与 Agent 工具共用） |
 | `public/src/context-bridge.js` | 前端上下文块格式化、ANSI / 控制字符清理、安全围栏与字符预算压缩 |
 | `public/src/notification-target.js` | GitHub 通知 URL 解析（PR / Issue）与本地工程匹配 |
 | `public/src/workspace-model.js` | 前端工程路径比较、窗格描述符采集、布局 ID 重映射与资源显示格式化 |
@@ -551,6 +569,8 @@ flowchart LR
 | `GET` | `/api/embit/status?path=` | Embit 专项就绪检查：解析 shim 后的安装根、版本/引擎与运行时布局（`runtime/embit` / `runtime/kimi-code`）、工程配置/初始化、模型完整性与 `launchReady`、凭据来源（环境变量/Windows DPAPI/本地明文）、ESP-IDF/CMake 工程名与目标芯片、MCP 桥、网关摘要、`EMBIT_MODEL`/`EMBIT_BASE_URL` 配对与配置目录 |
 | `GET` | `/api/omp/status?path=` / `/api/pi/status?path=` | Oh My Pi / Pi 就绪检查：版本、配置目录/Profile、工程配置、模型角色/默认思考等级/主题、Provider、扩展/MCP/LSP/技能/Agents/hooks、状态通道模式、Herdr/AgentSplit 扩展、凭据数量（Pi）、是否主目录 |
 | `POST` | `/api/panes` | `{ adapterId?, cwd?, projectPath?, cols?, rows?, title?, shellProfileId?, initialCommand?, resumeSession?, remote? }`；`remote` 为 `{ kind: "ssh", host, user?, port?, identityFile? }` 或 `{ kind: "docker", container, shell?, user?, workdir? }`（仅 Shell 窗格，参数逐项校验，非法返回 `400 INVALID_REMOTE`）；每个 `projectPath` 最多 6 个窗格、全局最多 24 个，超过返回 409 `MAX_PANES`；未提供 `projectPath` 时保持旧版全局 6 窗格限制 |
+| `GET` | `/api/panes/:id/screen?lines=` | 读取窗格镜像缓冲的纯文本末尾（回滚 + 可见行，`lines` 默认 120、上限 2000），返回 `{ paneId, text, totalLines, truncated, pane }`；供 Agent / MCP 读取其他窗格输出 |
+| `POST` | `/api/panes/:id/input` | `{ data, submit? }`：向窗格 PTY 写入原始输入（1–100000 字符；`submit: true` 追加回车 `\r`），输入锁定返回 `409 INPUT_LOCKED`、已停止返回 `409 PANE_NOT_RUNNING`；返回 `{ ok, paneId, bytes }` |
 | `POST` | `/api/panes/:id/restart` | 重启窗格（同一 ID，重置终端） |
 | `POST` | `/api/panes/:id/input-lock` | `{ locked }`：锁定 / 解锁窗格输入（返回 `{ pane }`；锁定后 WS `input` 被拒绝并返回 `input-rejected { locked: true }`） |
 | `PATCH` | `/api/panes/:id` | `{ title?, agentOverride?, inputLocked? }`（`agentOverride` 为 `null`/`auto` 恢复自动） |

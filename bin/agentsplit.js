@@ -7,9 +7,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { installProcessErrorGuards, startServer } from '../src/server.js';
 import { resolveConfigDir } from '../src/config.js';
-import { writeFileAtomicSync } from '../src/file-store.js';
+import { writeWebSession, clearWebSession } from '../src/agent-discovery.js';
 import { installGlobalStateExtensions } from '../src/omp-pi.js';
 import { MAX_PANES_LIMIT } from '../src/constants.js';
+
+export { writeWebSession };
 
 const HELP = `AgentSplit — 分屏 AI agent 终端
 
@@ -30,6 +32,10 @@ const HELP = `AgentSplit — 分屏 AI agent 终端
       --no-process-scan   禁用进程树识别，仅使用标题/屏幕识别
   -v, --version           显示版本
   -h, --help              显示帮助
+
+Agent 工具接口（MCP / CLI）:
+  agentsplit-mcp          以 MCP stdio 服务器运行，向 Agent 暴露窗格、任务、会话与 Worktree 工具
+  agentsplit-mcp --help   查看工具列表与接入方式
 `;
 
 function parseArgs(argv) {
@@ -167,20 +173,6 @@ function openBrowser(url, platform = process.platform) {
     timer.unref();
   }
   return trampoline;
-}
-
-export function writeWebSession(file, info) {
-  writeFileAtomicSync(file, `${JSON.stringify(info, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-}
-
-function clearWebSession(file, pid) {
-  try {
-    const current = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (current?.pid !== pid) return;
-    fs.rmSync(file, { force: true });
-  } catch {
-    // ignore
-  }
 }
 
 async function main() {

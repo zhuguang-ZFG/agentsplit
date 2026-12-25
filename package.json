@@ -16,7 +16,8 @@
   "homepage": "https://github.com/zhuguang-ZFG/agentsplit",
   "main": "electron/main.js",
   "bin": {
-    "agentsplit": "bin/agentsplit.js"
+    "agentsplit": "bin/agentsplit.js",
+    "agentsplit-mcp": "bin/agentsplit-mcp.js"
   },
   "scripts": {
     "start": "electron .",

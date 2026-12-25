@@ -1970,11 +1970,12 @@ export class PaneManager extends EventEmitter {
     proc.onExit((event) => {
       if (pane.deleted || pane.proc !== proc) return;
       try {
-        this._onExit(pane, event);
+        this._onExit(pane, event, proc);
       } catch (err) {
         this.logger?.warn?.(`[agentsplit] pane exit handler failed: ${err?.message || err}`);
         if (!pane.deleted) {
           pane.proc = null;
+          this._releaseExitedPty(proc);
           pane.running = false;
           pane.exitCode = event?.exitCode ?? -1;
           this._clearTimers(pane);
@@ -2213,6 +2214,21 @@ export class PaneManager extends EventEmitter {
     }
     while (lines.length && lines[lines.length - 1] === '') lines.pop();
     return lines.join('\n');
+  }
+
+  /** Plain-text tail of a pane's mirror buffer (scrollback + visible rows) for agents. */
+  getScreenText(paneId, { lines = 120 } = {}) {
+    const pane = this.panes.get(paneId);
+    if (!pane || pane.deleted) return null;
+    if (!pane.term) return { text: '', totalLines: 0, truncated: false };
+    const buf = pane.term.buffer.active;
+    const total = buf.length;
+    const limit = Math.max(1, Math.min(2000, Number.isFinite(lines) ? Math.floor(lines) : 120));
+    const start = Math.max(0, total - limit);
+    const out = [];
+    for (let y = start; y < total; y++) out.push(buf.getLine(y)?.translateToString(true) ?? '');
+    while (out.length && out[out.length - 1] === '') out.pop();
+    return { text: out.join('\n'), totalLines: total, truncated: start > 0 };
   }
 
   getReplay(paneId, afterSeq) {
@@ -3279,9 +3295,23 @@ export class PaneManager extends EventEmitter {
     pane.statusMessage = message ? String(message).slice(0, 300) : null;
   }
 
-  _onExit(pane, event) {
+  // node-pty on Windows keeps its ConPTY output worker and pipe alive after a
+  // natural process exit unless its own teardown runs; otherwise the host
+  // process stays alive even though the pane is already dead. Unix kill()
+  // signals a PID that may already be reused, so this is Windows-only.
+  _releaseExitedPty(proc) {
+    if (process.platform !== 'win32' || !proc) return;
+    try {
+      proc.kill?.();
+    } catch {
+      // Already exited or torn down.
+    }
+  }
+
+  _onExit(pane, event, proc) {
     this._rememberPaneProcessTree(pane);
     pane.proc = null;
+    this._releaseExitedPty(proc);
     pane.running = false;
     pane.exitCode = Number.isInteger(event?.exitCode) ? event.exitCode : event?.signal ?? -1;
     pane.exitedAt = Date.now();

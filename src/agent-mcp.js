@@ -1,0 +1,910 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { resolveAgentServer } from './agent-discovery.js';
+import { attentionEvent } from '../public/src/attention-event.js';
+import { comparisonTarget, isAvailableAgent } from '../public/src/comparison-target.js';
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const VERSION = JSON.parse(fs.readFileSync(path.resolve(MODULE_DIR, '../package.json'), 'utf8')).version;
+
+// Legacy (initialize handshake) revisions we accept, newest first. The
+// handshake-less 2026-07-28 revision can also call tools directly; we expose
+// server/discover for it and stay stateless on tools/list and tools/call.
+const LEGACY_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const DEFAULT_PROTOCOL_VERSION = '2025-11-25';
+const SUPPORTED_VERSIONS = [...LEGACY_PROTOCOL_VERSIONS, '2026-07-28'];
+const SERVER_INSTRUCTIONS = [
+  'AgentSplit exposes a local multi-agent terminal workspace.',
+  'Discover peer panes with list_panes, read them with read_pane, send prompts with send_input, and wait with wait_for_pane or list_attention.',
+  'Use list_tasks / create_task / update_task and preview_dispatch / dispatch_tasks to coordinate work on the task board.',
+  'Inspect sessions with session_history / session_detail / session_usage, and parallel worktrees with worktree_risks / merge_preflight.',
+  'send_input, dispatch_tasks(send=true) and restore_checkpoint write to real terminals or files; verify targets first.',
+].join(' ');
+
+function toolError(message, status, code = 'INVALID_ARGUMENTS') {
+  return Object.assign(new Error(message), { status, code });
+}
+
+function optionalString(args, key, max = 4000) {
+  const value = args?.[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw toolError(`${key} 必须是字符串`);
+  if (value.length > max) throw toolError(`${key} 超过 ${max} 字符`);
+  return value;
+}
+
+function requireString(args, key, max = 4000) {
+  const value = optionalString(args, key, max);
+  if (value === undefined || !value.length) throw toolError(`${key} 必须是非空字符串`);
+  return value;
+}
+
+function optionalInteger(args, key, { min, max }) {
+  const value = args?.[key];
+  if (value === undefined || value === null) return undefined;
+  if (!Number.isInteger(value) || value < min || value > max) throw toolError(`${key} 必须是 ${min}–${max} 的整数`);
+  return value;
+}
+
+function requireInteger(args, key, opts) {
+  const value = optionalInteger(args, key, opts);
+  if (value === undefined) throw toolError(`${key} 必须是整数`);
+  return value;
+}
+
+function requireStringArray(args, key, { min = 0, max = 100 } = {}) {
+  const value = args?.[key];
+  if (!Array.isArray(value) || value.length < min || value.length > max) {
+    throw toolError(`${key} 必须是 ${min}–${max} 项的数组`);
+  }
+  if (value.some((item) => typeof item !== 'string' || !item)) throw toolError(`${key} 只能包含非空字符串`);
+  return value;
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function samePath(a, b) {
+  if (!a || !b) return false;
+  const left = path.resolve(a);
+  const right = path.resolve(b);
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+function inside(parent, child) {
+  if (!parent || !child) return false;
+  const relative = path.relative(path.resolve(parent), path.resolve(child));
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+function paneInProject(pane, projectPath) {
+  return samePath(pane.projectPath, projectPath) || inside(projectPath, pane.cwd);
+}
+
+function paneSummary(pane) {
+  return {
+    id: pane.id,
+    title: pane.title,
+    cwd: pane.cwd,
+    projectPath: pane.projectPath || null,
+    agent: pane.agent
+      ? { id: pane.agent.id, name: pane.agent.name, source: pane.agent.source, via: pane.agent.via }
+      : null,
+    status: pane.status,
+    statusSource: pane.statusSource || null,
+    statusMessage: pane.statusMessage || null,
+    programStatus: pane.programStatus || null,
+    running: pane.running,
+    exitCode: pane.exitCode,
+    inputLocked: pane.inputLocked === true,
+    remote: pane.remote || null,
+    session: pane.agentSession ? { id: pane.agentSession.id || null, path: pane.agentSession.path || null } : null,
+    pid: pane.pid,
+    createdAt: pane.createdAt,
+    restarts: pane.restarts,
+    stateChangedAt: pane.stateChangedAt,
+    commandFailure: pane.commandFailure || null,
+    idleAgent: isAvailableAgent(pane),
+    target: pane.agent ? comparisonTarget(pane) : null,
+  };
+}
+
+function paneMatches(pane, until) {
+  switch (until) {
+    case 'working':
+      return Boolean(pane.running) && pane.status === 'working';
+    case 'blocked':
+      return Boolean(pane.running) && pane.status === 'blocked';
+    case 'idle':
+      return Boolean(pane.running) && pane.status === 'idle';
+    case 'stopped':
+      return !pane.running;
+    case 'attention':
+      return attentionEvent(pane) !== null;
+    default:
+      return false;
+  }
+}
+
+function createApi(server, fetchImpl = fetch) {
+  return async function api(method, pathname, { query, body, timeoutMs = 30000 } = {}) {
+    const url = new URL(pathname, `${server.baseUrl}/`);
+    if (query) {
+      for (const [key, value] of Object.entries(query)) {
+        if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
+      }
+    }
+    const headers = {};
+    if (server.token) headers.Authorization = `Bearer ${server.token}`;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      throw Object.assign(new Error(`无法连接 AgentSplit：${error?.message || error}`), { code: 'UNREACHABLE' });
+    }
+    const text = await response.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { raw: text.slice(0, 4000) };
+    }
+    if (!response.ok) {
+      const error = new Error(data?.error || `HTTP ${response.status}`);
+      error.status = response.status;
+      if (data?.code) error.code = data.code;
+      error.details = data;
+      throw error;
+    }
+    return data;
+  };
+}
+
+const paneIdSchema = { type: 'string', description: 'Pane id from list_panes, e.g. "p1".' };
+
+export const MCP_TOOLS = [
+  {
+    name: 'list_panes',
+    description: 'List AgentSplit panes with agent identity, status (working/blocked/idle), cwd, project, session, input lock and dispatch target. Use this to find peer agents for multi-agent work.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectPath: { type: 'string', description: 'Only return panes whose projectPath matches or whose cwd is inside this absolute directory.' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { server, api }) => {
+      const state = server.state || (await api('GET', '/api/state'));
+      const projectPath = optionalString(args, 'projectPath', 2048);
+      let panes = (state.panes || []).map(paneSummary);
+      if (projectPath) panes = panes.filter((pane) => paneInProject(pane, projectPath));
+      return {
+        version: state.version,
+        platform: state.platform,
+        defaultCwd: state.defaultCwd,
+        configDir: state.configDir,
+        maxPanes: state.maxPanes,
+        panes,
+      };
+    },
+  },
+  {
+    name: 'read_pane',
+    description: 'Read recent plain-text terminal output from a pane (scrollback tail + visible rows). Useful for observing another agent or a running command.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        paneId: paneIdSchema,
+        lines: { type: 'integer', minimum: 1, maximum: 2000, description: 'How many buffer lines to read from the end (default 120).' },
+      },
+      required: ['paneId'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const paneId = requireString(args, 'paneId', 200);
+      const lines = optionalInteger(args, 'lines', { min: 1, max: 2000 }) ?? 120;
+      return api('GET', `/api/panes/${encodeURIComponent(paneId)}/screen`, { query: { lines } });
+    },
+  },
+  {
+    name: 'send_input',
+    description: 'Write text or key sequences to a pane terminal (for example a prompt for a peer agent). submit=true appends Enter (\\r). Refuses locked, stopped or missing panes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        paneId: paneIdSchema,
+        data: { type: 'string', minLength: 1, maxLength: 100000, description: 'Raw terminal input; may contain control characters such as \\u0003 for Ctrl+C.' },
+        submit: { type: 'boolean', description: 'Append Enter (\\r) unless data already ends with \\r. Default false.' },
+      },
+      required: ['paneId', 'data'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const paneId = requireString(args, 'paneId', 200);
+      const data = requireString(args, 'data', 100000);
+      return api('POST', `/api/panes/${encodeURIComponent(paneId)}/input`, { body: { data, submit: args?.submit === true } });
+    },
+  },
+  {
+    name: 'spawn_pane',
+    description: 'Start a new terminal pane, for example adapterId "claude", "codex", "opencode", "pi", "omp", "shell". Returns the created pane metadata.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        adapterId: { type: 'string', description: 'Agent or shell adapter id (default "shell").' },
+        cwd: { type: 'string', description: 'Working directory (absolute).' },
+        projectPath: { type: 'string', description: 'Project directory to associate with the pane.' },
+        title: { type: 'string' },
+        initialCommand: { type: 'string', description: 'Command to run in the pane instead of the default adapter command.' },
+        shellProfileId: { type: 'string' },
+        cols: { type: 'integer', minimum: 20, maximum: 400 },
+        rows: { type: 'integer', minimum: 5, maximum: 200 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const body = {};
+      for (const key of ['adapterId', 'cwd', 'projectPath', 'title', 'initialCommand', 'shellProfileId']) {
+        const value = optionalString(args, key, key === 'initialCommand' ? 4000 : 2048);
+        if (value !== undefined) body[key] = value;
+      }
+      const cols = optionalInteger(args, 'cols', { min: 20, max: 400 });
+      const rows = optionalInteger(args, 'rows', { min: 5, max: 200 });
+      if (cols !== undefined) body.cols = cols;
+      if (rows !== undefined) body.rows = rows;
+      return api('POST', '/api/panes', { body });
+    },
+  },
+  {
+    name: 'close_pane',
+    description: 'Terminate and remove a pane. This kills the pane process tree.',
+    inputSchema: {
+      type: 'object',
+      properties: { paneId: paneIdSchema },
+      required: ['paneId'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const paneId = requireString(args, 'paneId', 200);
+      return api('DELETE', `/api/panes/${encodeURIComponent(paneId)}`);
+    },
+  },
+  {
+    name: 'wait_for_pane',
+    description: 'Wait until a pane reaches a state: working, blocked (asks for input/approval), idle, stopped (exited), or attention (blocked/error/failed command/non-zero exit). Polls /api/state until matched or timeoutMs elapses.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        paneId: paneIdSchema,
+        until: { type: 'string', enum: ['working', 'blocked', 'idle', 'stopped', 'attention'] },
+        timeoutMs: { type: 'integer', minimum: 0, maximum: 600000, description: 'Default 60000; 0 checks once.' },
+        pollMs: { type: 'integer', minimum: 100, maximum: 5000, description: 'Default 500.' },
+      },
+      required: ['paneId', 'until'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const paneId = requireString(args, 'paneId', 200);
+      const until = optionalString(args, 'until', 40);
+      if (!['working', 'blocked', 'idle', 'stopped', 'attention'].includes(until)) {
+        throw toolError('until 必须是 working / blocked / idle / stopped / attention 之一');
+      }
+      const timeoutMs = optionalInteger(args, 'timeoutMs', { min: 0, max: 600000 }) ?? 60000;
+      const pollMs = optionalInteger(args, 'pollMs', { min: 100, max: 5000 }) ?? 500;
+      const started = Date.now();
+      for (;;) {
+        const state = await api('GET', '/api/state');
+        const pane = (state.panes || []).find((item) => item.id === paneId);
+        if (!pane) throw toolError(`窗格不存在：${paneId}`, 404, 'PANE_NOT_FOUND');
+        const matched = paneMatches(pane, until);
+        const elapsedMs = Date.now() - started;
+        if (matched || elapsedMs >= timeoutMs) {
+          return { matched, until, elapsedMs, pane: paneSummary(pane), attention: attentionEvent(pane) };
+        }
+        await delay(Math.min(pollMs, Math.max(50, timeoutMs - elapsedMs)));
+      }
+    },
+  },
+  {
+    name: 'list_attention',
+    description: 'List panes that currently need attention (blocked prompts, errors, failed shell commands, non-zero exits). With timeoutMs > 0, waits until at least one item appears.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectPath: { type: 'string', description: 'Filter to panes in this absolute project directory.' },
+        timeoutMs: { type: 'integer', minimum: 0, maximum: 600000, description: 'Default 0 (return immediately); >0 waits for an item.' },
+        pollMs: { type: 'integer', minimum: 100, maximum: 5000, description: 'Default 500.' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const projectPath = optionalString(args, 'projectPath', 2048);
+      const timeoutMs = optionalInteger(args, 'timeoutMs', { min: 0, max: 600000 }) ?? 0;
+      const pollMs = optionalInteger(args, 'pollMs', { min: 100, max: 5000 }) ?? 500;
+      const started = Date.now();
+      for (;;) {
+        const state = await api('GET', '/api/state');
+        const items = [];
+        for (const pane of state.panes || []) {
+          const summary = paneSummary(pane);
+          if (projectPath && !paneInProject(summary, projectPath)) continue;
+          const event = attentionEvent(pane);
+          if (event) items.push({ ...event, pane: summary });
+        }
+        items.sort((a, b) => Number(b.kind === 'error') - Number(a.kind === 'error') || a.since - b.since);
+        const elapsedMs = Date.now() - started;
+        if (items.length || elapsedMs >= timeoutMs) {
+          return { items, elapsedMs, timedOut: !items.length && elapsedMs >= timeoutMs };
+        }
+        await delay(Math.min(pollMs, Math.max(50, timeoutMs - elapsedMs)));
+      }
+    },
+  },
+  {
+    name: 'agent_comparison',
+    description: 'Send the same single-line prompt + Enter to 2–6 idle agent panes in one project to compare their work. All targets are re-validated before the first write.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectPath: { type: 'string', description: 'Absolute project directory; all target panes must belong to it.' },
+        prompt: { type: 'string', minLength: 1, maxLength: 6000, description: 'Single-line prompt (no control characters or line breaks).' },
+        paneIds: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 6, description: 'Pane ids of idle local agents from list_panes.' },
+      },
+      required: ['projectPath', 'prompt', 'paneIds'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const projectPath = requireString(args, 'projectPath', 2048);
+      const prompt = requireString(args, 'prompt', 6000);
+      const paneIds = requireStringArray(args, 'paneIds', { min: 2, max: 6 });
+      const state = await api('GET', '/api/state');
+      const byId = new Map((state.panes || []).map((pane) => [pane.id, pane]));
+      const targets = paneIds.map((id) => {
+        const pane = byId.get(id);
+        if (!pane?.agent) throw toolError(`窗格不存在或不是 Agent：${id}`, 404, 'PANE_NOT_FOUND');
+        return comparisonTarget(pane);
+      });
+      return api('POST', '/api/agent-comparison', { body: { projectPath, prompt, targets } });
+    },
+  },
+  {
+    name: 'list_tasks',
+    description: 'List task-board tasks (id, title, status, priority, projectPath, dependencies, acceptance, reviews...). Use projectPath to focus on one project.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['todo', 'in_progress', 'blocked', 'done'] },
+        projectPath: { type: 'string', description: 'Exact task projectPath filter.' },
+        includeActivity: { type: 'boolean', description: 'Include per-task activity log (default false).' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const data = await api('GET', '/api/tasks');
+      const status = optionalString(args, 'status', 40);
+      const projectPath = optionalString(args, 'projectPath', 2048);
+      const includeActivity = args?.includeActivity === true;
+      let tasks = Array.isArray(data.tasks) ? data.tasks : [];
+      if (status) tasks = tasks.filter((task) => task.status === status);
+      if (projectPath) tasks = tasks.filter((task) => samePath(task.projectPath, projectPath));
+      if (!includeActivity) tasks = tasks.map(({ activity, ...rest }) => rest);
+      return { revision: data.revision, tasks };
+    },
+  },
+  {
+    name: 'create_task',
+    description: 'Create a task on the board. Returns the new task and the updated board revision (needed for later updates/dispatch).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', maxLength: 300 },
+        description: { type: 'string', maxLength: 12000 },
+        acceptance: { type: 'string', maxLength: 4000 },
+        priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'] },
+        status: { type: 'string', enum: ['todo', 'in_progress', 'blocked', 'done'] },
+        projectPath: { type: 'string' },
+        branch: { type: 'string' },
+        issue: { type: 'string' },
+        dependencies: { type: 'array', items: { type: 'string' } },
+        agentId: { type: 'string' },
+        sessionId: { type: 'string' },
+        paneId: { type: 'string' },
+        model: { type: 'string' },
+      },
+      required: ['title'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const body = { title: requireString(args, 'title', 300) };
+      for (const key of ['description', 'acceptance', 'priority', 'status', 'projectPath', 'branch', 'issue', 'agentId', 'sessionId', 'paneId', 'model']) {
+        const value = optionalString(args, key, 12000);
+        if (value !== undefined) body[key] = value;
+      }
+      if (args?.dependencies !== undefined) body.dependencies = requireStringArray(args, 'dependencies', { min: 0, max: 100 });
+      const data = await api('POST', '/api/tasks', { body });
+      return { revision: data.revision, task: data.task, readyTasks: data.readyTasks || [] };
+    },
+  },
+  {
+    name: 'update_task',
+    description: 'Update a task (status, priority, title, description, acceptance, dependencies, worktree allocation/detach). Requires the current board revision; stale revisions return 409.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        revision: { type: 'integer', minimum: 0 },
+        title: { type: 'string' },
+        description: { type: 'string' },
+        acceptance: { type: 'string' },
+        status: { type: 'string', enum: ['todo', 'in_progress', 'blocked', 'done'] },
+        priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'] },
+        projectPath: { type: 'string' },
+        branch: { type: 'string' },
+        dependencies: { type: 'array', items: { type: 'string' } },
+        paneId: { type: 'string' },
+        agentId: { type: 'string' },
+        sessionId: { type: 'string' },
+        detachWorktree: { type: 'boolean' },
+        allocateWorktree: { type: 'object', properties: { branch: { type: 'string' }, base: { type: 'string' } } },
+      },
+      required: ['id', 'revision'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const id = requireString(args, 'id', 200);
+      const revision = requireInteger(args, 'revision', { min: 0, max: Number.MAX_SAFE_INTEGER });
+      const body = { revision };
+      for (const key of ['title', 'description', 'acceptance', 'status', 'priority', 'projectPath', 'branch', 'paneId', 'agentId', 'sessionId']) {
+        const value = optionalString(args, key, 12000);
+        if (value !== undefined) body[key] = value;
+      }
+      if (args?.dependencies !== undefined) body.dependencies = requireStringArray(args, 'dependencies', { min: 0, max: 100 });
+      if (args?.detachWorktree !== undefined) {
+        if (typeof args.detachWorktree !== 'boolean') throw toolError('detachWorktree 必须是布尔值');
+        body.detachWorktree = args.detachWorktree;
+      }
+      if (args?.allocateWorktree !== undefined) {
+        if (!args.allocateWorktree || typeof args.allocateWorktree !== 'object' || Array.isArray(args.allocateWorktree)) {
+          throw toolError('allocateWorktree 必须是对象');
+        }
+        body.allocateWorktree = args.allocateWorktree;
+      }
+      const data = await api('PATCH', `/api/tasks/${encodeURIComponent(id)}`, { body });
+      return { revision: data.revision, task: data.task, readyTasks: data.readyTasks || [], worktree: data.worktree };
+    },
+  },
+  {
+    name: 'delete_task',
+    description: 'Delete a task by id. Requires the current board revision.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        revision: { type: 'integer', minimum: 0 },
+      },
+      required: ['id', 'revision'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const id = requireString(args, 'id', 200);
+      const revision = requireInteger(args, 'revision', { min: 0, max: Number.MAX_SAFE_INTEGER });
+      const data = await api('DELETE', `/api/tasks/${encodeURIComponent(id)}`, { query: { revision } });
+      return { revision: data.revision, deleted: id };
+    },
+  },
+  {
+    name: 'preview_dispatch',
+    description: 'Preview assigning 1–6 ready todo tasks to idle agents. Returns a plan with the matched pane target and workspace identity; pass the returned revision and items to dispatch_tasks.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskIds: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 6 },
+      },
+      required: ['taskIds'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const taskIds = requireStringArray(args, 'taskIds', { min: 1, max: 6 });
+      const board = await api('GET', '/api/tasks');
+      const items = taskIds.map((id) => ({ id }));
+      return api('POST', '/api/tasks/dispatch', { body: { action: 'preview', revision: board.revision, items } });
+    },
+  },
+  {
+    name: 'dispatch_tasks',
+    description: 'Assign the previewed dispatch plan to agents. Pass the revision and items returned by preview_dispatch. send=true additionally writes each prompt + Enter to its pane (irreversible); otherwise only links panes and marks tasks in_progress.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        revision: { type: 'integer', minimum: 0 },
+        items: { type: 'array', items: { type: 'object' }, minItems: 1, maxItems: 6, description: 'Plan items from preview_dispatch (id, target, root, branch, head).' },
+        send: { type: 'boolean', description: 'Also write prompts to the panes. Requires prompts for every item.' },
+        prompts: { type: 'object', additionalProperties: { type: 'string' }, description: 'Map of task id to single-line prompt (1–6000 chars).' },
+      },
+      required: ['revision', 'items'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const revision = requireInteger(args, 'revision', { min: 0, max: Number.MAX_SAFE_INTEGER });
+      if (!Array.isArray(args?.items) || args.items.length < 1 || args.items.length > 6) {
+        throw toolError('items 必须是 1–6 项的数组');
+      }
+      const prompts = args?.prompts;
+      if (prompts !== undefined && (!prompts || typeof prompts !== 'object' || Array.isArray(prompts))) {
+        throw toolError('prompts 必须是任务 ID 到提示文本的对象');
+      }
+      const items = args.items.map((item) => {
+        if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id) throw toolError('items 每项必须包含任务 id');
+        const next = { id: item.id, target: item.target, root: item.root, branch: item.branch, head: item.head };
+        const prompt = prompts?.[item.id];
+        if (prompt !== undefined) {
+          if (typeof prompt !== 'string') throw toolError(`prompts[${item.id}] 必须是字符串`);
+          next.prompt = prompt;
+        }
+        return next;
+      });
+      return api('POST', '/api/tasks/dispatch', { body: { action: args?.send === true ? 'send' : 'assign', revision, items } });
+    },
+  },
+  {
+    name: 'task_monitor',
+    description: 'Read dispatch execution status. With the last seen revision, only changed dispatch/active tasks are returned; without it, returns the current revision only.',
+    inputSchema: {
+      type: 'object',
+      properties: { revision: { type: 'integer', minimum: 0, description: 'Last seen board revision.' } },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const revision = optionalInteger(args, 'revision', { min: 0, max: Number.MAX_SAFE_INTEGER });
+      return api('GET', '/api/tasks/monitor', { query: { revision } });
+    },
+  },
+  {
+    name: 'session_history',
+    description: 'List local Claude/Codex/Pi/OMP sessions for a project (metadata + preview, no full text). Use session_detail to read one session conversation.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute project directory.' },
+        q: { type: 'string', description: 'Search id, title, tags, preview or full text.' },
+        tool: { type: 'string', enum: ['Claude', 'Codex', 'Pi', 'OMP'] },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/session-history', {
+      query: { path: requireString(args, 'path', 2048), q: optionalString(args, 'q', 200), tool: optionalString(args, 'tool', 40) },
+    }),
+  },
+  {
+    name: 'session_detail',
+    description: 'Read up to the last 100 user/assistant messages of one project session (for context handoff between agents).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        id: { type: 'string' },
+        tool: { type: 'string', enum: ['Claude', 'Codex', 'Pi', 'OMP'] },
+      },
+      required: ['path', 'id', 'tool'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/session-history/detail', {
+      query: { path: requireString(args, 'path', 2048), id: requireString(args, 'id', 200), tool: requireString(args, 'tool', 40) },
+    }),
+  },
+  {
+    name: 'session_usage',
+    description: 'Summarize token and reported/estimated cost usage for a project from local session files, grouped by session, model and day.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'Absolute project directory.' } },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/session-history/usage', { query: { path: requireString(args, 'path', 2048) } }),
+  },
+  {
+    name: 'worktree_risks',
+    description: 'Check whether parallel git worktrees of a repository changed the same files (same-file or line-overlap risks). Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Repository or worktree path.' },
+        active: { type: 'boolean', description: 'Include uncommitted changes of active worktrees.' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/worktree-risks', {
+      query: { path: requireString(args, 'path', 2048), active: args?.active === true ? 1 : undefined },
+    }),
+  },
+  {
+    name: 'merge_preflight',
+    description: 'Preview merging committed changes from a source worktree/branch into a destination worktree in isolated git storage: unique commits, changed files, conflicts and uncommitted files. Does not merge.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Repository or any worktree path.' },
+        source: { type: 'string', description: 'Absolute source worktree path.' },
+        destination: { type: 'string', description: 'Absolute destination worktree path.' },
+      },
+      required: ['path', 'source', 'destination'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/worktree-risks/preflight', {
+      query: {
+        path: requireString(args, 'path', 2048),
+        source: requireString(args, 'source', 2048),
+        destination: requireString(args, 'destination', 2048),
+      },
+    }),
+  },
+  {
+    name: 'list_checkpoints',
+    description: 'List named workspace checkpoints for a git repository.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string' } },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/checkpoints', { query: { path: requireString(args, 'path', 2048) } }),
+  },
+  {
+    name: 'create_checkpoint',
+    description: 'Save a named snapshot of the current working-tree changes (not a commit or off-machine backup).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        label: { type: 'string', maxLength: 80 },
+      },
+      required: ['path', 'label'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/checkpoints', {
+      body: { path: requireString(args, 'path', 2048), label: requireString(args, 'label', 80) },
+    }),
+  },
+  {
+    name: 'checkpoint_diff',
+    description: 'Compare a checkpoint with the current working tree (or another checkpoint via compareTo). Returns changed files and preview hashes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        id: { type: 'string' },
+        compareTo: { type: 'string', description: 'Optional second checkpoint id to compare against.' },
+      },
+      required: ['path', 'id'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const query = { path: requireString(args, 'path', 2048), id: requireString(args, 'id', 200) };
+      const compareTo = optionalString(args, 'compareTo', 200);
+      if (compareTo) return api('GET', '/api/checkpoints/compare', { query: { ...query, compare: compareTo } });
+      return api('GET', '/api/checkpoints/diff', { query });
+    },
+  },
+  {
+    name: 'restore_checkpoint',
+    description: 'Restore selected files from a checkpoint into the working tree. Requires the checkpoint HEAD to still match; live file hashes are re-checked. Files are taken from checkpoint_diff changes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        id: { type: 'string' },
+        files: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 500 },
+        confirmRemove: { type: 'boolean', description: 'Required to delete files that do not exist in the checkpoint.' },
+        hunk: { type: 'integer', minimum: 0, description: 'Restore only one change hunk (single file only).' },
+      },
+      required: ['path', 'id', 'files'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const pathArg = requireString(args, 'path', 2048);
+      const id = requireString(args, 'id', 200);
+      const files = requireStringArray(args, 'files', { min: 1, max: 500 });
+      const diff = await api('GET', '/api/checkpoints/diff', { query: { path: pathArg, id } });
+      const preview = {};
+      for (const change of diff.changes || []) preview[change.path] = change.currentHash ?? null;
+      const body = { path: pathArg, id, files, preview };
+      if (args?.confirmRemove !== undefined) {
+        if (typeof args.confirmRemove !== 'boolean') throw toolError('confirmRemove 必须是布尔值');
+        body.confirmRemove = args.confirmRemove;
+      }
+      const hunk = optionalInteger(args, 'hunk', { min: 0, max: 100000 });
+      if (hunk !== undefined) body.hunk = hunk;
+      return api('POST', '/api/checkpoints/restore', { body });
+    },
+  },
+];
+
+const TOOL_BY_NAME = new Map(MCP_TOOLS.map((tool) => [tool.name, tool]));
+
+export async function callTool(name, args, { env = process.env, configDir, fetchImpl = fetch } = {}) {
+  const tool = TOOL_BY_NAME.get(name);
+  if (!tool) throw toolError(`未知工具：${name}`, undefined, 'UNKNOWN_TOOL');
+  const server = await resolveAgentServer({ env, configDir, fetchImpl });
+  const api = createApi(server, fetchImpl);
+  return tool.handler(args && typeof args === 'object' && !Array.isArray(args) ? args : {}, { server, api });
+}
+
+export function createMcpServer({ env = process.env, configDir, fetchImpl = fetch, version = VERSION } = {}) {
+  async function handleMessage(message) {
+    if (!message || typeof message !== 'object' || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
+      return { jsonrpc: '2.0', id: message?.id ?? null, error: { code: -32600, message: 'Invalid Request' } };
+    }
+    const { id, method, params } = message;
+    if (id === undefined || id === null) return null; // notifications (initialized, cancelled) need no response
+    switch (method) {
+      case 'initialize': {
+        const requested = typeof params?.protocolVersion === 'string' ? params.protocolVersion : '';
+        const protocolVersion = LEGACY_PROTOCOL_VERSIONS.includes(requested) ? requested : DEFAULT_PROTOCOL_VERSION;
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            protocolVersion,
+            capabilities: { tools: { listChanged: false } },
+            serverInfo: { name: 'agentsplit', version },
+          },
+        };
+      }
+      case 'server/discover':
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { supportedVersions: SUPPORTED_VERSIONS, capabilities: { tools: {} }, instructions: SERVER_INSTRUCTIONS },
+        };
+      case 'ping':
+        return { jsonrpc: '2.0', id, result: {} };
+      case 'tools/list':
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { tools: MCP_TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) },
+        };
+      case 'tools/call': {
+        const name = params?.name;
+        const tool = TOOL_BY_NAME.get(name);
+        if (!tool) return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } };
+        const args = params?.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {};
+        try {
+          const result = await callTool(name, args, { env, configDir, fetchImpl });
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(result) }] } };
+        } catch (error) {
+          const payload = { error: error?.message || String(error) };
+          if (error?.status !== undefined) payload.status = error.status;
+          if (error?.code !== undefined) payload.code = error.code;
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: { isError: true, content: [{ type: 'text', text: JSON.stringify(payload) }] },
+          };
+        }
+      }
+      default:
+        return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } };
+    }
+  }
+  return { handleMessage };
+}
+
+/** Serve MCP over stdio: newline-delimited JSON-RPC on stdin/stdout, logs only on stderr. */
+export function runMcpStdio({ input = process.stdin, output = process.stdout, env = process.env, configDir, fetchImpl = fetch } = {}) {
+  const server = createMcpServer({ env, configDir, fetchImpl });
+  const rl = createInterface({ input, crlfDelay: Infinity });
+  let chain = Promise.resolve();
+  const send = (message) => {
+    if (message) output.write(`${JSON.stringify(message)}\n`);
+  };
+  rl.on('line', (line) => {
+    const text = line.trim();
+    if (!text) return;
+    chain = chain.then(async () => {
+      let message;
+      try {
+        message = JSON.parse(text);
+      } catch {
+        send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+        return;
+      }
+      if (Array.isArray(message)) {
+        const responses = [];
+        for (const item of message) {
+          const response = await server.handleMessage(item);
+          if (response) responses.push(response);
+        }
+        if (responses.length) output.write(`${JSON.stringify(responses)}\n`);
+        return;
+      }
+      send(await server.handleMessage(message));
+    }).catch((error) => {
+      process.stderr.write(`[agentsplit-mcp] ${error?.stack || error}\n`);
+    });
+  });
+  return new Promise((resolve) => {
+    rl.on('close', () => {
+      chain.finally(resolve);
+    });
+  });
+}
+
+function readArgJson(raw) {
+  if (raw === undefined || raw === '') return {};
+  let text = raw;
+  if (raw === '-') text = fs.readFileSync(0, 'utf8');
+  else if (raw.startsWith('@')) text = fs.readFileSync(raw.slice(1), 'utf8');
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw toolError(`参数不是有效 JSON：${error.message}`);
+  }
+}
+
+export async function runCli(argv, { env = process.env, configDir, fetchImpl = fetch, stdout = process.stdout, stderr = process.stderr } = {}) {
+  const [command, ...rest] = argv;
+  if (!command || command === 'serve') {
+    await runMcpStdio({ env, configDir, fetchImpl });
+    return 0;
+  }
+  if (command === 'list') {
+    const tools = MCP_TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+    stdout.write(`${JSON.stringify({ tools }, null, 2)}\n`);
+    return 0;
+  }
+  if (command === 'status') {
+    try {
+      const server = await resolveAgentServer({ env, configDir, fetchImpl });
+      stdout.write(`${JSON.stringify({
+        baseUrl: server.baseUrl,
+        source: server.source,
+        version: server.state?.version ?? null,
+        panes: Array.isArray(server.state?.panes) ? server.state.panes.length : null,
+      }, null, 2)}\n`);
+      return 0;
+    } catch (error) {
+      stderr.write(`${JSON.stringify({ error: error?.message || String(error) }, null, 2)}\n`);
+      return 1;
+    }
+  }
+  if (command === 'call') {
+    const name = rest[0];
+    if (!name) {
+      stderr.write('用法：agentsplit-mcp call <tool> [JSON 参数 | @file | -]\n');
+      return 2;
+    }
+    let args;
+    try {
+      args = readArgJson(rest[1]);
+    } catch (error) {
+      stderr.write(`${error.message}\n`);
+      return 2;
+    }
+    try {
+      const result = await callTool(name, args, { env, configDir, fetchImpl });
+      stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      return 0;
+    } catch (error) {
+      const payload = { error: error?.message || String(error) };
+      if (error?.status !== undefined) payload.status = error.status;
+      if (error?.code !== undefined) payload.code = error.code;
+      stderr.write(`${JSON.stringify(payload, null, 2)}\n`);
+      return 1;
+    }
+  }
+  stderr.write(`未知命令：${command}\n`);
+  return 2;
+}
