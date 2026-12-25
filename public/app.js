@@ -1627,8 +1627,6 @@ function renderProjectSessions() {
   let sessionsHtml = '';
   const scanProblem = sessionScanProblem();
   const scanOff = state.projectSessionsMeta && state.projectSessionsMeta.processScan === false;
-  const emptyActions =
-    '<div class="sidebar-empty-actions"><button class="link-btn" type="button" data-session-refresh>立即刷新</button><button class="link-btn" type="button" data-session-diagnostics>查看诊断</button></div>';
   if (state.projectSessionsLoading && count === 0) {
     sessionsHtml = '<div class="sidebar-empty">正在扫描当前工程中正在运行的 agent…</div>';
   } else if (count === 0) {
@@ -1639,7 +1637,7 @@ function renderProjectSessions() {
         : scanOff
           ? '进程树识别已关闭，当前仅能发现本应用窗格中的 agent。'
           : '当前工程未发现运行中的 agent。在任意终端里进入该工程并运行 claude / codex 等，会自动出现在这里。';
-    sessionsHtml = `<div class="sidebar-empty">${message}${emptyActions}</div>`;
+    sessionsHtml = `<div class="sidebar-empty">${message}</div>`;
   } else {
     sessionsHtml = sessions
       .map((session) => {
@@ -5149,6 +5147,21 @@ function disposeInactivePaneViews() {
   }
 }
 
+function syncEmptyStateCopy() {
+  if (!els.emptyState) return;
+  const title = els.emptyState.querySelector('#empty-title');
+  const subtitle = els.emptyState.querySelector('#empty-subtitle');
+  if (!title || !subtitle) return;
+  const project = state.projectPath || state.defaultCwd || '';
+  if (project) {
+    title.textContent = '从启动 Agent 开始';
+    subtitle.textContent = `在「${projectNameOf(project)}」中启动智能体或 Shell，窗格可自由分屏、拖动与最大化。`;
+  } else {
+    title.textContent = '从选择工程开始';
+    subtitle.textContent = '选择工程并启动 Agent，窗格可自由分屏、拖动与最大化。';
+  }
+}
+
 function renderWorkspace() {
   closeContextMenu();
   disposeInactivePaneViews();
@@ -5161,6 +5174,7 @@ function renderWorkspace() {
 
   if (!state.layout) {
     els.emptyState.hidden = false;
+    syncEmptyStateCopy();
     state.focusedPaneId = null;
     state.maximizedPaneId = null;
   } else {
@@ -5675,10 +5689,10 @@ function renderSidebar() {
   });
 
   els.agentCount.textContent = String(panes.length);
+  const panesSection = els.sidebarPanes.closest('.side-section');
+  if (panesSection) panesSection.hidden = sorted.length === 0;
   let panesHtml = '';
-  if (!sorted.length) {
-    panesHtml = '<div class="sidebar-empty">还没有打开窗格。点击顶栏「启动 Agent」启动智能体或 Shell。</div>';
-  } else {
+  if (sorted.length) {
     panesHtml = sorted
       .map((meta) => {
         const visual = paneVisual(meta);
@@ -5763,12 +5777,14 @@ function updateTopbar() {
     blocked: agentPanes.filter((p) => p.status === 'blocked').length,
     idle: agentPanes.filter((p) => p.status === 'idle').length,
   };
-  const summaryHtml = ['working', 'blocked', 'idle']
-    .map(
-      (key) =>
-        `<span class="summary-chip" data-status="${key}" title="${STATUS_TEXT[key]}"><span class="dot"></span><span>${STATUS_TEXT[key]}</span><strong>${counts[key]}</strong></span>`,
-    )
-    .join('');
+  const summaryHtml = agentPanes.length
+    ? ['working', 'blocked', 'idle']
+        .map(
+          (key) =>
+            `<span class="summary-chip" data-status="${key}" title="${STATUS_TEXT[key]}"><span class="dot"></span><span>${STATUS_TEXT[key]}</span><strong>${counts[key]}</strong></span>`,
+        )
+        .join('')
+    : '<span class="summary-chip" data-status="empty"><span class="dot"></span><span>暂无运行中的 Agent</span></span>';
   if (state.statusSummaryHtml !== summaryHtml) {
     state.statusSummaryHtml = summaryHtml;
     els.statusSummary.innerHTML = summaryHtml;
@@ -20052,18 +20068,13 @@ function openLaunchModal(preselectId, options = {}) {
     ]
       .filter(Boolean)
       .join('\n');
-    const metaTags = [
-      tool.hasManifest ? '<span class="tool-card-tag is-manifest">状态规则</span>' : '',
-      updateAvailable ? `<span class="tool-card-tag is-update">可更新 ${esc(latestLabel)}</span>` : '',
-    ]
-      .filter(Boolean)
-      .join('');
+    const metaTags = updateAvailable ? `<span class="tool-card-tag is-update">可更新 ${esc(latestLabel)}</span>` : '';
     return `
       <div class="tool-card-wrap">
         <button class="tool-card ${tool.id === selectedTool ? 'is-selected' : ''}" type="button" data-tool-id="${esc(tool.id)}" style="--agent-color:${esc(tool.color)}" ${disabled ? 'disabled' : ''} title="${esc(tooltip)}">
           <span class="tool-card-glyph">${esc(tool.glyph)}</span>
           <span class="tool-card-main">
-            <span class="tool-card-title"><span>${esc(tool.name)}</span><span class="tool-card-tag ${disabled ? 'is-missing' : ''}">${disabled ? '未安装' : '已安装'}</span></span>
+            <span class="tool-card-title"><span>${esc(tool.name)}</span>${disabled ? '<span class="tool-card-tag is-missing">未安装</span>' : ''}</span>
             <span class="tool-card-cmd">${esc(cmd)}${versionLabel ? ` · ${esc(versionLabel)}` : ''}${status ? ` · ${esc(agentSourceLabel(status.source))}` : ''}</span>
             ${metaTags ? `<span class="tool-card-meta">${metaTags}</span>` : ''}
           </span>
@@ -21107,11 +21118,6 @@ function bindGlobalListeners() {
     const diagnosticsBtn = event.target.closest('[data-session-diagnostics]');
     if (diagnosticsBtn) {
       openSessionsDiagnosticsModal();
-      return;
-    }
-    const refreshBtn = event.target.closest('[data-session-refresh]');
-    if (refreshBtn) {
-      refreshProjectSessions({ force: true });
       return;
     }
     const row = event.target.closest('.session-row');

@@ -4699,7 +4699,6 @@ button.help-quick-step:hover {
 
 .side-diagnose-btn { padding: 0 6px; }
 
-.sidebar-empty-actions { display: flex; flex-wrap: wrap; margin-top: 8px; gap: 12px; }
 
 .session-scan-warning { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0 0; padding: 7px 8px; border: 1px solid rgba(var(--c-amber-500-rgb), 0.28); border-radius: var(--radius-md); background: rgba(var(--c-amber-500-rgb), 0.08); font-family: inherit; font-size: 11px; line-height: 1.5; text-align: left; cursor: pointer; color: var(--warning); }
 
@@ -5580,7 +5579,7 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 .project-chip.project-chip-primary { min-width: 112px; height: 34px; padding: 0 10px; gap: 7px; }
 
 
-.topbar #command-btn { display: inline-flex; align-items: center; justify-content: flex-start; gap: 8px; width: auto; height: 34px; margin-right: auto; padding: 0 7px 0 10px; border: 1px solid var(--border); flex: 1 1 220px; min-width: 160px; max-width: 440px; border-color: var(--border); border-radius: var(--radius-lg); background: var(--surface-2); color: var(--text-faint); box-shadow: none; }
+.topbar #command-btn { display: inline-flex; align-items: center; justify-content: flex-start; gap: 8px; width: auto; height: 34px; margin-right: auto; padding: 0 7px 0 10px; border: 1px solid var(--border); flex: 1 1 220px; min-width: 160px; max-width: 360px; border-color: var(--border); border-radius: var(--radius-lg); background: var(--surface-2); color: var(--text-faint); box-shadow: none; }
 
 .topbar #command-btn svg { flex: 0 0 auto; }
 
@@ -6902,10 +6901,6 @@ select.text-input option {
 }
 .diff-line.is-hunk {
   color: var(--info);
-}
-.tool-card-tag.is-manifest {
-  color: var(--info);
-  background: rgba(var(--info-rgb), 0.08);
 }
 .gh-diff-actions .link-btn.is-active {
   color: var(--info);
@@ -8779,8 +8774,6 @@ select.text-input option {
     border-radius: 0;
     background: transparent;
   }
-
-    .sidebar-empty-actions { margin-top: 6px; }
 }
 
 /* Narrow drawer polish: keep workspace context visible and make the scrim
@@ -8865,6 +8858,7 @@ select.text-input option {
     color: var(--text);
     font-size: 12px;
     font-weight: 600;
+    letter-spacing: 0;
   }
 
     .status-summary .summary-chip { font-size: 11px; }
@@ -9256,13 +9250,14 @@ select.text-input option {
   }
 
   /* Buttons */
-  .btn { border-radius: var(--radius-control); font-weight: 600; }
+  .btn { border-radius: var(--radius-control); font-weight: 500; letter-spacing: 0; }
 
   .btn-primary,
   .btn.btn-primary {
     border-color: color-mix(in srgb, var(--accent-bright) 55%, transparent);
     background: var(--primary-grad);
     color: var(--primary-fg);
+    font-weight: 600;
     box-shadow: var(--primary-shadow);
   }
 
@@ -9459,20 +9454,29 @@ select.text-input option {
   }
 
   .empty-logo {
-    border: 0;
+    border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
     border-radius: var(--radius-lg);
-    background: var(--brand-gradient);
-    color: var(--on-accent);
-    box-shadow: var(--primary-shadow);
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    box-shadow: none;
+  }
+
+  .empty-state p {
+    max-width: 520px;
+    font-size: var(--text-body);
+    line-height: 1.6;
   }
 
   .empty-step {
-    padding: 10px 12px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    background: var(--surface-grad);
-    box-shadow: var(--shadow-card);
+    padding: 6px 14px;
+    border: 0;
+    border-left: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
   }
+
+  .empty-step:first-child { border-left-color: transparent; }
 
   .boot-overlay {
     background: var(--scrim);
@@ -9486,4 +9490,14 @@ select.text-input option {
     background: var(--surface);
     box-shadow: var(--shadow-float);
   }
+}
+
+@media (max-width: 640px) {
+  .empty-step {
+    padding: 8px 0;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .empty-step:first-child { border-top: 0; }
 }

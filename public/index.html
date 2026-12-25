@@ -188,15 +188,15 @@
             <button id="broadcast-stop" class="btn btn-mini" type="button">关闭广播</button>
           </div>
           <main id="workspace" class="workspace" aria-label="终端工作区"></main>
-          <div id="empty-state" class="empty-state" hidden>
+          <section id="empty-state" class="empty-state" aria-label="开始使用" hidden>
             <div class="empty-logo" aria-hidden="true">
               <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="3" y="4" width="18" height="16" rx="3"></rect>
                 <path d="M12 4v16M12 12h9"></path>
               </svg>
             </div>
-            <h2>从选择工程开始</h2>
-            <p>选择工程并启动 Agent，窗格可自由分屏、拖动与最大化。</p>
+            <h2 id="empty-title">从选择工程开始</h2>
+            <p id="empty-subtitle">选择工程并启动 Agent，窗格可自由分屏、拖动与最大化。</p>
             <div class="empty-steps">
               <div class="empty-step"><span>1</span><strong>选择工程</strong><em>顶栏工程名可随时切换</em></div>
               <div class="empty-step"><span>2</span><strong>启动 Agent</strong><em>已安装工具支持搜索与收藏</em></div>
@@ -207,7 +207,7 @@
               <button id="empty-new-btn" class="btn btn-primary" type="button">启动 Agent / 终端</button>
               <button id="empty-guide-btn" class="btn btn-ghost" type="button">新手引导</button>
             </div>
-          </div>
+          </section>
         </div>
       </div>
 
