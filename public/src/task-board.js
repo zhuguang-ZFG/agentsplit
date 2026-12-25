@@ -9,6 +9,7 @@ const STATUSES = [
   { id: 'done', label: '已完成' },
 ];
 const STATUS_ORDER = STATUSES.map((s) => s.id);
+const TODO_QUEUES = { ready: '可开工', waiting: '等待前置' };
 export const PRIORITIES = [
   { id: 'urgent', label: '紧急' },
   { id: 'high', label: '高' },
@@ -92,7 +93,7 @@ export function openTaskBoard(ctx, prefill = {}) {
         <select class="text-input" id="tb-filter-status">
           <option value="all">全部状态</option>
           <option value="open">未完成</option>
-          <option value="ready">可开工（按优先级）</option>
+          ${Object.entries(TODO_QUEUES).map(([id, label]) => `<option value="${id}">${label}（按优先级）</option>`).join('')}
           ${STATUSES.map((s) => `<option value="${s.id}">${s.label}</option>`).join('')}
         </select>
         <select class="text-input" id="tb-filter-priority">
@@ -145,10 +146,25 @@ export function openTaskBoard(ctx, prefill = {}) {
         editorEl.replaceChildren();
       };
       const projectLabel = (p) => baseName(p) || '未指定工程';
-      let byId = new Map();
+      const byId = new Map();
+      const pendingCounts = new Map();
       const reviewTarget = (task) => task?.reviewSource ? byId.get(task.reviewSource.taskId) || task : task;
       const depDone = (id) => byId.get(id)?.status === 'done';
-      const ready = (task) => task.dependencies.every(depDone);
+      // Build once per snapshot, not on every keystroke or pane update.
+      function setBoard(next) {
+        data = next;
+        byId.clear();
+        pendingCounts.clear();
+        for (const task of data.tasks) byId.set(task.id, task);
+        for (const task of data.tasks) {
+          if (!task.dependencies?.length) continue;
+          let pending = 0;
+          for (const id of task.dependencies) if (!depDone(id)) pending++;
+          if (pending) pendingCounts.set(task.id, pending);
+        }
+      }
+      const pendingCount = (task) => pendingCounts.get(task.id) || 0;
+      const ready = (task) => !pendingCounts.has(task.id);
       const canStart = (task) => task.status === 'todo' && ready(task);
       const inspectWorkspace = (task) => apiFetch(`/api/git/worktrees?path=${encodeURIComponent(task.projectPath)}`);
       const showTask = (id) => {
@@ -172,7 +188,7 @@ export function openTaskBoard(ctx, prefill = {}) {
           const result = method === 'DELETE'
             ? await apiFetch(`${target}?revision=${encodeURIComponent(String(data.revision))}`, { method })
             : await apiFetch(target, { method, body: { ...payload, revision: data.revision }, timeoutMs: payload.allocateWorktree ? 150000 : 60000 });
-          if (result.revision >= data.revision) data = result;
+          if (result.revision >= data.revision) setBoard(result);
           setError('');
           detailEl.hidden = true;
           render();
@@ -209,7 +225,7 @@ export function openTaskBoard(ctx, prefill = {}) {
         try {
           const next = await apiFetch('/api/tasks');
           if (next.revision < data.revision) return false;
-          data = next;
+          setBoard(next);
           detailEl.hidden = true;
           setError('');
           render();
@@ -220,19 +236,19 @@ export function openTaskBoard(ctx, prefill = {}) {
         }
       }
 
-      const filtered = () => {
+      const filtered = (queue) => {
         const text = filter.text.trim().toLowerCase();
         const list = data.tasks.filter((task) => {
           if (filter.project === 'batch' && !batch.has(task.id)) return false;
           if (filter.project === 'current' && task.projectPath && !ctx.sameProject(task.projectPath) && !ctx.sameProject(workspace(task))) return false;
-          if (filter.status === 'ready' && !canStart(task)) return false;
+          if (queue && (task.status !== 'todo' || ready(task) !== (filter.status === 'ready'))) return false;
           if (filter.status === 'open' && task.status === 'done') return false;
           if (STATUS_ORDER.includes(filter.status) && task.status !== filter.status) return false;
           if (filter.priority !== 'all' && task.priority !== filter.priority) return false;
           if (!text) return true;
           return [task.title, task.description, task.branch, task.issue].join('\n').toLowerCase().includes(text);
         });
-        if (filter.status === 'ready') list.sort((a, b) => PRIORITY_ORDER.indexOf(a.priority) - PRIORITY_ORDER.indexOf(b.priority));
+        if (queue) list.sort((a, b) => PRIORITY_ORDER.indexOf(a.priority) - PRIORITY_ORDER.indexOf(b.priority));
         return list;
       };
 
@@ -240,6 +256,8 @@ export function openTaskBoard(ctx, prefill = {}) {
         const meta = task.paneId ? linkedPane(task, panes) : null;
         const state = task.paneId ? paneState(meta) : null;
         const idx = STATUS_ORDER.indexOf(task.status);
+        const pending = pendingCount(task);
+        const detailLabel = task.status !== 'todo' ? '详情' : pending ? '详情 · 查看依赖' : '详情 · 开工建议';
         return `<article class="tb-card" data-task="${esc(task.id)}">
           <div class="tb-card-head">
             <span class="tb-pri tb-pri-${esc(task.priority)}">${esc(PRIORITY_LABEL[task.priority] || task.priority)}</span>
@@ -257,13 +275,13 @@ export function openTaskBoard(ctx, prefill = {}) {
             ${task.elapsedMs ? `<span>耗时 ${esc(Math.round(task.elapsedMs / 60000))} 分钟</span>` : ''}
           </div>
           ${state ? `<div class="tb-pane tb-pane-${state.tone}">${esc(meta?.title || task.paneId)} · ${esc(state.label)}</div>` : ''}
-          ${task.dependencies?.length ? `<div class="tb-deps">依赖 ${task.dependencies.length} 项（${ready(task) ? '已就绪' : '未完成'}）</div>` : ''}
+          ${task.dependencies?.length ? `<div class="tb-deps">前置已完成 ${task.dependencies.length - pending}/${task.dependencies.length}</div>` : ''}
           ${(task.reviews || []).length ? `<div class="tb-review-state">审阅 ${(task.reviews || []).length} 轮 · 待处理 ${(task.reviews || []).flatMap((review) => review.findings || []).filter((finding) => !finding.resolvedAt).length} 项</div>` : ''}
           ${task.reviewSource ? '<div class="tb-review-state tb-review-fix">审阅修复任务 · 完成后需复审</div>' : ''}
           <div class="tb-actions">
             <button class="link-btn" type="button" data-act="move" data-to="${STATUS_ORDER[idx - 1] || ''}" ${idx <= 0 ? 'disabled' : ''}>← 上一状态</button>
             <button class="link-btn" type="button" data-act="move" data-to="${STATUS_ORDER[idx + 1] || ''}" ${idx >= STATUS_ORDER.length - 1 ? 'disabled' : ''}>下一状态 →</button>
-            <button class="link-btn" type="button" data-act="detail">${canStart(task) ? '详情 · 开工建议' : '详情'}</button>
+            <button class="link-btn" type="button" data-act="detail">${detailLabel}</button>
             <button class="link-btn" type="button" data-act="edit">编辑</button>
             ${task.paneId ? '<button class="link-btn" type="button" data-act="focus">跳到窗格</button>' : ''}
             <button class="link-btn" type="button" data-act="send">发给 Agent</button>
@@ -276,14 +294,13 @@ export function openTaskBoard(ctx, prefill = {}) {
       }
 
       function render() {
-        byId = new Map(data.tasks.map((task) => [task.id, task]));
-        const list = filtered();
+        const queue = TODO_QUEUES[filter.status];
+        const list = filtered(queue);
         const panes = paneMap();
-        const readyOnly = filter.status === 'ready';
-        boardEl.classList.toggle('tb-ready-list', readyOnly);
-        if (readyOnly) {
-          summaryEl.textContent = `共 ${data.tasks.length} 项，筛选后可开工 ${list.length} 项 · 按优先级排列`;
-          boardEl.innerHTML = list.map((task) => cardHtml(task, panes)).join('') || '<div class="tb-empty">没有符合筛选条件的可开工任务</div>';
+        boardEl.classList.toggle('tb-queue', Boolean(queue));
+        if (queue) {
+          summaryEl.textContent = `共 ${data.tasks.length} 项，筛选后${queue} ${list.length} 项 · 按优先级排列`;
+          boardEl.innerHTML = list.map((task) => cardHtml(task, panes)).join('') || `<div class="tb-empty">没有符合筛选条件的待办（${queue}）</div>`;
           return;
         }
         const columns = new Map(STATUSES.map((s) => [s.id, []]));
@@ -293,7 +310,7 @@ export function openTaskBoard(ctx, prefill = {}) {
           if (canStart(task)) startable++;
         }
         summaryEl.textContent = `共 ${data.tasks.length} 项，筛选后 ${list.length} 项 · ` + STATUSES.map((s) =>
-          `${s.label} ${columns.get(s.id).length}${s.id === 'todo' ? `（可开工 ${startable}）` : ''}`).join(' · ');
+          `${s.label} ${columns.get(s.id).length}${s.id === 'todo' ? `（可开工 ${startable}，等待前置 ${columns.get('todo').length - startable}）` : ''}`).join(' · ');
         boardEl.innerHTML = STATUSES.map((s) => `<section class="tb-col">
             <h3>${s.label} <span class="tb-count">${columns.get(s.id).length}</span></h3>
             <div class="tb-col-body">${columns.get(s.id).map((task) => cardHtml(task, panes)).join('') || '<div class="tb-empty">暂无任务</div>'}</div>
@@ -495,18 +512,44 @@ export function openTaskBoard(ctx, prefill = {}) {
         refresh();
       }
 
+      function dependencyRows(task) {
+        // A filter can hide the very task that would unblock this one.
+        const successors = data.tasks.filter((other) => other.dependencies?.includes(task.id));
+        const link = (other, downstream = false) => {
+          if (!other) return '<li>找不到前置任务，请检查依赖</li>';
+          let state = STATUS_LABEL[other.status];
+          if (other.status === 'todo') {
+            const pending = pendingCount(other);
+            if (!pending) state = '可开工';
+            else if (downstream && task.status !== 'done' && pending === 1) state = '完成本项即可开工';
+            else state = `等待 ${pending} 项前置`;
+          }
+          return `<li><button type="button" class="link-btn" data-tb-related="${esc(other.id)}" title="${esc(other.projectPath)}">${esc(other.title)}</button>
+            <span>${esc(state)} · ${esc(projectLabel(other.projectPath))}</span></li>`;
+        };
+        return `${task.dependencies?.length ? `<dt>前置任务</dt><dd><ul class="tb-relations">${task.dependencies.map((id) => link(byId.get(id))).join('')}</ul></dd>` : ''}
+          ${successors.length ? `<dt>后续任务</dt><dd><ul class="tb-relations">${successors.map((other) => link(other, true)).join('')}</ul></dd>` : ''}`;
+      }
+
+      detailEl.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-tb-related]');
+        if (!button) return;
+        showTask(button.dataset.tbRelated);
+        detailEl.querySelector('.tb-detail-title').focus();
+      });
+
       function renderDetail(task) {
         detailEl.hidden = false;
         const meta = linkedPane(task, paneMap());
         const state = task.paneId ? paneState(meta) : null;
         const output = meta ? ctx.getOutput(meta.id) : '';
         detailEl.innerHTML = `
-          <div class="form-label"><span>${esc(task.title)}</span><span class="hint">${esc(STATUS_LABEL[task.status])} · 更新于 ${esc(formatLocalTimestamp(Date.parse(task.updatedAt)) || '—')}</span></div>
+          <div class="form-label"><span class="tb-detail-title" tabindex="-1">${esc(task.title)}</span><span class="hint">${esc(STATUS_LABEL[task.status])} · 更新于 ${esc(formatLocalTimestamp(Date.parse(task.updatedAt)) || '—')}</span></div>
           ${['todo', 'in_progress'].includes(task.status) && ready(task) ? '<section class="tb-recommendation" aria-live="polite"></section>' : ''}
           <dl class="tb-detail-list">
             <dt>工程</dt><dd>${esc(task.projectPath || '未指定')}</dd>
             ${task.worktreePath ? `<dt>独立工作区</dt><dd>${esc(task.worktreePath)}</dd>` : ''}
-            ${task.dependencies.length ? `<dt>前置任务</dt><dd>${task.dependencies.map((id) => `${esc(byId.get(id)?.title)}（${depDone(id) ? '已完成' : '未完成'}）`).join('、')}</dd>` : ''}
+            ${dependencyRows(task)}
             <dt>分支 / Issue</dt><dd>${esc([task.branch, task.issue].filter(Boolean).join(' · ') || '未记录')}</dd>
             <dt>Agent / 会话</dt><dd>${esc([task.agentId, task.sessionId].filter(Boolean).join(' · ') || '未关联')}</dd>
             <dt>窗格</dt><dd>${esc(task.paneId ? `${meta?.title || task.paneId} · ${state.label}` : '未关联')}</dd>
@@ -582,13 +625,13 @@ export function openTaskBoard(ctx, prefill = {}) {
       boardEl.addEventListener('click', (event) => {
         const button = event.target.closest('button[data-act]');
         if (!button) return;
-        const task = data.tasks.find((t) => t.id === button.closest('[data-task]')?.dataset.task);
+        const task = byId.get(button.closest('[data-task]')?.dataset.task);
         if (!task) return;
         const act = button.dataset.act;
         if (act === 'move') {
           const to = button.dataset.to;
           if (!to) return;
-          if (to === 'in_progress' && !(task.dependencies || []).every(depDone)) { setError('依赖任务尚未完成，无法开始'); return; }
+          if (to === 'in_progress' && !ready(task)) { setError('依赖任务尚未完成，无法开始'); return; }
           save({ status: to }, 'PATCH', task.id);
         } else if (act === 'workspace') {
           openWorkspace(task);
@@ -622,9 +665,8 @@ export function openTaskBoard(ctx, prefill = {}) {
         const badges = boardEl.querySelectorAll('.tb-pane');
         if (!badges.length) return;
         const panes = paneMap();
-        const tasks = new Map(data.tasks.map((task) => [task.id, task]));
         for (const badge of badges) {
-          const task = tasks.get(badge.closest('[data-task]').dataset.task);
+          const task = byId.get(badge.closest('[data-task]').dataset.task);
           const pane = linkedPane(task, panes);
           const state = paneState(pane);
           const text = `${pane?.title || task.paneId} · ${state.label}`;
