@@ -32,6 +32,7 @@ function measure(task) {
   const start = Date.parse(task.startedAt);
   const finish = Date.parse(task.finishedAt);
   const elapsed = task.status === 'done' && finish >= start ? finish - start : NaN;
+  const updated = Date.parse(task.updatedAt);
   const reviews = task.reviews || [];
   const first = reviews[0];
   const passed = first?.verdict === 'approved' && !first.findings.length;
@@ -43,7 +44,7 @@ function measure(task) {
       for (const check of issue.checks || []) if (check.verdict === 'returned') returned++;
     }
   }
-  return { task, elapsed, reviewed: Boolean(first), passed, open, returned };
+  return { task, elapsed, updated, reviewed: Boolean(first), passed, open, returned };
 }
 
 function totals() {
@@ -83,17 +84,16 @@ function summarize(tasks, ctx, projectOnly, period, includeUnassigned) {
     if (projectOnly && !projectIds.has(task.id) && !projectIds.has(task.reviewSource?.taskId)) continue;
     const agent = task.agentId || '';
     if (!agent && !includeUnassigned) continue;
+    const row = measure(task);
     if (from !== null) {
-      const updated = Date.parse(task.updatedAt);
-      if (!Number.isFinite(updated)) { missingDate++; continue; }
-      if (updated < from || updated >= until) continue;
+      if (!Number.isFinite(row.updated)) { missingDate++; continue; }
+      if (row.updated < from || row.updated >= until) continue;
     }
     let group = groups.get(agent);
     if (!group) {
       group = { ...totals(), agent, rows: [], times: [] };
       groups.set(agent, group);
     }
-    const row = measure(task);
     group.rows.push(row);
     if (Number.isFinite(row.elapsed)) group.times.push(row.elapsed);
     count(group, row);
@@ -122,13 +122,13 @@ function renderGroup(group, index) {
     <td>${group.open} / ${group.returned}</td></tr>`;
 }
 
-function taskDetail({ task, elapsed, reviewed, passed, open, returned }) {
+function taskDetail({ task, elapsed, updated, reviewed, passed, open, returned }) {
   const review = reviewed ? `${passed ? '首轮通过' : '首轮未通过'} · 未关闭 ${open} · 退回 ${returned} 次` : '未审阅';
   return `<article class="ae-task">
     <div class="ae-task-main">
       <div class="ae-task-title"><strong>${esc(task.title)}</strong>${task.reviewSource ? '（修复任务）' : ''}</div>
       <div class="ae-sub">${esc(STATUS_LABEL[task.status])} · ${esc(PRIORITY_LABEL[task.priority])}优先级 · ${review}</div>
-      <div class="ae-sub">${esc(task.worktreePath || task.projectPath || '未指定工程')} · 更新 ${esc(formatLocalTimestamp(Date.parse(task.updatedAt)) || '—')}</div>
+      <div class="ae-sub">${esc(task.worktreePath || task.projectPath || '未指定工程')} · 更新 ${esc(formatLocalTimestamp(updated) || '—')}</div>
       ${task.status === 'done' ? `<div class="ae-sub">完成耗时 ${duration(elapsed)}</div>` : ''}
       ${task.sessionId ? `<div class="ae-sub">关联会话 ${esc(task.sessionId)}</div>` : ''}
     </div>
@@ -187,7 +187,14 @@ export function openAgentEffectiveness(ctx) {
         row.classList.add('is-selected');
         row.querySelector('button').setAttribute('aria-pressed', 'true');
         $('detail-hint').textContent = `${group.agent || '未分配'} · ${group.count} 项任务`;
-        group.rows.sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt));
+        group.rows.sort((a, b) => {
+          const aValid = Number.isFinite(a.updated);
+          const bValid = Number.isFinite(b.updated);
+          if (aValid && bValid) return b.updated - a.updated;
+          if (aValid) return -1;
+          if (bValid) return 1;
+          return 0;
+        });
         detail.innerHTML = group.rows.map(taskDetail).join('');
       }
 
