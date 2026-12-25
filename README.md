@@ -273,7 +273,7 @@ npm run release -- --build --publish            # 本地直接创建正式 Relea
 - UI、REST、WebSocket、PaneManager 四层同时强制 `MAX_PANES = 6`（桌面端默认通过 `AGENTSPLIT_MAX_PANES=12` 放宽，顶栏计数以运行时上限为准）。
 - 达到上限后：标题栏分屏按钮、顶栏「启动 Agent」、侧栏工具入口全部禁用；`POST /api/panes` 返回 `409 { code: "MAX_PANES" }`。
 - 关闭任意窗格后立即释放名额。
-- 布局（递归二叉分屏树）、各分隔比例、最大化状态、侧栏开关、当前工程保存在 `localStorage`，刷新 / 重连自动恢复；服务端按窗格 ID 对齐布局。
+- 布局（递归二叉分屏树）、各分隔比例、最大化状态、侧栏开关、当前工程保存在 `localStorage`，刷新 / 重连自动恢复；服务端按窗格 ID 对齐布局。当前工程与最近工程同时镜像到 `<AGENTSPLIT_HOME>/client-prefs.json`，守护进程重启或自动更新更换端口导致 `localStorage` 来源变化时，启动会从服务端恢复当前工程与最近工程列表（旧版本无此文件时回退到最近更新的工程工作区）。
 
 ## 窗口与缩放
 

@@ -553,6 +553,9 @@ let githubNotificationsRequest = null;
 let projectSearchTimer = null;
 let workspaceSyncTimer = null;
 let workspaceSyncQueue = Promise.resolve();
+let clientPrefsSyncTimer = null;
+let clientPrefsSyncQueue = Promise.resolve();
+let clientPrefsLastPayload = '';
 const restoringProjectWorkspaces = new Set();
 let previousProjectPath = '';
 let resourcePollTimer = null;
@@ -951,6 +954,7 @@ function savePrefsNow() {
     // storage may be unavailable
   }
   scheduleWorkspaceSync();
+  scheduleClientPrefsSync();
 }
 
 function savePrefsDebounced() {
@@ -997,6 +1001,37 @@ function scheduleWorkspaceSync() {
     workspaceSyncTimer = null;
     persistProjectWorkspaceNow(projectPath);
   }, 700);
+}
+
+function clientPrefsPayload() {
+  return {
+    projectPath: state.projectPath || '',
+    recentCwds: (state.recentCwds || []).slice(0, 8),
+  };
+}
+
+function syncClientPrefsNow() {
+  clearTimeout(clientPrefsSyncTimer);
+  clientPrefsSyncTimer = null;
+  if (!state.ready) return Promise.resolve(null);
+  const payload = clientPrefsPayload();
+  const serialized = JSON.stringify(payload);
+  if (serialized === clientPrefsLastPayload) return Promise.resolve(null);
+  clientPrefsLastPayload = serialized;
+  const request = () =>
+    apiFetch('/api/client-prefs', { method: 'PUT', body: payload }).catch(() => {
+      clientPrefsLastPayload = '';
+      return null;
+    });
+  const result = clientPrefsSyncQueue.then(request, request);
+  clientPrefsSyncQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+function scheduleClientPrefsSync() {
+  if (!state.ready) return;
+  clearTimeout(clientPrefsSyncTimer);
+  clientPrefsSyncTimer = setTimeout(syncClientPrefsNow, 250);
 }
 
 function rememberServerWorkspace(workspace) {
@@ -20769,6 +20804,37 @@ async function connectAndStart() {
     const settingsReady = loadSettings();
     const snippetsReady = loadSnippets();
     const data = await apiFetch('/api/state');
+    // localStorage is keyed by the daemon's random port, so a daemon restart
+    // (update/reboot) starts on a fresh origin. Recover the last active
+    // project and recent projects from the server so restored panes stay
+    // visible instead of falling back to the home directory.
+    let serverPrefs = null;
+    try {
+      const prefsData = await apiFetch('/api/client-prefs');
+      serverPrefs = prefsData?.prefs || null;
+    } catch {
+      serverPrefs = null;
+    }
+    if (serverPrefs) {
+      if (!state.projectPath && serverPrefs.projectPath) state.projectPath = serverPrefs.projectPath;
+      if (!state.recentCwds.length && Array.isArray(serverPrefs.recentCwds)) {
+        state.recentCwds = uniqueStrings(serverPrefs.recentCwds.filter((item) => typeof item === 'string')).slice(0, 8);
+      }
+    }
+    if (!state.projectPath || !state.recentCwds.length) {
+      try {
+        const workspacesData = await apiFetch('/api/projects/workspaces');
+        const ordered = (Array.isArray(workspacesData?.workspaces) ? workspacesData.workspaces : [])
+          .filter((item) => item && typeof item.path === 'string' && item.path.trim())
+          .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+        if (!state.projectPath && ordered.length) state.projectPath = ordered[0].path;
+        if (!state.recentCwds.length) {
+          state.recentCwds = uniqueStrings(ordered.map((item) => item.path)).slice(0, 8);
+        }
+      } catch {
+        // fall back to the default working directory
+      }
+    }
     applyInitialState(data);
     syncResponsiveSidebar();
     await Promise.all([settingsReady, snippetsReady]);

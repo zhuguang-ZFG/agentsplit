@@ -116,6 +116,7 @@ import {
   readProjectWorkspaces,
   saveProjectWorkspace,
 } from './project-workspaces.js';
+import { readClientPrefs, writeClientPrefs } from './client-prefs.js';
 import { aggregatePaneResources, createProcessChildrenIndex, paneTreePids } from './pane-resources.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -681,6 +682,7 @@ export async function startServer(options = {}) {
   const ccsImportHistoryFile = path.join(runtime.configDir, 'ccs-imports.json');
   const snippetsFile = path.join(runtime.configDir, 'snippets.json');
   const workspacesFile = path.join(runtime.configDir, 'project-workspaces.json');
+  const clientPrefsFile = path.join(runtime.configDir, 'client-prefs.json');
   let resourcePrevious = new Map();
   let resourceRequest = null;
   let resourceCache = null;
@@ -1128,6 +1130,19 @@ export async function startServer(options = {}) {
         if (pathname === '/api/projects/workspaces' && method === 'GET') {
           const workspaces = await readProjectWorkspaces(workspacesFile, { platform: process.platform });
           sendJson(res, 200, { workspaces: Object.values(workspaces) });
+          return;
+        }
+        if (pathname === '/api/client-prefs') {
+          if (method === 'GET') {
+            sendJson(res, 200, { prefs: await readClientPrefs(clientPrefsFile) });
+            return;
+          }
+          if (method === 'PUT' || method === 'POST') {
+            const body = await readJsonBody(req);
+            sendJson(res, 200, { prefs: await writeClientPrefs(clientPrefsFile, body) });
+            return;
+          }
+          sendJson(res, 405, { error: '不支持的请求方法' });
           return;
         }
         if (pathname === '/api/project/workspace') {
