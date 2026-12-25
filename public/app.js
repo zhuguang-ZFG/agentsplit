@@ -6432,7 +6432,7 @@ function openFilePreviewModal(relPath, line = 1) {
         bodyEl.innerHTML = `
           <div class="file-preview-meta">${esc(formatFileSize(fileData.size))}${rawLines.length ? ` · ${rawLines.length} 行` : ''}${fileData.truncated ? ' · 已截断' : ''}</div>
           ${fileData.truncated ? '<div class="gh-notice">文件超过 2 MB，仅预览部分内容，无法在应用内编辑。</div>' : ''}
-          <pre class="file-preview">${linesHtml || '<span class="project-empty">（空文件）</span>'}</pre>
+          <pre class="file-preview" tabindex="0" aria-label="文件预览">${linesHtml || '<span class="project-empty">（空文件）</span>'}</pre>
           ${rawLines.length > maxLines ? `<div class="window-hint">仅显示前 ${maxLines} 行（共 ${rawLines.length} 行）。</div>` : ''}`;
         const targetEl = bodyEl.querySelector('.file-preview-line.is-target');
         if (targetEl) setTimeout(() => targetEl.scrollIntoView({ block: 'center' }), 0);
@@ -6480,7 +6480,7 @@ function openFilePreviewModal(relPath, line = 1) {
         setMode(true);
         bodyEl.innerHTML = `
           <div class="file-preview-meta">${esc(formatFileSize(fileData.size))} · 编辑模式</div>
-          <textarea class="file-edit-textarea" id="file-edit-content" spellcheck="false" autocomplete="off"></textarea>
+          <textarea class="file-edit-textarea" id="file-edit-content" aria-label="文件内容编辑器" spellcheck="false" autocomplete="off"></textarea>
           <div class="window-hint" id="file-edit-hint">Ctrl+S 保存 · Ctrl+Z 撤销 · Ctrl+Y / Ctrl+Shift+Z 重做 · Esc 取消编辑</div>
           <div class="file-edit-conflict" id="file-edit-conflict" hidden></div>
           <div class="form-error" id="file-edit-error" hidden></div>`;

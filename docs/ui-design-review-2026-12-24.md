@@ -223,6 +223,7 @@
 - **组件刷新**：顶栏、侧栏、rail 改为毛玻璃 chrome 与卡片化列表（状态汇总卡、Agent / 窗格行卡片、底部启动器入口卡）；窗格焦点改 3px 光晕描边；输入框与下拉统一 10px 圆角 + `--focus-ring` 聚焦环；主按钮全部使用渐变 + 彩色投影，弹窗主操作 36px；弹窗 18px 圆角 + 模糊遮罩，设置分区卡片化、导航激活左侧光条；命令面板选中项左侧光条；菜单 / Toast / 启动器卡片玻璃化与 hover 浮起；空状态渐变 Logo。
 - **对照截图**：`docs/assets/ui-refresh-2026-12-25/`（light / dark workspace、settings、launcher、palette、project-picker、520 窄屏共 9 张）。
 - **验证**：light / dark 全 token 对比度 ≥ 4.5:1（含渐变主按钮白字 5.80–6.46:1）；39 个 axe 状态（浅/深/深色+浅色终端 × workspace/settings/palette/picker/launcher/menus/help/6 个弹窗/520 窄屏）0 违规；win32 截图基线已更新（8 张）并复跑 `npm run test:a11y` 0 像素差异；`styles.css` 现 9,958 行（追加 523 行视觉层后较原始 13,688 行仍 -27.3%），裸色值 0、`!important` 5、字号 6 档、字重 4 档保持不变。
+- **遗留深底面板清理（2026-12-25 续）**：文件预览 / 编辑器、Git 分支 / stash / commit、Ports、GitHub Diff / PR 正文 / Actions 日志、Magpie 配额 / 日志、粘贴确认、窗格内搜索与回到底部按钮等 18 处仍用深色半透明底 `rgba(navy-975/925)` 的面板全部改为 `--surface-2` / `--field-bg` / 毛玻璃令牌；`.branch-current` 与 `.branch-row.is-current` 改用 `--accent-soft/--accent-strong`；文件预览 `<pre>` 增加 `tabindex="0" aria-label` 支持键盘滚动，编辑器 `<textarea>` 补 `aria-label`；修复文件预览浅色 60 处对比度（最低 1.28:1）、编辑器对比度与 critical `label` 违规。对照截图新增 `light-file-preview.png`、`dark-file-edit.png`（共 11 张）。扩展 axe 审计（文件预览 / 编辑、GitHub 概览/PR/Issue/Actions/提交、分支、Magpie、首次引导，浅/深主题）全部 0 违规。
 
 ## 附：实测数据来源
 
