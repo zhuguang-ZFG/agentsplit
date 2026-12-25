@@ -16,7 +16,26 @@
 .wtr-files { padding-top: 6px; }
 .wtr-assignment-form { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; }
 .wtr-assignment-form .text-input { min-width: 0; margin-top: 5px; }
+.mp-body { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.mp-direction { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: start; gap: 10px; margin-bottom: 14px; }
+.mp-direction label { display: grid; gap: 4px; min-width: 0; }
+.mp-direction select { min-width: 0; }
+.mp-direction small, .mp-list small { font-size: 12px; color: var(--text-dim); }
+.mp-direction button { margin-top: 25px; }
+.mp-result { border-left: 3px solid var(--accent); background: var(--surface-2); padding: 10px 14px; border-radius: var(--radius-md); }
+.mp-result.is-conflict { border-color: var(--danger); }
+.mp-result.is-dirty { border-color: var(--warning); }
+.mp-result h3 { margin: 0; font-size: 14px; }
+.mp-result p { margin: 5px 0 0; }
+.mp-list { border-bottom: 1px solid var(--border); padding-block: 9px; }
+.mp-list summary { cursor: pointer; font-weight: 500; }
+.mp-list ul { list-style: none; padding: 0; margin: 6px 0; }
+.mp-list li { display: grid; grid-template-columns: 36px minmax(0, 1fr); }
+.mp-list code { white-space: pre-wrap; font-size: 12px; }
+.mp-body .wtr-hint { margin-top: 12px; }
 @media (max-width: 620px) {
+  .mp-direction { grid-template-columns: minmax(0, 1fr); }
+  .mp-direction button { margin-top: 0; justify-self: center; }
   .wtr-assignment-form { grid-template-columns: minmax(0, 1fr); }
   .wtr-files > div, .wtr-assignment { flex-wrap: wrap; }
 }

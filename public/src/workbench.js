@@ -6,6 +6,9 @@ import { openSessionUsage } from './session-usage.js';
 import { openErrorDiagnosis } from './error-diagnosis.js';
 import { openCheckpoints } from './checkpoints.js';
 import { openWorktreeRisks } from './worktree-risks.js';
+import { openMergePreflight } from './merge-preflight.js';
+import { openAgentEffectiveness } from './agent-effectiveness.js';
+import { openCollaborationTemplates } from './collaboration-templates.js';
 
 // Share one set of actions between the app menu and the command palette.
 // Resolve the project and focused pane on invocation, not at module load.
@@ -22,6 +25,14 @@ export function workbenchCommands(context, attention) {
     {
       id: 'tasks', title: '任务看板…', keywords: 'task board kanban 任务 分工 依赖 验收',
       hint: '分配任务、关联窗格并跟踪验收', run: () => openTaskBoard(context()),
+    },
+    {
+      id: 'collaboration-templates', title: '工程协作模板…', keywords: 'workflow template 工程级协作模板 分工 依赖 批量任务',
+      hint: '预览并为当前工程创建一组相互依赖的任务', run: () => openCollaborationTemplates(context()),
+    },
+    {
+      id: 'agent-effectiveness', title: 'Agent 效能统计…', keywords: 'agent performance 效率 耗时 完成率 返工 复审',
+      hint: '按 Agent 对比任务进度、完成耗时和审阅结果', run: () => openAgentEffectiveness(context()),
     },
     {
       id: 'task-review', title: '工作区变更审阅…', keywords: 'review diff git 审查 审阅 交叉检查',
@@ -44,8 +55,12 @@ export function workbenchCommands(context, attention) {
       hint: '保存当前工作区，对比或恢复文件', run: () => openCheckpoints(context()),
     },
     {
-      id: 'worktree-risks', title: '文件冲突预警…', keywords: 'git worktree overlap 合并 预检 重叠',
+      id: 'worktree-risks', title: '文件冲突预警…', keywords: 'git worktree overlap 重叠',
       hint: '检查并行工作区是否改到了相同的文件', run: () => openWorktreeRisks(context()),
+    },
+    {
+      id: 'merge-preflight', title: 'Worktree 合并预检…', keywords: 'git worktree merge preflight 分支 合并预检 冲突',
+      hint: '选择来源与目标工作区，预演已提交变更的合并结果', run: () => openMergePreflight(context()),
     },
   ];
 }
@@ -54,6 +69,9 @@ export function workbenchContext(options) {
   const ctx = {
     ...options,
     openTasks: (prefill) => openTaskBoard(ctx, prefill),
+    openTemplates: () => openCollaborationTemplates(ctx),
+    openEffectiveness: () => openAgentEffectiveness(ctx),
+    openMergePreflight: () => openMergePreflight(ctx),
     openReview: (task) => openTaskReview(ctx, task),
     openComparison: (brief) => openAgentComparison(ctx, brief),
     openCheckpoints: (id, projectPath = ctx.projectPath) => openCheckpoints({ ...ctx, projectPath }, id),

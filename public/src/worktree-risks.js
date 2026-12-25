@@ -92,8 +92,10 @@ export function openWorktreeRisks(ctx) {
     });
   }
   ctx.openModal({
-    html: `${ctx.modalHeader('多 Agent 文件冲突预警', '只读预检 Git worktree 的已提交与本地变更；不推断共享目录作者，也不会改写仓库。')}<div class="wtr-toolbar"><span>${esc(projectPath)}</span><button type="button" class="btn btn-secondary" data-wtr-refresh>刷新</button></div><div class="modal-body wtr-body"><div class="wtr-empty">正在读取 worktree 状态…</div></div>`,
+    html: `${ctx.modalHeader('多 Agent 文件冲突预警', '对照已提交与本地变更。文件重叠不一定意味着合并冲突。')}<div class="wtr-toolbar"><span>${esc(projectPath)}</span><button type="button" class="btn btn-secondary" data-wtr-refresh>刷新</button></div><div class="modal-body wtr-body"><div class="wtr-empty">正在读取 worktree 状态…</div></div>
+      <div class="modal-foot"><button type="button" class="btn btn-ghost" data-modal-close>关闭</button><span class="foot-spacer"></span><button type="button" class="btn btn-primary" data-wtr-preflight>Worktree 合并预检…</button></div>`,
     onMount(modal) {
+      modal.querySelector('[data-wtr-preflight]').addEventListener('click', ctx.openMergePreflight);
       modal.querySelector('[data-wtr-refresh]')?.addEventListener('click', () => refresh(modal));
       refresh(modal, false);
     },

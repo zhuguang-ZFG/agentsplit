@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { runCommandCapture } from './command-launch.js';
 import { listWorktrees } from './worktrees.js';
+import { mergePreflight } from './merge-preflight.js';
 
 const MAX_WORKTREES = 12;
 const MAX_FILES = 400;
@@ -152,14 +153,18 @@ async function inspect(target, active, manager, env, run) {
 }
 
 export async function handleWorktreeRisks({ pathname, method, url, res, env = process.env, defaultCwd, run = defaultRun, sendJson, manager }) {
-  if (pathname !== '/api/worktree-risks') return false;
+  const preflight = pathname === '/api/worktree-risks/preflight';
+  if (!preflight && pathname !== '/api/worktree-risks') return false;
   if (method !== 'GET') {
     sendJson(res, 405, { error: '不支持的请求方法' });
     return true;
   }
   try {
     const target = url.searchParams.get('path') || defaultCwd;
-    sendJson(res, 200, await inspect(target, url.searchParams.get('active') === '1', manager, env, run));
+    const data = preflight
+      ? await mergePreflight(target, url.searchParams.get('source'), url.searchParams.get('destination'), { env, run })
+      : await inspect(target, url.searchParams.get('active') === '1', manager, env, run);
+    sendJson(res, 200, data);
   } catch (error) {
     sendJson(res, Number(error?.status) || 400, { error: error.message });
   }

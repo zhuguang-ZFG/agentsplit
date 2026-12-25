@@ -160,6 +160,32 @@
   overflow: auto;
 }
 .task-board .paste-preview { max-height: 220px; overflow: auto; }
+.modal:has(> .ct-body) { width: min(840px, 100%); }
+.ct-body { font-size: 13px; overflow-wrap: anywhere; }
+.ct-body .ct-project, .ct-body .ct-step small, .ct-body .ct-row > span { color: var(--text-dim); font-size: 12px; }
+.ct-body .ct-project, .ct-body .form-error { margin: 0 0 12px; }
+.ct-body h3 { margin: 18px 0 0; font-size: 13px; }
+.ct-body .ct-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ct-body .ct-row > select { flex: 1 1 220px; min-width: 0; }
+.ct-body .ct-steps { display: grid; gap: 10px; padding: 0; list-style: none; margin: 10px 0; }
+.ct-body .ct-step { margin: 0; background: var(--surface-2); min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.ct-body .ct-step .ct-row { justify-content: space-between; }
+.ct-body .ct-step p { margin: 6px 0; white-space: pre-wrap; line-height: 1.5; }
+.ct-body .ct-step small { display: block; margin-top: 6px; color: var(--accent-strong, var(--accent)); }
+.ct-body .ct-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 110px; gap: 10px; }
+.ct-body .ct-notes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ct-body label { display: grid; gap: 5px; min-width: 0; font-size: 12px; color: var(--text-dim); }
+.ct-body .ct-goal, .ct-body .ct-notes, .ct-body .ct-deps { margin-top: 10px; }
+.ct-body .ct-step .ct-deps { justify-content: flex-start; font-size: 12px; }
+.ct-body .ct-deps label { display: flex; align-items: center; padding: 4px; }
+.ct-body .ct-deps button { margin-left: auto; color: var(--danger); }
+.ct-body textarea.text-input { min-height: 62px; resize: vertical; padding-block: 8px; }
+.ct-body .text-input { min-width: 0; font-family: inherit; }
+@media (max-width: 620px) {
+  .ct-body .ct-fields { grid-template-columns: minmax(0, 1fr); }
+  .ct-body .ct-row > select { flex-basis: 100%; }
+  .modal:has(> .task-board) .modal-foot { gap: 4px; padding-inline: 10px; }
+}
 @media (max-width: 880px) {
   .task-board .tb-board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

@@ -188,6 +188,9 @@ npm run release -- --build --publish            # 本地直接创建正式 Relea
 - **并行 Agent 对比**：在任务详情或「并行 Agent 对比」选择 2–6 个本地空闲 Agent，先预览，再确认发送同一行提示和回车。请核对各自工作目录，避免同时改写同一文件。记录只保留在当前窗口，每个工程最近 8 轮；可手动冻结输出和耗时，或刷新会话采样总用量。关闭面板或开始下一轮会冻结当前结果，不会停止 Agent，也不会自动合并。
 - **开发检查点**：在 Git 工作区保存具名快照，恢复前核对文件清单与差异。先暂停相关 Agent 的写入，确认后再恢复选中的文件；检查点不代替提交或异地备份。工作区快照可能包含未跟踪文件的敏感内容，请保护本机配置目录。
 - **文件冲突预警**：对照同一仓库各 Worktree 的修改。当前工程有多个本地 Agent 时，前台窗口还会定期检查重叠文件。重叠是人工核对的线索，不等于 Git 一定会冲突；同一目录的写入者不能靠文件变更确定。
+- **Worktree 合并预检**：选定来源与目标工作区，检查两侧独有提交、来源变更、冲突文件和未提交内容。仅预演本地分支的提交，不拉取、不合并。分叉分支需要 Git 支持 `merge-tree --write-tree`，使用默认策略且不加载自定义合并驱动。未提交的修改不参与预演；实际合并前请刷新并核对两侧状态。
+- **Agent 效能统计**：从任务看板或工作台按当前工程、全部工程及最近更新日期筛选，点击 Agent 查看明细并打开任务。完成率按看板状态计算；平均及中位耗时只计有起止时间的已完成任务，包含等待。首轮通过率仅计已审阅任务，退回按问题复审次数计。会话用量另查，不推算每项任务的费用。
+- **工程协作模板**：内置「前后端并行交付」「缺陷修复与复核」，可复制修改或新建本工程模板。为 1–20 项任务指定首选 Agent、优先级、分工、验收和前置依赖。填写本次目标并预览后，整组创建为待办；重复使用生成独立的任务及依赖。模板按工程路径保存在本机，不记录执行窗格、会话或审阅历史，不会自动派发任务。删除模板不影响已创建的任务。
 
 ## 选择工程
 
@@ -480,6 +483,8 @@ flowchart LR
 | `POST` | `/api/webhook/test` | `{ url?, format? }`：使用当前或指定的 Webhook 配置发送测试通知，成功 `200 { ok, status, format }`，失败 `502`，URL 不合法 `400 INVALID_WEBHOOK_URL` |
 | `GET` / `POST` / `PUT` / `DELETE` | `/api/snippets` | 读取、创建/更新（`POST`/`PUT`）、删除（`DELETE ?id=` 或 body `{ id }`）命令片段，返回 `{ snippets, snippet? }` |
 | `GET` | `/api/session-history/usage?path=` | 指定工程绝对路径，按会话、模型和日期返回本机用量汇总及采样范围，不返回对话正文。 |
+| `GET` | `/api/worktree-risks/preflight?path=&source=&destination=` | 三个参数均为绝对路径，来源与目标须为同一仓库下不同的已检出分支工作区。返回提交差异、冲突和未提交文件。 |
+| `GET` / `POST` | `/api/tasks/templates?path=` | 按工程读取模板和看板版本。写入需 `revision` 及 `action`（`create`、`update`、`delete`、`apply`）；新建或编辑传 `name`、`steps`，依赖为从 0 开始的步骤序号。除新建外需模板 `id`；应用可传 `goal`，成功返回 `createdIds`。版本冲突返回 409。 |
 | `GET` / `PUT` / `DELETE` | `/api/project/workspace?path=` | 读取、保存或删除按工程保存的窗格/布局快照（`GET/PUT/DELETE`；`PUT` body `{ path, panes, layout, focusedPaneId }`） |
 | `GET` | `/api/projects/workspaces` | 列出已保存的工程工作区快照（最多 40 个工程） |
 | `GET` | `/api/panes/resources` | 当前窗格进程树资源快照：`{ at, panes: { [paneId]: { pid, running, processCount, memoryBytes, cpuPercent } } }` |

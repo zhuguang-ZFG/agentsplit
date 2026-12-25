@@ -8,14 +8,14 @@ const STATUSES = [
   { id: 'done', label: '已完成' },
 ];
 const STATUS_ORDER = STATUSES.map((s) => s.id);
-const PRIORITIES = [
+export const PRIORITIES = [
   { id: 'urgent', label: '紧急' },
   { id: 'high', label: '高' },
   { id: 'normal', label: '普通' },
   { id: 'low', label: '低' },
 ];
-const STATUS_LABEL = Object.fromEntries(STATUSES.map((s) => [s.id, s.label]));
-const PRIORITY_LABEL = Object.fromEntries(PRIORITIES.map((p) => [p.id, p.label]));
+export const STATUS_LABEL = Object.fromEntries(STATUSES.map((s) => [s.id, s.label]));
+export const PRIORITY_LABEL = Object.fromEntries(PRIORITIES.map((p) => [p.id, p.label]));
 const PRIORITY_ORDER = PRIORITIES.map((p) => p.id);
 
 function baseName(p) {
@@ -71,7 +71,8 @@ export function openTaskBoard(ctx, prefill = {}) {
   const { openModal, modalHeader, esc, apiFetch, showToast } = ctx;
   let data = { revision: -1, tasks: [] };
   let dirty = false;
-  const filter = { text: '', project: 'all', status: 'all', priority: 'all' };
+  const batch = prefill.createdIds && new Set(prefill.createdIds);
+  const filter = { text: '', project: batch ? 'batch' : 'all', status: 'all', priority: 'all' };
   let busy = false;
   let modalEl = null;
   let tick = null;
@@ -85,6 +86,7 @@ export function openTaskBoard(ctx, prefill = {}) {
         <select class="text-input" id="tb-filter-project">
           <option value="all">全部工程</option>
           <option value="current">当前工程</option>
+          ${batch ? `<option value="batch" selected>本次创建（${batch.size}）</option>` : ''}
         </select>
         <select class="text-input" id="tb-filter-status">
           <option value="all">全部状态</option>
@@ -106,6 +108,8 @@ export function openTaskBoard(ctx, prefill = {}) {
     <div class="modal-foot">
       <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
       <span class="foot-spacer"></span>
+      <button class="btn btn-ghost" type="button" id="tb-templates">协作模板…</button>
+      <button class="btn btn-ghost" type="button" id="tb-effectiveness">效能统计…</button>
       <button class="btn" type="button" id="tb-refresh">刷新</button>
     </div>`;
 
@@ -218,6 +222,7 @@ export function openTaskBoard(ctx, prefill = {}) {
       const filtered = () => {
         const text = filter.text.trim().toLowerCase();
         const list = data.tasks.filter((task) => {
+          if (filter.project === 'batch' && !batch.has(task.id)) return false;
           if (filter.project === 'current' && task.projectPath && !ctx.sameProject(task.projectPath) && !ctx.sameProject(workspace(task))) return false;
           if (filter.status === 'ready' && !canStart(task)) return false;
           if (filter.status === 'open' && task.status === 'done') return false;
@@ -602,6 +607,8 @@ export function openTaskBoard(ctx, prefill = {}) {
         } else if (act === 'send') sendTask(task);
       });
 
+      $('#tb-templates').addEventListener('click', ctx.openTemplates);
+      $('#tb-effectiveness').addEventListener('click', ctx.openEffectiveness);
       $('#tb-new').addEventListener('click', () => renderEditor());
       $('#tb-refresh').addEventListener('click', () => load());
       $('#tb-filter-text').addEventListener('input', (e) => { filter.text = e.target.value; render(); });

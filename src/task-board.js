@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { addWorktree, listWorktrees } from './worktrees.js';
+import { workspaceKey } from './project-workspaces.js';
 
 const MAX_TASKS = 5000;
 const MAX_ACTIVITY = 100;
@@ -25,6 +26,26 @@ const TEXT_FIELDS = {
 };
 const locks = new Map();
 
+const STARTER_TEMPLATES = [
+  {
+    id: 'parallel', name: '前后端并行交付', builtin: true,
+    steps: [
+      { title: '约定接口与验收范围', priority: 'high', description: '列明请求、响应、错误分支和边界条件。', acceptance: '前后端可依据同一份示例独立开发。', dependencies: [] },
+      { title: '实现服务端', priority: 'normal', description: '按接口约定实现数据处理与校验。', acceptance: '正常和异常请求均有验证结果。', dependencies: [0] },
+      { title: '实现客户端', priority: 'normal', description: '按接口约定完成界面和交互。', acceptance: '加载、空结果和失败状态可操作。', dependencies: [0] },
+      { title: '联调与交叉审阅', priority: 'high', description: '核对两端契约和集成结果，记录遗留问题。', acceptance: '关键路径实测通过，审阅问题均已处理。', dependencies: [1, 2] },
+    ],
+  },
+  {
+    id: 'repair', name: '缺陷修复与复核', builtin: true,
+    steps: [
+      { title: '定位根因', priority: 'high', description: '整理触发条件、受影响范围和预期行为。', acceptance: '有可重复的复现步骤和根因证据。', dependencies: [] },
+      { title: '实施修复', priority: 'high', description: '修复根因并覆盖相邻场景。', acceptance: '复现步骤和相关回归检查通过。', dependencies: [0] },
+      { title: '独立复核', priority: 'normal', description: '由另一位 Agent 核对变更及验证证据。', acceptance: '记录复核结论和待解决的问题。', dependencies: [1] },
+    ],
+  },
+];
+
 function cleanText(value, limit = 4000) {
   return typeof value === 'string' ? value.trim().slice(0, limit) : '';
 }
@@ -39,9 +60,21 @@ async function load(file) {
     return {
       revision: Number.isSafeInteger(value.revision) && value.revision >= 0 ? value.revision : 0,
       tasks: Array.isArray(value.tasks) ? value.tasks.filter((task) => task && typeof task.id === 'string') : [],
+      templates: value.templates ?? [],
     };
   } catch (error) {
-    if (error.code === 'ENOENT') return { revision: 0, tasks: [] };
+    if (error.code === 'ENOENT') return { revision: 0, tasks: [], templates: [] };
+    throw error;
+  }
+}
+
+async function writeBoard(file, data) {
+  const temp = `${file}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temp, JSON.stringify(data, null, 2), { mode: 0o600 });
+    await fs.rename(temp, file);
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch(() => {});
     throw error;
   }
 }
@@ -67,8 +100,8 @@ function normalize(input, old, tasks) {
   if (!PRIORITIES.has(task.priority)) throw fail('任务优先级无效');
   const deps = input.dependencies === undefined ? (old.dependencies || []) : input.dependencies;
   if (!Array.isArray(deps)) throw fail('任务依赖格式无效');
-  const ids = new Set(tasks.map((t) => t.id));
   const unique = [...new Set(deps)];
+  const ids = unique.length && new Set(tasks.map((t) => t.id));
   if (unique.length > 100) throw fail('依赖数量过多');
   for (const dep of unique) {
     if (typeof dep !== 'string' || !dep) throw fail('任务依赖 ID 无效');
@@ -113,6 +146,70 @@ function newTask(input, tasks, now) {
   task.finishedAt = task.status === 'done' ? now : '';
   if (task.startedAt) task.elapsedMs = Math.max(0, Date.parse(task.finishedAt || now) - Date.parse(task.startedAt));
   return withActivity(task, '创建任务', now);
+}
+
+// Templates reference steps by position, never by IDs from another board or run.
+function templateSteps(steps) {
+  if (!Array.isArray(steps) || !steps.length || steps.length > 20) throw fail('模板需要 1–20 项任务');
+  const result = steps.map((step, index) => {
+    const { priority = 'normal', dependencies = [] } = step || {};
+    if (!PRIORITIES.has(priority)) throw fail('任务优先级无效');
+    if (!Array.isArray(dependencies) || dependencies.length >= steps.length ||
+        dependencies.some((id) => !Number.isInteger(id) || id < 0 || id >= steps.length || id === index) ||
+        new Set(dependencies).size !== dependencies.length) throw fail(`第 ${index + 1} 项任务的依赖无效`);
+    const fields = {};
+    for (const [key, max] of Object.entries({ title: 200, agentId: 200, description: 4000, acceptance: 2000 })) {
+      const value = step?.[key] ?? '';
+      if (typeof value !== 'string' || value.length > max) throw fail(`第 ${index + 1} 项任务的字段无效或过长`);
+      fields[key] = value.trim();
+    }
+    if (!fields.title) throw fail(`请填写第 ${index + 1} 项任务的标题`);
+    return { ...fields, priority, dependencies };
+  });
+  const nodes = result.map((step, id) => ({ id, dependencies: step.dependencies }));
+  assertNoCycle(nodes, new Map(nodes.map((node) => [node.id, node])));
+  return result;
+}
+
+function projectTemplates(data, projectKey) {
+  return { revision: data.revision, templates: [...STARTER_TEMPLATES, ...data.templates.filter((item) => item.projectKey === projectKey)] };
+}
+
+function changeTemplates(data, projectPath, body, now) {
+  const projectKey = workspaceKey(projectPath);
+  const { templates } = projectTemplates(data, projectKey);
+  const current = templates.find((item) => item.id === body.id);
+  const { action } = body;
+  if (!['create', 'update', 'delete', 'apply'].includes(action)) throw fail('模板操作无效');
+  if (action !== 'create' && !current) throw fail('本工程中没有此模板', 404);
+  if (action === 'apply') {
+    const goal = body.goal ?? '';
+    if (typeof goal !== 'string' || goal.length > 80) throw fail('本次目标最多 80 个字符');
+    const prefix = goal.trim() ? `${goal.trim()} · ` : '';
+    const steps = templateSteps(current.steps);
+    if (data.tasks.length + steps.length > MAX_TASKS) throw fail('任务数量已达上限，未创建任务', 413);
+    const created = steps.map((step) => newTask({ ...step, title: prefix + step.title, projectPath, dependencies: [] }, data.tasks, now));
+    for (const [index, task] of created.entries()) task.dependencies = steps[index].dependencies.map((id) => created[id].id);
+    data.tasks.push(...created);
+    return { createdIds: created.map((task) => task.id) };
+  }
+  if (action !== 'create' && current.builtin) throw fail('内置模板只能复制，不能修改或删除', 403);
+  if (action === 'delete') {
+    data.templates.splice(data.templates.indexOf(current), 1);
+    return {};
+  }
+  const name = body.name;
+  if (typeof name !== 'string' || !name.trim() || name.length > 80) throw fail('请填写 1–80 个字符的模板名称');
+  if (templates.some((item) => item.name === name.trim() && (action === 'create' || item !== current))) throw fail('本工程已有同名模板', 409);
+  const steps = templateSteps(body.steps);
+  if (action === 'update') {
+    Object.assign(current, { name: name.trim(), steps });
+    return { id: current.id };
+  }
+  if (templates.length - STARTER_TEMPLATES.length >= 30 || data.templates.length >= 150) throw fail('已达模板上限（每工程 30 个，本机共 150 个）', 413);
+  const id = crypto.randomUUID();
+  data.templates.push({ id, projectKey, name: name.trim(), steps });
+  return { id };
 }
 
 function reviewText(value, limit, label) {
@@ -270,14 +367,21 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
       locks.set(file, current);
       return current.finally(() => { if (locks.get(file) === current) locks.delete(file); });
     };
+    const templates = pathname === '/api/tasks/templates';
+    const project = templates && url.searchParams.get('path')?.trim();
+    if (templates && (!project || !path.isAbsolute(project) || project.length > TEXT_FIELDS.projectPath || project.includes('\0'))) {
+      throw fail('请选择有效工程目录');
+    }
     if (method === 'GET') {
-      sendJson(res, 200, await load(file));
+      const data = await load(file);
+      sendJson(res, 200, templates ? projectTemplates(data, workspaceKey(project)) : { revision: data.revision, tasks: data.tasks });
       return true;
     }
+    if (templates && method !== 'POST') throw fail('不支持的模板请求方法', 405);
     const route = /^\/api\/tasks(?:\/([^/]+)(\/worktree)?)?$/.exec(pathname);
-    if (!route || (route[2] && method !== 'POST') || (route[1] && !route[2] && method === 'POST')) throw fail('任务接口不存在', 404);
+    if (!route || (route[2] && method !== 'POST') || (!templates && route[1] && !route[2] && method === 'POST')) throw fail('任务接口不存在', 404);
     let id;
-    try { id = route[1] ? decodeURIComponent(route[1]) : ''; } catch { throw fail('任务 ID 无效'); }
+    try { id = !templates && route[1] ? decodeURIComponent(route[1]) : ''; } catch { throw fail('任务 ID 无效'); }
     if (method !== 'POST' && !id) throw fail('缺少任务 ID');
     const body = method === 'DELETE' ? {} : await readJsonBody(req);
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw fail('任务格式无效');
@@ -290,11 +394,17 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
       const data = await load(file);
       const rawRevision = body.revision ?? url.searchParams.get('revision');
       const revision = typeof rawRevision === 'string' && /^\d+$/.test(rawRevision) ? Number(rawRevision) : rawRevision ?? undefined;
-      if ((id || allocation || review) && revision === undefined) throw fail('缺少任务版本号 revision');
+      if ((templates || id || allocation || review) && revision === undefined) throw fail('缺少任务版本号 revision');
       if (revision !== undefined && (!Number.isSafeInteger(revision) || revision !== data.revision)) {
         throw Object.assign(fail('任务列表已被其他窗口修改，请刷新后重试', 409), { code: 'TASK_REVISION' });
       }
       const now = new Date().toISOString();
+      if (templates) {
+        const result = changeTemplates(data, project, body, now);
+        data.revision++;
+        await writeBoard(file, data);
+        return result.createdIds ? { revision: data.revision, ...result } : { ...projectTemplates(data, workspaceKey(project)), ...result };
+      }
       const before = new Map(data.tasks.map((task) => [task.id, task]));
       const old = before.get(id);
       if (id && !old) throw fail('任务不存在', 404);
@@ -338,7 +448,7 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
       let worktree;
       if (allocation) {
         worktree = await allocateWorktree(task, allocation, { env, run });
-        if (route[2] && old.worktreePath) return { ...data, task: old, worktree, readyTasks: [] };
+        if (route[2] && old.worktreePath) return { revision: data.revision, tasks, task: old, worktree, readyTasks: [] };
         if (!task.worktreePath) {
           onMutated?.();
           const index = tasks.findIndex((item) => item.id === task.id);
@@ -349,18 +459,15 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
         }
       }
       const next = { revision: data.revision + 1, tasks };
-      const temp = `${file}.${crypto.randomUUID()}.tmp`;
       try {
-        await fs.writeFile(temp, JSON.stringify(next, null, 2), { mode: 0o600 });
-        await fs.rename(temp, file);
+        await writeBoard(file, { ...next, templates: data.templates });
       } catch (error) {
-        await fs.rm(temp, { force: true }).catch(() => {});
         if (worktree && !old?.worktreePath) throw fail(`工作区已创建在 ${worktree.path}，但任务保存失败：${error.message}`, 500);
         throw error;
       }
       return { ...next, readyTasks, task: task && tasks.find((item) => item.id === task.id), worktree };
     });
-    sendJson(res, id ? 200 : 201, result);
+    sendJson(res, templates || id ? 200 : 201, result);
     return true;
   } catch (error) {
     sendJson(res, error.status || 500, { error: error.message || '任务存储失败', code: error.code });
