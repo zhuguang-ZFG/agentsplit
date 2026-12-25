@@ -25,8 +25,8 @@ function baseName(p) {
 }
 
 // 实时窗格状态只用于提示；idle 永远不会被当作任务成功。
-function paneState(meta) {
-  if (!meta) return { tone: 'missing', label: '窗格已关闭' };
+export function paneState(meta) {
+  if (!meta) return { tone: 'missing', label: '窗格已关闭或关联已变化' };
   if (!meta.running || meta.status === 'exited') {
     const code = meta.exitCode ?? meta.programStatus?.exitCode;
     return Number.isInteger(code) && code !== 0
@@ -34,9 +34,26 @@ function paneState(meta) {
       : { tone: 'ended', label: '已退出（不代表成功）' };
   }
   if (meta.status === 'blocked') return { tone: 'waiting', label: '等待输入 / 审批' };
-  if (meta.programStatus?.state === 'error') return { tone: 'error', label: '出现错误' };
+  if (meta.statusSource === 'program-status' && meta.programStatus?.state === 'error') return { tone: 'error', label: '出现错误' };
   if (!meta.agent && meta.commandFailure) return { tone: 'error', label: `命令失败 · 退出码 ${meta.commandFailure.exitCode}` };
+  if (meta.statusSource === 'program-status' && meta.programStatus?.state === 'done') return { tone: 'idle', label: '程序报告完成，待核对' };
+  if (meta.status === 'idle') return { tone: 'idle', label: '空闲（不代表完成）' };
+  if (meta.status !== 'working') return { tone: 'unknown', label: '状态未知' };
   return { tone: 'running', label: '运行中' };
+}
+
+export function taskPane(task, pane, ctx) {
+  if (!pane || !task.paneCreatedAt || String(pane.createdAt) !== String(task.paneCreatedAt)) return null;
+  const path = task.worktreePath || task.projectPath || ctx.projectPath;
+  if (!ctx.paneBelongsToProject(pane, path)) return null;
+  const run = task.dispatch;
+  if (run) {
+    // A restart keeps the pane ID and creation time, but starts a new process.
+    if (pane.remote || pane.restarts !== run.restarts || !ctx.samePath(pane.cwd, path)) return null;
+    if (pane.running && (pane.agent?.id !== task.agentId || (run.pid != null && pane.agent.process?.pid !== run.pid) ||
+        (task.sessionId && pane.agentSession?.id !== task.sessionId))) return null;
+  }
+  return pane;
 }
 
 export function taskBrief(task) {
@@ -111,6 +128,7 @@ export function openTaskBoard(ctx, prefill = {}) {
       <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
       <span class="foot-spacer"></span>
       <button class="btn" type="button" id="tb-dispatch">任务调度…</button>
+      ${prefill.monitor ? '<button class="btn" type="button" id="tb-monitor">返回执行监控</button>' : ''}
       <button class="btn btn-ghost" type="button" id="tb-templates">协作模板…</button>
       <button class="btn btn-ghost" type="button" id="tb-effectiveness">${prefill.effectiveness ? '返回效能统计' : '效能统计…'}</button>
       <button class="btn" type="button" id="tb-refresh">刷新</button>
@@ -136,11 +154,7 @@ export function openTaskBoard(ctx, prefill = {}) {
       const paneMap = () => new Map(ctx.getPanes().map((pane) => [pane.id, pane]));
       const workspace = (task) => task.worktreePath || task.projectPath || ctx.projectPath;
       const inProject = (task) => ctx.isCurrentProject() && ctx.sameProject(workspace(task));
-      const linkedPane = (task, panes) => {
-        const pane = panes.get(task.paneId);
-        if (!pane || !task.paneCreatedAt || String(pane.createdAt) !== String(task.paneCreatedAt)) return null;
-        return ctx.paneBelongsToProject(pane, workspace(task)) ? pane : null;
-      };
+      const linkedPane = (task, panes) => taskPane(task, panes.get(task.paneId), ctx);
       const hideEditor = () => {
         dirty = false;
         editorEl.hidden = true;
@@ -653,6 +667,7 @@ export function openTaskBoard(ctx, prefill = {}) {
       });
 
       $('#tb-dispatch').addEventListener('click', ctx.openDispatch);
+      $('#tb-monitor')?.addEventListener('click', () => ctx.openMonitor(prefill.monitor));
       $('#tb-templates').addEventListener('click', ctx.openTemplates);
       $('#tb-effectiveness').addEventListener('click', () => ctx.openEffectiveness(prefill.effectiveness));
       $('#tb-new').addEventListener('click', () => renderEditor());

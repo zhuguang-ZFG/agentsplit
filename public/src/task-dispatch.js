@@ -28,7 +28,8 @@ export function openTaskDispatch(ctx) {
       </div>
       <div class="modal-foot">
         <button type="button" class="btn btn-ghost" data-modal-close>关闭</button>
-        <button type="button" class="btn" id="td-board">任务看板…</button><span class="foot-spacer"></span>
+        <button type="button" class="btn" id="td-board">任务看板…</button>
+        <button type="button" class="btn" id="td-monitor">执行监控…</button><span class="foot-spacer"></span>
         <button type="button" class="btn" id="td-edit" hidden>重新选择</button>
         <button type="button" class="btn btn-primary" id="td-preview" disabled>预览分配</button>
         <button type="button" class="btn btn-primary" id="td-confirm" hidden></button>
@@ -114,6 +115,7 @@ export function openTaskDispatch(ctx) {
       }
 
       $('board').onclick = () => ctx.openTasks();
+      $('monitor').onclick = () => ctx.openMonitor();
       $('edit').onclick = edit;
       $('reload').onclick = load;
       $('scope').onchange = renderList;
@@ -167,6 +169,8 @@ export function openTaskDispatch(ctx) {
         try {
           const result = await request(send ? 'send' : 'assign', items);
           pending = null;
+          $('monitor').textContent = '监控本批次';
+          $('monitor').onclick = () => ctx.openMonitor({ scope: result.batchId });
           confirm.hidden = $('edit').hidden = true;
           for (const [i, article] of plan.querySelectorAll('article').entries()) {
             const label = document.createElement('b');

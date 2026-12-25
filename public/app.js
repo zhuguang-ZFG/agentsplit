@@ -571,6 +571,7 @@ function currentWorkbench() {
     openContextBridgeModal: (items, options) => openContextBridgeModal(items, { ...options, agentsOnly: true }),
     projectPath, projectKey, sameProject,
     isCurrentProject: () => sameProject(state.projectPath || state.defaultCwd),
+    isConnected: () => state.wsState === 'open',
     samePath: (a, b) => normalizeProjectKey(a) === normalizeProjectKey(b),
     openProject: switchToProjectWorkspace,
     focusedPaneId: state.focusedPaneId,

@@ -261,7 +261,7 @@ function applyReview(source, command, tasks, byId, now) {
       } else {
         finding.resolvedAt = '';
         const index = tasks.indexOf(fix);
-        tasks[index] = withActivity({ ...fix, status: 'todo', startedAt: '', finishedAt: '', elapsedMs: 0, updatedAt: now,
+        tasks[index] = withActivity({ ...fix, dispatch: undefined, status: 'todo', startedAt: '', finishedAt: '', elapsedMs: 0, updatedAt: now,
           reviewFeedback: reviewText(command.summary, 4000, '审阅结论') }, `复审退回：${finding.text}`, now);
       }
     }
@@ -412,6 +412,7 @@ async function dispatchTasks(data, body, manager, git, file) {
   if (action === 'preview') return { revision: data.revision, plan };
 
   const now = new Date().toISOString();
+  const batchId = crypto.randomUUID();
   for (const { id, target } of plan) {
     const task = byId.get(id);
     const startedAt = task.startedAt || now;
@@ -419,6 +420,7 @@ async function dispatchTasks(data, body, manager, git, file) {
       ...task, status: 'in_progress', startedAt, finishedAt: '', updatedAt: now,
       elapsedMs: Math.max(0, Date.parse(now) - Date.parse(startedAt)),
       paneId: target.id, paneCreatedAt: String(target.createdAt), agentId: target.agentId, sessionId: target.sessionId || '',
+      dispatch: { batchId, at: now, restarts: target.restarts, pid: target.pid },
     }, `调度开工：${target.agentId} · ${target.id}`, now);
   }
   data.revision++;
@@ -435,7 +437,7 @@ async function dispatchTasks(data, body, manager, git, file) {
       if (live(entry) && manager.write(entry.target.id, `${items[i].prompt}\r`)) sent.push(entry.id);
     }
   }
-  return { revision: data.revision, sent };
+  return { revision: data.revision, batchId, sent };
 }
 
 export async function handleTaskBoard({ pathname, method, url, req, res, configDir, manager, env = process.env, run, readJsonBody, sendJson, onMutated }) {
@@ -455,6 +457,8 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
     };
     const templates = pathname === '/api/tasks/templates';
     const dispatch = pathname === '/api/tasks/dispatch';
+    const monitor = pathname === '/api/tasks/monitor';
+    if (monitor && method !== 'GET') throw fail('执行监控只支持 GET', 405);
     if (dispatch && method !== 'POST') throw fail('调度仅支持 POST', 405);
     const project = templates && url.searchParams.get('path')?.trim();
     if (templates && (!project || !path.isAbsolute(project) || project.length > TEXT_FIELDS.projectPath || project.includes('\0'))) {
@@ -462,7 +466,21 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
     }
     if (method === 'GET') {
       const data = await load(file);
-      sendJson(res, 200, templates ? projectTemplates(data, workspaceKey(project)) : { revision: data.revision, tasks: data.tasks });
+      if (monitor) {
+        const result = { revision: data.revision };
+        if (url.searchParams.get('revision') !== String(data.revision)) {
+          // Do not poll full descriptions, activity logs or review histories.
+          result.tasks = [];
+          for (const task of data.tasks) {
+            if (!task.dispatch && task.status !== 'in_progress' && task.status !== 'blocked') continue;
+            const { id, title, status, projectPath, worktreePath, agentId, sessionId, paneId, paneCreatedAt, dispatch, startedAt, finishedAt } = task;
+            result.tasks.push({ id, title, status, projectPath, worktreePath, agentId, sessionId, paneId, paneCreatedAt, dispatch, startedAt, finishedAt });
+          }
+        }
+        sendJson(res, 200, result);
+      } else {
+        sendJson(res, 200, templates ? projectTemplates(data, workspaceKey(project)) : { revision: data.revision, tasks: data.tasks });
+      }
       return true;
     }
     if (templates && method !== 'POST') throw fail('不支持的模板请求方法', 405);
@@ -519,6 +537,10 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
           if (task.status === 'in_progress' && !task.startedAt) task.startedAt = now;
           task.finishedAt = task.status === 'done' ? now : '';
           if (old) task = withActivity(task, `状态：${old.status} → ${task.status}`, now);
+        }
+        if (task.dispatch && (task.status === 'todo' || allocation || body.detachWorktree === true ||
+            ['paneId', 'paneCreatedAt', 'agentId', 'sessionId', 'projectPath', 'branch'].some((key) => task[key] !== old[key]))) {
+          delete task.dispatch;
         }
         if (old && task.paneId !== old.paneId) task = withActivity(task, task.paneId ? `关联窗格：${task.paneId}` : '取消关联窗格', now);
         if (task.checkpointId && task.checkpointId !== old?.checkpointId) task = withActivity(task, `检查点：${task.checkpointId}`, now);
