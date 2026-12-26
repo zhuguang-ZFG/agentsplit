@@ -228,6 +228,17 @@
 - **CSS 收尾去重（F-02，2026-12-25 再续）**：按选择器特异性、属性简写与展开、来源顺序和 `!important` 合并跨代重复规则，保留条件规则的作用域。对 1,187 个选择器的 14,136 个属性分量比对有效声明，未发现差异。跨选择器顺序变动涉及父子元素、互斥状态或未使用类；例如 `embit-chip` 的 `is-ok` 和 `is-warn` 不会同时出现。
 - **截图可复现性**：`npm run test:a11y` 使用独立的 GitHub 配置，避免将本机账号的未读通知带入工作区基线。截图前移开鼠标，等待终端滚动条自然收起，不通过样式隐藏滚动条或终端光标。四个宽度的工作区基线改为无通知状态，设置页沿用原基线。
 
+### 2026-12-27 精修：安静的 chrome，会说话的终端
+
+设计方向：AgentSplit 是在一扇窗口里并排运行多个 AI coding agent、并让人一眼看出谁在等你的桌面终端。性格取「冷静、精确、仪器感」；世界是终端本身（暗色玻璃 / 暖纸、等宽字、状态行）；颜色只放在两处——终端内容，以及每个窗格的 agent 状态。签名细节是**状态边**：窗格标题栏顶部一条 2px 的状态条（工作中 = 蓝、等待输入 = 琥珀、已退出 = 红，空闲保持安静），扫一眼 2×3 网格就知道哪个 agent 需要人。
+
+- **配色（`tokens.css` / `theme-dark.css`）**：两套主题各自收敛为一条中性色阶（浅色暖纸 `#ebe9e4` 画布 / `#f9f8f5` 面板；深色石墨 `#0f1114` / `#16191d`，去掉此前的石板蓝调），三档文字色，唯一强调色为蓝（`--accent` 用于文字、`--accent-bright` 用于主按钮填充）。删除全部跨色相渐变与彩色光晕：`--brand-gradient` 变为单色墨块、`--primary-grad` 变为同色相明度微变、`--app-bg` 去掉径向彩色光斑、`--primary-shadow` 改中性阴影。状态色微调以在画布 / 面板 / 二级 / 选中四级表面上均 ≥ 4.5:1（浅色 idle `#0b6e4b`、unknown `#556173`、info `#17608f`、text-faint `#645d53`；深色 text-faint `#8e96a3`）。
+- **嵌入式终端（新文件 `public/terminal.css`，`styles.css` 相应缩减 217 行）**：一个窗格只有一层边框——去掉内层 bezel 与它的渐变描边，终端贴边铺满窗格；聚焦态由 3px 光晕改为清晰的 1px 强调色描边 + 55% 外环；标题栏统一 36px、图标 14px / 1.75 描边；拖动把手、状态胶囊、命令徽标、关闭按钮改为静默样式（等待输入时琥珀底强调）。修复终端右缘一条刺眼的 1px 白线：根因是 xterm 的 `overviewRulerBorder` 默认不透明，现于全部内置主题显式设为透明；`.xterm-viewport` 的原生滚动条隐藏，只保留 xterm 自绘的 4px 胶囊滑块（颜色随终端主题）。
+- **终端主题（`terminal-themes.js`）**：默认深色主题背景对齐 `--terminal-bg`（`#0f1114`），ANSI 16 色改为低饱和、同明度的协调色阶（如 red `#db7470`、green `#80c775`、blue `#77a3ee`），前景由 `#eef1f8` 柔化为 `#e4e8ee`。
+- **chrome 精修层（`visual-impact.css` 重写）**：顶栏 / 侧栏 / rail 改为平直表面 + 发丝线，去掉三处渐变装饰线（顶栏底、侧栏品牌底、弹窗标题底）、渐变品牌文字与毛玻璃；顶栏控件统一 32px 高 / 8px 圆角（此前 10px 与 14px 胶囊混用，「目标 / 决策」高 34px）；侧栏行统一两行 48px、选中态为中性底 + 2px 强调色左条；计数类文字改等宽静默文本；菜单与 Toast 改为不透明表面，终端文字不再透出；帮助 / 刷新 / 收藏由文字字形（`?` `↻` `★`）改为同套线性图标。
+- **对照截图**：`docs/assets/ui-refinement-2026-12-27/`（light / dark workspace、settings、launcher、palette 共 5 张）。
+- **验证**：`npm run test:contrast`（light + dark 全部 ink / 状态色 ≥ 4.5:1）；`npm run check`（ESLint、342 文件语法、架构行数预算、797 项测试 794 通过 / 0 失败 / 3 跳过）；`npm run test:ui`；`npm run test:a11y` axe 5 状态 0 违规并更新 win32 截图基线（8 张，复跑 0 像素差异）；另以 axe 扩展审计 13 个界面状态 × 浅 / 深主题（含菜单、启动器、帮助、工程选择、模板、通知规则、窗格右键菜单）0 违规，顺带补上 `#ir-history-filter` 缺失的可访问名称。渲染层扫描确认 chrome 中不再存在跨色相渐变。
+
 ## 附：实测数据来源
 
 - 截图：`docs/assets/ui-review/`（`workspace-light.png`、`workspace-dark.png`、`launcher.png`、`project-picker.png`、`settings-light.png`、`settings-520.png`、`app-menu.png`）。

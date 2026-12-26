@@ -1,0 +1,299 @@
+/* ------------------------------------------------------------ embedded terminal refinement
+   One frame per pane: the pane is the terminal sheet, so there is no inner
+   bezel. Focus is a crisp accent hairline; the agent state is a 2px edge along
+   the top of the header. Every colour comes from tokens.css / theme-dark.css;
+   high-contrast mode keeps native styles and light terminal tones keep their
+   warm-paper chrome. */
+
+@media (forced-colors: none) {
+  #app { background: var(--app-bg); }
+
+  /* ------------------------------------------------------------ pane frame */
+  .workspace { padding: 8px; }
+
+  .pane {
+    border-color: var(--terminal-shell-border);
+    border-radius: var(--radius-sm);
+    background: var(--terminal-bg);
+    box-shadow: var(--shadow-panel);
+  }
+
+  .pane:hover { border-color: color-mix(in srgb, var(--text) 30%, transparent); }
+
+  .pane.is-focused,
+  .pane.is-focused:hover {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), var(--shadow-panel);
+  }
+
+  /* Signature: the state edge. Working, waiting and exited colour the top of
+     the header so a grid of agents can be read at a glance; idle stays quiet. */
+  .pane::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 7;
+    height: 2px;
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    background: transparent;
+    pointer-events: none;
+  }
+
+  .pane.st-working::before { background: var(--working); }
+  .pane.st-blocked::before { background: color-mix(in srgb, var(--blocked) 52%, var(--c-amber-500)); }
+  .pane.st-exited::before { background: var(--exited); }
+
+  /* ------------------------------------------------------------ pane header */
+  .pane-header {
+    flex: 0 0 36px;
+    height: 36px;
+    gap: 6px;
+    padding: 0 6px 0 8px;
+    border-bottom: 1px solid var(--border);
+    background: var(--pane-header-grad);
+    box-shadow: none;
+  }
+
+  .pane.is-focused .pane-header { background: var(--surface); }
+
+  .pane[data-terminal-theme-tone='light'] .pane-header {
+    background: var(--tone-light-surface);
+    border-bottom-color: var(--tone-light-border);
+    box-shadow: none;
+  }
+
+  .pane-drag-handle {
+    display: grid;
+    place-items: center;
+    width: 14px;
+    height: 22px;
+    border-radius: var(--radius-xs);
+    color: var(--text-faint);
+    font-size: 11px;
+    opacity: 0.6;
+    cursor: grab;
+  }
+
+  .pane:hover .pane-drag-handle,
+  .pane-drag-handle:focus-visible { opacity: 1; }
+
+  .pane-glyph {
+    width: 20px;
+    height: 20px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 12%, var(--surface));
+    color: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 76%, var(--text));
+    box-shadow: none;
+    font-size: 11px;
+  }
+
+  .pane[data-terminal-theme-tone='light'] .pane-glyph {
+    background: color-mix(in srgb, var(--agent-color, var(--tone-light-ink)) 12%, var(--tone-light-surface));
+    color: color-mix(in srgb, var(--agent-color, var(--tone-light-ink)) 70%, var(--tone-light-ink));
+    box-shadow: none;
+  }
+
+  .pane-title,
+  .pane-title:hover {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-dim);
+  }
+
+  .pane-title:hover { color: var(--text); }
+  .pane.is-focused .pane-title { color: var(--text); }
+
+  .pane[data-terminal-theme-tone='light'] .pane-title,
+  .pane[data-terminal-theme-tone='light'] .pane-title:hover { color: var(--tone-light-ink-dim); }
+  .pane[data-terminal-theme-tone='light'] .pane-title:hover { color: var(--tone-light-ink); }
+  .pane[data-terminal-theme-tone='light'].is-focused .pane-title { color: var(--tone-light-ink); }
+
+  .pane-header .agent-badge {
+    height: 22px;
+    max-width: 180px;
+    padding: 0 6px;
+    gap: 4px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-faint);
+    font-size: 11px;
+    font-weight: 500;
+    filter: none;
+  }
+
+  .pane-header .agent-badge:hover {
+    background: color-mix(in srgb, var(--text) 8%, transparent);
+    color: var(--text-dim);
+    filter: none;
+  }
+
+  /* The agent glyph already sits in its own box at the start of the heading. */
+  .pane-header .agent-badge-glyph { display: none; }
+
+  .pane[data-terminal-theme-tone='light'] .pane-header .agent-badge { color: var(--tone-light-ink-faint); }
+  .pane[data-terminal-theme-tone='light'] .pane-header .agent-badge:hover { color: var(--tone-light-ink); }
+
+  .status-pill {
+    height: 20px;
+    margin-right: 2px;
+    padding: 0 6px;
+    gap: 5px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-dim);
+    font-size: 11px;
+    font-weight: 500;
+  }
+
+  .status-pill .status-dot { width: 6px; height: 6px; }
+  .status-pill.st-working { color: var(--working); }
+  .status-pill.st-blocked { background: color-mix(in srgb, var(--blocked) 14%, transparent); color: var(--blocked); font-weight: 600; }
+  .status-pill.st-exited { color: var(--exited); }
+
+  .pane-cmd-badge {
+    height: 20px;
+    padding: 0 5px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-faint);
+  }
+
+  .pane-cmd-badge:hover { background: color-mix(in srgb, var(--text) 8%, transparent); border-color: transparent; }
+  .pane-cmd-badge.is-ok { color: var(--idle); }
+  .pane-cmd-badge.is-fail { color: var(--exited); }
+  .pane-cmd-badge.is-running { color: var(--working); }
+
+  .pane-btn {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: var(--radius-xs);
+    color: var(--text-faint);
+  }
+
+  .pane-btn:hover { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
+  .pane-btn.pane-close:hover { background: var(--danger-soft); color: var(--danger); }
+  .pane-btn.is-active { color: var(--accent-strong); background: var(--accent-soft); }
+  .pane-btn:disabled { opacity: 0.4; }
+
+  .pane[data-terminal-theme-tone='light'] .pane-btn { color: var(--tone-light-ink-faint); }
+  .pane[data-terminal-theme-tone='light'] .pane-btn:hover { background: var(--tone-light-surface-3); color: var(--tone-light-ink); }
+  .pane[data-terminal-theme-tone='light'] .pane-btn.pane-close:hover { color: var(--tone-light-exited); }
+  .pane[data-terminal-theme-tone='light'] .status-pill.st-blocked { color: var(--tone-light-blocked); }
+  .pane[data-terminal-theme-tone='light'] .status-pill.st-exited { color: var(--tone-light-exited); }
+  .pane[data-terminal-theme-tone='light'] .pane-cmd-badge { color: var(--tone-light-ink-dim); }
+  .pane[data-terminal-theme-tone='light'] .pane-cmd-badge.is-ok { color: var(--tone-light-idle); }
+  .pane[data-terminal-theme-tone='light'] .pane-cmd-badge.is-fail { color: var(--tone-light-exited); }
+  .pane[data-terminal-theme-tone='light'] .pane-cmd-badge.is-running { color: var(--tone-light-working); }
+
+  /* Dark-tone panes: the same header geometry and quiet parts as light-tone
+     panes. Earlier generations styled these with tone-scoped selectors, so
+     the mirror uses the same specificity. */
+  .pane:not([data-terminal-theme-tone='light']) .pane-header {
+    flex: 0 0 36px;
+    height: 36px;
+    gap: 6px;
+    padding: 0 6px 0 8px;
+    background: var(--pane-header-grad);
+    border-bottom: 1px solid var(--border);
+    box-shadow: none;
+  }
+
+  .pane:not([data-terminal-theme-tone='light']).is-focused .pane-header { background: var(--surface); }
+  .pane:not([data-terminal-theme-tone='light']) .pane-actions { gap: 2px; }
+
+  .pane:not([data-terminal-theme-tone='light']) .pane-glyph {
+    width: 20px;
+    height: 20px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 14%, var(--surface));
+    color: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 76%, var(--text));
+    box-shadow: none;
+    font-size: 11px;
+  }
+
+  .pane:not([data-terminal-theme-tone='light']) .pane-title {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0;
+    color: var(--text-dim);
+  }
+
+  .pane:not([data-terminal-theme-tone='light']) .pane-title:hover { color: var(--text); }
+  .pane:not([data-terminal-theme-tone='light']).is-focused .pane-title { color: var(--text); }
+
+  .pane:not([data-terminal-theme-tone='light']) .agent-badge,
+  .pane:not([data-terminal-theme-tone='light']) .pane-cmd-badge {
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .pane:not([data-terminal-theme-tone='light']) .pane-btn {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: var(--radius-xs);
+    color: var(--text-faint);
+  }
+
+  .pane:not([data-terminal-theme-tone='light']) .pane-btn:hover { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
+  .pane:not([data-terminal-theme-tone='light']) .pane-btn.pane-close:hover { background: var(--danger-soft); color: var(--danger); }
+
+  /* ------------------------------------------------------------ terminal surface */
+  .pane-body { background: var(--terminal-bg); }
+
+  .terminal-wrap {
+    margin: 0;
+    padding: 6px 0 4px 12px;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  /* xterm draws its own 8px slider and overview ruler in the right gutter;
+     the native viewport scrollbar would only duplicate it. */
+  .terminal-host .xterm-viewport {
+    scrollbar-width: none;
+    scrollbar-color: transparent transparent;
+  }
+
+  .terminal-host .xterm-viewport::-webkit-scrollbar { width: 0; height: 0; }
+
+  .terminal-host .xterm .xterm-scrollable-element > .scrollbar > .slider {
+    box-sizing: border-box;
+    border: 2px solid transparent;
+    border-radius: var(--radius-pill);
+    background-clip: padding-box;
+  }
+
+  .pane-scroll-bottom {
+    border-color: var(--border-strong);
+    background: var(--surface-glass);
+    color: var(--text-dim);
+    box-shadow: var(--shadow-float);
+  }
+
+  .pane-search {
+    border-color: var(--border-strong);
+    background: var(--surface-glass);
+    box-shadow: var(--shadow-float);
+  }
+
+  .pane-exit { background: color-mix(in srgb, var(--surface) 92%, transparent); }
+
+  .modal {
+    border-color: var(--border-strong);
+    background: var(--surface);
+    box-shadow: var(--shadow-float);
+  }
+
+  .modal-head { background: transparent; }
+}

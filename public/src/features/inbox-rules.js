@@ -44,7 +44,7 @@ async function openInboxRules(context) {
           <div class="au-section-head">
             <h3>事件历史</h3>
             <div class="au-actions">
-              <select class="text-input" id="ir-history-filter"><option value="">全部</option><option value="unread">未读</option><option value="unresolved">未解决</option><option value="resolved">已解决</option></select>
+              <select class="text-input" id="ir-history-filter" aria-label="按状态筛选事件历史"><option value="">全部</option><option value="unread">未读</option><option value="unresolved">未解决</option><option value="resolved">已解决</option></select>
               <button class="btn btn-ghost" id="ir-read-all" type="button">全部标为已读</button>
             </div>
           </div>

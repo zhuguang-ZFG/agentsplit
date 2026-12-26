@@ -5,50 +5,51 @@
 html[data-ui-theme='dark'] {
   color-scheme: dark;
 
-  /* Surfaces — midnight slate with layered elevation */
-  --bg: #0d0f14;
-  --bg-elevated: #1a1e29;
-  --surface: #14171f;
-  --surface-2: #1b1f2a;
-  --surface-3: #252a38;
-  --field-bg: #10131a;
-  --terminal-bg: #0d0f14;
-  --surface-glass: rgba(20, 23, 31, 0.82);
-  --scrim: rgba(4, 6, 12, 0.64);
-  --surface-grad: linear-gradient(180deg, #181c27 0%, #12151d 100%);
-  --chrome-grad: linear-gradient(180deg, rgba(26, 30, 42, 0.92) 0%, rgba(17, 20, 28, 0.78) 100%);
-  --chrome-border: rgba(233, 238, 255, 0.13);
-  --panel-rim: rgba(255, 255, 255, 0.10);
-  --workspace-wash: linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, rgba(255, 255, 255, 0) 58%);
-  --pane-header-grad: linear-gradient(180deg, #222a40 0%, #151926 100%);
-  --terminal-shell-border: rgba(143, 180, 255, 0.16);
-  --terminal-frame-grad: linear-gradient(155deg, rgba(109, 140, 255, 0.14) 0%, rgba(22, 26, 38, 0.02) 48%, rgba(139, 92, 246, 0.11) 100%);
-  --terminal-frame-rim: rgba(143, 180, 255, 0.16);
-  --app-bg: radial-gradient(1000px 560px at 10% -12%, rgba(79, 110, 255, 0.20), transparent 60%), radial-gradient(820px 500px at 96% -8%, rgba(139, 92, 246, 0.15), transparent 58%), radial-gradient(680px 420px at 50% 116%, rgba(6, 182, 212, 0.08), transparent 64%), linear-gradient(180deg, #0f1219 0%, #090b10 100%);
+  /* Surfaces — graphite, four steps of one ramp (a hint of blue, no slate cast) */
+  --bg: #0f1114;
+  --bg-elevated: #1b1f24;
+  --surface: #16191d;
+  --surface-2: #1d2126;
+  --surface-3: #272c33;
+  --field-bg: #111316;
+  --terminal-bg: #0f1114;
+  --surface-glass: rgba(22, 25, 29, 0.88);
+  --scrim: rgba(4, 6, 9, 0.66);
+  --surface-grad: var(--surface);
+  --chrome-grad: var(--surface);
+  --chrome-border: var(--border);
+  --panel-rim: rgba(255, 255, 255, 0.06);
+  --workspace-wash: var(--bg);
+  --pane-header-grad: linear-gradient(180deg, #1b1f24 0%, #16191d 100%);
+  --terminal-shell-border: var(--border-strong);
+  --terminal-frame-grad: transparent;
+  --terminal-frame-rim: var(--border);
+  --app-bg: linear-gradient(180deg, #121418 0%, #0d0f12 100%);
 
   /* Ink */
-  --text: #eef1f8;
-  --text-dim: #b8bfd0;
-  --text-faint: #9ea6bb;
+  --text: #e7eaee;
+  --text-dim: #a9b0ba;
+  --text-faint: #8e96a3;
   --on-accent: #ffffff;
 
   /* Lines */
-  --border: rgba(233, 238, 255, 0.10);
-  --border-strong: rgba(233, 238, 255, 0.20);
+  --border: rgba(231, 234, 238, 0.10);
+  --border-strong: rgba(231, 234, 238, 0.20);
 
-  /* Interactive accent */
+  /* Interactive accent — one blue, a lighter text shade and a fill shade */
   --accent: #8fb4ff;
   --accent-strong: #b9d0ff;
-  --accent-soft: rgba(143, 180, 255, 0.14);
+  --accent-soft: rgba(143, 180, 255, 0.13);
   --accent-rgb: 143, 180, 255;
-  --accent-bright: #6d8bff;
+  --accent-bright: #3a68ea;
   --indigo: #9db6fe;
-  --primary-bg: #4658e8;
-  --primary-bg-hover: #5264f0;
+  --primary-bg: #3a68ea;
+  --primary-bg-hover: #3c6aed;
   --primary-fg: #ffffff;
-  --primary-grad: linear-gradient(135deg, #4868ee 0%, #5b54e8 52%, #7048de 100%);
-  --primary-grad-hover: linear-gradient(135deg, #5877f6 0%, #6c63f2 52%, #8258ea 100%);
-  --primary-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 18px -12px rgba(74, 95, 230, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  /* Both stops keep white labels >= 4.5:1 (4.83 and 5.5) */
+  --primary-grad: linear-gradient(180deg, #3a68ea 0%, #305cda 100%);
+  --primary-grad-hover: linear-gradient(180deg, #3d6dee 0%, #3563e4 100%);
+  --primary-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
   --focus-ring: 0 0 0 3px rgba(143, 180, 255, 0.28);
 
   /* Status */
@@ -71,13 +72,13 @@ html[data-ui-theme='dark'] {
   --success-soft: rgba(110, 231, 183, 0.12);
   --info-soft: rgba(140, 199, 238, 0.12);
 
-  /* Brand */
-  --brand-gradient: linear-gradient(135deg, #4f7cff 0%, #7c5cff 55%, #9d6bff 100%);
+  /* Brand — the flat off-white tile used for the app mark */
+  --brand-gradient: linear-gradient(180deg, #f4f6f9 0%, #e2e6ec 100%);
 
-  /* Elevation */
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 10px 24px -16px rgba(0, 0, 0, 0.55);
-  --shadow-float: 0 30px 80px -28px rgba(0, 0, 0, 0.75), 0 10px 28px -14px rgba(0, 0, 0, 0.55);
-  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.4), 0 18px 44px -26px rgba(0, 0, 0, 0.7);
+  /* Elevation — depth comes from surface steps and hairlines; shadows stay soft and neutral */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 20px -14px rgba(0, 0, 0, 0.6);
+  --shadow-float: 0 28px 70px -28px rgba(0, 0, 0, 0.8), 0 10px 26px -14px rgba(0, 0, 0, 0.6);
+  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.45), 0 12px 28px -18px rgba(0, 0, 0, 0.7);
 }
 
 html[data-ui-theme='dark'] body {
@@ -91,11 +92,11 @@ html[data-ui-theme='dark'] ::selection {
 }
 
 html[data-ui-theme='dark'] ::-webkit-scrollbar-thumb {
-  background: rgba(233, 238, 255, 0.2);
+  background: rgba(231, 234, 238, 0.18);
 }
 
 html[data-ui-theme='dark'] ::-webkit-scrollbar-thumb:hover {
-  background: rgba(233, 238, 255, 0.32);
+  background: rgba(231, 234, 238, 0.3);
 }
 
 html[data-ui-theme='dark'] #app {

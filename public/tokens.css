@@ -1,7 +1,12 @@
 /* AgentSplit design tokens — single source of truth for colour, type, radius,
    elevation, motion and layering. Loaded before styles.css. Themes only
    override tokens (see theme-dark.css); component rules must reference these
-   variables instead of hard-coded colours. */
+   variables instead of hard-coded colours.
+
+   Palette model: one warm-neutral ramp (paper) for every surface, border and
+   text role; one blue accent for the primary action, selection and focus;
+   semantic colours only carry agent state. Gradients are tone shifts inside a
+   single neutral, never a change of hue. */
 
 :root {
   color-scheme: light;
@@ -9,74 +14,76 @@
   --font-ui: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --font-mono: 'Cascadia Mono', 'Cascadia Code', Consolas, 'SF Mono', ui-monospace, monospace;
 
-  /* Surfaces — warm porcelain with layered elevation */
-  --bg: #f3f1ec;
+  /* Surfaces — warm paper, four steps of one ramp. The canvas (--bg) sits one
+     step below the chrome so terminal sheets read as objects on a desk. */
+  --bg: #ebe9e4;
   --bg-elevated: #ffffff;
-  --surface: #fcfbf8;
-  --surface-2: #f5f3ee;
-  --surface-3: #eae6de;
+  --surface: #f9f8f5;
+  --surface-2: #f1f0eb;
+  --surface-3: #e5e2db;
   --field-bg: #ffffff;
   --terminal-bg: #fbfaf7;
-  --surface-glass: rgba(252, 251, 248, 0.82);
-  --scrim: rgba(27, 25, 22, 0.32);
-  --surface-grad: linear-gradient(180deg, #fefdfb 0%, #f6f4ef 100%);
-  --chrome-grad: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(251, 249, 245, 0.80) 100%);
-  --chrome-border: rgba(27, 25, 22, 0.12);
-  --panel-rim: rgba(255, 255, 255, 0.78);
-  --workspace-wash: linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 62%);
-  --pane-header-grad: linear-gradient(180deg, #ffffff 0%, #f2efea 100%);
-  --terminal-shell-border: rgba(37, 82, 170, 0.16);
-  --terminal-frame-grad: linear-gradient(155deg, rgba(255, 255, 255, 0.74) 0%, rgba(216, 225, 244, 0.36) 100%);
-  --terminal-frame-rim: rgba(37, 99, 235, 0.12);
-  --app-bg: radial-gradient(980px 560px at 8% -14%, rgba(37, 99, 235, 0.16), transparent 62%), radial-gradient(820px 520px at 96% -8%, rgba(124, 58, 237, 0.13), transparent 60%), radial-gradient(720px 460px at 52% 116%, rgba(6, 182, 212, 0.09), transparent 66%), linear-gradient(180deg, #f8f6f1 0%, #efebe3 100%);
+  --surface-glass: rgba(249, 248, 245, 0.88);
+  --scrim: rgba(27, 25, 22, 0.34);
+  --surface-grad: var(--surface);
+  --chrome-grad: var(--surface);
+  --chrome-border: var(--border);
+  --panel-rim: rgba(255, 255, 255, 0.7);
+  --workspace-wash: var(--bg);
+  --pane-header-grad: linear-gradient(180deg, #faf9f6 0%, #f1f0eb 100%);
+  --terminal-shell-border: var(--border-strong);
+  --terminal-frame-grad: transparent;
+  --terminal-frame-rim: var(--border);
+  --app-bg: linear-gradient(180deg, #f1efea 0%, #e9e7e1 100%);
 
-  /* Ink */
+  /* Ink — three text roles */
   --text: #1b1916;
-  --text-dim: #514c43;
-  --text-faint: #6b6458;
+  --text-dim: #4f4a42;
+  --text-faint: #645d53;
   --on-accent: #ffffff;
 
-  /* Lines */
-  --border: rgba(27, 25, 22, 0.10);
-  --border-strong: rgba(27, 25, 22, 0.20);
+  /* Lines — the ink colour at low opacity */
+  --border: rgba(27, 25, 22, 0.12);
+  --border-strong: rgba(27, 25, 22, 0.24);
 
-  /* Interactive accent */
+  /* Interactive accent — one blue. --accent is the text-safe shade,
+     --accent-bright the fill shade for the primary action. */
   --accent: #2453b8;
   --accent-strong: #1a3e96;
   --accent-soft: rgba(36, 83, 184, 0.10);
   --accent-rgb: 36, 83, 184;
-  --accent-bright: #3b6cf6;
+  --accent-bright: #2f5fd8;
   --indigo: #2453b8;
-  --primary-bg: #3b55d9;
-  --primary-bg-hover: #334ad0;
+  --primary-bg: #2f5fd8;
+  --primary-bg-hover: #2453b8;
   --primary-fg: #ffffff;
-  --primary-grad: linear-gradient(135deg, #3157d8 0%, #4342d2 52%, #5839c9 100%);
-  --primary-grad-hover: linear-gradient(135deg, #3d65ea 0%, #514fe2 52%, #6847da 100%);
-  --primary-shadow: 0 1px 2px rgba(27, 25, 22, 0.14), 0 6px 14px -10px rgba(47, 73, 202, 0.45);
-  --focus-ring: 0 0 0 3px rgba(59, 108, 246, 0.24);
+  --primary-grad: linear-gradient(180deg, #3565dc 0%, #2a59cf 100%);
+  --primary-grad-hover: linear-gradient(180deg, #2a5bcf 0%, #224cb8 100%);
+  --primary-shadow: 0 1px 2px rgba(27, 25, 22, 0.2);
+  --focus-ring: 0 0 0 3px rgba(47, 95, 216, 0.24);
 
-  /* Status — every value is >= 4.5:1 on --bg and --surface */
+  /* Status — every value is >= 4.5:1 on --bg, --surface, --surface-2 and --surface-3 */
   --working: #1a56db;
   --blocked: #8f5307;
-  --idle: #0f7a55;
-  --unknown: #5c687d;
+  --idle: #0b6e4b;
+  --unknown: #556173;
   --exited: #b3263a;
   --danger: #b3263a;
   --warning: #8f5307;
   --success: #0f6b48;
-  --info: #1a6b9e;
+  --info: #17608f;
   --violet: #5a45c9;
   --success-rgb: 15, 107, 72;
   --danger-rgb: 179, 38, 58;
   --warning-rgb: 143, 83, 7;
-  --info-rgb: 26, 107, 158;
-  --warning-soft: #fff8ed;
-  --danger-soft: #fff5f6;
-  --success-soft: #eef9f3;
-  --info-soft: #eef5fb;
+  --info-rgb: 23, 96, 143;
+  --warning-soft: #fbf3e3;
+  --danger-soft: #fdeef0;
+  --success-soft: #e9f5ee;
+  --info-soft: #e9f2f7;
 
-  /* Brand */
-  --brand-gradient: linear-gradient(135deg, #2563eb 0%, #4f46e5 48%, #7c3aed 100%);
+  /* Brand — the flat ink tile used for the app mark */
+  --brand-gradient: linear-gradient(180deg, #2a2521 0%, #1b1916 100%);
 
   /* Type scale — 11 / 12 / 13 / 14 / 16 / 20 only */
   --text-caption: 11px;
@@ -97,10 +104,10 @@
   --radius-control: 10px;
   --radius-card: 14px;
 
-  /* Elevation */
-  --shadow-card: 0 1px 2px rgba(20, 20, 18, 0.04), 0 8px 20px -14px rgba(20, 20, 18, 0.16);
-  --shadow-float: 0 28px 70px -28px rgba(15, 18, 32, 0.42), 0 10px 26px -14px rgba(15, 18, 32, 0.22);
-  --shadow-panel: 0 1px 2px rgba(20, 20, 18, 0.04), 0 18px 44px -28px rgba(20, 20, 18, 0.26);
+  /* Elevation — neutral, soft, small */
+  --shadow-card: 0 1px 2px rgba(27, 25, 22, 0.06), 0 4px 12px -8px rgba(27, 25, 22, 0.18);
+  --shadow-float: 0 24px 60px -24px rgba(27, 25, 22, 0.35), 0 8px 20px -12px rgba(27, 25, 22, 0.2);
+  --shadow-panel: 0 1px 2px rgba(27, 25, 22, 0.05), 0 6px 16px -10px rgba(27, 25, 22, 0.2);
 
   /* Motion */
   --motion-fast: 120ms;

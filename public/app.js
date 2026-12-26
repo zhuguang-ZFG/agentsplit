@@ -360,21 +360,21 @@ function terminalSearchOptions() {
 
 const ICON = {
   splitRight:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><path d="M12 4v16"></path></svg>',
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><path d="M12 4v16"></path></svg>',
   splitDown:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><path d="M3 12h18"></path></svg>',
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><path d="M3 12h18"></path></svg>',
   maximize:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"></path></svg>',
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"></path></svg>',
   restore:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v4a2 2 0 0 1-2 2H3M15 3v4a2 2 0 0 0 2 2h4M9 21v-4a2 2 0 0 0-2-2H3M15 21v-4a2 2 0 0 1 2-2h4"></path></svg>',
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v4a2 2 0 0 1-2 2H3M15 3v4a2 2 0 0 0 2 2h4M9 21v-4a2 2 0 0 0-2-2H3M15 21v-4a2 2 0 0 1 2-2h4"></path></svg>',
   close:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2.1" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>',
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="1.75" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>',
   restart:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"></path><path d="M3 4v5h5"></path></svg>',
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"></path><path d="M3 4v5h5"></path></svg>',
   lock:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>',
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>',
   unlock:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 7.4-2"></path></svg>',
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 7.4-2"></path></svg>',
 };
 
 const els = {};
@@ -5561,7 +5561,7 @@ function updatePaneUI(paneId) {
   if (view.lastHeaderKey !== headerKey) {
     view.lastHeaderKey = headerKey;
     const badge = meta.agent
-      ? `<button class="agent-badge ${meta.agent.source === 'manual' ? 'is-manual' : ''}" type="button" data-pane-action="override" style="--badge-color:${esc(meta.agent.color)}" title="识别来源：${esc(sourceHint)}。点击可手动指定智能体">${esc(meta.agent.glyph)} ${esc(meta.agent.name)}</button>`
+      ? `<button class="agent-badge ${meta.agent.source === 'manual' ? 'is-manual' : ''}" type="button" data-pane-action="override" style="--badge-color:${esc(meta.agent.color)}" title="识别来源：${esc(sourceHint)}。点击可手动指定智能体"><span class="agent-badge-glyph" aria-hidden="true">${esc(meta.agent.glyph)}</span><span class="agent-badge-name">${esc(meta.agent.name)}</span></button>`
       : `<button class="agent-badge is-shell" type="button" data-pane-action="override" title="当前未识别到 agent，点击可手动指定">${esc(meta.shell?.label || 'Shell')}</button>`;
     const commandGlyph = commandMark
       ? commandMark.running
@@ -5578,7 +5578,7 @@ function updatePaneUI(paneId) {
 
     view.headerEl.innerHTML = `
       <div class="pane-heading">
-        <span class="pane-drag-handle" draggable="true" data-role="drag-handle" title="拖动到其他窗格交换位置" aria-label="拖动交换窗格位置">⋮⋮</span>
+        <span class="pane-drag-handle" draggable="true" role="img" data-role="drag-handle" title="拖动到其他窗格交换位置" aria-label="拖动交换窗格位置"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="9" cy="6" r="1.7"></circle><circle cx="15" cy="6" r="1.7"></circle><circle cx="9" cy="12" r="1.7"></circle><circle cx="15" cy="12" r="1.7"></circle><circle cx="9" cy="18" r="1.7"></circle><circle cx="15" cy="18" r="1.7"></circle></svg></span>
         <span class="pane-glyph" style="--agent-color:${esc(meta.agent ? visual.color : '#94a3b8')}">${esc(visual.glyph)}</span>
         <span class="pane-title" data-role="title" title="双击重命名 · ${esc(meta.cwd)}">${esc(meta.title)}</span>
         ${badge}
@@ -19853,7 +19853,7 @@ function openLaunchModal(preselectId, options = {}) {
             ${metaTags ? `<span class="tool-card-meta">${metaTags}</span>` : ''}
           </span>
         </button>
-        ${tool.installed ? `<button class="tool-fav-btn ${favorite ? 'is-active' : ''}" type="button" data-fav-tool="${esc(tool.id)}" title="${favorite ? '取消收藏' : '收藏到常用'}" aria-label="${favorite ? `取消收藏 ${esc(tool.name)}` : `收藏 ${esc(tool.name)}`}" aria-pressed="${favorite}">${favorite ? '★' : '☆'}</button>` : ''}
+        ${tool.installed ? `<button class="tool-fav-btn ${favorite ? 'is-active' : ''}" type="button" data-fav-tool="${esc(tool.id)}" title="${favorite ? '取消收藏' : '收藏到常用'}" aria-label="${favorite ? `取消收藏 ${esc(tool.name)}` : `收藏 ${esc(tool.name)}`}" aria-pressed="${favorite}"><svg width="14" height="14" viewBox="0 0 24 24" fill="${favorite ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"></path></svg></button>` : ''}
       </div>`;
   };
 
