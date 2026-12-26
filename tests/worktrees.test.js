@@ -346,3 +346,37 @@ test('pruneWorktrees removes only stale metadata and lists candidates on dry run
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('addWorktree canonicalizes a target under a symlinked parent directory', async (t) => {
+  const root = makeTempDir();
+  let repo;
+  try {
+    try {
+      repo = createRepo(root);
+    } catch (err) {
+      t.skip(`git unavailable: ${err.message}`);
+      return;
+    }
+    const env = { ...process.env };
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside);
+    const link = path.join(root, 'linked-parent');
+    try {
+      fs.symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      t.skip('symlinks are not permitted on this machine');
+      return;
+    }
+    const target = path.join(link, 'wt-symlink');
+    const created = await addWorktree(repo, { branch: 'symlink-branch', targetPath: target }, { env });
+    const canonical = fs.realpathSync.native(path.join(outside, 'wt-symlink'));
+    assert.equal(created.projectPath, canonical);
+    assert.equal(created.worktree.branch, 'symlink-branch');
+    assert.equal(fs.readFileSync(path.join(outside, 'wt-symlink', 'README.md'), 'utf8'), '# demo\n');
+    const listing = git(repo, ['worktree', 'list', '--porcelain']).replace(/\\/g, '/').toLowerCase();
+    const expected = fs.realpathSync.native(outside).replace(/\\/g, '/').toLowerCase();
+    assert.ok(listing.includes(expected));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

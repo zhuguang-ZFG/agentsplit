@@ -205,6 +205,30 @@ async function resolveBaseRef(gitRoot, rawBase, { env, run }) {
   return base;
 }
 
+/**
+ * Resolve a not-yet-existing target path through its nearest existing ancestor
+ * so symlinked/junction parents cannot redirect the worktree outside the path
+ * that containment checks validated.
+ */
+async function canonicalizeTargetPath(target) {
+  let current = target;
+  const tail = [];
+  for (;;) {
+    try {
+      const real = await fsp.realpath(current);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') {
+        throw httpError(400, `无法解析目标目录：${err.message}`, 'INVALID_TARGET');
+      }
+      const parent = path.dirname(current);
+      if (parent === current) return target;
+      tail.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 function resolveTargetPath(rawTarget, gitRoot, branch, env) {
   const expanded = expandHome(rawTarget, env);
   if (expanded && !path.isAbsolute(expanded)) {
@@ -232,7 +256,7 @@ export async function addWorktree(
     throw httpError(400, '分支名不合法', 'INVALID_BRANCH');
   }
   const baseRef = await resolveBaseRef(gitRoot, base, { env, run });
-  const target = resolveTargetPath(targetPath, gitRoot, branchName, env);
+  let target = resolveTargetPath(targetPath, gitRoot, branchName, env);
   let existingStat = null;
   try {
     existingStat = await fsp.lstat(target);
@@ -240,6 +264,14 @@ export async function addWorktree(
     if (err?.code !== 'ENOENT') throw httpError(400, `无法检查目标目录：${err.message}`, 'INVALID_TARGET');
   }
   if (existingStat) throw httpError(409, `目标目录已存在：${target}`, 'TARGET_EXISTS');
+  target = await canonicalizeTargetPath(target);
+  // Re-check the canonical path in case a symlinked parent resolved onto one.
+  try {
+    await fsp.lstat(target);
+    throw httpError(409, `目标目录已存在：${target}`, 'TARGET_EXISTS');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
 
   const before = await listWorktrees(projectPath, { env, run });
   if (before.worktrees.some((worktree) => isPathInside(worktree.path, target))) {

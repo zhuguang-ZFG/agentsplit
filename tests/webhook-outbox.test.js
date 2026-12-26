@@ -152,24 +152,35 @@ test('dead-letters an entry after maxAttempts and never drains it again', async 
   }
 });
 
-test('a skipped send keeps the entry pending without consuming attempts', async () => {
+test('a skipped send consumes attempts and eventually marks the entry dead', async () => {
   const { file, cleanup } = await makeTempOutbox();
   try {
     const clock = makeClock();
-    const outbox = createWebhookOutbox({ file, logger: QUIET_LOGGER, now: clock.now, baseMs: 1000, maxMs: 4000 });
+    const outbox = createWebhookOutbox({ file, logger: QUIET_LOGGER, now: clock.now, baseMs: 1000, maxMs: 4000, maxAttempts: 2 });
     await outbox.enqueue({ type: 'test', title: 't', body: 'disabled' });
 
     const skipped = await outbox.drain(async () => ({ ok: false, skipped: true, reason: 'disabled' }));
     assert.equal(skipped.skipped, 1);
     assert.equal(skipped.failed, 0);
-    const [entry] = await outbox.list();
+    let [entry] = await outbox.list();
     assert.equal(entry.state, 'pending');
-    assert.equal(entry.attempts, 0);
+    assert.equal(entry.attempts, 1);
+    assert.equal(entry.lastError, 'disabled');
     assert.equal(entry.nextAttemptAt, clock.now() + 1000);
 
+    // Not due yet: nothing is processed and the delivered hook is not called.
+    let called = 0;
+    const early = await outbox.drain(async () => { called += 1; return { ok: true, status: 200 }; });
+    assert.equal(early.processed, 0);
+    assert.equal(called, 0);
+
     clock.advance(1000);
-    const delivered = await outbox.drain(async () => ({ ok: true, status: 200 }));
-    assert.equal(delivered.delivered, 1);
+    const skippedAgain = await outbox.drain(async () => ({ ok: false, skipped: true, reason: 'disabled' }));
+    assert.equal(skippedAgain.skipped, 1);
+    assert.equal(skippedAgain.dead, 1);
+    [entry] = await outbox.list();
+    assert.equal(entry.state, 'dead');
+    assert.equal(entry.attempts, entry.maxAttempts);
     assert.equal(await outbox.pendingCount(), 0);
   } finally {
     await cleanup();

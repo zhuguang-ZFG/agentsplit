@@ -206,8 +206,17 @@ function clampInt(value, min, max, fallback) {
   return Math.max(min, Math.min(max, value));
 }
 
+function processGroupAlive(pid) {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
 function killProcessTree(child, { platform = process.platform, spawnImpl = spawn } = {}) {
-  if (!child) return;
+  if (!child) return null;
   const pid = Number(child.pid);
   if (platform === 'win32') {
     if (Number.isInteger(pid) && pid > 0) {
@@ -244,7 +253,11 @@ function killProcessTree(child, { platform = process.platform, spawnImpl = spawn
       }
     }, 1500);
     hard.unref?.();
-    return;
+    // Once the whole process group is gone the PID may be recycled; do not
+    // keep a pending SIGKILL that could hit an unrelated recycled group.
+    return () => {
+      if (!processGroupAlive(pid)) clearTimeout(hard);
+    };
   }
   try {
     child.kill('SIGTERM');
@@ -276,6 +289,7 @@ function collectProcess(command, args, { cwd, env, timeoutMs, spawnImpl = spawn,
     let settled = false;
     let timer = null;
     let graceTimer = null;
+    let cancelKill = null;
     const append = (current, chunk) => (current.length >= MAX_OUTPUT_BYTES ? current : `${current}${chunk}`.slice(-MAX_OUTPUT_BYTES));
     const finish = (exitCode, spawnError = null) => {
       if (settled) return;
@@ -283,10 +297,15 @@ function collectProcess(command, args, { cwd, env, timeoutMs, spawnImpl = spawn,
       clearTimeout(timer);
       clearTimeout(graceTimer);
       signal?.removeEventListener?.('abort', onAbort);
+      try {
+        cancelKill?.();
+      } catch {
+        // Best-effort timer cleanup.
+      }
       resolve({ exitCode, stdout, stderr, timedOut, cancelled, spawnError });
     };
     const terminate = () => {
-      killProcessTree(child, { platform, spawnImpl });
+      cancelKill = killProcessTree(child, { platform, spawnImpl });
       try {
         child.stdout?.destroy?.();
       } catch {

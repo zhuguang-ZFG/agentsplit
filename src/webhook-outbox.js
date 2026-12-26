@@ -287,13 +287,29 @@ export function createWebhookOutbox({
           });
           summary.delivered += 1;
         } else if (result?.skipped) {
-          const delay = Math.max(1, backoff(entry.attempts + 1));
-          await updateEntry(id, (current) => {
+          // A skipped delivery (webhook disabled/removed) still consumes an attempt,
+          // otherwise the entry would stay pending forever and never become dead.
+          const attemptAt = clock();
+          const reason = String(result.reason || 'skipped').slice(0, 500);
+          let becameDead = false;
+          const changed = await updateEntry(id, (current) => {
             if (current.state !== 'pending') return false;
-            current.nextAttemptAt = clock() + delay;
+            current.attempts += 1;
+            current.lastAttemptAt = attemptAt;
+            current.lastError = reason;
+            current.lastStatus = null;
+            if (current.attempts >= current.maxAttempts) {
+              current.state = 'dead';
+              becameDead = true;
+            } else {
+              current.nextAttemptAt = clock() + Math.max(1, backoff(current.attempts));
+            }
             return true;
           });
-          summary.skipped += 1;
+          if (changed) {
+            summary.skipped += 1;
+            if (becameDead) summary.dead += 1;
+          }
         } else {
           const attemptAt = clock();
           const status = Number.isInteger(result?.status) ? result.status : null;

@@ -603,6 +603,25 @@ function requireReadableProviders(data) {
   return data;
 }
 
+/** Remove one provider entry straight from providers.json (rollback fallback). */
+function removeProviderFromFile(env, home, id) {
+  const dir = resolveMagpieConfigDir({ env, home });
+  const file = path.join(dir, 'providers.json');
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!parsed || !Array.isArray(parsed.providers)) return false;
+    const before = parsed.providers.length;
+    parsed.providers = parsed.providers.filter(
+      (item) => !(item && typeof item === 'object' && String(item.id) === id),
+    );
+    if (parsed.providers.length === before) return false;
+    writeFileAtomicSync(file, `${JSON.stringify(parsed, null, 2)}\n`, { encoding: 'utf8' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function cleanProviderName(value) {
   const name = String(value ?? '').trim();
   if (!name || name.length > 80 || /[\r\n]/.test(name)) {
@@ -779,12 +798,16 @@ export async function addMagpieProvider({
   try {
     await run(exe, ['provider', 'key', id, '-'], { ...opts, input: `${cleanKey}\n` });
   } catch (err) {
+    let cleaned = false;
     try {
       await run(exe, ['provider', 'rm', id], { env: { ...env, NO_COLOR: '1' }, timeout: 15000 });
+      cleaned = true;
     } catch {
-      // Best-effort cleanup of the placeholder provider.
+      // CLI cleanup failed; fall back to removing the placeholder entry directly.
+      cleaned = removeProviderFromFile(env, home, id);
     }
-    throw httpError(502, `Provider 已创建但设置 Key 失败（已尝试清理）：${providerFailureText(err)}`, 'MAGPIE_PROVIDER_KEY_FAILED');
+    const cleanupText = cleaned ? '已清理占位 Provider' : `占位 Provider ${id} 清理失败，请手动删除`;
+    throw httpError(502, `Provider 已创建但设置 Key 失败（${cleanupText}）：${providerFailureText(err)}`, 'MAGPIE_PROVIDER_KEY_FAILED');
   }
   const refreshed = readMagpieProvidersFile(env, home);
   const record = refreshed.records.find((item) => String(item.id) === id);

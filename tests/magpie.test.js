@@ -893,6 +893,36 @@ test('listMagpieProviders hides keys and provider CRUD/test invoke Magpie CLI sa
       (err) => err.code === 'MAGPIE_PROVIDER_KEY_FAILED' && !err.message.includes('sk-fail-secret'),
     );
     assert.ok(cleanup.some((args) => args[1] === 'rm'));
+
+    // When the CLI rollback also fails, the placeholder provider is removed from providers.json directly.
+    let pendingId = '';
+    const failAllRun = async (command, args) => {
+      if (args[0] === 'provider' && args[1] === 'add') {
+        pendingId = args[2];
+        const providersFile = path.join(cfgDir, 'providers.json');
+        const doc = JSON.parse(fs.readFileSync(providersFile, 'utf8'));
+        doc.providers.push({ id: pendingId, name: 'Stuck Relay', chat: 'https://stuck.example.com', key: '__agentsplit_pending__' });
+        fs.writeFileSync(providersFile, JSON.stringify(doc, null, 2), 'utf8');
+        return { stdout: '✓ added\n', stderr: '' };
+      }
+      if (args[0] === 'provider' && args[1] === 'key') throw Object.assign(new Error('failed'), { stderr: 'boom' });
+      if (args[0] === 'provider' && args[1] === 'rm') throw new Error('rm unavailable');
+      return { stdout: '', stderr: '' };
+    };
+    await assert.rejects(
+      addMagpieProvider({
+        name: 'Stuck Relay',
+        baseUrl: 'https://stuck.example.com',
+        apiKey: 'sk-stuck-secret',
+        env,
+        run: failAllRun,
+      }),
+      (err) => err.code === 'MAGPIE_PROVIDER_KEY_FAILED' && /已清理占位 Provider/.test(err.message),
+    );
+    assert.ok(pendingId);
+    const providersAfter = JSON.parse(fs.readFileSync(path.join(cfgDir, 'providers.json'), 'utf8')).providers;
+    assert.equal(providersAfter.some((item) => item.id === pendingId), false);
+    assert.equal(providersAfter.some((item) => item.id === 'existing'), true);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

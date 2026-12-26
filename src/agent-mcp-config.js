@@ -56,8 +56,15 @@ function quotePosix(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
+/**
+ * Escape a value for an unquoted `set KEY=value` line in a batch file.
+ * cmd.exe does not let embedded quotes round-trip inside `set "KEY=value"`,
+ * so carets escape every metacharacter (including `"`) instead. Callers pair
+ * this with `setlocal DisableDelayedExpansion` so `!` stays literal even when
+ * the parent cmd session enabled delayed expansion.
+ */
 function cmdSetValue(value) {
-  return String(value).replace(/%/g, '%%').replace(/"/g, '^"');
+  return String(value).replace(/%/g, '%%').replace(/[\^&|<>()"]/g, (char) => `^${char}`);
 }
 
 /**
@@ -72,8 +79,8 @@ export function mcpWrapperScript(spec, platform = process.platform) {
   );
   const args = Array.isArray(spec.args) ? spec.args.map((arg) => String(arg)) : [];
   if (platform === 'win32') {
-    const lines = ['@echo off', 'setlocal'];
-    for (const [key, value] of envEntries) lines.push(`set "${key}=${cmdSetValue(value)}"`);
+    const lines = ['@echo off', 'setlocal DisableDelayedExpansion'];
+    for (const [key, value] of envEntries) lines.push(`set ${key}=${cmdSetValue(value)}`);
     const command = [spec.command, ...args].map((part) => `"${String(part).replace(/%/g, '%%')}"`).join(' ');
     lines.push(`${command} %*`);
     lines.push('exit /b %ERRORLEVEL%');

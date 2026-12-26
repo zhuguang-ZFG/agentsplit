@@ -114,9 +114,12 @@ test('openCodeConfigEnv merges inline config and preserves user-defined servers'
 test('mcpWrapperScript generates shell wrappers and executes the CLI', () => {
   const spec = { command: 'C:/Program Files/nodejs/node.exe', args: ['C:/repo/bin/agentsplit-mcp.js'], env: { AGENTSPLIT_HOME: 'C:/cfg dir', ELECTRON_RUN_AS_NODE: '1' } };
   const cmd = mcpWrapperScript(spec, 'win32');
-  assert.match(cmd, /set "ELECTRON_RUN_AS_NODE=1"/);
-  assert.match(cmd, /set "AGENTSPLIT_HOME=C:\/cfg dir"/);
+  assert.match(cmd, /setlocal DisableDelayedExpansion/);
+  assert.match(cmd, /^set ELECTRON_RUN_AS_NODE=1$/m);
+  assert.match(cmd, /^set AGENTSPLIT_HOME=C:\/cfg dir$/m);
   assert.match(cmd, /"C:\/Program Files\/nodejs\/node\.exe" "C:\/repo\/bin\/agentsplit-mcp\.js" %\*/);
+  const tricky = mcpWrapperScript({ command: 'C:/tool.cmd', args: [], env: { TEST_VALUE: 'a"b&c!d%e^f|g' } }, 'win32');
+  assert.match(tricky, /^set TEST_VALUE=a\^"b\^&c!d%%e\^\^f\^\|g$/m);
   const sh = mcpWrapperScript(spec, 'linux');
   assert.match(sh, /^#!\/bin\/sh\n/);
   assert.match(sh, /export AGENTSPLIT_HOME='C:\/cfg dir'/);

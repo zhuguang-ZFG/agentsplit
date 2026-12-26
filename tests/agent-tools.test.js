@@ -683,6 +683,65 @@ test('MCP server reuses the resolved server between calls and recovers after a d
   assert.equal(stateCalls, 3);
 });
 
+test('cached-server failures never replay mutating tools and a 401 re-resolves once', async () => {
+  const env = { AGENTSPLIT_URL: 'http://127.0.0.1:43123', AGENTSPLIT_TOKEN: 't1' };
+  let stateCalls = 0;
+  let writes = 0;
+  let dropWriteResponse = false;
+  let requiredToken = 't1';
+  const fetchImpl = async (url, options = {}) => {
+    const target = new URL(String(url));
+    const method = options.method || 'GET';
+    const auth = options.headers?.Authorization || '';
+    if (auth !== `Bearer ${requiredToken}`) return fakeJson({ error: 'unauthorized' }, 401);
+    if (target.pathname === '/api/state') {
+      stateCalls += 1;
+      return fakeJson({ panes: [fakeAgentPane()] });
+    }
+    if (target.pathname === '/api/panes/p1/input' && method === 'POST') {
+      writes += 1;
+      if (dropWriteResponse) {
+        dropWriteResponse = false;
+        // The server processed the input but the response was lost.
+        throw new Error('socket hang up');
+      }
+      return fakeJson({ ok: true, paneId: 'p1', bytes: 5 });
+    }
+    return fakeJson({ error: 'not found' }, 404);
+  };
+  const mcp = createMcpServer({ env, fetchImpl });
+  let nextId = 1;
+  const call = async (name, args = {}) => (await mcp.handleMessage({
+    jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name, arguments: args },
+  })).result;
+
+  const listed = await call('list_panes');
+  assert.equal(listed.isError, false);
+  assert.equal(stateCalls, 1);
+
+  // Cached server becomes unreachable while sending a prompt: no replay.
+  dropWriteResponse = true;
+  const dropped = await call('send_input', { paneId: 'p1', data: 'hello', submit: true });
+  assert.equal(dropped.isError, true);
+  assert.match(dropped.content[0].text, /无法连接 AgentSplit/);
+  assert.equal(writes, 1, 'mutating tool must not be replayed after a lost response');
+  assert.equal(stateCalls, 1, 'no re-resolve for a mutating tool');
+
+  // The failed call cleared the cache, so the next call re-resolves.
+  const afterDrop = await call('list_panes');
+  assert.equal(afterDrop.isError, false);
+  assert.equal(stateCalls, 2);
+
+  // Token rotation: the cached token gets 401, which is safe to retry after re-resolving.
+  requiredToken = 't2';
+  env.AGENTSPLIT_TOKEN = 't2';
+  const rotated = await call('send_input', { paneId: 'p1', data: 'again', submit: true });
+  assert.equal(rotated.isError, false);
+  assert.equal(writes, 2);
+  assert.equal(stateCalls, 3);
+});
+
+
 test('attentionEvent classifies blocked, error and exited panes', () => {
   assert.equal(attentionEvent({ id: 'p1', running: true, status: 'idle', exitCode: 0 }), null);
   const blocked = attentionEvent({

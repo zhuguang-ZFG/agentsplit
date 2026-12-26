@@ -1974,6 +1974,23 @@ export const MCP_TOOLS = [
 
 const TOOL_BY_NAME = new Map(MCP_TOOLS.map((tool) => [tool.name, tool]));
 
+// Tools whose handlers only read state. Only these may be retried automatically
+// after a cached server connection becomes unreachable: a dropped response on a
+// mutating tool (send_input, delegate_prompt, write_file, ...) may already have
+// been executed by the server, so replaying it could duplicate side effects.
+const RETRY_SAFE_TOOLS = new Set([
+  'list_panes', 'read_pane', 'wait_for_pane', 'list_attention',
+  'agent_catalog', 'agent_resources', 'project_budget',
+  'list_tasks', 'preview_dispatch', 'task_monitor', 'list_task_findings',
+  'session_history', 'session_detail', 'session_usage',
+  'worktree_risks', 'merge_preflight',
+  'list_checkpoints', 'checkpoint_diff',
+  'search_project', 'list_project_files', 'read_file',
+  'list_scripts', 'list_ports',
+  'git_status', 'git_diff', 'git_log', 'git_branches',
+  'list_project_sessions',
+]);
+
 export async function callTool(name, args, { env = process.env, configDir, fetchImpl = fetch, signal, serverCache } = {}) {
   const tool = TOOL_BY_NAME.get(name);
   if (!tool) throw toolError(`未知工具：${name}`, undefined, 'UNKNOWN_TOOL');
@@ -2003,15 +2020,32 @@ export async function callTool(name, args, { env = process.env, configDir, fetch
     server = await resolveAgentServer({ env, configDir, fetchImpl });
     remember(server);
   }
+  const forget = () => {
+    if (!cache) return;
+    cache.server = null;
+    cache.at = 0;
+  };
   try {
     return await run(server);
   } catch (error) {
-    // A cached server may have restarted on a different port: re-resolve once.
-    if (cached && error?.code === 'UNREACHABLE' && !signal?.aborted) {
-      cache.server = null;
+    if (signal?.aborted) throw error;
+    // A 401 means the server rejected the request before running it (token rotated
+    // or a different instance took the port), so re-resolving once is always safe.
+    if (cached && error?.status === 401) {
+      forget();
       const resolved = await resolveAgentServer({ env, configDir, fetchImpl });
       remember(resolved);
       return run(resolved);
+    }
+    if (error?.code === 'UNREACHABLE') {
+      // A cached server may have restarted on a different port. Mutating tools
+      // are never replayed: surface the error and let the next call re-resolve.
+      forget();
+      if (cached && RETRY_SAFE_TOOLS.has(name)) {
+        const resolved = await resolveAgentServer({ env, configDir, fetchImpl });
+        remember(resolved);
+        return run(resolved);
+      }
     }
     throw error;
   }

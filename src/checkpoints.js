@@ -667,7 +667,12 @@ async function restoreCheckpoint(ctx, configDir, id, { files: selected, preview,
         continue;
       }
       if (!step.desired) {
-        if (live.exists) await fs.rm(abs, { force: true });
+        const current = await readWorkingFile(ctx.root, step.rel);
+        if (current.unsupported || (current.exists && current.hash !== step.liveHash)) {
+          failures.push({ path: step.rel, reason: '恢复过程中文件被修改，已跳过' });
+          continue;
+        }
+        if (current.exists) await fs.rm(abs, { force: true });
         removed.push(step.rel);
         continue;
       }
@@ -676,6 +681,14 @@ async function restoreCheckpoint(ctx, configDir, id, { files: selected, preview,
       try {
         await fs.writeFile(temp, step.desired, { flag: 'wx', mode: isWin ? undefined : step.mode });
         if (!isWin) await fs.chmod(temp, step.mode);
+        // Shrink the TOCTOU window: confirm the working file still matches the
+        // hash captured in the plan right before replacing it.
+        const current = await readWorkingFile(ctx.root, step.rel);
+        if (current.unsupported || current.hash !== step.liveHash) {
+          await fs.rm(temp, { force: true }).catch(() => {});
+          failures.push({ path: step.rel, reason: '恢复过程中文件被修改，已跳过' });
+          continue;
+        }
         await fs.rename(temp, abs);
       } catch (err) {
         await fs.rm(temp, { force: true }).catch(() => {});

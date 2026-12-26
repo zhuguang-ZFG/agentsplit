@@ -856,6 +856,17 @@ export function createAgentManagementService(options = {}) {
       };
     }
     if (agentId === 'codex') {
+      const codexConfigFile = () => path.join(
+        env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : path.join(homeDir(env), '.codex'),
+        'config.toml',
+      );
+      const readConfigSnapshot = () => {
+        try {
+          return fs.readFileSync(codexConfigFile(), 'utf8');
+        } catch {
+          return null;
+        }
+      };
       const rawList = async () => {
         const exe = executableFor('codex');
         if (!exe) throw httpError(400, 'Codex 未安装，无法管理 MCP', 'NOT_INSTALLED');
@@ -927,6 +938,10 @@ export function createAgentManagementService(options = {}) {
           if (input.transport === 'http' && Object.keys(input.headers || {}).length) {
             throw httpError(400, 'Codex CLI 不支持通过本界面管理 MCP 请求头', 'MCP_HEADERS_UNSUPPORTED');
           }
+          // Snapshot the raw config file before mutating so a failed replacement
+          // can be rolled back by direct write even when the CLI cannot add the
+          // previous entry back.
+          const configSnapshot = existingRaw ? readConfigSnapshot() : null;
           let removedExisting = Boolean(existingRaw);
           if (existingRaw) {
             try {
@@ -954,24 +969,36 @@ export function createAgentManagementService(options = {}) {
             return cleanOutput(result);
           } catch (saveError) {
             if (!existingRaw || !removedExisting) throw saveError;
-            try {
-              const restoreTransport = isPlainObject(existingRaw.transport) ? existingRaw.transport : {};
-              const restoreHttp = ['http', 'streamable-http', 'sse'].includes(String(restoreTransport.type || '').toLowerCase()) || Boolean(restoreTransport.url);
-              const restoreArgs = ['mcp', 'add', cleanName];
-              if (restoreHttp) {
-                if (typeof restoreTransport.url !== 'string' || !restoreTransport.url) throw new Error('previous HTTP URL is unavailable');
-                restoreArgs.push('--url', restoreTransport.url);
-                if (typeof restoreTransport.bearer_token_env_var === 'string' && restoreTransport.bearer_token_env_var) {
-                  restoreArgs.push('--bearer-token-env-var', restoreTransport.bearer_token_env_var);
-                }
-              } else {
-                if (typeof restoreTransport.command !== 'string' || !restoreTransport.command) throw new Error('previous command is unavailable');
-                for (const [key, value] of Object.entries(isPlainObject(restoreTransport.env) ? restoreTransport.env : {})) restoreArgs.push('--env', key + '=' + value);
-                restoreArgs.push('--', restoreTransport.command, ...(Array.isArray(restoreTransport.args) ? restoreTransport.args.map(String) : []));
+            let restored = false;
+            if (configSnapshot !== null) {
+              try {
+                writeFileAtomicSync(codexConfigFile(), configSnapshot, { encoding: 'utf8' });
+                restored = true;
+              } catch {
+                restored = false;
               }
-              await runChecked(exe, restoreArgs, { label: '恢复旧 Codex MCP' });
-            } catch (restoreError) {
-              throw httpError(500, 'Codex MCP 保存失败，且无法恢复原配置：' + (cleanOutput(restoreError) || String(restoreError?.message || restoreError)), 'MCP_RESTORE_FAILED');
+            }
+            if (!restored) {
+              try {
+                const restoreTransport = isPlainObject(existingRaw.transport) ? existingRaw.transport : {};
+                const restoreHttp = ['http', 'streamable-http', 'sse'].includes(String(restoreTransport.type || '').toLowerCase()) || Boolean(restoreTransport.url);
+                const restoreArgs = ['mcp', 'add', cleanName];
+                if (restoreHttp) {
+                  if (typeof restoreTransport.url !== 'string' || !restoreTransport.url) throw new Error('previous HTTP URL is unavailable');
+                  restoreArgs.push('--url', restoreTransport.url);
+                  if (typeof restoreTransport.bearer_token_env_var === 'string' && restoreTransport.bearer_token_env_var) {
+                    restoreArgs.push('--bearer-token-env-var', restoreTransport.bearer_token_env_var);
+                  }
+                } else {
+                  if (typeof restoreTransport.command !== 'string' || !restoreTransport.command) throw new Error('previous command is unavailable');
+                  for (const [key, value] of Object.entries(isPlainObject(restoreTransport.env) ? restoreTransport.env : {})) restoreArgs.push('--env', key + '=' + value);
+                  restoreArgs.push('--', restoreTransport.command, ...(Array.isArray(restoreTransport.args) ? restoreTransport.args.map(String) : []));
+                }
+                await runChecked(exe, restoreArgs, { label: '恢复旧 Codex MCP' });
+                restored = true;
+              } catch (restoreError) {
+                throw httpError(500, 'Codex MCP 保存失败，且无法恢复原配置：' + (cleanOutput(restoreError) || String(restoreError?.message || restoreError)), 'MCP_RESTORE_FAILED');
+              }
             }
             throw saveError;
           }

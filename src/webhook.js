@@ -321,7 +321,14 @@ function postWebhookRequest(url, request, { addresses, timeoutMs, signal }) {
   });
 }
 
-/** Send one webhook event. Never throws; always resolves to a result object. */
+/**
+ * Send one webhook event. Never throws; always resolves to a result object.
+ *
+ * The default transport pins the connection to the DNS addresses validated by
+ * resolveWebhookAddresses (no DNS rebinding window). `fetchImpl` is a trusted
+ * test/embedding hook: when supplied it performs its own connection and is not
+ * address-pinned, so untrusted callers must not be allowed to choose it.
+ */
 export async function sendWebhook(config, event, { fetchImpl, timeoutMs, resolveHost, signal } = {}) {
   const normalized = normalizeWebhookConfig(config);
   if (!normalized.enabled) return { ok: false, skipped: true, reason: 'disabled' };

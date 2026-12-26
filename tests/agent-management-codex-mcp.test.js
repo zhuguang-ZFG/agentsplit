@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createAgentManagementService } from '../src/agent-management.js';
 
-function setup({ failRestore = false, initialEntry = null } = {}) {
+function setup({ failRestore = false, initialEntry = null, env: extraEnv = {}, beforeRestore = null } = {}) {
   const adapter = { id: 'codex', name: 'Codex', command: 'codex' };
   let entry = initialEntry || {
     name: 'existing',
@@ -15,7 +18,7 @@ function setup({ failRestore = false, initialEntry = null } = {}) {
       catalog: { adapters: [adapter], byId: new Map([['codex', adapter]]) },
       publicAdapters: [{ id: 'codex', installed: true, path: 'codex' }],
     },
-    env: { PATH: '', HOME: '/isolated', USERPROFILE: '/isolated' },
+    env: { PATH: '', HOME: '/isolated', USERPROFILE: '/isolated', ...extraEnv },
     run: async (_command, args) => {
       calls.push(args);
       if (args[1] === 'list') return { stdout: JSON.stringify(entry ? [entry] : []), stderr: '', code: 0 };
@@ -23,7 +26,10 @@ function setup({ failRestore = false, initialEntry = null } = {}) {
         entry = null;
         return { stdout: 'removed', stderr: '', code: 0 };
       }
-      if (args[1] === 'add' && args.includes('new-server')) throw new Error('simulated replacement failure');
+      if (args[1] === 'add' && args.includes('new-server')) {
+        beforeRestore?.();
+        throw new Error('simulated replacement failure');
+      }
       if (args[1] === 'add' && failRestore) throw new Error('simulated restore failure');
       if (args[1] === 'add') {
         const separator = args.indexOf('--');
@@ -72,6 +78,34 @@ test('Codex MCP replacement reports when rollback also fails', async () => {
   await assert.rejects(ctx.service.runResourceAction(replacement), (error) => error.code === 'MCP_RESTORE_FAILED');
   assert.equal(ctx.getEntry(), null);
 });
+
+test('failed Codex MCP replacement restores the raw config snapshot without needing the CLI', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-codex-mcp-'));
+  try {
+    const original = 'model = "x"\n\n[mcp_servers.existing]\ncommand = "old-server"\nargs = ["--keep"]\n';
+    fs.writeFileSync(path.join(home, 'config.toml'), original, 'utf8');
+    let mutated = false;
+    const ctx = setup({
+      failRestore: true,
+      env: { CODEX_HOME: home },
+      beforeRestore: () => {
+        // Simulate the CLI having rewritten the file during the failed add.
+        fs.writeFileSync(path.join(home, 'config.toml'), 'model = "x"\n', 'utf8');
+        mutated = true;
+      },
+    });
+    await assert.rejects(
+      ctx.service.runResourceAction(replacement),
+      (error) => error.code === 'COMMAND_FAILED',
+    );
+    assert.equal(mutated, true);
+    assert.equal(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'), original);
+    assert.deepEqual(ctx.calls.map((args) => args[1]), ['list', 'remove', 'add']);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 
 test('Codex MCP updates refuse to mutate entries with settings the CLI add path cannot preserve', async () => {
   const original = {

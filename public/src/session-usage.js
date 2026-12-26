@@ -226,7 +226,9 @@ export function openSessionUsage(ctx) {
           <thead><tr>${[labels[by], '输入', '输出', '缓存读', '缓存写', '总计', '记录费用', '估算费用'].map((x) => `<th scope="col">${x}</th>`).join('')}</tr></thead>
           <tbody>${sorted.map((row) => {
             const name = by === 'session'
-              ? `<button class="link-btn" data-tool="${esc(row.tool)}" data-session="${esc(row.id)}" title="查看会话 ${esc(row.id)}">${esc(row.name)}</button>`
+              ? (row.tool === 'OpenCode'
+                  ? `<span title="OpenCode 会话详情暂不支持">${esc(row.name)}</span>`
+                  : `<button class="link-btn" data-tool="${esc(row.tool)}" data-session="${esc(row.id)}" title="查看会话 ${esc(row.id)}">${esc(row.name)}</button>`)
               : esc(row.name);
             return `<tr><th scope="row">${name}${by === 'model' || by === 'session' ? `<small>${esc(row.tool)}</small>` : ''}</th>
               ${[row.input, row.output, row.cacheRead, row.cacheWrite, total(row)].map((n) => `<td>${number.format(n)}</td>`).join('')}
@@ -274,7 +276,9 @@ export function openSessionUsage(ctx) {
       modal.querySelector('#su-history').addEventListener('click', () => openSessionHistory(ctx));
       breakdown.addEventListener('click', (event) => {
         const button = event.target.closest('button[data-session]');
-        if (button) openSessionHistory(ctx, { tool: button.dataset.tool, id: button.dataset.session });
+        if (button && button.dataset.tool !== 'OpenCode') {
+          openSessionHistory(ctx, { tool: button.dataset.tool, id: button.dataset.session });
+        }
       });
       load();
     },
