@@ -10,6 +10,64 @@ const MAX_PROMPT_CHARS = 8000;
 export const WORKBUDDY_PERMISSION_MODES = ['acceptEdits', 'bypassPermissions', 'default', 'plan', 'dontAsk', 'auto'];
 export const ZCODE_MODES = ['build', 'edit', 'plan', 'yolo', 'guarded'];
 
+function workBuddyConfigDir(env) {
+  return String(env?.WORKBUDDY_CONFIG_DIR || '').trim() || path.join(homeDir(env), '.workbuddy-ai');
+}
+
+function readAgentName(file, fallback) {
+  try {
+    const text = fs.readFileSync(file, 'utf8').slice(0, 4096);
+    const front = /^---\s*\r?\n([\s\S]*?)\r?\n---/.exec(text);
+    const match = front && /^name:\s*(.+)$/m.exec(front[1]);
+    return (match ? match[1].trim().replace(/^['"]|['"]$/g, '') : fallback).slice(0, 100);
+  } catch {
+    return fallback;
+  }
+}
+
+/** Discover local WorkBuddy expert bundles (agents/*.md) from its marketplace plugins. */
+export function listWorkBuddyExperts({ env = process.env } = {}) {
+  const base = workBuddyConfigDir(env);
+  const roots = [
+    path.join(base, 'plugins', 'marketplaces', 'experts', 'plugins'),
+    path.join(base, 'plugins', 'marketplaces', 'my-experts', 'plugins'),
+  ];
+  const experts = [];
+  const seen = new Set();
+  for (const root of roots) {
+    let bundles = [];
+    try {
+      bundles = fs.readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+    } catch {
+      continue;
+    }
+    for (const bundle of bundles) {
+      const pluginDir = path.join(root, bundle.name);
+      const agentsDir = path.join(pluginDir, 'agents');
+      let files = [];
+      try {
+        files = fs.readdirSync(agentsDir).filter((name) => name.endsWith('.md'));
+      } catch {
+        continue;
+      }
+      for (const file of files.sort()) {
+        const id = readAgentName(path.join(agentsDir, file), path.basename(file, '.md'));
+        const key = id.toLowerCase();
+        if (!id || seen.has(key)) continue;
+        seen.add(key);
+        experts.push({ id, bundle: bundle.name, pluginDir });
+      }
+    }
+  }
+  return experts.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+export function resolveWorkBuddyExpert(name, { env = process.env } = {}) {
+  const wanted = String(name || '').trim().toLowerCase();
+  if (!wanted) return null;
+  return listWorkBuddyExperts({ env }).find((item) => item.id.toLowerCase() === wanted) || null;
+}
+
 function homeDir(env) {
   return env.USERPROFILE || env.HOME || os.homedir();
 }
@@ -420,6 +478,34 @@ export async function runExternalAgent(
   const args = [];
   if (name === 'workbuddy') {
     if (mcpConfigFile && isFile(mcpConfigFile)) args.push('--mcp-config', mcpConfigFile);
+    let agentName = typeof input.agent === 'string' ? input.agent.trim() : '';
+    let pluginDir = typeof input.pluginDir === 'string' ? input.pluginDir.trim() : '';
+    if (input.expert !== undefined) {
+      const expertName = typeof input.expert === 'string' ? input.expert.trim() : '';
+      const found = resolveWorkBuddyExpert(expertName, { env });
+      if (!found) {
+        const available = listWorkBuddyExperts({ env }).map((item) => item.id);
+        throw Object.assign(new Error(`未找到 WorkBuddy 专家：${expertName || '(空)'}`), {
+          code: 'EXPERT_NOT_FOUND',
+          status: 400,
+          hint: available.length ? `可用专家：${available.join(', ')}` : '未找到本地 WorkBuddy 专家插件',
+        });
+      }
+      agentName = found.id;
+      pluginDir = found.pluginDir;
+    }
+    if (agentName && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/.test(agentName)) {
+      throw Object.assign(new Error('agent 名称不合法'), { code: 'INVALID_ARGUMENTS' });
+    }
+    if (pluginDir) {
+      const resolvedDir = path.resolve(pluginDir);
+      if (!fs.existsSync(resolvedDir) || !fs.statSync(resolvedDir).isDirectory()) {
+        throw Object.assign(new Error(`pluginDir 不是有效目录：${pluginDir}`), { code: 'INVALID_ARGUMENTS' });
+      }
+      pluginDir = resolvedDir;
+    }
+    if (agentName) args.push('--agent', agentName);
+    if (pluginDir) args.push('--plugin-dir', pluginDir);
     args.push('-p', prompt, '--output-format', 'json');
     if (input.permissionMode !== undefined) {
       if (!WORKBUDDY_PERMISSION_MODES.includes(input.permissionMode)) {

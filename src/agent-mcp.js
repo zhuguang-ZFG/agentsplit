@@ -1386,6 +1386,7 @@ const BASE_MCP_TOOLS = [
         agentId: { type: 'string' },
         sessionId: { type: 'string' },
         detachWorktree: { type: 'boolean' },
+        workspaceReleased: { type: 'boolean', description: 'Release this task workspace occupancy (for a cancelled run after confirming its Agent stopped).' },
         allocateWorktree: { type: 'object', properties: { branch: { type: 'string' }, base: { type: 'string' } } },
       },
       required: ['id', 'revision'],
@@ -1403,6 +1404,10 @@ const BASE_MCP_TOOLS = [
       if (args?.detachWorktree !== undefined) {
         if (typeof args.detachWorktree !== 'boolean') throw toolError('detachWorktree 必须是布尔值');
         body.detachWorktree = args.detachWorktree;
+      }
+      if (args?.workspaceReleased !== undefined) {
+        if (typeof args.workspaceReleased !== 'boolean') throw toolError('workspaceReleased 必须是布尔值');
+        body.workspaceReleased = args.workspaceReleased;
       }
       if (args?.allocateWorktree !== undefined) {
         if (!args.allocateWorktree || typeof args.allocateWorktree !== 'object' || Array.isArray(args.allocateWorktree)) {
@@ -2356,6 +2361,9 @@ const BASE_MCP_TOOLS = [
         timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'Default 180000.' },
         permissionMode: { type: 'string', enum: WORKBUDDY_PERMISSION_MODES },
         model: { type: 'string' },
+        expert: { type: 'string', description: 'Local WorkBuddy expert agent name (for example frontend-developer or ui-designer); auto-loads its expert plugin and selects --agent.' },
+        agent: { type: 'string', description: 'Explicit CodeBuddy agent name passed as --agent.' },
+        pluginDir: { type: 'string', description: 'Explicit plugin directory passed as --plugin-dir.' },
         resume: { type: 'string', description: 'Resume a previous CodeBuddy session id.' },
       },
       required: ['prompt'],
@@ -2374,6 +2382,9 @@ const BASE_MCP_TOOLS = [
         timeoutMs: optionalInteger(args, 'timeoutMs', { min: 1000, max: 600000 }),
         permissionMode: optionalString(args, 'permissionMode', 40),
         model: optionalString(args, 'model', 100),
+        expert: optionalString(args, 'expert', 100),
+        agent: optionalString(args, 'agent', 100),
+        pluginDir: optionalString(args, 'pluginDir', 2048),
         resume: optionalString(args, 'resume', 100),
       }, { env, configDir, mcpConfigFile, signal });
     },
