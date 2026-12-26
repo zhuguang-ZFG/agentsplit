@@ -38,6 +38,33 @@ test('paneDescriptorFromMeta preserves restore fields and drops missing cwd', ()
   assert.equal(paneDescriptorFromMeta({ id: 'p1', cwd: '' }), null);
   const list = collectPaneDescriptors(new Map([['p1', meta], ['bad', { id: 'bad' }]]));
   assert.equal(list.length, 1);
+
+  // Right after restore, before the agent extension reports a live session,
+  // the saved resume pointer must survive the workspace snapshot.
+  const restoring = paneDescriptorFromMeta({
+    id: 'p3',
+    title: 'Oh My Pi',
+    cwd: 'D:/work/proj',
+    requestedAdapterId: 'omp',
+    agentSession: null,
+    resumeSession: { agent: 'omp', path: 'C:/sessions/old.jsonl', id: 'old-1', source: 'herdr:omp' },
+  });
+  assert.deepEqual(restoring.resumeSession, {
+    agent: 'omp',
+    path: 'C:/sessions/old.jsonl',
+    id: 'old-1',
+    source: 'herdr:omp',
+  });
+
+  // A live extension-reported session still wins over the initial pointer.
+  const both = paneDescriptorFromMeta({
+    id: 'p4',
+    cwd: 'D:/work/proj',
+    requestedAdapterId: 'omp',
+    agentSession: { agent: 'omp', path: 'C:/sessions/new.jsonl', id: 'new-1', source: 'herdr:omp' },
+    resumeSession: { agent: 'omp', path: 'C:/sessions/old.jsonl', id: 'old-1', source: 'herdr:omp' },
+  });
+  assert.equal(both.resumeSession.path, 'C:/sessions/new.jsonl');
 });
 
 test('mapLayoutPaneIds remaps leaves and collapses unmatched splits', () => {

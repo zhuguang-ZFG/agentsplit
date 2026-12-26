@@ -3664,12 +3664,11 @@ export class PaneManager extends EventEmitter {
         : null,
       programStatusChildren: this._programStatusChildrenMeta(pane),
       agentSession: pane.agentSession
-        ? {
-            agent: pane.agentSession.agent || null,
-            path: pane.agentSession.path || null,
-            id: pane.agentSession.id || null,
-            source: pane.agentSession.source || null,
-          }
+        ? { agent: pane.agentSession.agent || null, path: pane.agentSession.path || null, id: pane.agentSession.id || null, source: pane.agentSession.source || null }
+        : null,
+      // Snapshot-safe resume pointer until an extension reports the live session.
+      resumeSession: pane.resumeSession
+        ? { agent: pane.resumeSession.agent || null, path: pane.resumeSession.path || null, id: pane.resumeSession.id || null, source: pane.resumeSession.source || null }
         : null,
       terminalTitle: pane.terminalTitle,
       progress: pane.progress,

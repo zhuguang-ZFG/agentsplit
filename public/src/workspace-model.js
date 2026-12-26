@@ -9,7 +9,12 @@ export function paneDescriptorFromMeta(meta) {
   if (!meta || typeof meta !== 'object' || !meta.id) return null;
   const cwd = typeof meta.cwd === 'string' ? meta.cwd.trim() : '';
   if (!cwd) return null;
-  const session = meta.agentSession && typeof meta.agentSession === 'object' ? meta.agentSession : null;
+  // Live agentSession wins once it carries a pointer; before the extension
+  // reports one, keep the restored resumeSession so snapshots do not erase it.
+  const session =
+    [meta.agentSession, meta.resumeSession].find(
+      (candidate) => candidate && typeof candidate === 'object' && (candidate.path || candidate.id),
+    ) || null;
   return {
     id: String(meta.id).slice(0, 64),
     title: typeof meta.title === 'string' ? meta.title.slice(0, 120) : '',
