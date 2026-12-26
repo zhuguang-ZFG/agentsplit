@@ -8,7 +8,7 @@ import { PassThrough, Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/server.js';
 import { readWebSession, resolveAgentServer, writeWebSession } from '../src/agent-discovery.js';
-import { callTool, runMcpStdio, MCP_TOOLS } from '../src/agent-mcp.js';
+import { callTool, createMcpServer, runMcpStdio, MCP_TOOLS } from '../src/agent-mcp.js';
 import { attentionEvent } from '../public/src/attention-event.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -626,6 +626,54 @@ test('MCP stdio processes concurrent requests, honors cancellation and closes wi
   const closeStart = Date.now();
   await runMcpStdio({ input: longInput, output: new Writable({ write(_c, _e, cb) { cb(); } }), env: FAKE_MCP_ENV, fetchImpl });
   assert.ok(Date.now() - closeStart < 1500, 'stdin close must abort in-flight waits');
+});
+
+test('MCP server reuses the resolved server between calls and recovers after a disconnect', async () => {
+  let stateCalls = 0;
+  let tasksCalls = 0;
+  let failTasks = false;
+  let panes = [fakeAgentPane()];
+  const fetchImpl = async (url) => {
+    const target = new URL(String(url));
+    if (target.pathname === '/api/state') {
+      stateCalls += 1;
+      return fakeJson({ panes });
+    }
+    if (target.pathname === '/api/tasks') {
+      tasksCalls += 1;
+      if (failTasks) {
+        failTasks = false;
+        throw new Error('connect ECONNREFUSED');
+      }
+      return fakeJson({ revision: 1, tasks: [] });
+    }
+    return fakeJson({ error: 'not found' }, 404);
+  };
+  const mcp = createMcpServer({ env: FAKE_MCP_ENV, fetchImpl });
+  const call = async (name) => (await mcp.handleMessage({
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} },
+  })).result;
+  const first = await call('list_tasks');
+  assert.equal(first.isError, false);
+  assert.equal(stateCalls, 1);
+  const second = await call('list_tasks');
+  assert.equal(second.isError, false);
+  assert.equal(stateCalls, 1, 'cached server: no extra discovery probe');
+  assert.equal(tasksCalls, 2);
+
+  // A cached server can go stale after a daemon restart: re-resolve once and retry.
+  failTasks = true;
+  const third = await call('list_tasks');
+  assert.equal(third.isError, false);
+  assert.equal(stateCalls, 2, 're-resolved after the cached server became unreachable');
+  assert.equal(tasksCalls, 4);
+
+  // list_panes reads fresh state even when the server connection is cached.
+  panes = [fakeAgentPane(), fakeAgentPane({ id: 'p2', title: 'Second' })];
+  const listed = await call('list_panes');
+  assert.equal(listed.isError, false);
+  assert.equal(JSON.parse(listed.content[0].text).panes.length, 2);
+  assert.equal(stateCalls, 3);
 });
 
 test('attentionEvent classifies blocked, error and exited panes', () => {

@@ -476,7 +476,7 @@ flowchart LR
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/healthz` | 公开健康检查（不含敏感信息） |
-| `GET` | `/api/state` | 窗格、适配器、工具、默认目录、版本、上限 |
+| `GET` | `/api/state` | 窗格、适配器、工具、默认目录、版本、上限；另含 `stateVersion` / `attentionVersion`（供长轮询使用） |
 | `GET` | `/api/state/wait?since=&timeoutMs=&attention=1` | 长轮询全局状态版本（或 `attention=1` 时仅注意力事件版本）：`since` 省略或版本已变化时立即返回，否则保持连接直到任一窗格状态/注意力变化或 `timeoutMs`（上限 600000）到期；返回 `{ version, changed, timedOut }` |
 | `GET` | `/api/fs/list?path=` | 目录浏览（目录列表、Git 标记、父目录、快捷入口） |
 | `GET` | `/api/project/tree?path=&dir=&limit=` | 工程文件树单层目录（过滤忽略目录、跳过符号链接、目录优先排序） |

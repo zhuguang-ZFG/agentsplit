@@ -684,7 +684,15 @@ export const MCP_TOOLS = [
       }
       const finishedAt = Date.now();
       const elapsedMs = finishedAt - started;
-      const screen = final ? await api('GET', `/api/panes/${encodeURIComponent(paneId)}/screen`, { query: { lines } }) : null;
+      let screen = null;
+      if (final) {
+        try {
+          screen = await api('GET', `/api/panes/${encodeURIComponent(paneId)}/screen`, { query: { lines } });
+        } catch (error) {
+          // The pane may close between the final state snapshot and the screen read.
+          if (error?.status !== 404) throw error;
+        }
+      }
       const finalPane = screen?.pane || final;
       const result = {
         ok: outcome === 'idle',
@@ -1965,19 +1973,51 @@ export const MCP_TOOLS = [
 
 const TOOL_BY_NAME = new Map(MCP_TOOLS.map((tool) => [tool.name, tool]));
 
-export async function callTool(name, args, { env = process.env, configDir, fetchImpl = fetch, signal } = {}) {
+export async function callTool(name, args, { env = process.env, configDir, fetchImpl = fetch, signal, serverCache } = {}) {
   const tool = TOOL_BY_NAME.get(name);
   if (!tool) throw toolError(`未知工具：${name}`, undefined, 'UNKNOWN_TOOL');
   if (signal?.aborted) throw toolError('请求已取消', undefined, 'CANCELLED');
   const normalized = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
   // Standalone tools (external agent CLIs) do not need a running AgentSplit server.
   if (tool.standalone) return tool.handler(normalized, { env, configDir, signal });
-  const server = await resolveAgentServer({ env, configDir, fetchImpl });
-  const api = createApi(server, fetchImpl, signal);
-  return tool.handler(normalized, { server, api, env, configDir, signal, fetchImpl });
+  const cache = serverCache && typeof serverCache === 'object' ? serverCache : null;
+  const ttlMs = Math.max(0, Number(cache?.ttlMs) || 30000);
+  const cached = cache?.server && Date.now() - (Number(cache.at) || 0) < ttlMs ? { ...cache.server } : null;
+  const remember = (resolved) => {
+    if (!cache) return;
+    // Never cache the probe's state snapshot: list_panes must read fresh state.
+    cache.server = { baseUrl: resolved.baseUrl, token: resolved.token, source: resolved.source };
+    cache.at = Date.now();
+  };
+  const run = (target) => tool.handler(normalized, {
+    server: target,
+    api: createApi(target, fetchImpl, signal),
+    env,
+    configDir,
+    signal,
+    fetchImpl,
+  });
+  let server = cached;
+  if (!server) {
+    server = await resolveAgentServer({ env, configDir, fetchImpl });
+    remember(server);
+  }
+  try {
+    return await run(server);
+  } catch (error) {
+    // A cached server may have restarted on a different port: re-resolve once.
+    if (cached && error?.code === 'UNREACHABLE' && !signal?.aborted) {
+      cache.server = null;
+      const resolved = await resolveAgentServer({ env, configDir, fetchImpl });
+      remember(resolved);
+      return run(resolved);
+    }
+    throw error;
+  }
 }
 
 export function createMcpServer({ env = process.env, configDir, fetchImpl = fetch, version = VERSION } = {}) {
+  const serverCache = { server: null, at: 0 };
   async function handleMessage(message, { signal } = {}) {
     if (!message || typeof message !== 'object' || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
       return { jsonrpc: '2.0', id: message?.id ?? null, error: { code: -32600, message: 'Invalid Request' } };
@@ -2033,7 +2073,7 @@ export function createMcpServer({ env = process.env, configDir, fetchImpl = fetc
         if (!tool) return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } };
         const args = params?.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {};
         try {
-          const result = await callTool(name, args, { env, configDir, fetchImpl, signal });
+          const result = await callTool(name, args, { env, configDir, fetchImpl, signal, serverCache });
           return { jsonrpc: '2.0', id, result: { resultType: 'complete', isError: false, content: [{ type: 'text', text: JSON.stringify(result) }] } };
         } catch (error) {
           if (error?.code === 'CANCELLED') {
