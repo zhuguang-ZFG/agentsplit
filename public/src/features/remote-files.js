@@ -25,6 +25,22 @@ function formatForwards(remote) {
     : `${rule.type} ${rule.bind}:${rule.port}:${rule.host}:${rule.targetPort}`).join('\n');
 }
 
+/** Resolve which SSH workspace stays selected after a workspace-list reload. */
+export function resolveWorkspaceSelection({ workspaces = [], selectedAtStart = '', selectedNow = '', keepId = '' } = {}) {
+  const exists = (id) => Boolean(id) && workspaces.some((item) => item.id === id);
+  // A workspace the user actively picked while the refresh was in flight wins
+  // over the keepId snapshot captured at request start.
+  const userChanged = selectedNow !== selectedAtStart;
+  const targetId = userChanged && exists(selectedNow)
+    ? selectedNow
+    : exists(keepId)
+      ? keepId
+      : exists(selectedNow)
+        ? selectedNow
+        : (workspaces[0]?.id || '');
+  return { targetId, userChanged, selectionChanged: targetId !== selectedNow };
+}
+
 async function openRemoteFiles(context) {
   const { openModal, modalHeader, esc, apiFetch, showToast } = context;
   openModal({
@@ -91,6 +107,7 @@ async function openRemoteFiles(context) {
       let readSeq = 0;
       let listSeq = 0;
       let searchSeq = 0;
+      let workspacesSeq = 0;
       let editorMode = 'draft';
       let loaded = null;
       const contentEl = $('#rf-content');
@@ -113,23 +130,34 @@ async function openRemoteFiles(context) {
       };
       const workspace = () => workspaces.find((item) => item.id === $('#rf-workspace').value) || null;
       const loadWorkspaces = async (keepId = '') => {
+        const seq = ++workspacesSeq;
+        const selectedAtStart = $('#rf-workspace').value;
         try {
-          const previousId = $('#rf-workspace').value;
           const data = await apiFetch('/api/remote-workspaces');
-          workspaces = (data.workspaces || []).filter((item) => item.remote?.kind === 'ssh');
-          $('#rf-workspace').innerHTML = workspaces.map((item) => `<option value="${esc(item.id)}">${esc(item.name)} · ${esc(item.remote.host)}</option>`).join('') || '<option value="">没有 SSH 工作区</option>';
-          if (keepId && workspaces.some((item) => item.id === keepId)) $('#rf-workspace').value = keepId;
+          if (seq !== workspacesSeq || !modal.isConnected) return;
+          const list = (data.workspaces || []).filter((item) => item.remote?.kind === 'ssh');
+          const { targetId, userChanged, selectionChanged } = resolveWorkspaceSelection({
+            workspaces: list,
+            selectedAtStart,
+            selectedNow: $('#rf-workspace').value,
+            keepId,
+          });
+          workspaces = list;
+          $('#rf-workspace').innerHTML = list.map((item) => `<option value="${esc(item.id)}">${esc(item.name)} · ${esc(item.remote.host)}</option>`).join('') || '<option value="">没有 SSH 工作区</option>';
+          $('#rf-workspace').value = targetId;
           // Switching to another workspace (for example right after creating
           // one) must not leave the previous workspace's content loadable/savable.
-          if ($('#rf-workspace').value !== previousId) resetEditor();
+          if (selectionChanged) resetEditor();
           const ws = workspace();
-          $('#rf-forwards').value = ws ? formatForwards(ws.remote) : '';
-          if (ws) {
+          if (!userChanged || selectionChanged) $('#rf-forwards').value = ws ? formatForwards(ws.remote) : '';
+          if (ws && (!userChanged || selectionChanged)) {
             currentPath = ws.remote.cwd || '/';
             $('#rf-path-input').value = currentPath;
             await loadList();
           }
-        } catch (err) { setError(err?.message || '读取远程工作区失败'); }
+        } catch (err) {
+          if (seq === workspacesSeq) setError(err?.message || '读取远程工作区失败');
+        }
       };
       const renderList = (data) => {
         $('#rf-path').textContent = data.path;

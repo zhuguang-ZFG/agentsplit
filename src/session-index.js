@@ -201,6 +201,9 @@ export async function saveSessionIndex(filePath, index) {
     const entries = { ...current.entries };
     for (const [key, entry] of Object.entries(incoming.entries)) {
       const previous = entries[key];
+      // For an unchanged transcript (same size/mtime), never let a shorter or
+      // partial tail read replace a richer cached entry with more bytesRead.
+      if (previous && entry.size === previous.size && entry.mtimeMs === previous.mtimeMs && entry.bytesRead < previous.bytesRead) continue;
       if (!previous || entry.updatedAt >= previous.updatedAt) entries[key] = entry;
     }
     return capEntries({

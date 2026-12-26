@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { runCommandCapture } from '../command-launch.js';
+import { serializeFileMutation } from '../file-store.js';
 import { createJsonStore } from '../store/json-store.js';
 import { readSettings, writeSettings } from '../settings.js';
 import { readTemplateStore, importTemplates } from '../templates.js';
@@ -73,27 +74,45 @@ async function git(cwd, args, { env = process.env, timeout = 120000, input } = {
 }
 
 async function keyPair(configDir) {
-  if (keyCache.has(configDir)) return keyCache.get(configDir);
-  const file = path.join(configDir, 'team-sync-key.json');
-  try {
-    const parsed = JSON.parse(await fs.readFile(file, 'utf8'));
-    if (parsed?.version === 1 && parsed.publicKeyPem && parsed.privateKeyPem) {
-      const pair = { publicKeyPem: parsed.publicKeyPem, privateKeyPem: parsed.privateKeyPem, fingerprint: sha256(parsed.publicKeyPem).slice(0, 32) };
-      keyCache.set(configDir, pair);
-      return pair;
+  const dir = path.resolve(String(configDir));
+  if (keyCache.has(dir)) return keyCache.get(dir);
+  const file = path.join(dir, 'team-sync-key.json');
+  const readExisting = async () => {
+    try {
+      const parsed = JSON.parse(await fs.readFile(file, 'utf8'));
+      if (parsed?.version === 1 && parsed.publicKeyPem && parsed.privateKeyPem) {
+        return { publicKeyPem: parsed.publicKeyPem, privateKeyPem: parsed.privateKeyPem, fingerprint: sha256(parsed.publicKeyPem).slice(0, 32) };
+      }
+      throw syncError('团队同步密钥文件损坏', 'TEAM_SYNC_KEY_CORRUPT', 500);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
     }
-    throw syncError('团队同步密钥文件损坏', 'TEAM_SYNC_KEY_CORRUPT', 500);
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
-  }
-  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
-  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
-  const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-  await fs.mkdir(configDir, { recursive: true });
-  await fs.writeFile(file, `${JSON.stringify({ version: 1, publicKeyPem, privateKeyPem }, null, 2)}\n`, { mode: 0o600 });
-  const pair = { publicKeyPem, privateKeyPem, fingerprint: sha256(publicKeyPem).slice(0, 32) };
-  keyCache.set(configDir, pair);
-  return pair;
+  };
+  return serializeFileMutation(file, async () => {
+    if (keyCache.has(dir)) return keyCache.get(dir);
+    const existing = await readExisting();
+    if (existing) { keyCache.set(dir, existing); return existing; }
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    await fs.mkdir(dir, { recursive: true });
+    const body = `${JSON.stringify({ version: 1, publicKeyPem, privateKeyPem }, null, 2)}\n`;
+    try {
+      // Exclusive create: a concurrent process that wins the race leaves its
+      // persisted pair in place, and every caller reads that same pair.
+      await fs.writeFile(file, body, { mode: 0o600, flag: 'wx' });
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+      const persisted = await readExisting();
+      if (!persisted) throw error;
+      keyCache.set(dir, persisted);
+      return persisted;
+    }
+    const pair = { publicKeyPem, privateKeyPem, fingerprint: sha256(publicKeyPem).slice(0, 32) };
+    keyCache.set(dir, pair);
+    return pair;
+  });
 }
 
 function trustStore(configDir) {

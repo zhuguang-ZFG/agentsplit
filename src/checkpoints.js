@@ -671,40 +671,37 @@ async function restoreCheckpoint(ctx, configDir, id, { files: selected, preview,
   for (const step of plan) {
     try {
       const abs = await checkedPath(ctx.root, step.rel);
-      const live = await readWorkingFile(ctx.root, step.rel);
-      if (live.unsupported || live.hash !== step.liveHash) {
-        failures.push({ path: step.rel, reason: '恢复过程中文件被修改，已跳过' });
-        continue;
-      }
-      if (!step.desired) {
-        const current = await readWorkingFile(ctx.root, step.rel);
-        if (current.unsupported || (current.exists && current.hash !== step.liveHash)) {
-          failures.push({ path: step.rel, reason: '恢复过程中文件被修改，已跳过' });
-          continue;
+      // Use the same per-file lock as writeProjectFile: the repo directory lock
+      // alone does not coordinate with concurrent in-app file saves.
+      const outcome = await serializeFileMutation(abs, async () => {
+        const live = await readWorkingFile(ctx.root, step.rel);
+        if (live.unsupported || live.hash !== step.liveHash) return 'stale';
+        if (!step.desired) {
+          const current = await readWorkingFile(ctx.root, step.rel);
+          if (current.unsupported || (current.exists && current.hash !== step.liveHash)) return 'stale';
+          if (current.exists) await fs.rm(abs, { force: true });
+          return 'removed';
         }
-        if (current.exists) await fs.rm(abs, { force: true });
-        removed.push(step.rel);
-        continue;
-      }
-      await fs.mkdir(path.dirname(abs), { recursive: true });
-      const temp = `${abs}.agentsplit-checkpoint-${crypto.randomBytes(6).toString('hex')}`;
-      try {
-        await fs.writeFile(temp, step.desired, { flag: 'wx', mode: isWin ? undefined : step.mode });
-        if (!isWin) await fs.chmod(temp, step.mode);
-        // Shrink the TOCTOU window: confirm the working file still matches the
-        // hash captured in the plan right before replacing it.
-        const current = await readWorkingFile(ctx.root, step.rel);
-        if (current.unsupported || current.hash !== step.liveHash) {
+        await fs.mkdir(path.dirname(abs), { recursive: true });
+        const temp = `${abs}.agentsplit-checkpoint-${crypto.randomBytes(6).toString('hex')}`;
+        try {
+          await fs.writeFile(temp, step.desired, { flag: 'wx', mode: isWin ? undefined : step.mode });
+          if (!isWin) await fs.chmod(temp, step.mode);
+          const current = await readWorkingFile(ctx.root, step.rel);
+          if (current.unsupported || current.hash !== step.liveHash) {
+            await fs.rm(temp, { force: true }).catch(() => {});
+            return 'stale';
+          }
+          await fs.rename(temp, abs);
+        } catch (err) {
           await fs.rm(temp, { force: true }).catch(() => {});
-          failures.push({ path: step.rel, reason: '恢复过程中文件被修改，已跳过' });
-          continue;
+          throw err;
         }
-        await fs.rename(temp, abs);
-      } catch (err) {
-        await fs.rm(temp, { force: true }).catch(() => {});
-        throw err;
-      }
-      restored.push(step.rel);
+        return 'restored';
+      });
+      if (outcome === 'stale') failures.push({ path: step.rel, reason: '恢复过程中文件被修改，已跳过' });
+      else if (outcome === 'removed') removed.push(step.rel);
+      else if (outcome === 'restored') restored.push(step.rel);
     } catch (err) {
       failures.push({ path: step.rel, reason: err?.message || '写入失败' });
     }
