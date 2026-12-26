@@ -5,52 +5,65 @@
 html[data-ui-theme='dark'] {
   color-scheme: dark;
 
-  /* Surfaces — graphite, four steps of one ramp (a hint of blue, no slate cast) */
-  --bg: #0f1114;
-  --bg-elevated: #1b1f24;
-  --surface: #16191d;
-  --surface-2: #1d2126;
-  --surface-3: #272c33;
-  --field-bg: #111316;
-  --terminal-bg: #0f1114;
-  --surface-glass: rgba(22, 25, 29, 0.88);
-  --scrim: rgba(4, 6, 9, 0.66);
-  --surface-grad: var(--surface);
-  --chrome-grad: var(--surface);
-  --chrome-border: var(--border);
-  --panel-rim: rgba(255, 255, 255, 0.06);
-  --workspace-wash: var(--bg);
-  --pane-header-grad: linear-gradient(180deg, #1b1f24 0%, #16191d 100%);
-  --terminal-shell-border: var(--border-strong);
-  --terminal-frame-grad: transparent;
-  --terminal-frame-rim: var(--border);
-  --app-bg: linear-gradient(180deg, #121418 0%, #0d0f12 100%);
+  /* Surfaces — midnight slate with layered blue-violet elevation */
+  --bg: #0b0e16;
+  --bg-elevated: #182032;
+  --surface: #121725;
+  --surface-2: #1a2133;
+  --surface-3: #242e47;
+  --field-bg: #0e1320;
+  --terminal-bg: #0b0e16;
+  --surface-glass: rgba(18, 23, 37, 0.82);
+  --scrim: rgba(3, 5, 10, 0.70);
+  --surface-grad: linear-gradient(180deg, #171e30 0%, #101522 100%);
+  --chrome-grad: linear-gradient(180deg, rgba(23, 29, 47, 0.94) 0%, rgba(13, 17, 29, 0.84) 100%);
+  --chrome-border: rgba(200, 214, 255, 0.14);
+  --panel-rim: rgba(255, 255, 255, 0.10);
+  --workspace-wash:
+    radial-gradient(640px 280px at 84% 0%, rgba(109, 140, 255, 0.13), transparent 72%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.03) 0%, rgba(255, 255, 255, 0) 58%);
+  --pane-header-grad: linear-gradient(180deg, #202a46 0%, #141a2b 100%);
+  --terminal-shell-border: rgba(143, 180, 255, 0.20);
+  --terminal-frame-grad: linear-gradient(155deg, rgba(109, 140, 255, 0.14) 0%, rgba(22, 26, 38, 0.02) 48%, rgba(139, 92, 246, 0.11) 100%);
+  --terminal-frame-rim: rgba(143, 180, 255, 0.18);
+  --app-bg:
+    radial-gradient(1000px 560px at 10% -12%, rgba(79, 110, 255, 0.22), transparent 60%),
+    radial-gradient(820px 500px at 96% -8%, rgba(139, 92, 246, 0.17), transparent 58%),
+    radial-gradient(680px 420px at 50% 116%, rgba(6, 182, 212, 0.09), transparent 64%),
+    linear-gradient(180deg, #101522 0%, #080a10 100%);
 
   /* Ink */
-  --text: #e7eaee;
-  --text-dim: #a9b0ba;
-  --text-faint: #8e96a3;
+  --text: #eef1f8;
+  --text-dim: #bcc3d4;
+  --text-faint: #a3acc0;
   --on-accent: #ffffff;
 
   /* Lines */
-  --border: rgba(231, 234, 238, 0.10);
-  --border-strong: rgba(231, 234, 238, 0.20);
+  --border: rgba(233, 238, 255, 0.11);
+  --border-strong: rgba(233, 238, 255, 0.22);
 
-  /* Interactive accent — one blue, a lighter text shade and a fill shade */
+  /* Interactive accent — bright periwinkle text shade with vivid fills */
   --accent: #8fb4ff;
-  --accent-strong: #b9d0ff;
-  --accent-soft: rgba(143, 180, 255, 0.13);
+  --accent-strong: #bdd2ff;
+  --accent-soft: rgba(143, 180, 255, 0.14);
   --accent-rgb: 143, 180, 255;
-  --accent-bright: #3a68ea;
+  --accent-bright: #6d8bff;
+  --accent-border: rgba(143, 180, 255, 0.36);
+  --brand-blue: #4f7cff;
+  --brand-indigo: #6c63ff;
+  --brand-violet: #9d6bff;
+  --brand-cyan: #38bdf8;
+  --accent-gradient: linear-gradient(135deg, #4f7cff 0%, #7c5cff 55%, #9d6bff 100%);
+  --accent-gradient-soft: linear-gradient(135deg, rgba(79, 124, 255, 0.20) 0%, rgba(157, 107, 255, 0.16) 100%);
   --indigo: #9db6fe;
-  --primary-bg: #3a68ea;
-  --primary-bg-hover: #3c6aed;
+  --primary-bg: #4658e8;
+  --primary-bg-hover: #5264f0;
   --primary-fg: #ffffff;
-  /* Both stops keep white labels >= 4.5:1 (4.83 and 5.5) */
-  --primary-grad: linear-gradient(180deg, #3a68ea 0%, #305cda 100%);
-  --primary-grad-hover: linear-gradient(180deg, #3d6dee 0%, #3563e4 100%);
-  --primary-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --focus-ring: 0 0 0 3px rgba(143, 180, 255, 0.28);
+  /* All stops keep white labels >= 4.5:1 */
+  --primary-grad: linear-gradient(135deg, #4868ee 0%, #5b54e8 52%, #7048de 100%);
+  --primary-grad-hover: linear-gradient(135deg, #5877f6 0%, #6c63f2 52%, #8258ea 100%);
+  --primary-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 18px -12px rgba(74, 95, 230, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --focus-ring: 0 0 0 3px rgba(143, 180, 255, 0.30);
 
   /* Status */
   --working: #7aa7f0;
@@ -72,13 +85,13 @@ html[data-ui-theme='dark'] {
   --success-soft: rgba(110, 231, 183, 0.12);
   --info-soft: rgba(140, 199, 238, 0.12);
 
-  /* Brand — the flat off-white tile used for the app mark */
-  --brand-gradient: linear-gradient(180deg, #f4f6f9 0%, #e2e6ec 100%);
+  /* Brand — cobalt to violet glow, used for the app mark and signature accents */
+  --brand-gradient: linear-gradient(135deg, #4f7cff 0%, #7c5cff 55%, #9d6bff 100%);
 
-  /* Elevation — depth comes from surface steps and hairlines; shadows stay soft and neutral */
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 20px -14px rgba(0, 0, 0, 0.6);
-  --shadow-float: 0 28px 70px -28px rgba(0, 0, 0, 0.8), 0 10px 26px -14px rgba(0, 0, 0, 0.6);
-  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.45), 0 12px 28px -18px rgba(0, 0, 0, 0.7);
+  /* Elevation — deeper blue-black shadows layered over slate surfaces */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 10px 24px -16px rgba(0, 0, 0, 0.55);
+  --shadow-float: 0 30px 80px -28px rgba(0, 0, 0, 0.78), 0 10px 28px -14px rgba(0, 0, 0, 0.55);
+  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.4), 0 18px 44px -26px rgba(0, 0, 0, 0.7);
 }
 
 html[data-ui-theme='dark'] body {
@@ -87,16 +100,16 @@ html[data-ui-theme='dark'] body {
 }
 
 html[data-ui-theme='dark'] ::selection {
-  background: rgba(var(--accent-rgb), 0.30);
+  background: rgba(var(--accent-rgb), 0.32);
   color: var(--text);
 }
 
 html[data-ui-theme='dark'] ::-webkit-scrollbar-thumb {
-  background: rgba(231, 234, 238, 0.18);
+  background: rgba(233, 238, 255, 0.20);
 }
 
 html[data-ui-theme='dark'] ::-webkit-scrollbar-thumb:hover {
-  background: rgba(231, 234, 238, 0.3);
+  background: rgba(233, 238, 255, 0.32);
 }
 
 html[data-ui-theme='dark'] #app {
