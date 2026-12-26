@@ -37,6 +37,13 @@ function defaultRun(command, args, { env, cwd, timeout = 15000, input = null } =
   });
 }
 
+/** Serialize HEAD-mutating git operations against one resolved repository root. */
+async function lockedGitOp(rawPath, task) {
+  const { gitRoot } = await requireGitRoot(rawPath);
+  const realRoot = await fsp.realpath(gitRoot).catch(() => path.resolve(gitRoot));
+  return serializeFileMutation(path.join(realRoot, '.git', '__agentsplit_repo_lock__'), task);
+}
+
 export function commandFailure(err) {
   const text = String(err?.stderr || err?.stdout || err?.message || '').trim();
   const lines = text
@@ -575,7 +582,11 @@ export async function listBranches(rawPath, { env = process.env, run = defaultRu
   };
 }
 
-export async function createBranch(rawPath, name, { env = process.env, run = defaultRun, from = null } = {}) {
+export function createBranch(rawPath, name, options = {}) {
+  return lockedGitOp(rawPath, () => createBranchUnlocked(rawPath, name, options));
+}
+
+async function createBranchUnlocked(rawPath, name, { env = process.env, run = defaultRun, from = null } = {}) {
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
   const branchName = await validateBranchName(name, env, run);
   const args = ['switch', '-c', branchName];
@@ -592,7 +603,11 @@ export async function createBranch(rawPath, name, { env = process.env, run = def
   return listBranches(projectPath, { env, run });
 }
 
-export async function switchBranch(rawPath, name, { env = process.env, run = defaultRun } = {}) {
+export function switchBranch(rawPath, name, options = {}) {
+  return lockedGitOp(rawPath, () => switchBranchUnlocked(rawPath, name, options));
+}
+
+async function switchBranchUnlocked(rawPath, name, { env = process.env, run = defaultRun } = {}) {
   const { projectPath, gitRoot } = await requireGitRoot(rawPath);
   const branchName = await validateBranchName(name, env, run);
   try {
@@ -636,7 +651,11 @@ export async function fetchGitRemote(
   return { ...branches, ok: true, remote: remoteName || null, output };
 }
 
-export async function pullChanges(
+export function pullChanges(rawPath, options = {}) {
+  return lockedGitOp(rawPath, () => pullChangesUnlocked(rawPath, options));
+}
+
+async function pullChangesUnlocked(
   rawPath,
   { rebase = false, ffOnly = true, env = process.env, run = defaultRun } = {},
 ) {
@@ -671,7 +690,11 @@ export async function pullChanges(
   return { ...branches, ok: true, branch, rebase: Boolean(rebase), output };
 }
 
-export async function deleteBranch(
+export function deleteBranch(rawPath, name, options = {}) {
+  return lockedGitOp(rawPath, () => deleteBranchUnlocked(rawPath, name, options));
+}
+
+async function deleteBranchUnlocked(
   rawPath,
   name,
   { force = false, env = process.env, run = defaultRun } = {},
@@ -759,7 +782,11 @@ export async function stageAllFiles(rawPath, { env = process.env, run = defaultR
   return listProjectChanges(projectPath, { env, run });
 }
 
-export async function commitChanges(rawPath, message, { env = process.env, run = defaultRun } = {}) {
+export function commitChanges(rawPath, message, options = {}) {
+  return lockedGitOp(rawPath, () => commitChangesUnlocked(rawPath, message, options));
+}
+
+async function commitChangesUnlocked(rawPath, message, { env = process.env, run = defaultRun } = {}) {
   const cleanMessage = String(message ?? '').replace(/\r\n/g, '\n').trim();
   if (!cleanMessage || cleanMessage.length > 5000 || cleanMessage.includes('\u0000')) {
     throw httpError(400, '提交信息不能为空且最多 5000 个字符', 'INVALID_MESSAGE');
@@ -850,7 +877,11 @@ async function currentBranchName(rawPath, { env = process.env, run = defaultRun 
   }
 }
 
-export async function amendCommit(rawPath, message, { env = process.env, run = defaultRun } = {}) {
+export function amendCommit(rawPath, message, options = {}) {
+  return lockedGitOp(rawPath, () => amendCommitUnlocked(rawPath, message, options));
+}
+
+async function amendCommitUnlocked(rawPath, message, { env = process.env, run = defaultRun } = {}) {
   const cleanMessage = message === undefined || message === null ? '' : String(message).replace(/\r\n/g, '\n').trim();
   if (cleanMessage.length > 5000 || cleanMessage.includes('\u0000')) {
     throw httpError(400, '提交信息最多 5000 个字符', 'INVALID_MESSAGE');
@@ -1358,8 +1389,7 @@ export async function pushChanges(rawPath, { env = process.env, run = defaultRun
  * return the conflict list.
  */
 export function mergeRef(rawPath, source, options = {}) {
-  const key = path.resolve(String(rawPath || '')) || '.';
-  return serializeFileMutation(`merge:${process.platform === 'win32' ? key.toLowerCase() : key}`, () => mergeRefUnlocked(rawPath, source, options));
+  return lockedGitOp(rawPath, () => mergeRefUnlocked(rawPath, source, options));
 }
 
 async function mergeRefUnlocked(
@@ -1452,7 +1482,14 @@ async function mergeRefUnlocked(
         firstParent = '';
       }
       if (firstParent && firstParent !== head) {
-        throw httpError(409, `合并期间 HEAD 已被其它操作推进（当前 ${newHead.slice(0, 8)}），请检查仓库状态后重试`, 'HEAD_CHANGED');
+        const err = httpError(
+          409,
+          `合并已完成（合并提交 ${newHead.slice(0, 8)}），但合并期间 HEAD 被外部 Git 进程推进（第一父提交 ${firstParent.slice(0, 8)} ≠ 校验的 ${head.slice(0, 8)}），请检查仓库历史`,
+          'MERGE_HEAD_CONCURRENT',
+        );
+        err.mergeCompleted = true;
+        err.head = newHead;
+        throw err;
       }
     }
     return {

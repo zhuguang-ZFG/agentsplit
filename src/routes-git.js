@@ -184,6 +184,7 @@ export async function handleGitApiRoute({
       const payload = { error: err?.message || 'Git 合并失败', code: err?.code };
       if (Array.isArray(err?.conflicts)) payload.conflicts = err.conflicts;
       if (typeof err?.aborted === 'boolean') payload.aborted = err.aborted;
+      if (err?.mergeCompleted) { payload.mergeCompleted = true; payload.head = err.head; }
       sendJson(res, Number(err?.status) || 400, payload);
     }
     return true;

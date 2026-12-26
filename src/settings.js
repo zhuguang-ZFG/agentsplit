@@ -441,11 +441,11 @@ export async function readSettingsStrict(filePath) {
   return loadSettings(filePath, { tolerateReadErrors: false });
 }
 
-export async function writeSettings(filePath, patch = {}) {
+export async function writeSettings(filePath, patch = {}, options = {}) {
   const store = settingsStore(filePath);
   let next;
   try {
-    await store.update(async (parsed) => {
+    const persisted = await store.update(async (parsed) => {
       // A transient read failure must not turn a patch into defaults + patch
       // and clobber the existing settings file. Only ENOENT means "start fresh".
       const current = normalizeSettings(await resolveSettingsInput(filePath, parsed, { tolerateReadErrors: false }));
@@ -474,6 +474,7 @@ export async function writeSettings(filePath, patch = {}) {
       }
       return diskValue;
     });
+    options?.onPersisted?.(persisted);
   } catch (err) {
     throw mapSettingsStoreError(err, filePath);
   }

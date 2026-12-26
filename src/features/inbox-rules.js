@@ -167,7 +167,8 @@ async function createInboxService({ configDir, broadcast, webhookNotifier, logge
       }
       const matched = (current.rules || []).filter((rule) => matchesRule(rule, event));
       if (!matched.length) {
-        inserted = { duplicate: false, matched: 0 };
+        // Rules changed after the unlocked precheck; evaluate atomically at write time.
+        inserted = { duplicate: false, matched: 0, skipped: 'rules-changed' };
         return;
       }
       const muted = matched.some((rule) => rule.actions?.mute === true);

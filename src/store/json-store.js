@@ -1,21 +1,10 @@
 import fs from 'node:fs/promises';
-import { writeFileAtomic } from '../file-store.js';
+import { serializeFileMutation, writeFileAtomic } from '../file-store.js';
 
-const queues = new Map();
 const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
 
 function storeError(message, status = 500, code = 'STORE_ERROR', details) {
   return Object.assign(new Error(message), { status, code, details });
-}
-
-function serializeFileMutation(file, task) {
-  const prev = queues.get(file) || Promise.resolve();
-  const next = prev.then(task, task);
-  const settled = next.catch(() => {});
-  queues.set(file, settled);
-  return next.finally(() => {
-    if (queues.get(file) === settled) queues.delete(file);
-  });
 }
 
 async function pathExists(target) {

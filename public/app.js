@@ -20960,14 +20960,20 @@ function bindGlobalListeners() {
 
   // Dismiss only on a clean primary-button click that starts AND ends on the
   // backdrop, so a drag/selection or stray press inside the modal never closes it.
-  let modalBackdropArmed = false;
+  // (Browsers dispatch click on the common ancestor, so the click target alone
+  // cannot tell a backdrop-to-modal drag apart from a real backdrop click.)
+  let modalBackdropArmed = null;
   els.modalRoot.addEventListener('pointerdown', (event) => {
-    modalBackdropArmed = event.button === 0 && event.target.classList.contains('modal-backdrop');
+    modalBackdropArmed = event.button === 0 && event.target.classList.contains('modal-backdrop') ? event.target : null;
   });
+  window.addEventListener('pointerup', (event) => {
+    if (modalBackdropArmed && event.target !== modalBackdropArmed) modalBackdropArmed = null;
+  }, true);
+  window.addEventListener('pointercancel', () => { modalBackdropArmed = null; }, true);
   els.modalRoot.addEventListener('click', (event) => {
     const onBackdrop = event.target.classList.contains('modal-backdrop');
     const armed = modalBackdropArmed;
-    modalBackdropArmed = false;
+    modalBackdropArmed = null;
     if (onBackdrop && armed) {
       closeModal();
       return;

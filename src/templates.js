@@ -228,7 +228,7 @@ export function deleteTemplate(filePath, id, options = {}) {
  * Bulk import validated templates from a config backup. Merge keeps existing
  * templates and replaces entries sharing the same id or name.
  */
-export function importTemplates(filePath, incoming, { mode = 'merge', now = Date.now() } = {}) {
+export function importTemplates(filePath, incoming, { mode = 'merge', now = Date.now(), onPersisted } = {}) {
   let result = null;
   return templateStore(filePath, STORAGE_MAX_PANES)
     .update((current) => {
@@ -264,7 +264,10 @@ export function importTemplates(filePath, incoming, { mode = 'merge', now = Date
       return { templates: capped };
     })
     .then(
-      () => result,
+      (written) => {
+        onPersisted?.(written);
+        return result;
+      },
       (error) => {
         throw mapWriteError(filePath, error);
       },

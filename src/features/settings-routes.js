@@ -138,11 +138,12 @@ async function importConfig(ctx) {
     // snapshot the value so a rollback restores what the old settings file points to.
     const settingsConfigDir = path.dirname(path.resolve(settingsFile));
     const previousSecret = parsed.hasSettings ? await getStoredSecret(settingsConfigDir, 'settings.webhookUrl') : null;
-    // file -> bytes written by this import, so rollback never clobbers a
-    // concurrent successful edit made after our write.
+    // file -> bytes this import persisted (captured inside each write's queue
+    // from the persisted value itself), so rollback never clobbers a concurrent edit.
     const writtenFiles = new Map();
-    const recordWritten = async (file) => {
-      try { writtenFiles.set(file, await fsp.readFile(file)); } catch { writtenFiles.set(file, null); }
+    const rollbackSkipped = new Set();
+    const recordPersisted = (file) => (persisted) => {
+      writtenFiles.set(file, Buffer.from(`${JSON.stringify(persisted, null, 2)}\n`, 'utf8'));
     };
     const fileUnchanged = async (file) => {
       const recorded = writtenFiles.get(file);
@@ -151,7 +152,7 @@ async function importConfig(ctx) {
     };
     const restoreFileIfUnchanged = async (file) => {
       const snapshot = snapshots.get(file);
-      if (!(await fileUnchanged(file))) return;
+      if (!(await fileUnchanged(file))) { rollbackSkipped.add(file); return; }
       if (snapshot.exists) await writeFileAtomic(file, snapshot.content);
       else await fsp.rm(file, { force: true });
     };
@@ -161,19 +162,20 @@ async function importConfig(ctx) {
     try {
       if (parsed.hasSettings) {
         settings = await enqueue(settingsQueues, settingsFile, async () => {
-          const next = await writeSettings(settingsFile, parsed.settings);
+          const next = await writeSettings(settingsFile, parsed.settings, { onPersisted: recordPersisted(settingsFile) });
           applySettingsToRuntime(next, parsed.settings);
           return next;
         });
-        await recordWritten(settingsFile);
       }
       if (parsed.hasSnippets) {
-        snippetsResult = await importSnippets(snippetsFile, parsed.snippets, { mode });
-        await recordWritten(snippetsFile);
+        snippetsResult = await importSnippets(snippetsFile, parsed.snippets, {
+          mode, onPersisted: recordPersisted(snippetsFile),
+        });
       }
       if (parsed.hasTemplates) {
-        templatesResult = await importTemplates(templateFile, parsed.templates, { mode });
-        await recordWritten(templateFile);
+        templatesResult = await importTemplates(templateFile, parsed.templates, {
+          mode, onPersisted: recordPersisted(templateFile),
+        });
       }
     } catch (error) {
       // Roll back already-written files under their mutation queues, and only
@@ -181,13 +183,19 @@ async function importConfig(ctx) {
       if (writtenFiles.has(settingsFile)) {
         try {
           await enqueue(settingsQueues, settingsFile, async () => {
-            if (!(await fileUnchanged(settingsFile))) return;
-            const importedSecret = settings?.webhookUrl || null;
-            if (importedSecret !== previousSecret) {
-              if (previousSecret === null) await deleteSecret(settingsConfigDir, 'settings.webhookUrl').catch(() => {});
-              else await storeSecret(settingsConfigDir, 'settings.webhookUrl', previousSecret);
-            }
-            await restoreFileIfUnchanged(settingsFile);
+            await serializeFileMutation(path.resolve(settingsFile), async () => {
+              if (!(await fileUnchanged(settingsFile))) { rollbackSkipped.add(settingsFile); return; }
+              const importedSecret = settings?.webhookUrl || null;
+              if (importedSecret !== previousSecret) {
+                let currentSecret;
+                try { currentSecret = await getStoredSecret(settingsConfigDir, 'settings.webhookUrl'); }
+                catch { rollbackSkipped.add(settingsFile); return; }
+                if (currentSecret !== importedSecret) { rollbackSkipped.add(settingsFile); return; }
+                if (previousSecret === null) await deleteSecret(settingsConfigDir, 'settings.webhookUrl').catch(() => {});
+                else await storeSecret(settingsConfigDir, 'settings.webhookUrl', previousSecret);
+              }
+              await restoreFileIfUnchanged(settingsFile);
+            });
           });
         } catch {
           // Best-effort rollback; the original error is still reported.
@@ -210,7 +218,10 @@ async function importConfig(ctx) {
         }
       }
       const rollbackError = error instanceof Error ? error : new Error(String(error));
-      rollbackError.message = `配置导入失败，已回滚：${rollbackError.message}`;
+      rollbackError.message = rollbackSkipped.size
+        ? `配置导入失败；以下文件已被并发修改，未回滚：${[...rollbackSkipped].join('、')}。${rollbackError.message}`
+        : `配置导入失败，已回滚：${rollbackError.message}`;
+      if (rollbackSkipped.size) rollbackError.rollbackSkipped = [...rollbackSkipped];
       throw rollbackError;
     }
     return { settings, snippetsResult, templatesResult };

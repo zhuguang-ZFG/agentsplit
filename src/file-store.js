@@ -2,11 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const DEFAULT_ASYNC_DELAYS = [25, 50, 100, 200, 400];
 const DEFAULT_SYNC_DELAYS = [10, 25, 50, 100];
 const writeQueues = new Map();
+const heldLocks = new AsyncLocalStorage();
 
 export function sleepSync(ms) {
   try {
@@ -48,8 +50,16 @@ async function existingFileMode(filePath) {
 /** Serialize read-modify-write mutations for one file path. */
 export function serializeFileMutation(filePath, task) {
   const key = queueKey(filePath);
+  // Re-entrant acquisition for the same path inside an already-held lock
+  // (for example session-index wrapping a JSON store update on the same file).
+  if (heldLocks.getStore()?.has(key)) return Promise.resolve().then(task);
   const previous = writeQueues.get(key) || Promise.resolve();
-  const next = previous.then(task, task);
+  const run = () => {
+    const keys = new Set(heldLocks.getStore() || []);
+    keys.add(key);
+    return heldLocks.run(keys, task);
+  };
+  const next = previous.then(run, run);
   const settled = next.then(
     () => {
       if (writeQueues.get(key) === settled) writeQueues.delete(key);
@@ -90,9 +100,9 @@ export function renameSyncWithRetry(from, to, { delays = DEFAULT_SYNC_DELAYS } =
 export function writeFileAtomicSync(filePath, content, { encoding = 'utf8', mode } = {}) {
   const previousMode = mode === undefined ? existingFileModeSync(filePath) : undefined;
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
-    const options = mode !== undefined ? { encoding, mode } : encoding;
+    const options = { encoding, flag: 'wx', ...(mode !== undefined ? { mode } : {}) };
     fs.writeFileSync(tmp, content, options);
     if (previousMode !== undefined) fs.chmodSync(tmp, previousMode);
     renameSyncWithRetry(tmp, filePath);
@@ -111,9 +121,9 @@ export async function writeFileAtomic(filePath, content, { encoding = 'utf8', mo
   const previousMode = mode === undefined ? await existingFileMode(filePath) : undefined;
   const dir = path.dirname(filePath);
   await fsp.mkdir(dir, { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
-    await fsp.writeFile(tmp, content, mode !== undefined ? { encoding, mode } : encoding);
+    await fsp.writeFile(tmp, content, { encoding, flag: 'wx', ...(mode !== undefined ? { mode } : {}) });
     if (previousMode !== undefined) await fsp.chmod(tmp, previousMode);
     await renameWithRetry(tmp, filePath);
   } catch (err) {

@@ -155,7 +155,7 @@ export function deleteSnippet(filePath, id) {
  * whole store; `merge` (default) keeps existing snippets and lets imported
  * entries with the same id win.
  */
-export function importSnippets(filePath, incoming, { mode = 'merge' } = {}) {
+export function importSnippets(filePath, incoming, { mode = 'merge', onPersisted } = {}) {
   let counts = null;
   return snippetsStore(filePath)
     .update((current) => {
@@ -175,13 +175,16 @@ export function importSnippets(filePath, incoming, { mode = 'merge' } = {}) {
       return { snippets: capped };
     })
     .then(
-      (written) => ({
-        snippets: written.snippets,
-        added: counts.added,
-        updated: counts.updated,
-        total: written.snippets.length,
-        dropped: counts.dropped,
-      }),
+      (written) => {
+        onPersisted?.(written);
+        return {
+          snippets: written.snippets,
+          added: counts.added,
+          updated: counts.updated,
+          total: written.snippets.length,
+          dropped: counts.dropped,
+        };
+      },
       (error) => {
         throw mapWriteError(filePath, error);
       },

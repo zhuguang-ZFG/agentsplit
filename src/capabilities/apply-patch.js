@@ -320,16 +320,28 @@ async function applyUnifiedPatchUnlocked({ diff, dryRun, resolvedRoot, rootReal 
         applied.push(item);
       }
     } catch (err) {
-      // Multi-file patches are all-or-nothing: restore files already written.
+      // Multi-file patches are all-or-nothing: restore files already written,
+      // but never overwrite a file another writer changed after our write.
+      const rollbackSkipped = [];
       for (const item of applied.reverse()) {
         try {
           await serializeFileMutation(item.abs, async () => {
+            let current;
+            try { current = await fs.readFile(item.abs); } catch (readErr) {
+              if (readErr?.code === 'ENOENT') current = null;
+              else throw readErr;
+            }
+            if (!current || !current.equals(item.nextBuffer)) { rollbackSkipped.push(item.rel); return; }
             if (item.exists) await writeFileAtomic(item.abs, item.originalBuffer);
             else await fs.rm(item.abs, { force: true });
           });
         } catch {
           // Best-effort rollback; surface the original failure below.
         }
+      }
+      if (rollbackSkipped.length) {
+        err.message = `${err.message}；以下文件已被并发修改，未回滚：${rollbackSkipped.join('、')}`;
+        err.rollbackSkipped = rollbackSkipped;
       }
       throw err;
     }
