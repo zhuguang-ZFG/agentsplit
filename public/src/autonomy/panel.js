@@ -83,9 +83,12 @@ export function initAutonomyPanel() {
   else document.querySelector('.topbar')?.appendChild(launchBtn);
 
   let lastOpenDecisionCount = 0;
+  let badgeSeq = 0;
   async function refreshBadge() {
+    const seq = ++badgeSeq;
     try {
       const data = await apiFetch('/api/decisions?status=open', { timeoutMs: 15000 });
+      if (seq !== badgeSeq) return;
       const count = Array.isArray(data?.decisions) ? data.decisions.length : 0;
       lastOpenDecisionCount = count;
       const badgeEl = launchBtn.querySelector('#autonomy-decision-badge');

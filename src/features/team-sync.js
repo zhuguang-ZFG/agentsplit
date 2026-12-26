@@ -337,8 +337,9 @@ export const routes = [
         if (Object.keys(payload.settings).length) {
           await writeSettings(path.join(configDir, 'settings.json'), payload.settings);
         }
-        const templateResult = payload.templates.length
-          ? await importTemplates(path.join(configDir, 'templates.json'), payload.templates, { mode: body?.mode === 'replace' ? 'replace' : 'merge' })
+        const replaceMode = body?.mode === 'replace';
+        const templateResult = payload.templates.length || replaceMode
+          ? await importTemplates(path.join(configDir, 'templates.json'), payload.templates, { mode: replaceMode ? 'replace' : 'merge' })
           : { added: 0, updated: 0, total: 0 };
         return {
           ok: true, remote, branch, fingerprint: verified.fingerprint,

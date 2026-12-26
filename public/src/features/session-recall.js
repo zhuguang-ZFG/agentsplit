@@ -22,10 +22,13 @@ async function openSessionRecall(context) {
       $('#sr-project').textContent = projectPath ? `工程：${projectPath}` : '';
       let searchSeq = 0;
       const search = async () => {
+        const seq = ++searchSeq;
         setError('');
         const q = $('#sr-query').value.trim();
-        if (!q) return setError('请输入搜索关键词');
-        const seq = ++searchSeq;
+        if (!q) {
+          $('#sr-results').textContent = '';
+          return setError('请输入搜索关键词');
+        }
         $('#sr-results').textContent = '搜索中…';
         try {
           const params = new URLSearchParams({ q, limit: $('#sr-limit').value || '8' });
