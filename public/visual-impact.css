@@ -1033,15 +1033,34 @@
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
   }
 
+  .pane-body {
+    background:
+      radial-gradient(520px 200px at 50% -30%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 72%),
+      var(--terminal-bg);
+  }
+
+  /* Embedded terminal sheet: a calm inset frame around the xterm canvas so
+     the transcript reads as a deliberate workspace surface, not a raw void. */
   .terminal-wrap {
-    padding: 8px 0 4px 14px;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
+    margin: 8px 9px 9px;
+    padding: 10px 8px 8px 12px;
+    border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--border-strong));
+    border-radius: 10px;
+    background: var(--terminal-bg);
+    box-shadow:
+      inset 0 1px 0 var(--panel-rim),
+      0 10px 26px -24px rgba(var(--c-black-rgb), 0.55);
+    transition:
+      border-color var(--motion-base) var(--ease-standard),
+      box-shadow var(--motion-base) var(--ease-standard);
   }
 
   .pane.is-focused .terminal-wrap {
-    box-shadow: none;
+    border-color: color-mix(in srgb, var(--accent) 30%, var(--border-strong));
+    box-shadow:
+      inset 0 1px 0 var(--panel-rim),
+      0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent),
+      0 10px 26px -22px color-mix(in srgb, var(--accent-bright) 45%, transparent);
   }
 
   .pane-scroll-bottom,
@@ -1535,6 +1554,42 @@
     accent-color: var(--accent-bright);
   }
 
+  .modal:has(> .settings-nav) .settings-check input[type='checkbox'] {
+    -webkit-appearance: none;
+    appearance: none;
+    position: relative;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    flex: 0 0 auto;
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border-strong));
+    border-radius: 5px;
+    background: var(--field-bg);
+    box-shadow: inset 0 1px 2px rgba(var(--c-navy-950-rgb), 0.06);
+    cursor: pointer;
+    transition:
+      background var(--motion-fast) var(--ease-standard),
+      border-color var(--motion-fast) var(--ease-standard),
+      box-shadow var(--motion-fast) var(--ease-standard);
+  }
+
+  .modal:has(> .settings-nav) .settings-check input[type='checkbox']:hover {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  }
+
+  .modal:has(> .settings-nav) .settings-check input[type='checkbox']:checked {
+    border-color: transparent;
+    background:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.2l2.5 2.5 5-5.2' fill='none' stroke='%23ffffff' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 11px 11px no-repeat,
+      var(--accent-gradient);
+    box-shadow: 0 4px 10px -5px color-mix(in srgb, var(--brand-blue) 75%, transparent);
+  }
+
+  .modal:has(> .settings-nav) .settings-check input[type='checkbox']:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
   .settings-subpanel,
   .window-card {
     border: 1px solid color-mix(in srgb, var(--accent) 12%, var(--border));
@@ -1805,6 +1860,14 @@
   }
 }
 
+/* On wide windows let the command search absorb the dead gap between the
+   left cluster and the right-hand actions instead of stopping at 360px. */
+@media (forced-colors: none) and (min-width: 1101px) {
+  .topbar #command-btn {
+    max-width: 520px;
+  }
+}
+
 @media (forced-colors: none) and (max-width: 720px) {
   .modal:has(> .settings-nav) > .settings-nav {
     padding-bottom: 8px;
@@ -1824,6 +1887,263 @@
   .modal:has(> .settings-nav) > .settings-nav::-webkit-scrollbar-track {
     background: transparent;
   }
+}
+
+/* ------------------------------------------------------------ dark tech layer
+   Deep-space aurora, blueprint grid, HUD brackets and neon focus rings for the
+   midnight theme. Light theme stays pixel-stable; every colour derives from
+   tokens so contrast remains predictable. */
+@media (forced-colors: none) {
+  html[data-ui-theme='dark'] #app {
+    background:
+      radial-gradient(1100px 620px at 8% -12%, rgba(59, 130, 246, 0.26), transparent 60%),
+      radial-gradient(900px 560px at 98% -6%, rgba(139, 92, 246, 0.22), transparent 58%),
+      radial-gradient(760px 480px at 50% 118%, rgba(34, 211, 238, 0.12), transparent 64%),
+      linear-gradient(180deg, #0c1120 0%, #070910 100%);
+  }
+
+  html[data-ui-theme='dark'] .app-rail {
+    background: linear-gradient(180deg, #18213a 0%, #111727 36%, #0c101b 100%);
+    border-right-color: color-mix(in srgb, var(--accent) 26%, var(--chrome-border));
+    box-shadow:
+      inset -1px 0 0 var(--panel-rim),
+      4px 0 30px -18px rgba(59, 130, 246, 0.65);
+  }
+
+  html[data-ui-theme='dark'] .rail-brand-mark {
+    box-shadow:
+      inset 0 1px 0 rgba(var(--c-white-rgb), 0.46),
+      0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent),
+      0 0 24px -2px color-mix(in srgb, var(--brand-blue) 75%, transparent);
+  }
+
+  html[data-ui-theme='dark'] .sidebar {
+    background: linear-gradient(180deg, #141c2f 0%, #0f1422 52%, #0c1019 100%);
+    box-shadow:
+      inset -1px 0 0 var(--panel-rim),
+      6px 0 34px -24px color-mix(in srgb, var(--brand-blue) 60%, transparent);
+  }
+
+  html[data-ui-theme='dark'] .sidebar-brand {
+    background: linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--brand-blue) 18%, var(--surface)) 0%,
+      var(--surface) 64%
+    );
+  }
+
+  html[data-ui-theme='dark'] .topbar {
+    box-shadow:
+      inset 0 1px 0 var(--panel-rim),
+      inset 0 -1px 0 color-mix(in srgb, var(--accent) 12%, transparent),
+      0 14px 38px -22px color-mix(in srgb, var(--brand-blue) 62%, transparent);
+  }
+
+  html[data-ui-theme='dark'] .topbar #command-btn {
+    background: linear-gradient(180deg, rgba(21, 30, 52, 0.92) 0%, rgba(14, 20, 36, 0.96) 100%);
+  }
+
+  html[data-ui-theme='dark'] .topbar #command-btn:hover {
+    border-color: color-mix(in srgb, var(--accent) 52%, var(--border));
+    box-shadow:
+      inset 0 1px 0 var(--panel-rim),
+      0 0 24px -12px color-mix(in srgb, var(--brand-blue) 70%, transparent);
+  }
+
+  html[data-ui-theme='dark'] .project-chip.project-chip-primary {
+    background: linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--brand-blue) 16%, var(--surface)) 0%,
+      var(--surface) 72%
+    );
+  }
+
+  /* Blueprint grid visible in pane gaps and workspace padding. */
+  html[data-ui-theme='dark'] .workspace-area {
+    isolation: isolate;
+    background:
+      linear-gradient(color-mix(in srgb, var(--accent) 7%, transparent) 1px, transparent 1px) 0 0 / 28px 28px,
+      linear-gradient(90deg, color-mix(in srgb, var(--accent) 7%, transparent) 1px, transparent 1px) 0 0 / 28px 28px,
+      radial-gradient(640px 280px at 86% 0%, rgba(139, 92, 246, 0.14), transparent 70%),
+      radial-gradient(520px 260px at 6% 100%, rgba(34, 211, 238, 0.08), transparent 72%),
+      var(--bg);
+  }
+
+  html[data-ui-theme='dark'] .workspace-area::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: radial-gradient(70% 60% at 50% 0%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 72%);
+    mix-blend-mode: screen;
+  }
+
+  html[data-ui-theme='dark'] .pane {
+    box-shadow:
+      0 0 0 1px rgba(var(--c-navy-990-rgb), 0.65),
+      0 24px 60px -32px rgba(0, 0, 0, 0.85),
+      var(--shadow-panel);
+  }
+
+  html[data-ui-theme='dark'] .pane.is-focused,
+  html[data-ui-theme='dark'] .pane.is-focused:hover {
+    border-color: color-mix(in srgb, var(--brand-blue) 62%, var(--brand-violet));
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--brand-blue) 55%, transparent),
+      0 0 0 4px color-mix(in srgb, var(--brand-blue) 16%, transparent),
+      0 0 60px -16px color-mix(in srgb, var(--brand-blue) 55%, transparent),
+      0 0 26px -14px color-mix(in srgb, var(--brand-violet) 48%, transparent),
+      0 24px 52px -26px rgba(0, 0, 0, 0.8);
+  }
+
+  /* HUD corner brackets on the active pane's lower edge. */
+  html[data-ui-theme='dark'] .pane.is-focused:not(.is-pane-drop-target)::after {
+    content: '';
+    position: absolute;
+    inset: 5px;
+    z-index: 8;
+    pointer-events: none;
+    background:
+      linear-gradient(var(--accent-bright), var(--accent-bright)) left bottom / 16px 2px no-repeat,
+      linear-gradient(var(--accent-bright), var(--accent-bright)) left bottom / 2px 16px no-repeat,
+      linear-gradient(var(--accent-bright), var(--accent-bright)) right bottom / 16px 2px no-repeat,
+      linear-gradient(var(--accent-bright), var(--accent-bright)) right bottom / 2px 16px no-repeat;
+    opacity: 0.6;
+  }
+
+  html[data-ui-theme='dark'] .pane:not([data-terminal-theme-tone='light']) .pane-header {
+    position: relative;
+  }
+
+  html[data-ui-theme='dark'] .pane.is-focused:not([data-terminal-theme-tone='light']) .pane-header::after {
+    content: '';
+    position: absolute;
+    right: 10px;
+    bottom: -1px;
+    left: 10px;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, var(--accent-bright) 22%, var(--brand-violet) 68%, transparent);
+    opacity: 0.72;
+    pointer-events: none;
+  }
+
+  html[data-ui-theme='dark'] .pane.st-working::before {
+    background: linear-gradient(90deg, var(--working), var(--brand-violet) 48%, var(--brand-cyan) 76%, var(--working));
+    background-size: 220% 100%;
+    animation: aurora-edge 5.5s linear infinite;
+  }
+
+  html[data-ui-theme='dark'] .pane-body {
+    background:
+      linear-gradient(color-mix(in srgb, var(--accent) 5%, transparent) 1px, transparent 1px) 0 0 / 24px 24px,
+      linear-gradient(90deg, color-mix(in srgb, var(--accent) 5%, transparent) 1px, transparent 1px) 0 0 / 24px 24px,
+      radial-gradient(640px 220px at 50% -40%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 72%),
+      var(--terminal-bg);
+  }
+
+  html[data-ui-theme='dark'] .terminal-wrap {
+    border-color: color-mix(in srgb, var(--accent) 22%, var(--border-strong));
+    box-shadow:
+      inset 0 1px 0 var(--panel-rim),
+      inset 0 0 46px -34px color-mix(in srgb, var(--brand-blue) 55%, transparent),
+      0 12px 30px -24px rgba(0, 0, 0, 0.8);
+  }
+
+  html[data-ui-theme='dark'] .pane.is-focused .terminal-wrap {
+    border-color: color-mix(in srgb, var(--brand-blue) 42%, var(--brand-violet));
+    box-shadow:
+      inset 0 1px 0 var(--panel-rim),
+      inset 0 0 56px -34px color-mix(in srgb, var(--brand-blue) 60%, transparent),
+      0 0 0 1px color-mix(in srgb, var(--brand-blue) 18%, transparent),
+      0 14px 34px -22px color-mix(in srgb, var(--brand-blue) 50%, transparent);
+  }
+
+  html[data-ui-theme='dark'] .modal-backdrop {
+    background:
+      radial-gradient(900px 480px at 50% -10%, rgba(59, 130, 246, 0.28), transparent 70%),
+      radial-gradient(760px 520px at 100% 110%, rgba(139, 92, 246, 0.22), transparent 72%),
+      radial-gradient(circle, rgba(143, 180, 255, 0.09) 1px, transparent 1.4px) 0 0 / 22px 22px,
+      var(--scrim);
+    -webkit-backdrop-filter: blur(14px) saturate(1.25);
+    backdrop-filter: blur(14px) saturate(1.25);
+  }
+
+  html[data-ui-theme='dark'] .modal {
+    background: linear-gradient(180deg, #172036 0%, #0e1320 100%);
+    border-color: color-mix(in srgb, var(--accent) 30%, var(--border-strong));
+    box-shadow:
+      0 34px 90px -32px rgba(0, 0, 0, 0.9),
+      0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent),
+      0 0 80px -36px color-mix(in srgb, var(--brand-blue) 70%, transparent);
+  }
+
+  html[data-ui-theme='dark'] .modal-head {
+    background: linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--brand-blue) 16%, var(--surface-2)) 0%,
+      var(--surface-2) 68%
+    );
+  }
+
+  html[data-ui-theme='dark'] .settings-section {
+    background: linear-gradient(180deg, rgba(25, 34, 56, 0.9) 0%, rgba(15, 20, 34, 0.92) 100%);
+    border-color: color-mix(in srgb, var(--accent) 16%, var(--border));
+    box-shadow:
+      inset 0 1px 0 rgba(var(--c-white-rgb), 0.06),
+      0 14px 34px -28px rgba(0, 0, 0, 0.8);
+  }
+
+  html[data-ui-theme='dark'] .settings-theme-card {
+    background: linear-gradient(180deg, rgba(24, 33, 55, 0.92) 0%, rgba(14, 19, 32, 0.96) 100%);
+  }
+
+  html[data-ui-theme='dark'] .tool-card {
+    background: linear-gradient(180deg, rgba(26, 36, 60, 0.92) 0%, rgba(15, 21, 36, 0.96) 100%);
+    border-color: color-mix(in srgb, var(--accent) 16%, var(--border));
+  }
+
+  html[data-ui-theme='dark'] .tool-card:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+    box-shadow:
+      inset 0 1px 0 var(--panel-rim),
+      0 0 26px -14px color-mix(in srgb, var(--brand-blue) 65%, transparent),
+      var(--shadow-card);
+  }
+
+  html[data-ui-theme='dark'] .tool-card.is-selected,
+  html[data-ui-theme='dark'] .tool-card.is-selected:hover:not(:disabled) {
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--accent-bright) 18%, transparent),
+      0 0 28px -12px color-mix(in srgb, var(--brand-blue) 72%, transparent),
+      inset 0 1px 0 var(--panel-rim),
+      var(--shadow-card);
+  }
+
+  html[data-ui-theme='dark'] .command-item.is-selected,
+  html[data-ui-theme='dark'] .command-item.is-selected:hover {
+    box-shadow:
+      inset 3px 0 0 var(--accent-bright),
+      0 0 22px -10px color-mix(in srgb, var(--brand-blue) 70%, transparent);
+  }
+
+  html[data-ui-theme='dark'] ::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--accent) 24%, transparent);
+    border: 3px solid transparent;
+    border-radius: var(--radius-pill);
+    background-clip: padding-box;
+  }
+
+  html[data-ui-theme='dark'] ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--accent) 40%, transparent);
+    border: 3px solid transparent;
+    background-clip: padding-box;
+  }
+}
+
+@keyframes aurora-edge {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 220% 50%; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1847,5 +2167,10 @@
   .sidebar-tools-link:hover {
     transition-duration: 1ms;
     transform: none !important;
+  }
+
+  html[data-ui-theme='dark'] .pane.st-working::before {
+    animation: none;
+    background-size: 100% 100%;
   }
 }
