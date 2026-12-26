@@ -507,6 +507,14 @@ export async function createAutomationService(options = {}) {
     return count;
   }
 
+  function queueBusyEvent(rule, deliveryKey, event) {
+    const queued = queueEvent(rule.id, deliveryKey, event);
+    return {
+      ruleId: rule.id, ruleName: rule.name, duplicate: !queued, ok: false,
+      status: 'queued', reason: 'already-running', queued, run: null,
+    };
+  }
+
   function queueEvent(ruleId, deliveryKey, event) {
     if (queuedDeliveries.has(deliveryKey)) return false;
     let queue = eventQueues.get(ruleId);
@@ -572,6 +580,9 @@ export async function createAutomationService(options = {}) {
       }
     } finally {
       drainingRules.delete(ruleId);
+      if (!activeRules.has(ruleId) && (eventQueues.get(ruleId)?.length || 0) > 0) {
+        void drainEventQueue(ruleId);
+      }
     }
   }
 
@@ -669,6 +680,10 @@ export async function createAutomationService(options = {}) {
         results.push({ ruleId: rule.id, ruleName: rule.name, duplicate: true, reason: claim.reason, entry: claim.entry });
         continue;
       }
+      if (activeRules.has(rule.id) || drainingRules.has(rule.id) || (eventQueues.get(rule.id)?.length || 0) > 0) {
+        results.push(queueBusyEvent(rule, deliveryKey, event));
+        continue;
+      }
       let outcome;
       try {
         outcome = await runRuleInternal(rule.id, { trigger: 'event', event, now: atDate });
@@ -678,18 +693,7 @@ export async function createAutomationService(options = {}) {
         continue;
       }
       if (outcome.reason === 'already-running') {
-        // The rule is busy: keep the claim (dedupe) and queue in FIFO order until it is idle.
-        const queued = queueEvent(rule.id, deliveryKey, event);
-        results.push({
-          ruleId: rule.id,
-          ruleName: rule.name,
-          duplicate: !queued,
-          ok: false,
-          status: 'queued',
-          reason: 'already-running',
-          queued,
-          run: null,
-        });
+        results.push(queueBusyEvent(rule, deliveryKey, event));
         continue;
       }
       await settleEventDelivery(deliveryKey, outcome, atMs);
