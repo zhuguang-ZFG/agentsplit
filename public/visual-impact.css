@@ -229,7 +229,48 @@
   }
 
   .sidebar-scroll {
+    display: flex;
+    flex-direction: column;
     padding: 0 10px 10px;
+  }
+
+  /* Expanded project files claim the remaining sidebar height instead of
+     leaving a large dead area under a short tree. */
+  .sidebar-scroll > .side-section {
+    flex: 0 0 auto;
+  }
+
+  .side-files-section:has(#files-section-body:not([hidden])) {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 220px;
+  }
+
+  .side-files-section:has(#files-section-body:not([hidden])) #files-section-body {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .side-files-section #files-section-body > .project-search-box,
+  .side-files-section #files-section-body > .project-search-options {
+    flex: 0 0 auto;
+  }
+
+  .side-files-section #files-section-body > .project-tree {
+    flex: 1 1 auto;
+    min-height: 110px;
+    max-height: none;
+    padding: 4px;
+    border: 1px solid color-mix(in srgb, var(--accent) 10%, var(--border));
+    border-radius: var(--radius-md);
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--surface-2) 58%, transparent) 0%,
+      color-mix(in srgb, var(--surface-2) 26%, transparent) 100%
+    );
   }
 
   .side-section {
