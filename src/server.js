@@ -50,6 +50,7 @@ import { handleGitApiRoute } from './routes-git.js';
 import { handleCheckpoints } from './checkpoints.js';
 import { handleTaskBoard } from './task-board.js';
 import { handleAgentComparison } from './agent-comparison.js';
+import { probeAgents } from './agent-probe.js';
 import { isAvailableAgent } from '../public/src/comparison-target.js';
 import { attentionEvent } from '../public/src/attention-event.js';
 import { handleDelegationArchive } from './delegation-archive.js';
@@ -1009,6 +1010,20 @@ export async function startServer(options = {}) {
             return;
           }
           sendJson(res, 200, { agents: agentManagement.listManagedAgents() });
+          return;
+        }
+        if (pathname === '/api/agents/probe') {
+          if (method !== 'GET') {
+            sendJson(res, 405, { error: '不支持的请求方法' });
+            return;
+          }
+          const projectPath = (url.searchParams.get('path') || '').trim();
+          if (projectPath && !path.isAbsolute(projectPath)) {
+            sendJson(res, 400, { error: 'path 必须是绝对路径', code: 'INVALID_PATH' });
+            return;
+          }
+          const paneId = (url.searchParams.get('paneId') || '').trim().slice(0, 200);
+          sendJson(res, 200, await probeAgents({ manager, env, projectPath, paneId }));
           return;
         }
         if (pathname === '/api/agents/action') {

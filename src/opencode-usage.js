@@ -232,6 +232,82 @@ export async function collectOpenCodeUsage(projectPath, env = process.env) {
   }
 }
 
+function parseStoredModel(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      const name = typeof parsed.id === 'string' ? parsed.id.trim() : '';
+      const provider = typeof parsed.providerID === 'string' ? parsed.providerID.trim() : '';
+      if (name) return { name: name.slice(0, 120), ...(provider ? { provider: provider.slice(0, 80) } : {}) };
+    }
+  } catch {
+    // Older rows store the plain model id.
+  }
+  const plain = raw.trim();
+  return plain ? { name: plain.slice(0, 120) } : null;
+}
+
+/**
+ * Read the model currently attached to one OpenCode session (session row, then
+ * newest assistant message). Read-only; returns null when unavailable.
+ */
+export async function readOpenCodeSessionModel(sessionId, env = process.env) {
+  if (typeof sessionId !== 'string' || !sessionId) return null;
+  const file = openCodeDatabasePath(env);
+  try {
+    const stat = await fs.promises.stat(file);
+    if (!stat.isFile()) return null;
+  } catch {
+    return null;
+  }
+  let sqlite;
+  try {
+    sqlite = await import('node:sqlite');
+  } catch {
+    return null;
+  }
+  const DatabaseSync = sqlite?.DatabaseSync || sqlite?.default?.DatabaseSync;
+  if (typeof DatabaseSync !== 'function') return null;
+  let db = null;
+  try {
+    db = new DatabaseSync(file, { readOnly: true });
+    const sessionColumns = tableColumns(db, 'session');
+    if (sessionColumns.has('id') && sessionColumns.has('model')) {
+      const row = db.prepare('SELECT model FROM session WHERE id = ?').get(sessionId);
+      const parsed = parseStoredModel(row?.model);
+      if (parsed) return { ...parsed, source: 'opencode-db' };
+    }
+    const messageColumns = tableColumns(db, 'message');
+    if (messageColumns.has('session_id') && messageColumns.has('data')) {
+      const order = messageColumns.has('time_updated') ? ' ORDER BY time_updated DESC' : '';
+      const rows = db.prepare(`SELECT data FROM message WHERE session_id = ?${order} LIMIT 20`).all(sessionId);
+      for (const row of rows) {
+        let data;
+        try {
+          data = JSON.parse(row.data);
+        } catch {
+          continue;
+        }
+        if (data?.role !== 'assistant') continue;
+        const name = typeof data.modelID === 'string' ? data.modelID.trim() : '';
+        if (!name) continue;
+        const provider = typeof data.providerID === 'string' ? data.providerID.trim() : '';
+        return { name: name.slice(0, 120), ...(provider ? { provider: provider.slice(0, 80) } : {}), source: 'opencode-db' };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close?.();
+    } catch {
+      // nothing to clean up
+    }
+  }
+}
+
 export function usageCoverage(openCode) {
   const available = openCode?.available === true;
   return {

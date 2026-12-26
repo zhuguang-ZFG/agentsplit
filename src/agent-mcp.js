@@ -23,6 +23,7 @@ const SERVER_INSTRUCTIONS = [
   'Proactive collaboration: when the user asks to hand off, split, parallelize or fan out work, asks for another agent or model to implement or review something, or an independent subtask can run in another agent while an idle peer pane exists, delegate it. Keep quick reads, searches, edits and work that needs shared context in your own pane; do not delegate trivial steps or duplicate work.',
   '',
   'How to delegate:',
+  '0. Before choosing a worker, call probe_agents (optionally with path) to read each pane\'s detected model, delegation readiness/reason and per-adapter capabilities (tool injection, status detection, resume, history, usage). When no idle pane runs the agent you need, call call_agent({agentId, prompt, cwd, projectPath}) to spawn or reuse a pane, wait until it is ready, delegate and return output with the detected model; spawned panes close after an idle outcome unless keepPane=true and stay open when attention is needed.',
   '1. Call list_panes (optionally with projectPath) and pick an idle local agent pane (idleAgent: true). If none is idle, spawn_pane with adapterId claude/codex/opencode/pi/omp and wait_for_pane(until: "idle"). Use list_attention or wait_for_pane(until: "idle", requireChange: true) when waiting on a busy pane.',
   '2. Write a self-contained single-line task: goal, files/scope, constraints, acceptance criteria and required evidence. Prefer delegate_prompt({paneId, prompt}), which sends the prompt, waits for the agent to leave idle and settle, and returns its final output (outcome idle/attention/stopped/closed/unchanged/timeout). For 2-6 independent targets call delegate_batch({tasks:[{paneId, prompt}], ...}) to run them concurrently and get per-target outcomes/errors. For stepwise control use send_input + wait_for_pane(requireChange: true) + read_pane.',
   '3. If outcome is attention/blocked, read_pane and resolve or report the blocker. Never treat timeout, unchanged, blocked or stopped as success. Report each worker outcome, evidence and open blockers to the user; avoid several agents editing the same files concurrently (use separate worktrees).',
@@ -859,6 +860,190 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'call_agent',
+    description: 'Autonomously call another agent by adapter id: reuses an idle matching pane or spawns a new pane in cwd/projectPath (one of them is required unless paneId is given, so prompts are never sent to an arbitrary project), waits until the agent is ready, delegates a single-line prompt and returns outcome/output, detected model and pane info. Use probe_agents or agent_catalog first to verify the agent is installed and delegatable. Spawned panes are closed after an idle outcome unless keepPane=true, and kept open when the agent needs attention (login/approval/error) or times out so you can inspect it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', minLength: 1, maxLength: 6000, description: 'Single-line prompt (no line breaks or control characters).' },
+        agentId: { type: 'string', description: 'Agent adapter id from probe_agents / agent_catalog (e.g. claude, codex, opencode, omp, pi, cursor, embit). Required unless paneId is given.' },
+        paneId: { type: 'string', description: 'Existing idle agent pane to call instead of spawning a new pane.' },
+        cwd: { type: 'string', description: 'Absolute working directory for a spawned pane (defaults to projectPath or the server default).' },
+        projectPath: { type: 'string', description: 'Absolute project directory used to match idle panes and associate a spawned pane.' },
+        title: { type: 'string', maxLength: 80 },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'Maximum wait after sending the prompt (default 120000).' },
+        startTimeoutMs: { type: 'integer', minimum: 1000, maximum: 120000, description: 'Wait limit: for a spawned pane to become ready (default 30000) and after sending for the agent to leave idle (default 15000).' },
+        pollMs: { type: 'integer', minimum: 100, maximum: 5000, description: 'Fallback state polling interval on older servers (default 500).' },
+        lines: { type: 'integer', minimum: 1, maximum: 2000, description: 'Terminal lines to return as output (default 200).' },
+        keepPane: { type: 'boolean', description: 'Keep a spawned pane open after an idle outcome (default false: close it after reading output).' },
+        overrideBudget: { type: 'boolean', description: 'Only when the operator has set AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1; otherwise rejected with BUDGET_OVERRIDE_FORBIDDEN.' },
+      },
+      required: ['prompt'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api, signal, server, fetchImpl, env }) => {
+      const prompt = requireString(args, 'prompt', 6000);
+      if (!prompt.trim()) throw toolError('prompt 必须是非空字符串');
+      if (SINGLE_LINE_CONTROL.test(prompt)) throw toolError('prompt 必须是单行文本，不能包含换行或控制字符');
+      const paneIdInput = optionalString(args, 'paneId', 200);
+      const agentIdInput = optionalString(args, 'agentId', 80);
+      if (!paneIdInput && !agentIdInput) throw toolError('需要提供 agentId 或 paneId');
+      const cwd = optionalString(args, 'cwd', 2048);
+      const projectPath = optionalString(args, 'projectPath', 2048);
+      if (!paneIdInput && !cwd && !projectPath) {
+        throw toolError('通过 agentId 调用时需要提供 cwd 或 projectPath（或改为指定 paneId），避免把提示发到错误的工程');
+      }
+      const title = optionalString(args, 'title', 80);
+      const timeoutMs = optionalInteger(args, 'timeoutMs', { min: 1000, max: 600000 }) ?? 120000;
+      const startTimeoutMsArg = optionalInteger(args, 'startTimeoutMs', { min: 1000, max: 120000 });
+      const pollMs = optionalInteger(args, 'pollMs', { min: 100, max: 5000 }) ?? 500;
+      const lines = optionalInteger(args, 'lines', { min: 1, max: 2000 }) ?? 200;
+      const keepPane = args?.keepPane === true;
+      if (args?.overrideBudget !== undefined && typeof args.overrideBudget !== 'boolean') {
+        throw toolError('overrideBudget 必须是布尔值');
+      }
+      const delegate = TOOL_BY_NAME.get('delegate_prompt');
+      const delegateCtx = { api, signal, server, fetchImpl, env };
+      const probeQuery = paneIdInput ? {} : { path: projectPath || cwd || undefined };
+      const probe = await api('GET', '/api/agents/probe', { query: probeQuery });
+      const adapters = Array.isArray(probe?.adapters) ? probe.adapters : [];
+      const panes = Array.isArray(probe?.panes) ? probe.panes : [];
+      let paneId = paneIdInput || '';
+      let agentId = agentIdInput || '';
+      let spawned = false;
+      let spawnedMeta = null;
+
+      if (paneId) {
+        const entry = panes.find((item) => item.id === paneId);
+        if (!entry) throw toolError(`窗格不存在：${paneId}`, 404, 'PANE_NOT_FOUND');
+        if (agentId && entry.agentId && entry.agentId !== agentId) {
+          throw toolError(`窗格 ${paneId} 正在运行 ${entry.agentId}，不是请求的 ${agentId}`, 409, 'PANE_AGENT_MISMATCH');
+        }
+        agentId = agentId || entry.agentId || '';
+        if (!entry.delegation?.ready) {
+          throw toolError(`窗格不是可委派的空闲 Agent：${paneId}（${entry.delegation?.reason || 'not-ready'}）`, 409, 'PANE_NOT_READY');
+        }
+      } else {
+        const adapter = adapters.find((item) => item.id === agentId);
+        if (!adapter) throw toolError(`未知的 Agent 适配器：${agentId}`, 404, 'AGENT_UNKNOWN');
+        if (!adapter.capabilities?.installed) throw toolError(`Agent 未安装：${agentId}`, 409, 'AGENT_NOT_INSTALLED');
+        const matchesScope = (entry) => {
+          if (projectPath && !(samePath(entry.projectPath, projectPath) || inside(projectPath, entry.cwd))) return false;
+          if (cwd && !samePath(entry.cwd, cwd)) return false;
+          return true;
+        };
+        const candidates = panes
+          .filter((entry) => entry.agentId === agentId && entry.delegation?.ready && matchesScope(entry))
+          .sort((a, b) => (Number(a.stateChangedAt) || 0) - (Number(b.stateChangedAt) || 0));
+        if (candidates.length) {
+          paneId = candidates[0].id;
+        } else {
+          if (!adapter.capabilities?.delegatable) {
+            throw toolError(
+              `Agent ${agentId} 没有可自动检测的状态来源（${adapter.capabilities?.delegationBlocker || 'manifest missing'}），无法安全等待空闲；请改用 probe_agents 中 delegatable=true 的 agent`,
+              409,
+              'AGENT_NOT_DELEGATABLE',
+            );
+          }
+          const body = { adapterId: agentId };
+          if (cwd) body.cwd = cwd;
+          if (projectPath) body.projectPath = projectPath;
+          if (!body.cwd && body.projectPath) body.cwd = body.projectPath;
+          if (title) body.title = title;
+          const created = await api('POST', '/api/panes', { body });
+          spawnedMeta = created?.pane || created || null;
+          paneId = spawnedMeta?.id || '';
+          if (!paneId) throw toolError('创建窗格失败：响应缺少窗格 id', 502, 'SPAWN_FAILED');
+          spawned = true;
+          const waitLimit = startTimeoutMsArg ?? 30000;
+          const watcher = createPaneWatcher(api, paneId, { pollMs });
+          const started = Date.now();
+          let current = await watcher.initial();
+          let ready = false;
+          let waitOutcome = 'timeout';
+          for (;;) {
+            if (!current) { waitOutcome = 'closed'; break; }
+            if (!current.running) { waitOutcome = 'stopped'; break; }
+            if (current.status === 'blocked') { waitOutcome = 'attention'; break; }
+            if (current.statusSource === 'program-status' && current.programStatus?.state === 'error') { waitOutcome = 'attention'; break; }
+            if (isAvailableAgent(current)) { ready = true; break; }
+            const elapsed = Date.now() - started;
+            if (elapsed >= waitLimit) { waitOutcome = 'timeout'; break; }
+            const step = await watcher.next(waitLimit - elapsed, signal);
+            current = step.pane;
+          }
+          if (!ready) {
+            const note = waitOutcome === 'attention'
+              ? '新窗格需要处理（登录/审批/错误），已保留窗格供检查'
+              : waitOutcome === 'timeout'
+                ? `等待新窗格就绪超时（${waitLimit}ms）${probe?.processScan?.enabled === false ? '；进程识别已关闭，无法确认 Agent 身份' : ''}`
+                : '新窗格在就绪前退出';
+            return {
+              ok: false,
+              outcome: waitOutcome,
+              reason: note,
+              agentId,
+              elapsedMs: Date.now() - started,
+              spawned: true,
+              closed: false,
+              paneKept: true,
+              pane: current ? paneSummary(current) : spawnedMeta ? paneSummary(spawnedMeta) : null,
+              attention: current ? attentionEvent(current) : null,
+            };
+          }
+        }
+      }
+
+      const delegateArgs = {
+        paneId,
+        prompt,
+        timeoutMs,
+        startTimeoutMs: startTimeoutMsArg ?? 15000,
+        pollMs,
+        lines,
+        ...(args?.overrideBudget === true ? { overrideBudget: true } : {}),
+      };
+      let result;
+      try {
+        result = await delegate.handler(delegateArgs, delegateCtx);
+      } catch (error) {
+        // Clean up a pane we spawned only when delegation failed before any input was written.
+        if (spawned && (error?.status === 400 || error?.status === 404 || error?.status === 409)) {
+          try {
+            await api('DELETE', `/api/panes/${encodeURIComponent(paneId)}`);
+          } catch {
+            // best-effort cleanup
+          }
+        }
+        throw error;
+      }
+      let model = null;
+      try {
+        const probed = await api('GET', '/api/agents/probe', { query: { paneId } });
+        model = (probed?.panes || []).find((entry) => entry.id === paneId)?.model || null;
+      } catch {
+        model = null;
+      }
+      let closed = false;
+      if (spawned && result?.ok === true && !keepPane) {
+        try {
+          await api('DELETE', `/api/panes/${encodeURIComponent(paneId)}`);
+          closed = true;
+        } catch {
+          closed = false;
+        }
+      }
+      return {
+        ...result,
+        agentId,
+        model,
+        spawned,
+        closed,
+        paneKept: spawned && !closed,
+      };
+    },
+  },
+  {
     name: 'list_attention',
     description: 'List panes that currently need attention (blocked prompts, errors, failed shell commands, non-zero exits). With timeoutMs > 0, waits via the attention long-poll (falling back to polling on older servers) until at least one item appears.',
     inputSchema: {
@@ -1094,6 +1279,21 @@ export const MCP_TOOLS = [
     },
     handler: async (args, { api }) => api('GET', '/api/agents/resources', {
       query: { agentId: requireString(args, 'agentId', 80) },
+    }),
+  },
+  {
+    name: 'probe_agents',
+    description: 'Probe agent panes and installed adapters: detected model per pane (Claude/Codex/Pi/OMP session files, OpenCode DB, Embit config), why a pane is or is not delegatable (delegation.ready/reason), and per-adapter capabilities (tool injection mcp/cli-hint/none, status detection manifest/extension/program-status, installed, resumable, sessionHistory, usage, remote). Read-only; call before delegate_prompt/delegate_batch/call_agent to choose an agent or model. Combine with agent_catalog (install/update) and agent_resources (skills/MCP/plugins) for the full agent capability surface.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Optional absolute project directory: limit panes to this project and include it in the result.' },
+        paneId: { type: 'string', description: 'Optional pane id: probe only this pane (still returns the adapter list).' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/agents/probe', {
+      query: { path: optionalString(args, 'path', 2048), paneId: optionalString(args, 'paneId', 200) },
     }),
   },
   {
@@ -1980,7 +2180,7 @@ const TOOL_BY_NAME = new Map(MCP_TOOLS.map((tool) => [tool.name, tool]));
 // been executed by the server, so replaying it could duplicate side effects.
 const RETRY_SAFE_TOOLS = new Set([
   'list_panes', 'read_pane', 'wait_for_pane', 'list_attention',
-  'agent_catalog', 'agent_resources', 'project_budget',
+  'agent_catalog', 'agent_resources', 'probe_agents', 'project_budget',
   'list_tasks', 'preview_dispatch', 'task_monitor', 'list_task_findings',
   'session_history', 'session_detail', 'session_usage',
   'worktree_risks', 'merge_preflight',

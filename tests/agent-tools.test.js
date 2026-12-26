@@ -742,6 +742,237 @@ test('cached-server failures never replay mutating tools and a 401 re-resolves o
 });
 
 
+test('probe_agents forwards path and paneId to the probe endpoint', async () => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = new URL(String(url));
+    calls.push({ path: target.pathname, query: Object.fromEntries(target.searchParams) });
+    if (target.pathname === '/api/state') return fakeJson({ panes: [] });
+    if (target.pathname === '/api/agents/probe') return fakeJson({ panes: [], adapters: [] });
+    return fakeJson({ error: 'not found' }, 404);
+  };
+  const result = await callTool('probe_agents', { path: 'C:/repo', paneId: 'p1' }, { env: FAKE_MCP_ENV, fetchImpl });
+  assert.deepEqual(result, { panes: [], adapters: [] });
+  assert.deepEqual(
+    calls.find((call) => call.path === '/api/agents/probe').query,
+    { path: 'C:/repo', paneId: 'p1' },
+  );
+});
+
+test('call_agent reuses an idle matching pane, delegates and reports the detected model', async () => {
+  const idleInitial = fakeAgentPane({ id: 'p1', stateChangedAt: 10 });
+  const working = fakeAgentPane({ id: 'p1', status: 'working', stateChangedAt: 20 });
+  const idleFinal = fakeAgentPane({ id: 'p1', stateChangedAt: 30 });
+  const states = [idleInitial, idleInitial, working, idleFinal];
+  let stateIndex = 0;
+  let probeCalls = 0;
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    const target = new URL(String(url));
+    const method = options.method || 'GET';
+    const body = options.body ? JSON.parse(options.body) : undefined;
+    calls.push({ method, path: target.pathname, query: Object.fromEntries(target.searchParams), body });
+    if (target.pathname === '/api/agents/probe') {
+      probeCalls += 1;
+      if (target.searchParams.get('paneId') === 'p1') {
+        return fakeJson({
+          panes: [{ id: 'p1', model: { name: 'claude-reuse', source: 'claude-session' } }],
+          adapters: [],
+        });
+      }
+      return fakeJson({
+        adapters: [{ id: 'claude', name: 'Claude Code', capabilities: { installed: true, delegatable: true } }],
+        panes: [{
+          id: 'p1', agentId: 'claude', cwd: 'C:/repo', projectPath: 'C:/repo', status: 'idle',
+          stateChangedAt: 10, idleAgent: true,
+          delegation: { ready: true, reason: null },
+          model: { name: 'claude-reuse', source: 'claude-session' },
+        }],
+      });
+    }
+    if (target.pathname === '/api/state') {
+      const current = states[Math.min(stateIndex, states.length - 1)];
+      stateIndex += 1;
+      return fakeJson({ panes: [current] });
+    }
+    if (target.pathname === '/api/panes/p1/input' && method === 'POST') {
+      return fakeJson({ ok: true, paneId: 'p1', bytes: Buffer.byteLength(body.data) });
+    }
+    if (target.pathname === '/api/panes/p1/screen') {
+      return fakeJson({ paneId: 'p1', text: 'reuse output', totalLines: 2, truncated: false, pane: idleFinal });
+    }
+    if (target.pathname === '/api/project-budgets/check') {
+      return fakeJson({ enabled: false, exceeded: false, warning: false, level: 0, periods: [] });
+    }
+    if (target.pathname === '/api/delegation-archive' && method === 'POST') {
+      return fakeJson({ record: { id: 'arc-reuse' } });
+    }
+    return fakeJson({ error: 'not found' }, 404);
+  };
+  const result = await callTool('call_agent', {
+    agentId: 'claude', prompt: 'summarize the test failures', projectPath: 'C:/repo', pollMs: 100,
+  }, { env: FAKE_MCP_ENV, fetchImpl });
+  assert.equal(result.ok, true);
+  assert.equal(result.outcome, 'idle');
+  assert.equal(result.output, 'reuse output');
+  assert.deepEqual(result.model, { name: 'claude-reuse', source: 'claude-session' });
+  assert.equal(result.agentId, 'claude');
+  assert.equal(result.spawned, false);
+  assert.equal(result.closed, false);
+  assert.equal(result.paneKept, false);
+  assert.equal(calls.some((call) => call.path === '/api/panes' && call.method === 'POST'), false);
+  assert.equal(calls.some((call) => call.method === 'DELETE'), false);
+  assert.equal(probeCalls, 2);
+  assert.deepEqual(calls.find((call) => call.path === '/api/agents/probe').query, { path: 'C:/repo' });
+});
+
+test('call_agent spawns a pane when none is idle, waits until ready and closes it after completion', async () => {
+  const codexAgent = { id: 'codex', name: 'Codex', source: 'process', via: 'process' };
+  const spawned = fakeAgentPane({ id: 'p9', title: 'Codex', agent: codexAgent, status: 'unknown', statusSource: 'identity', stateChangedAt: 1 });
+  const ready = fakeAgentPane({ id: 'p9', title: 'Codex', agent: codexAgent, status: 'idle', statusSource: 'manifest', stateChangedAt: 2 });
+  const working = fakeAgentPane({ id: 'p9', title: 'Codex', agent: codexAgent, status: 'working', statusSource: 'manifest', stateChangedAt: 3 });
+  const done = fakeAgentPane({ id: 'p9', title: 'Codex', agent: codexAgent, status: 'idle', statusSource: 'manifest', stateChangedAt: 4 });
+  const waitResponses = [
+    { pane: spawned, version: 1, changed: false },
+    { pane: ready, version: 2, changed: true },
+    { pane: ready, version: 3, changed: false },
+    { pane: working, version: 4, changed: true },
+    { pane: done, version: 5, changed: true },
+  ];
+  let waitIndex = 0;
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    const target = new URL(String(url));
+    const method = options.method || 'GET';
+    const body = options.body ? JSON.parse(options.body) : undefined;
+    calls.push({ method, path: target.pathname, query: Object.fromEntries(target.searchParams), body });
+    if (target.pathname === '/api/agents/probe') {
+      if (target.searchParams.get('paneId') === 'p9') {
+        return fakeJson({
+          panes: [{ id: 'p9', model: { name: 'gpt-spawn', source: 'codex-session' } }],
+          adapters: [],
+        });
+      }
+      return fakeJson({
+        adapters: [{ id: 'codex', name: 'Codex', capabilities: { installed: true, delegatable: true } }],
+        panes: [],
+      });
+    }
+    if (target.pathname === '/api/panes' && method === 'POST') {
+      return fakeJson({ pane: spawned });
+    }
+    if (target.pathname === '/api/panes/p9/wait' && method === 'GET') {
+      const entry = waitResponses[Math.min(waitIndex, waitResponses.length - 1)];
+      waitIndex += 1;
+      return fakeJson({ paneId: 'p9', exists: true, version: entry.version, pane: entry.pane, changed: entry.changed, timedOut: false });
+    }
+    if (target.pathname === '/api/state') {
+      return fakeJson({ panes: [ready] });
+    }
+    if (target.pathname === '/api/panes/p9/input' && method === 'POST') {
+      return fakeJson({ ok: true, paneId: 'p9', bytes: Buffer.byteLength(body.data) });
+    }
+    if (target.pathname === '/api/panes/p9/screen') {
+      return fakeJson({ paneId: 'p9', text: 'spawned output', totalLines: 1, truncated: false, pane: done });
+    }
+    if (target.pathname === '/api/project-budgets/check') {
+      return fakeJson({ enabled: false, exceeded: false, warning: false, level: 0, periods: [] });
+    }
+    if (target.pathname === '/api/delegation-archive' && method === 'POST') {
+      return fakeJson({ record: { id: 'arc-spawn' } });
+    }
+    if (target.pathname === '/api/panes/p9' && method === 'DELETE') {
+      return fakeJson({ ok: true, paneId: 'p9' });
+    }
+    return fakeJson({ error: 'not found' }, 404);
+  };
+  const result = await callTool('call_agent', {
+    agentId: 'codex', prompt: 'fix the flaky test', projectPath: 'C:/repo', pollMs: 100, startTimeoutMs: 2000, timeoutMs: 2000,
+  }, { env: FAKE_MCP_ENV, fetchImpl });
+  assert.equal(result.ok, true);
+  assert.equal(result.outcome, 'idle');
+  assert.equal(result.output, 'spawned output');
+  assert.deepEqual(result.model, { name: 'gpt-spawn', source: 'codex-session' });
+  assert.equal(result.agentId, 'codex');
+  assert.equal(result.spawned, true);
+  assert.equal(result.closed, true);
+  assert.equal(result.paneKept, false);
+  const spawnCall = calls.find((call) => call.path === '/api/panes' && call.method === 'POST');
+  assert.deepEqual(spawnCall.body, { adapterId: 'codex', projectPath: 'C:/repo', cwd: 'C:/repo' });
+  assert.ok(calls.some((call) => call.method === 'DELETE' && call.path === '/api/panes/p9'));
+});
+
+test('call_agent keeps a spawned pane open when the agent needs attention', async () => {
+  const codexAgent = { id: 'codex', name: 'Codex', source: 'process', via: 'process' };
+  const blocked = fakeAgentPane({
+    id: 'p9', title: 'Codex', agent: codexAgent,
+    status: 'blocked', statusSource: 'manifest', statusRule: 'trust_prompt', statusMessage: 'trust this directory?',
+    stateChangedAt: 2,
+  });
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    const target = new URL(String(url));
+    const method = options.method || 'GET';
+    calls.push({ method, path: target.pathname });
+    if (target.pathname === '/api/agents/probe') {
+      return fakeJson({
+        adapters: [{ id: 'codex', name: 'Codex', capabilities: { installed: true, delegatable: true } }],
+        panes: [],
+      });
+    }
+    if (target.pathname === '/api/state') return fakeJson({ panes: [] });
+    if (target.pathname === '/api/panes' && method === 'POST') return fakeJson({ pane: blocked });
+    if (target.pathname === '/api/panes/p9/wait') {
+      return fakeJson({ paneId: 'p9', exists: true, version: 1, pane: blocked, changed: false, timedOut: false });
+    }
+    return fakeJson({ error: 'not found' }, 404);
+  };
+  const result = await callTool('call_agent', {
+    agentId: 'codex', prompt: 'hello', projectPath: 'C:/repo', pollMs: 100, startTimeoutMs: 1000,
+  }, { env: FAKE_MCP_ENV, fetchImpl });
+  assert.equal(result.ok, false);
+  assert.equal(result.outcome, 'attention');
+  assert.equal(result.spawned, true);
+  assert.equal(result.closed, false);
+  assert.equal(result.paneKept, true);
+  assert.match(result.reason, /保留窗格/);
+  assert.equal(result.attention?.kind, 'permission');
+  assert.equal(calls.some((call) => call.method === 'DELETE'), false);
+  assert.equal(calls.some((call) => call.path === '/api/panes/p9/input'), false);
+});
+
+test('call_agent fails fast for adapters without automatic status detection', async () => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = new URL(String(url));
+    calls.push({ path: target.pathname });
+    if (target.pathname === '/api/agents/probe') {
+      return fakeJson({
+        adapters: [{
+          id: 'aider', name: 'Aider',
+          capabilities: { installed: true, delegatable: false, delegationBlocker: 'no-status-detector' },
+        }],
+        panes: [],
+      });
+    }
+    if (target.pathname === '/api/state') return fakeJson({ panes: [] });
+    return fakeJson({ error: 'not found' }, 404);
+  };
+  await assert.rejects(
+    callTool('call_agent', { agentId: 'aider', prompt: 'hello', projectPath: 'C:/repo' }, { env: FAKE_MCP_ENV, fetchImpl }),
+    (error) => error.status === 409 && error.code === 'AGENT_NOT_DELEGATABLE',
+  );
+  await assert.rejects(
+    callTool('call_agent', { agentId: 'aider', prompt: 'line one\nline two', projectPath: 'C:/repo' }, { env: FAKE_MCP_ENV, fetchImpl }),
+    /单行/,
+  );
+  await assert.rejects(
+    callTool('call_agent', { agentId: 'codex', prompt: 'hello' }, { env: FAKE_MCP_ENV, fetchImpl }),
+    /cwd 或 projectPath/,
+  );
+  assert.equal(calls.some((call) => call.path === '/api/panes'), false);
+});
+
 test('attentionEvent classifies blocked, error and exited panes', () => {
   assert.equal(attentionEvent({ id: 'p1', running: true, status: 'idle', exitCode: 0 }), null);
   const blocked = attentionEvent({
@@ -889,7 +1120,8 @@ test('pane screen/input endpoints, MCP stdio tools and CLI share the running ser
     assert.equal(listed.result.cacheScope, 'private');
     const names = listed.result.tools.map((tool) => tool.name);
     for (const expected of [
-      'list_panes', 'read_pane', 'send_input', 'spawn_pane', 'wait_for_pane', 'delegate_prompt', 'delegate_batch', 'list_attention', 'agent_comparison',
+      'list_panes', 'read_pane', 'send_input', 'spawn_pane', 'wait_for_pane', 'delegate_prompt', 'delegate_batch', 'call_agent', 'list_attention', 'agent_comparison',
+      'probe_agents',
       'list_tasks', 'create_task', 'update_task', 'preview_dispatch', 'dispatch_tasks',
       'session_history', 'session_usage', 'worktree_risks', 'merge_preflight',
       'list_checkpoints', 'create_checkpoint', 'restore_checkpoint',

@@ -103,10 +103,11 @@ export function toolHintText(spec, { cliPath } = {}) {
     'When to collaborate proactively:',
     '- Delegate when the user asks to hand off, split, parallelize or fan out work, asks another agent or model to implement or review something, or an independent subtask can run in another idle agent pane. Keep quick reads, searches, edits and work needing shared context in your own pane.',
     '- Find an idle local agent pane (idleAgent: true) with list_panes; if none exists, spawn_pane (adapterId claude/codex/opencode/pi/omp) and wait_for_pane until idle.',
+    `- Probe agents, models and capabilities with ${command} call probe_agents '{}' (per-pane detected model, delegation readiness/reason, adapter tool-injection/status/resume/history/usage). To call a named agent when no idle pane exists, use call_agent {"agentId":"codex","prompt":"...","cwd":"..."}: it spawns or reuses a pane, waits until ready, delegates and returns output + detected model.`,
     '- Send a self-contained single-line task with goal, files/scope, constraints, acceptance criteria and required evidence. Prefer delegate_prompt {"paneId":"p2","prompt":"..."}: it sends, waits for the agent to start and settle, and returns its final output (outcome idle/attention/stopped/unchanged/timeout). For 2-6 independent targets use delegate_batch {"tasks":[{"paneId":"p2","prompt":"..."}]} to run them concurrently. For stepwise control use send_input + wait_for_pane(requireChange:true) + read_pane.',
     '- If outcome is attention/blocked, read_pane and resolve or report the blocker; never report timeout/unchanged/blocked as success. Summarize each worker outcome, evidence and blockers. Avoid several agents editing the same files concurrently.',
     '',
-    'Key tools: list_panes, read_pane, delegate_prompt, delegate_batch, send_input, wait_for_pane, list_attention, spawn_pane, list_tasks, create_task, preview_dispatch, dispatch_tasks, agent_comparison, search_project, read_file, write_file, git_status, git_diff, run_workbuddy, run_zcode.',
+    'Key tools: list_panes, probe_agents, call_agent, read_pane, delegate_prompt, delegate_batch, send_input, wait_for_pane, list_attention, spawn_pane, list_tasks, create_task, preview_dispatch, dispatch_tasks, agent_comparison, search_project, read_file, write_file, git_status, git_diff, run_workbuddy, run_zcode.',
     'Safety: send_input, delegate_prompt, dispatch_tasks(send=true), run_script and restore_checkpoint write to real terminals or files; verify targets first.',
     '',
   ].join('\n');
