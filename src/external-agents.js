@@ -9,6 +9,7 @@ const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const MAX_PROMPT_CHARS = 8000;
 export const WORKBUDDY_PERMISSION_MODES = ['acceptEdits', 'bypassPermissions', 'default', 'plan', 'dontAsk', 'auto'];
 export const ZCODE_MODES = ['build', 'edit', 'plan', 'yolo', 'guarded'];
+const WORKBUDDY_AGENT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 
 function workBuddyConfigDir(env) {
   return String(env?.WORKBUDDY_CONFIG_DIR || '').trim() || path.join(homeDir(env), '.workbuddy-ai');
@@ -37,7 +38,9 @@ export function listWorkBuddyExperts({ env = process.env } = {}) {
   for (const root of roots) {
     let bundles = [];
     try {
-      bundles = fs.readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+      bundles = fs.readdirSync(root, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .sort((a, b) => a.name.localeCompare(b.name));
     } catch {
       continue;
     }
@@ -52,8 +55,11 @@ export function listWorkBuddyExperts({ env = process.env } = {}) {
       }
       for (const file of files.sort()) {
         const id = readAgentName(path.join(agentsDir, file), path.basename(file, '.md'));
+        // Only advertise ids accepted by --agent validation so every listed
+        // expert is actually runnable.
+        if (!WORKBUDDY_AGENT_NAME_RE.test(id)) continue;
         const key = id.toLowerCase();
-        if (!id || seen.has(key)) continue;
+        if (seen.has(key)) continue;
         seen.add(key);
         experts.push({ id, bundle: bundle.name, pluginDir });
       }
@@ -165,8 +171,8 @@ function workBuddyCandidates({ env, platform }) {
 function resolveWorkBuddy({ env, platform, execPath, isElectron }) {
   const node = nodeInvocation({ execPath, isElectron });
   const extraEnv = { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1', CODEBUDDY_HOST: 'workbuddy-desktop' };
-  const dataDir = path.join(homeDir(env), '.workbuddy-ai');
-  if (fs.existsSync(dataDir)) extraEnv.WORKBUDDY_CONFIG_DIR = dataDir;
+  const dataDir = workBuddyConfigDir(env);
+  if (!String(env?.WORKBUDDY_CONFIG_DIR || '').trim() && fs.existsSync(dataDir)) extraEnv.WORKBUDDY_CONFIG_DIR = dataDir;
   for (const candidate of workBuddyCandidates({ env, platform })) {
     const invocation = invocationFor(candidate, node, platform);
     if (!invocation) continue;
@@ -494,7 +500,7 @@ export async function runExternalAgent(
       agentName = found.id;
       pluginDir = found.pluginDir;
     }
-    if (agentName && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/.test(agentName)) {
+    if (agentName && !WORKBUDDY_AGENT_NAME_RE.test(agentName)) {
       throw Object.assign(new Error('agent 名称不合法'), { code: 'INVALID_ARGUMENTS' });
     }
     if (pluginDir) {

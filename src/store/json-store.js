@@ -79,12 +79,17 @@ export function createJsonStore(spec) {
       ? (data && typeof data === 'object' && !Array.isArray(data) ? { ...data, version } : { value: data, version })
       : data;
     const checked = validate(stamped);
-    const text = JSON.stringify(checked, null, 2);
+    // Some validate hooks return a fresh object without the envelope version;
+    // re-stamp it so versioned stores never write a version-less file.
+    const persisted = versioned && checked && typeof checked === 'object' && !Array.isArray(checked)
+      ? { ...checked, version }
+      : checked;
+    const text = JSON.stringify(persisted, null, 2);
     if (Buffer.byteLength(text, 'utf8') > maxBytes) {
       throw storeError(`数据大小超过上限 ${maxBytes} 字节`, 413, 'STORE_TOO_LARGE', { maxBytes });
     }
     await writeFileAtomic(file, `${text}\n`, mode === undefined ? {} : { mode });
-    return checked;
+    return persisted;
   }
 
   async function readUnlocked() {

@@ -34,14 +34,22 @@ export const PROFILES = {
   },
 };
 
+// Unknown non-empty profile names must fail closed instead of silently
+// expanding to the full tool surface (for example after a typo in
+// AGENTSPLIT_MCP_PROFILE).
+const UNKNOWN_PROFILE = Object.freeze({
+  description: 'Unknown tool profile (fail-closed): no tools are allowed.',
+  tools: [],
+});
+
 export function normalizeProfileName(name) {
   const value = String(name || '').trim().toLowerCase();
-  if (!value || !PROFILES[value]) return 'full';
-  return value;
+  if (!value) return 'full';
+  return PROFILES[value] ? value : 'unknown';
 }
 
 export function resolveProfile(name) {
-  return PROFILES[normalizeProfileName(name)];
+  return PROFILES[normalizeProfileName(name)] || UNKNOWN_PROFILE;
 }
 
 export function profileToolSet(name, availableNames) {
@@ -78,6 +86,10 @@ export function isToolAllowedForProfile(toolName, profileName) {
 export function profileHintLines(profileName) {
   const normalized = normalizeProfileName(profileName);
   if (normalized === 'full') return [];
+  if (normalized === 'unknown') {
+    const raw = String(profileName || '').trim().slice(0, 60);
+    return [`Unknown tool profile "${raw}" (fail-closed): no tools are available. Use one of: ${Object.keys(PROFILES).join(', ')}.`];
+  }
   return [
     `Active tool profile: ${normalized} (${PROFILES[normalized].description}) Only tools returned by tools/list are available in this session.`,
     normalized === 'reviewer'

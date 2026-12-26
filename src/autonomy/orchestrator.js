@@ -107,6 +107,20 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     });
   }
 
+  // Plan creation and approval for one goal must not interleave: approval
+  // creates board tasks for the plan it read, so a concurrent plan revision
+  // would otherwise be marked approved without matching taskIds.
+  const planLocks = new Map();
+  function serializeGoalPlan(goalId, task) {
+    const prev = planLocks.get(goalId) || Promise.resolve();
+    const next = prev.then(task, task);
+    const queued = next.catch(() => {});
+    planLocks.set(goalId, queued);
+    return next.finally(() => {
+      if (planLocks.get(goalId) === queued) planLocks.delete(goalId);
+    });
+  }
+
   function findGoal(data, goalId) {
     const goal = data.goals.find((item) => item.id === goalId);
     if (!goal) throw createProtocolError('GOAL_NOT_FOUND', `目标不存在：${goalId}`);
@@ -185,6 +199,10 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
   }
 
   async function planGoal(goalId, input = {}) {
+    return serializeGoalPlan(goalId, () => planGoalUnlocked(goalId, input));
+  }
+
+  async function planGoalUnlocked(goalId, input = {}) {
     const data = await store.read();
     const goal = findGoal(data, goalId);
     if (['running', 'completed'].includes(goal.status)) {
@@ -311,6 +329,10 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
   }
 
   async function approvePlan(goalId, options = {}) {
+    return serializeGoalPlan(goalId, () => approvePlanUnlocked(goalId, options));
+  }
+
+  async function approvePlanUnlocked(goalId, options = {}) {
     const data = await store.read();
     const goal = findGoal(data, goalId);
     if (!['planned', 'approved'].includes(goal.status)) {
@@ -324,7 +346,10 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     const taskIds = await ensureTasks(goal, plan);
     await applyToStore((current) => {
       const target = findGoal(current, goalId);
-      target.approvedRevision = target.planRevision;
+      if (target.planRevision !== plan.revision) {
+        throw createProtocolError('RUN_CONFLICT', '计划版本已变化，请重新批准当前计划', 409);
+      }
+      target.approvedRevision = plan.revision;
       target.status = 'approved';
       if (options.policy && typeof options.policy === 'object') {
         target.policy = normalizePolicy(options.policy, target.policy);

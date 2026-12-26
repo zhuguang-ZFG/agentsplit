@@ -1472,7 +1472,7 @@ export async function startServer(options = {}) {
     clearInterval(webhookDrainTimer);
     clearTimeout(deferredPaneTimer);
     deferredPaneTimer = null;
-    try { Promise.resolve(featureCleanup?.()).catch(() => {}); } catch {}
+    try { await featureCleanup?.(); } catch (cleanupErr) { logger.warn?.(`[agentsplit] feature cleanup failed: ${cleanupErr?.message || cleanupErr}`); }
     orchestrator?.stopDriver();
     for (const ws of clients) {
       try {
@@ -1526,11 +1526,14 @@ export async function startServer(options = {}) {
       clearTimeout(deferredPaneTimer);
       deferredPaneTimer = null;
       clearPendingOutput();
+      let cleanupPromise;
       try {
-        const pending = featureCleanup?.();
-        if (pending && typeof pending.then === 'function') pending.catch((err) => logger.warn?.(`[agentsplit] feature cleanup failed: ${err?.message || err}`));
+        cleanupPromise = Promise.resolve(featureCleanup?.()).catch((err) => {
+          logger.warn?.(`[agentsplit] feature cleanup failed: ${err?.message || err}`);
+        });
       } catch (err) {
         logger.warn?.(`[agentsplit] feature cleanup failed: ${err?.message || err}`);
+        cleanupPromise = Promise.resolve();
       }
       orchestrator?.stopDriver();
       for (const ws of clients) {
@@ -1552,8 +1555,20 @@ export async function startServer(options = {}) {
       } catch {
         // ignore
       }
+      let serverClosed = false;
+      let cleanupDone = false;
+      const maybeResolve = () => {
+        if (serverClosed && cleanupDone) resolve();
+      };
+      cleanupPromise.then(() => {
+        cleanupDone = true;
+        maybeResolve();
+      });
       if (typeof httpServer.closeAllConnections === 'function') httpServer.closeAllConnections();
-      httpServer.close(() => resolve());
+      httpServer.close(() => {
+        serverClosed = true;
+        maybeResolve();
+      });
     });
     return closing;
   };

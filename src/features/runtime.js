@@ -59,16 +59,20 @@ export async function startFeatureRuntime({
   try {
     pushCleanup(startSessionIndexRefresh({ manager, defaultCwd, env, configDir, logger }));
   } catch (error) { fail('session-index', error); }
-  return () => {
+  return async () => {
+    const pending = [];
     for (const cleanup of cleanups.splice(0)) {
       try {
-        const pending = cleanup();
-        if (pending && typeof pending.then === 'function') {
-          pending.catch((error) => logger.warn?.(`[agentsplit] feature cleanup failed: ${error?.message || error}`));
+        const result = cleanup();
+        if (result && typeof result.then === 'function') {
+          pending.push(Promise.resolve(result).catch((error) => {
+            logger.warn?.(`[agentsplit] feature cleanup failed: ${error?.message || error}`);
+          }));
         }
       } catch (error) {
         logger.warn?.(`[agentsplit] feature cleanup failed: ${error?.message || error}`);
       }
     }
+    await Promise.all(pending);
   };
 }

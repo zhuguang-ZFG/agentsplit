@@ -38,7 +38,7 @@ function hashBuffer(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
-function looksBinary(buffer) {
+export function looksBinary(buffer) {
   // Scan the whole buffer for both markers; a text preview truncates the
   // content, so only the bytes actually read here matter.
   return buffer.includes(0) || buffer.includes(0xff);
@@ -46,12 +46,12 @@ function looksBinary(buffer) {
 
 const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 
-function hasUtf8Bom(buffer) {
+export function hasUtf8Bom(buffer) {
   return buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf;
 }
 
 /** True when the bytes decode as UTF-8; `partial` tolerates a sequence cut off at the end. */
-function isValidUtf8(buffer, { partial = false } = {}) {
+export function isValidUtf8(buffer, { partial = false } = {}) {
   try {
     new TextDecoder('utf-8', { fatal: true }).decode(buffer, { stream: partial });
     return true;
@@ -99,7 +99,7 @@ function comparablePath(value, platform = process.platform) {
   return platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-function isRealPathInside(rootReal, targetReal, platform = process.platform) {
+export function isRealPathInside(rootReal, targetReal, platform = process.platform) {
   const rootCmp = comparablePath(rootReal, platform);
   const targetCmp = comparablePath(targetReal, platform);
   const rootPrefix = rootCmp.endsWith(path.sep) ? rootCmp : `${rootCmp}${path.sep}`;
@@ -115,7 +115,7 @@ function noFollowFlags(flags) {
  * pathname resolves to, inside the project root. Callers must use the returned
  * handle for I/O so a concurrent symlink swap cannot redirect the operation.
  */
-async function openVerifiedRegularFile(
+export async function openVerifiedRegularFile(
   abs,
   { flags = fs.constants.O_RDONLY, rootReal = '', expectedIdentity = null } = {},
 ) {

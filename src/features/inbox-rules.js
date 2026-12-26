@@ -152,21 +152,37 @@ async function createInboxService({ configDir, broadcast, webhookNotifier, logge
       restarts: Number(raw?.restarts) || 0,
       since: Number(raw?.since) || 0,
     };
-    const data = await store.read();
-    if ((data.history || []).some((item) => item.key === event.key)) return { duplicate: true, matched: 0 };
-    const matched = (data.rules || []).filter((rule) => matchesRule(rule, event));
-    if (!matched.length) return { duplicate: false, matched: 0 };
-    const muted = matched.some((rule) => rule.actions?.mute === true);
-    const system = !muted && matched.some((rule) => rule.actions?.system !== false);
-    const webhook = !muted && matched.some((rule) => rule.actions?.webhook === true);
-    const entry = {
-      id: makeId('inboxevt'), ...event, ruleIds: matched.map((rule) => rule.id),
-      ruleNames: matched.map((rule) => rule.name), muted, system, webhook,
-      read: muted, resolved: false, at: new Date().toISOString(), resolvedAt: '',
-    };
+    // Fast path: avoid a serialized write when the event is plainly a duplicate
+    // or matches no rule. The authoritative check below repeats inside
+    // store.update so concurrent ingests cannot both insert the same key.
+    const snapshot = await store.read();
+    if ((snapshot.history || []).some((item) => item.key === event.key)) return { duplicate: true, matched: 0 };
+    if (!(snapshot.rules || []).some((rule) => matchesRule(rule, event))) return { duplicate: false, matched: 0 };
+    let inserted = null;
     await store.update((current) => {
-      current.history = [entry, ...(current.history || [])].slice(0, HISTORY_LIMIT);
+      const history = current.history || [];
+      if (history.some((item) => item.key === event.key)) {
+        inserted = { duplicate: true, matched: 0 };
+        return;
+      }
+      const matched = (current.rules || []).filter((rule) => matchesRule(rule, event));
+      if (!matched.length) {
+        inserted = { duplicate: false, matched: 0 };
+        return;
+      }
+      const muted = matched.some((rule) => rule.actions?.mute === true);
+      const system = !muted && matched.some((rule) => rule.actions?.system !== false);
+      const webhook = !muted && matched.some((rule) => rule.actions?.webhook === true);
+      const entry = {
+        id: makeId('inboxevt'), ...event, ruleIds: matched.map((rule) => rule.id),
+        ruleNames: matched.map((rule) => rule.name), muted, system, webhook,
+        read: muted, resolved: false, at: new Date().toISOString(), resolvedAt: '',
+      };
+      current.history = [entry, ...history].slice(0, HISTORY_LIMIT);
+      inserted = { duplicate: false, matched: matched.length, muted, system, webhook, entry };
     });
+    if (!inserted || !inserted.entry) return inserted || { duplicate: false, matched: 0 };
+    const { entry, matched, muted, system, webhook } = inserted;
     if (!muted) {
       try { broadcast?.({ type: 'inbox-rule', event: entry, system }); } catch { /* best effort */ }
       if (webhook && webhookNotifier?.notify) {
@@ -189,7 +205,7 @@ async function createInboxService({ configDir, broadcast, webhookNotifier, logge
         summary: `${entry.kind} · ${entry.agent || entry.paneId}${muted ? ' · muted' : ''}`,
       });
     } catch { /* audit is best effort */ }
-    return { duplicate: false, matched: matched.length, muted, system, webhook, event: entry };
+    return { duplicate: false, matched, muted, system, webhook, event: entry };
   }
 
   return {

@@ -16,7 +16,13 @@ test('capability profiles filter tools and default to full', () => {
   assert.ok(!reviewer.includes('write_file'));
   assert.ok(reviewer.includes('record_task_review'));
   assert.equal(filterToolsForProfile(tools, 'full').length, tools.length);
-  assert.equal(normalizeProfileName('UNKNOWN'), 'full');
+  // Unknown non-empty profiles fail closed (no tools), while an absent profile keeps full access.
+  assert.equal(normalizeProfileName('UNKNOWN'), 'unknown');
+  assert.equal(filterToolsForProfile(tools, 'UNKNOWN').length, 0);
+  assert.equal(isToolAllowedForProfile('write_file', 'coree'), false);
+  assert.equal(isToolAllowedForProfile('write_file', ''), true);
+  assert.equal(isToolAllowedForProfile('write_file', undefined), true);
+  assert.ok(profileHintLines('UNKNOWN').some((line) => /fail-closed/.test(line)));
   assert.equal(isToolAllowedForProfile('write_file', 'reviewer'), false);
   assert.ok(profileHintLines('executor').length >= 1);
 

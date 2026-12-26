@@ -197,8 +197,9 @@ function cacheDir(configDir, remote) {
 function queueFor(key, task) {
   const prev = queues.get(key) || Promise.resolve();
   const next = prev.catch(() => {}).then(task);
-  queues.set(key, next.catch(() => {}));
-  return next.finally(() => { if (queues.get(key) === next) queues.delete(key); });
+  const queued = next.catch(() => {});
+  queues.set(key, queued);
+  return next.finally(() => { if (queues.get(key) === queued) queues.delete(key); });
 }
 
 async function ensureRepo(configDir, remote, { env } = {}) {

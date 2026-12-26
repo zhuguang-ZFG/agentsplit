@@ -39,10 +39,12 @@ export function runWithInput(command, args, { env, cwd, timeout = 15000, input =
     let stderr = '';
     let settled = false;
     let timer = null;
+    const decoders = { stdout: new TextDecoder('utf-8', { ignoreBOM: true }), stderr: new TextDecoder('utf-8', { ignoreBOM: true }) };
     const finish = (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      stdout += decoders.stdout.decode(); stderr += decoders.stderr.decode();
       if (err) {
         err.stdout = stdout;
         err.stderr = stderr;
@@ -51,11 +53,7 @@ export function runWithInput(command, args, { env, cwd, timeout = 15000, input =
       }
       resolve({ stdout, stderr });
     };
-    const killTree = () =>
-      terminateProcessTree(child, {
-        env: childEnv,
-        processGroup: detached,
-      });
+    const killTree = () => terminateProcessTree(child, { env: childEnv, processGroup: detached });
     timer = setTimeout(() => {
       killTree();
       const err = new Error(`命令超时（${timeout}ms）`);
@@ -71,7 +69,7 @@ export function runWithInput(command, args, { env, cwd, timeout = 15000, input =
     };
     const appendOutput = (stream, chunk) => {
       if (settled) return;
-      const text = chunk.toString('utf8');
+      const text = decoders[stream].decode(chunk, { stream: true });
       if (stdout.length + stderr.length + text.length > MAX_RUN_OUTPUT_CHARS) {
         failOutputLimit();
         return;

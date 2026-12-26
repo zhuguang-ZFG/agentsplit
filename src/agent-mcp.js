@@ -2422,7 +2422,9 @@ const TOOL_BY_NAME = new Map(MCP_TOOLS.map((tool) => [tool.name, tool]));
 async function recordStandaloneAudit(name, args, { env, configDir, started, ok, status }) {
   try {
     const dir = resolveAgentConfigDir({ env, configDir });
-    const project = typeof args?.path === 'string' ? args.path : '';
+    const project = typeof args?.path === 'string' && args.path
+      ? args.path
+      : typeof args?.cwd === 'string' ? args.cwd : '';
     await appendAudit(dir, {
       actor: 'mcp',
       method: 'TOOL',
@@ -2535,7 +2537,7 @@ export function createMcpServer({ env = process.env, configDir, fetchImpl = fetc
       return { jsonrpc: '2.0', id: message?.id ?? null, error: { code: -32600, message: 'Invalid Request' } };
     }
     const { id, method, params } = message;
-    if (id === undefined || id === null) return null; // notifications (initialized, cancelled) need no response
+    if (id === undefined) return null; // notifications (initialized, cancelled) omit id and need no response
     switch (method) {
       case 'initialize': {
         const requested = typeof params?.protocolVersion === 'string' ? params.protocolVersion : '';
@@ -2633,7 +2635,7 @@ export function runMcpStdio({ input = process.stdin, output = process.stdout, en
       return undefined;
     }
     const id = message && typeof message === 'object' ? message.id : undefined;
-    const isRequest = id !== undefined && id !== null;
+    const isRequest = id !== undefined;
     const controller = isRequest ? new AbortController() : null;
     if (controller) inFlight.set(id, controller);
     try {

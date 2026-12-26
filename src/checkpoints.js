@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { execFile } from 'node:child_process';
+import { resolveCommandInvocation, runCommandCapture } from './command-launch.js';
 import { findGitRootUp } from './workspace.js';
 import { serializeFileMutation } from './file-store.js';
 
@@ -28,16 +28,12 @@ const isWin = process.platform === 'win32';
 const normPath = (value) => (isWin ? String(value).toLowerCase() : String(value));
 
 function fallbackRun(command, args, options) {
-  return new Promise((resolve, reject) => {
-    execFile(
-      command,
-      args,
-      { cwd: options.cwd, env: options.env, timeout: options.timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        if (err) reject(Object.assign(err, { stderr }));
-        else resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
-      },
-    );
+  // Route through the shared launcher so Windows .cmd/.bat Git shims work.
+  return runCommandCapture(command, args, {
+    cwd: options.cwd,
+    env: options.env,
+    timeoutMs: options.timeout,
+    maxBuffer: 16 * 1024 * 1024,
   });
 }
 
@@ -64,7 +60,21 @@ async function gitText(root, run, env, args) {
 function gitBinary(root, env, args, { maxBytes = MAX_FILE_BYTES } = {}) {
   return new Promise((resolve, reject) => {
     const command = String(env?.AGENTSPLIT_GIT || 'git');
-    const child = spawn(command, args, { cwd: root, env: gitEnv(env), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const childEnv = gitEnv(env);
+    const invocation = resolveCommandInvocation(command, args, { env: childEnv });
+    let child;
+    try {
+      child = spawn(invocation.command, invocation.args, {
+        cwd: root,
+        env: childEnv,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      });
+    } catch (err) {
+      reject(error(400, `无法运行 Git：${err.message}`, 'GIT_UNAVAILABLE'));
+      return;
+    }
     const chunks = [];
     let total = 0;
     let stderr = '';

@@ -3,8 +3,22 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { writeFileAtomic } from '../file-store.js';
 import { createProtocolError } from '../protocol.js';
+import {
+  hasUtf8Bom, isRealPathInside, isValidUtf8, looksBinary, openVerifiedRegularFile,
+} from '../project-files.js';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+
+function hunkComplete(hunk) {
+  let oldSeen = 0;
+  let newSeen = 0;
+  for (const line of hunk.lines) {
+    if (line.type !== '+') oldSeen += 1;
+    if (line.type !== '-') newSeen += 1;
+  }
+  return oldSeen >= hunk.oldLines && newSeen >= hunk.newLines;
+}
 
 export function cleanPatchPath(rawPath) {
   let value = String(rawPath || '').trim();
@@ -33,7 +47,10 @@ export function parseUnifiedDiff(diffText) {
   let hunk = null;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (line.startsWith('--- ')) {
+    // A removed line whose content starts with "-- " renders as "--- ...".
+    // Only treat "--- " as a new file header once the current hunk has
+    // consumed all declared old/new lines.
+    if (line.startsWith('--- ') && (!hunk || hunkComplete(hunk))) {
       if (hunk) { current.hunks.push(hunk); hunk = null; }
       const oldPath = cleanPatchPath(line.slice(4).split('\t')[0]);
       const nextLine = lines[i + 1] || '';
@@ -153,30 +170,88 @@ export function applyHunksToText(originalText, hunks, options = {}) {
   return `${text}${wantTrailing && output.length ? eol : ''}`;
 }
 
+async function resolvePatchTarget(rootReal, rel) {
+  const abs = path.resolve(rootReal, rel);
+  if (abs === rootReal || !isRealPathInside(rootReal, abs)) {
+    throw createProtocolError('INVALID_ARGUMENTS', `文件路径越出工作区：${rel}`);
+  }
+  // Verify the nearest existing ancestor resolves inside the workspace, so a
+  // symlinked directory (or a symlink nested below one) cannot redirect the
+  // read or write outside the project root.
+  let existing = path.dirname(abs);
+  for (;;) {
+    try {
+      const realParent = await fs.realpath(existing);
+      if (!isRealPathInside(rootReal, realParent)) {
+        throw createProtocolError('INVALID_ARGUMENTS', `文件路径越出工作区：${rel}`);
+      }
+      break;
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') throw err;
+      const parent = path.dirname(existing);
+      if (parent === existing) break;
+      existing = parent;
+    }
+  }
+  return abs;
+}
+
+async function readPatchTarget(abs, rootReal, rel) {
+  let stat;
+  try {
+    stat = await fs.lstat(abs);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { exists: false, originalBuffer: Buffer.alloc(0) };
+    throw err;
+  }
+  if (stat.isSymbolicLink()) {
+    throw createProtocolError('INVALID_ARGUMENTS', `不支持通过补丁修改符号链接：${rel}`);
+  }
+  if (!stat.isFile()) {
+    throw createProtocolError('INVALID_ARGUMENTS', `补丁目标不是文件：${rel}`);
+  }
+  let handle;
+  try {
+    ({ handle } = await openVerifiedRegularFile(abs, { rootReal }));
+    return { exists: true, originalBuffer: await handle.readFile() };
+  } finally {
+    if (handle) await handle.close().catch(() => {});
+  }
+}
+
 export async function applyUnifiedPatch({ root, diff, dryRun = false }) {
   const resolvedRoot = path.resolve(String(root || ''));
+  let rootReal;
+  try {
+    rootReal = await fs.realpath(resolvedRoot);
+  } catch {
+    throw createProtocolError('INVALID_ARGUMENTS', `工作区不存在：${resolvedRoot}`);
+  }
   const files = parseUnifiedDiff(diff);
   const results = [];
   const writes = [];
   for (const filePatch of files) {
     const rel = filePatch.newPath || filePatch.oldPath;
-    const abs = path.resolve(resolvedRoot, rel);
-    if (!abs.startsWith(`${resolvedRoot}${path.sep}`) && abs !== resolvedRoot) {
-      throw createProtocolError('INVALID_ARGUMENTS', `文件路径越出工作区：${rel}`);
-    }
-    let original = '';
-    let exists = true;
-    try {
-      original = await fs.readFile(abs, 'utf8');
-    } catch (err) {
-      if (err?.code === 'ENOENT') exists = false;
-      else throw err;
-    }
+    const abs = await resolvePatchTarget(rootReal, rel);
+    const { exists, originalBuffer } = await readPatchTarget(abs, rootReal, rel);
     if (!exists && filePatch.oldPath) {
       throw createProtocolError('PATCH_CONFLICT', `补丁目标文件不存在：${rel}`);
     }
+    if (exists && !filePatch.oldPath) {
+      throw createProtocolError('PATCH_CONFLICT', `补丁目标文件已存在：${rel}`);
+    }
+    if (exists && (looksBinary(originalBuffer) || !isValidUtf8(originalBuffer))) {
+      throw createProtocolError('INVALID_ARGUMENTS', `二进制或非 UTF-8 文件不支持应用补丁：${rel}`);
+    }
+    const bom = exists && hasUtf8Bom(originalBuffer);
+    const original = exists
+      ? (bom ? originalBuffer.subarray(UTF8_BOM.length) : originalBuffer).toString('utf8')
+      : '';
     const nextText = applyHunksToText(original, filePatch.hunks);
-    if (Buffer.byteLength(nextText, 'utf8') > MAX_FILE_BYTES) {
+    const nextBuffer = bom
+      ? Buffer.concat([UTF8_BOM, Buffer.from(nextText, 'utf8')])
+      : Buffer.from(nextText, 'utf8');
+    if (nextBuffer.length > MAX_FILE_BYTES) {
       throw createProtocolError('INVALID_ARGUMENTS', `补丁结果超过单文件 ${MAX_FILE_BYTES / 1024 / 1024} MB 上限：${rel}`);
     }
     const added = filePatch.hunks.reduce((sum, h) => sum + h.lines.filter((l) => l.type === '+').length, 0);
@@ -191,14 +266,32 @@ export async function applyUnifiedPatch({ root, diff, dryRun = false }) {
     }
     results.push({
       file: rel, created: !exists, changed: original !== nextText, hunks: filePatch.hunks.length,
-      added, removed, sha256: crypto.createHash('sha256').update(nextText).digest('hex'),
+      added, removed, sha256: crypto.createHash('sha256').update(nextBuffer).digest('hex'),
       preview: previewLines.slice(0, 30),
     });
-    writes.push({ abs, nextText, original, exists });
+    writes.push({ abs, rel, nextBuffer, originalBuffer, exists });
   }
   if (!dryRun) {
-    for (const item of writes) {
-      await writeFileAtomic(item.abs, item.nextText);
+    const applied = [];
+    try {
+      for (const item of writes) {
+        // Re-check right before each write so a symlink swapped in after the
+        // planning phase cannot redirect the write.
+        await resolvePatchTarget(rootReal, item.rel);
+        await writeFileAtomic(item.abs, item.nextBuffer);
+        applied.push(item);
+      }
+    } catch (err) {
+      // Multi-file patches are all-or-nothing: restore files already written.
+      for (const item of applied.reverse()) {
+        try {
+          if (item.exists) await writeFileAtomic(item.abs, item.originalBuffer);
+          else await fs.rm(item.abs, { force: true });
+        } catch {
+          // Best-effort rollback; surface the original failure below.
+        }
+      }
+      throw err;
     }
   }
   return { ok: true, dryRun: Boolean(dryRun), root: resolvedRoot, files: results };
