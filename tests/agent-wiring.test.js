@@ -328,3 +328,50 @@ test('external agents resolve from env overrides and run headless with hints', a
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('PaneManager.spawn rejects unsupported remote/initialCommand combinations and oversized commands', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-spawn-validation-'));
+  try {
+    const adapters = new Map([
+      ['claude', { id: 'claude', name: 'Claude', executablePath: process.execPath, command: 'claude', launchTemplate: '{executable} --mcp-config x' }],
+      ['codex', { id: 'codex', name: 'Codex', executablePath: process.execPath, command: 'codex', launchTemplate: '{executable} -p x' }],
+    ]);
+    const configDir = path.join(root, 'config');
+    const runtime = { catalog: { byId: adapters, index: [], adapters: [...adapters.values()] }, configDir };
+    const manager = new PaneManager({
+      runtime,
+      env: cleanEnv({ AGENTSPLIT_HOME: configDir }),
+      processScan: false,
+      herdrBridge: false,
+      logger: { warn() {} },
+    });
+    let started = 0;
+    manager._startPaneProcess = () => {
+      started += 1;
+    };
+    try {
+      assert.throws(
+        () => manager.spawn({ adapterId: 'claude', cwd: root, remote: { kind: 'ssh', host: 'example.com' } }),
+        (error) => error.status === 400 && error.code === 'REMOTE_REQUIRES_SHELL',
+      );
+      assert.throws(
+        () => manager.spawn({ adapterId: 'codex', cwd: root, initialCommand: 'npm test' }),
+        (error) => error.status === 400 && error.code === 'INITIAL_COMMAND_UNSUPPORTED',
+      );
+      assert.throws(
+        () => manager.spawn({ adapterId: 'shell', cwd: root, remote: { kind: 'ssh', host: 'example.com' }, initialCommand: 'ls' }),
+        (error) => error.status === 400 && error.code === 'INITIAL_COMMAND_UNSUPPORTED',
+      );
+      assert.throws(
+        () => manager.spawn({ adapterId: 'shell', cwd: root, initialCommand: 'x'.repeat(2001) }),
+        (error) => error.status === 400 && error.code === 'INITIAL_COMMAND_TOO_LONG',
+      );
+      assert.equal(started, 0, 'rejected spawn requests must not start a process');
+      assert.equal(manager.count(), 0, 'rejected spawn requests must not leave a pane record');
+    } finally {
+      manager.close();
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

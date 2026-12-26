@@ -361,7 +361,7 @@ function normalizeMcpEntries(map) {
       url,
       envKeys: Object.keys(env),
       headerKeys: Object.keys(headers),
-      enabled: entry.enabled !== false,
+      enabled: entry.enabled !== false && entry.disabled !== true,
     };
   });
 }
@@ -435,11 +435,11 @@ function buildCursorMcpEntry(input) {
 
 function buildOpenCodeMcpEntry(input) {
   if (input.transport === 'http') {
-    const out = { type: 'remote', url: input.url, enabled: true };
+    const out = { type: 'remote', url: input.url };
     if (Object.keys(input.headers || {}).length) out.headers = input.headers;
     return out;
   }
-  const out = { type: 'local', command: [input.command, ...input.args], enabled: true };
+  const out = { type: 'local', command: [input.command, ...input.args] };
   if (Object.keys(input.env || {}).length) out.environment = input.env;
   return out;
 }
@@ -770,28 +770,59 @@ export function createAgentManagementService(options = {}) {
     }
     if (agentId === 'opencode') {
       const file = path.join(xdgConfigBase(env), 'opencode', 'opencode.json');
+      // OpenCode v2 stores servers under mcp.servers. Legacy v1 entries sat
+      // directly under mcp and are still recognized by v2; read both so the
+      // UI can manage either layout, and write the current mcp.servers shape.
+      const openCodeMaps = (doc) => {
+        const mcp = isPlainObject(doc.mcp) ? doc.mcp : {};
+        const servers = isPlainObject(mcp.servers) ? mcp.servers : {};
+        const legacy = {};
+        for (const [key, value] of Object.entries(mcp)) {
+          if (key === 'servers' || key === 'timeout' || !isPlainObject(value)) continue;
+          const type = String(value.type || '').toLowerCase();
+          if (type === 'local' || type === 'remote' || Array.isArray(value.command) ||
+              typeof value.command === 'string' || typeof value.url === 'string') {
+            legacy[key] = value;
+          }
+        }
+        return { mcp, servers, legacy };
+      };
       return {
         file,
         async list() {
           const doc = readJsonObject(file);
-          return normalizeMcpEntries(doc.mcp);
+          const { servers, legacy } = openCodeMaps(doc);
+          return normalizeMcpEntries({ ...legacy, ...servers });
         },
         async save(name, payload) {
           const doc = readJsonObject(file);
-          const map = isPlainObject(doc.mcp) ? doc.mcp : {};
-          const existing = map[name];
+          const { mcp, servers, legacy } = openCodeMaps(doc);
+          const existing = servers[name] || legacy[name];
           const input = validateMcpInput(name, payload, existing);
-          map[input.name] = buildOpenCodeMcpEntry(input);
-          doc.mcp = map;
+          const nextMcp = { ...mcp };
+          if (Object.prototype.hasOwnProperty.call(nextMcp, input.name)) delete nextMcp[input.name];
+          nextMcp.servers = { ...servers, [input.name]: buildOpenCodeMcpEntry(input) };
+          doc.mcp = nextMcp;
           writeJsonAtomic(file, doc);
         },
         async remove(name) {
           const clean = validateMcpName(name);
           const doc = readJsonObject(file);
-          if (!isPlainObject(doc.mcp) || !Object.prototype.hasOwnProperty.call(doc.mcp, clean)) {
+          const { mcp, servers, legacy } = openCodeMaps(doc);
+          const inServers = Object.prototype.hasOwnProperty.call(servers, clean);
+          const inLegacy = Object.prototype.hasOwnProperty.call(legacy, clean);
+          if (!inServers && !inLegacy) {
             throw httpError(404, `未找到 MCP 服务器：${clean}`, 'MCP_NOT_FOUND');
           }
-          delete doc.mcp[clean];
+          const nextMcp = { ...mcp };
+          if (inLegacy) delete nextMcp[clean];
+          if (inServers) {
+            const nextServers = { ...servers };
+            delete nextServers[clean];
+            if (Object.keys(nextServers).length) nextMcp.servers = nextServers;
+            else delete nextMcp.servers;
+          }
+          doc.mcp = nextMcp;
           writeJsonAtomic(file, doc);
         },
       };

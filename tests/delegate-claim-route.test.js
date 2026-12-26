@@ -1,0 +1,107 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { startServer } from '../src/server.js';
+import { loadRuntime } from '../src/config.js';
+import { PaneManager } from '../src/pane-manager.js';
+import { callTool } from '../src/agent-mcp.js';
+
+async function postJson(baseUrl, pathname, body) {
+  const response = await fetch(`${baseUrl}${pathname}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return { status: response.status, data: await response.json() };
+}
+
+test('delegation input claim is atomic and blocks concurrent delegate_prompt callers', { timeout: 30000 }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-delegate-claim-'));
+  const configDir = path.join(root, 'config');
+  const env = { ...process.env, AGENTSPLIT_MAGPIE_AUTOSTART: '0' };
+  const runtime = loadRuntime({ env, configDir });
+  if (!runtime.catalog.byId.has('claude')) {
+    runtime.catalog.byId.set('claude', { id: 'claude', name: 'Claude', glyph: 'C', color: '#fff', command: 'claude', executablePath: '/bin/claude' });
+  }
+  const manager = new PaneManager({ runtime, env, processScan: false, herdrBridge: false, logger: { warn() {} } });
+  manager._scheduleEval = () => {};
+  manager._flushHeadless = () => {};
+  const written = [];
+  const pane = manager._newPaneRecord({
+    id: 'p1', title: 'Claude', cwd: root, cols: 80, rows: 24, requestedAdapterId: 'shell',
+  });
+  pane.proc = { write(data) { written.push(data); }, kill() {} };
+  pane.running = true;
+  pane.rootPid = 4242;
+  pane.identity = { agentId: 'claude', source: 'process', via: 'process', process: { pid: 4243 } };
+  pane.status = 'idle';
+  pane.statusSource = 'process';
+  manager.panes.set(pane.id, pane);
+  let handle = null;
+  try {
+    handle = await startServer({
+      host: '127.0.0.1',
+      port: 0,
+      initialPane: false,
+      processScan: false,
+      configDir,
+      runtime,
+      paneManager: manager,
+      env,
+      logger: { warn() {}, error() {} },
+    });
+
+    const first = await postJson(handle.baseUrl, '/api/panes/p1/input', {
+      data: 'first prompt', submit: true, requireIdleAgent: true, claimTtlMs: 60000,
+    });
+    assert.equal(first.status, 200);
+    assert.deepEqual(written, ['first prompt\r']);
+
+    const state = await (await fetch(`${handle.baseUrl}/api/state`)).json();
+    const meta = state.panes.find((item) => item.id === 'p1');
+    assert.equal(meta.delegatePending, true);
+
+    const second = await postJson(handle.baseUrl, '/api/panes/p1/input', {
+      data: 'second prompt', submit: true, requireIdleAgent: true,
+    });
+    assert.equal(second.status, 409);
+    assert.ok(['PANE_NOT_READY', 'PANE_BUSY'].includes(second.data.code), JSON.stringify(second.data));
+    assert.deepEqual(written, ['first prompt\r'], 'the claimed pane must not receive a second prompt');
+
+    // Ordinary send_input style writes are still allowed while a claim is pending.
+    const manual = await postJson(handle.baseUrl, '/api/panes/p1/input', { data: 'manual', submit: false });
+    assert.equal(manual.status, 200);
+    assert.deepEqual(written, ['first prompt\r', 'manual']);
+
+    // Leaving idle releases the claim.
+    manager._setStatus(pane, 'working', 'program-status', null, true);
+    manager._setStatus(pane, 'idle', 'program-status', null, false);
+    const third = await postJson(handle.baseUrl, '/api/panes/p1/input', {
+      data: 'third prompt', submit: true, requireIdleAgent: true,
+    });
+    assert.equal(third.status, 200);
+    assert.equal(written.at(-1), 'third prompt\r');
+
+    // Two concurrent delegate_prompt calls: exactly one writes and the other is rejected.
+    manager._setStatus(pane, 'working', 'program-status', null, true);
+    manager._setStatus(pane, 'idle', 'program-status', null, false);
+    written.length = 0;
+    const mcpEnv = { AGENTSPLIT_URL: handle.baseUrl };
+    const [left, right] = await Promise.allSettled([
+      callTool('delegate_prompt', { paneId: 'p1', prompt: 'concurrent A', timeoutMs: 1200, startTimeoutMs: 1000, pollMs: 100 }, { env: mcpEnv }),
+      callTool('delegate_prompt', { paneId: 'p1', prompt: 'concurrent B', timeoutMs: 1200, startTimeoutMs: 1000, pollMs: 100 }, { env: mcpEnv }),
+    ]);
+    const fulfilled = [left, right].filter((item) => item.status === 'fulfilled');
+    const rejected = [left, right].filter((item) => item.status === 'rejected');
+    assert.equal(fulfilled.length, 1, `exactly one delegation must succeed: ${JSON.stringify([left, right].map((r) => r.status === 'fulfilled' ? r.value.outcome : r.reason?.message))}`);
+    assert.equal(rejected.length, 1);
+    assert.equal(written.length, 1, `only one prompt may reach the pane: ${JSON.stringify(written)}`);
+    assert.match(written[0], /^concurrent [AB]\r$/);
+  } finally {
+    if (handle) await handle.close();
+    manager.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

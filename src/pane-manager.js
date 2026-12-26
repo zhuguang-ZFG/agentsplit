@@ -92,6 +92,8 @@ const EMPTY_OSC_EVENTS = Object.freeze({
 const RESUMABLE_SESSION_AGENTS = new Set(['pi', 'omp', 'embit', 'claude', 'codex', 'opencode']);
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/;
 const MAX_PROGRAM_STATUS_CHILDREN = 16;
+const DELEGATE_CLAIM_TTL_MS = 60 * 1000;
+const DELEGATE_CLAIM_MAX_TTL_MS = 5 * 60 * 1000;
 const PANE_HISTORY_VERSION = 1;
 const PANE_HISTORY_MAX_LINES = 1000;
 const PANE_HISTORY_MAX_CHARS = 192 * 1024;
@@ -1044,7 +1046,13 @@ export class PaneManager extends EventEmitter {
       );
     }
     let remote = null;
-    if (requested === 'shell' && input.remote && typeof input.remote === 'object') {
+    if (input.remote !== undefined && input.remote !== null && input.remote !== '') {
+      if (requested !== 'shell') {
+        throw httpError(400, '远程工作区仅支持 shell 窗格', 'REMOTE_REQUIRES_SHELL');
+      }
+      if (typeof input.remote !== 'object' || Array.isArray(input.remote)) {
+        throw httpError(400, '远程目标格式无效', 'INVALID_REMOTE');
+      }
       remote = normalizeRemoteTarget(input.remote);
     }
     const cols = clampInt(input.cols, MIN_COLS, MAX_COLS, DEFAULT_COLS);
@@ -1092,10 +1100,18 @@ export class PaneManager extends EventEmitter {
             ),
           )
         : null;
-    const initialCommand =
-      requested === 'shell' && !remote && typeof input.initialCommand === 'string' && input.initialCommand.trim()
-        ? input.initialCommand.trim().slice(0, 2000)
-        : null;
+    const initialCommandText =
+      typeof input.initialCommand === 'string' && input.initialCommand.trim() ? input.initialCommand.trim() : '';
+    if (initialCommandText && requested !== 'shell') {
+      throw httpError(400, '仅 shell 窗格支持 initialCommand', 'INITIAL_COMMAND_UNSUPPORTED');
+    }
+    if (initialCommandText && remote) {
+      throw httpError(400, '远程窗格不支持 initialCommand', 'INITIAL_COMMAND_UNSUPPORTED');
+    }
+    if (initialCommandText.length > 2000) {
+      throw httpError(400, 'initialCommand 最多 2000 个字符', 'INITIAL_COMMAND_TOO_LONG');
+    }
+    const initialCommand = initialCommandText || null;
     const shellProfile =
       requested === 'shell'
         ? this.resolveShellProfile(input.shellProfileId)
@@ -1380,6 +1396,10 @@ export class PaneManager extends EventEmitter {
       quickExitRetried: false,
       pendingIdle: null,
       evalTimer: null,
+      evalAt: 0,
+      delegateClaimAt: 0,
+      delegateClaimTtlMs: DELEGATE_CLAIM_TTL_MS,
+      delegateClaimTimer: null,
       headlessPending: '',
       headlessQueue: [],
       headlessFlushTimer: null,
@@ -2402,6 +2422,57 @@ export class PaneManager extends EventEmitter {
     return Boolean(pane && !pane.deleted && pane.inputLocked);
   }
 
+  _delegateClaimPending(pane, now = Date.now()) {
+    const at = Number(pane?.delegateClaimAt) || 0;
+    if (!at) return false;
+    const ttl = Math.max(100, Number(pane.delegateClaimTtlMs) || DELEGATE_CLAIM_TTL_MS);
+    return now - at < ttl;
+  }
+
+  _clearDelegateClaim(pane) {
+    if (!pane) return;
+    if (pane.delegateClaimTimer) {
+      clearTimeout(pane.delegateClaimTimer);
+      pane.delegateClaimTimer = null;
+    }
+    pane.delegateClaimAt = 0;
+  }
+
+  /**
+   * Reserve an idle agent pane for one delegation. The claim keeps concurrent
+   * callers from interleaving prompts before the pane leaves idle, and expires
+   * automatically if the pane never starts working.
+   */
+  claimIdleAgent(paneId, { ttlMs } = {}) {
+    const pane = this.panes.get(paneId);
+    if (!pane || pane.deleted || !pane.running || pane.inputLocked) return false;
+    const now = Date.now();
+    if (this._delegateClaimPending(pane, now)) return false;
+    const ttl = Math.max(100, Math.min(DELEGATE_CLAIM_MAX_TTL_MS, Number(ttlMs) || DELEGATE_CLAIM_TTL_MS));
+    this._clearDelegateClaim(pane);
+    pane.delegateClaimAt = now;
+    pane.delegateClaimTtlMs = ttl;
+    const claimAt = now;
+    const timer = setTimeout(() => {
+      if (pane.delegateClaimAt !== claimAt) return;
+      pane.delegateClaimAt = 0;
+      pane.delegateClaimTimer = null;
+      this._emitPane(pane);
+    }, ttl);
+    timer.unref?.();
+    pane.delegateClaimTimer = timer;
+    this._emitPane(pane);
+    return true;
+  }
+
+  releaseDelegateClaim(paneId) {
+    const pane = this.panes.get(paneId);
+    if (!pane || !pane.delegateClaimAt) return false;
+    this._clearDelegateClaim(pane);
+    this._emitPane(pane);
+    return true;
+  }
+
   setInputLock(paneId, locked) {
     const pane = this.panes.get(paneId);
     if (!pane || pane.deleted) return null;
@@ -2604,6 +2675,8 @@ export class PaneManager extends EventEmitter {
     this._clearPendingIdle(pane);
     clearTimeout(pane.evalTimer);
     pane.evalTimer = null;
+    pane.evalAt = 0;
+    this._clearDelegateClaim(pane);
     clearTimeout(pane.headlessFlushTimer);
     pane.headlessFlushTimer = null;
     if (pane.autoRestartTimer) {
@@ -3005,9 +3078,18 @@ export class PaneManager extends EventEmitter {
   // ---------------------------------------------------------------- detection
 
   _scheduleEval(pane, delay = this.evalDebounceMs) {
-    if (pane.deleted || pane.evalTimer) return;
+    if (pane.deleted) return;
+    const ms = Math.max(0, Number(delay) || 0);
+    const dueAt = Date.now() + ms;
+    if (pane.evalTimer) {
+      if (dueAt >= pane.evalAt) return;
+      clearTimeout(pane.evalTimer);
+      pane.evalTimer = null;
+    }
+    pane.evalAt = dueAt;
     pane.evalTimer = setTimeout(() => {
       pane.evalTimer = null;
+      pane.evalAt = 0;
       if (pane.deleted) return;
       if (
         pane.headlessPending ||
@@ -3019,7 +3101,7 @@ export class PaneManager extends EventEmitter {
         return;
       }
       this._evaluatePane(pane);
-    }, Math.max(0, delay));
+    }, ms);
     pane.evalTimer.unref?.();
   }
 
@@ -3405,7 +3487,12 @@ export class PaneManager extends EventEmitter {
   }
 
   _setStatus(pane, status, source, rule, visible, message = null) {
-    if (pane.status !== status) pane.stateChangedAt = Date.now();
+    if (pane.status !== status) {
+      pane.stateChangedAt = Date.now();
+      // A delegation claim only lasts until the pane leaves idle; once the
+      // agent reports busy/blocked/exited the normal availability checks apply.
+      if (status !== 'idle') this._clearDelegateClaim(pane);
+    }
     pane.status = status;
     pane.statusSource = source;
     pane.statusRule = rule || null;
@@ -3533,6 +3620,7 @@ export class PaneManager extends EventEmitter {
             progress: pane.programStatus.progress,
             title: pane.programStatus.title || null,
             message: pane.programStatus.message || null,
+            updatedAt: pane.programStatus.receivedAt || 0,
           }
         : null,
       programStatusChildren: this._programStatusChildrenMeta(pane),
@@ -3548,6 +3636,7 @@ export class PaneManager extends EventEmitter {
       progress: pane.progress,
       stateChangedAt: pane.stateChangedAt,
       inputLocked: Boolean(pane.inputLocked),
+      delegatePending: this._delegateClaimPending(pane),
       mcpWarning: pane.mcpWarning || null,
       remote: pane.remote || null,
       shellProfileId: pane.shellProfile?.id || 'default',

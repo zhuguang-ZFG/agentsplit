@@ -50,6 +50,7 @@ import { handleGitApiRoute } from './routes-git.js';
 import { handleCheckpoints } from './checkpoints.js';
 import { handleTaskBoard } from './task-board.js';
 import { handleAgentComparison } from './agent-comparison.js';
+import { isAvailableAgent } from '../public/src/comparison-target.js';
 import { handleDelegationArchive } from './delegation-archive.js';
 import { handleRemoteWorkspaces } from './remote-workspaces.js';
 import { handleProjectBudgets } from './project-budgets.js';
@@ -2873,8 +2874,22 @@ export async function startServer(options = {}) {
               sendJson(res, 409, { error: '窗格输入已锁定', code: 'INPUT_LOCKED' });
               return;
             }
+            // Delegation writes must succeed only while the pane is still an
+            // available idle agent, and atomically claim it so concurrent
+            // callers cannot interleave prompts before the pane leaves idle.
+            if (body?.requireIdleAgent === true) {
+              if (!isAvailableAgent(meta)) {
+                sendJson(res, 409, { error: '窗格当前不可委派（忙碌、已锁定或已被其他委派占用）', code: 'PANE_NOT_READY' });
+                return;
+              }
+              if (!manager.claimIdleAgent(paneId, { ttlMs: body?.claimTtlMs })) {
+                sendJson(res, 409, { error: '窗格已被其他委派占用', code: 'PANE_BUSY' });
+                return;
+              }
+            }
             const payload = body?.submit === true && !data.endsWith('\r') ? `${data}\r` : data;
             if (!manager.write(paneId, payload)) {
+              if (body?.requireIdleAgent === true) manager.releaseDelegateClaim(paneId);
               sendJson(res, 409, { error: '窗格未接受输入', code: 'WRITE_FAILED' });
               return;
             }

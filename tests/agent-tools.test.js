@@ -8,7 +8,7 @@ import { PassThrough, Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/server.js';
 import { readWebSession, resolveAgentServer, writeWebSession } from '../src/agent-discovery.js';
-import { callTool, runMcpStdio } from '../src/agent-mcp.js';
+import { callTool, runMcpStdio, MCP_TOOLS } from '../src/agent-mcp.js';
 import { attentionEvent } from '../public/src/attention-event.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -232,7 +232,7 @@ test('delegate_prompt waits through the status debounce and returns final output
   assert.equal(result.pane.id, 'p1');
   const input = calls.find((call) => call.path === '/api/panes/p1/input');
   assert.equal(input.method, 'POST');
-  assert.deepEqual(input.body, { data: 'fix the failing test', submit: true });
+  assert.deepEqual(input.body, { data: 'fix the failing test', submit: true, requireIdleAgent: true, claimTtlMs: 6000 });
   // Discovery + initial read + three polls (idle debounce, working, working, idle).
   assert.equal(calls.filter((call) => call.path === '/api/state').length, 6);
   const screenCall = calls.find((call) => call.path === '/api/panes/p1/screen');
@@ -379,6 +379,96 @@ test('spawn_pane uses projectPath as the default working directory', async () =>
   };
   await callTool('spawn_pane', { adapterId: 'omp', projectPath: 'C:/repo', cwd: 'C:/other' }, { env: FAKE_MCP_ENV, fetchImpl: explicitFetch });
   assert.equal(explicit.find((call) => call.path === '/api/panes').body.cwd, 'C:/other');
+});
+
+test('wait_for_pane idle rejects OSC 7501 error panes and list_panes accepts done panes', async () => {
+  const programPane = (state, updatedAt) => fakeAgentPane({
+    status: 'idle',
+    statusSource: 'program-status',
+    statusMessage: state === 'error' ? 'boom' : null,
+    agent: { id: 'claude', name: 'Claude', source: 'program-status', via: 'osc7501' },
+    programStatus: { state, app: 'claude-code', kind: null, progress: null, title: null, message: state === 'error' ? 'boom' : 'finished', updatedAt },
+  });
+  const errorPane = programPane('error', 100);
+  const idleWait = await callTool('wait_for_pane', { paneId: 'p1', until: 'idle', timeoutMs: 0 }, {
+    env: FAKE_MCP_ENV, fetchImpl: scriptedAgentFetch([errorPane]).fetchImpl,
+  });
+  assert.equal(idleWait.matched, false);
+  assert.equal(idleWait.attention.kind, 'error');
+  const attentionWait = await callTool('wait_for_pane', { paneId: 'p1', until: 'attention', timeoutMs: 0 }, {
+    env: FAKE_MCP_ENV, fetchImpl: scriptedAgentFetch([errorPane]).fetchImpl,
+  });
+  assert.equal(attentionWait.matched, true);
+  assert.equal(attentionWait.attention.kind, 'error');
+
+  const donePane = programPane('done', 200);
+  const fetchDone = async (url) => {
+    const target = new URL(String(url));
+    if (target.pathname === '/api/state') return fakeJson({ panes: [donePane] });
+    return fakeJson({ error: 'not found' }, 404);
+  };
+  const listed = await callTool('list_panes', {}, { env: FAKE_MCP_ENV, fetchImpl: fetchDone });
+  assert.equal(listed.panes[0].status, 'idle');
+  assert.equal(listed.panes[0].programStatus.state, 'done');
+  assert.equal(listed.panes[0].idleAgent, true);
+
+  const errorListed = await callTool('list_panes', {}, {
+    env: FAKE_MCP_ENV,
+    fetchImpl: async (url) => {
+      const target = new URL(String(url));
+      if (target.pathname === '/api/state') return fakeJson({ panes: [errorPane] });
+      return fakeJson({ error: 'not found' }, 404);
+    },
+  });
+  assert.equal(errorListed.panes[0].idleAgent, false);
+});
+
+test('delegate_prompt accepts program-status done panes and detects a fresh done report', async () => {
+  const donePane = (updatedAt) => fakeAgentPane({
+    status: 'idle',
+    statusSource: 'program-status',
+    stateChangedAt: 10,
+    agent: { id: 'claude', name: 'Claude', source: 'program-status', via: 'osc7501' },
+    programStatus: { state: 'done', app: 'claude-code', kind: null, progress: null, title: null, message: 'finished', updatedAt },
+  });
+  const { fetchImpl, calls } = scriptedAgentFetch([donePane(100), donePane(100), donePane(200), donePane(200)]);
+  const result = await callTool('delegate_prompt', {
+    paneId: 'p1', prompt: 'follow up', timeoutMs: 2000, startTimeoutMs: 1000, pollMs: 100,
+  }, { env: FAKE_MCP_ENV, fetchImpl });
+  assert.equal(result.ok, true);
+  assert.equal(result.outcome, 'idle');
+  assert.equal(result.pane.programStatus.state, 'done');
+  const input = calls.find((call) => call.path === '/api/panes/p1/input');
+  assert.equal(input.body.requireIdleAgent, true);
+  assert.equal(input.body.claimTtlMs, 6000);
+  assert.equal(calls.at(-1).path, '/api/delegation-archive');
+  assert.equal(calls.at(-1).body.record.outcome, 'idle');
+});
+
+test('spawn_pane rejects unsupported remote/initialCommand combinations and oversized fields', async () => {
+  const spawnTool = MCP_TOOLS.find((tool) => tool.name === 'spawn_pane');
+  const calls = [];
+  const api = async (method, pathname, { body } = {}) => {
+    calls.push({ method, pathname, body });
+    return { pane: { id: 'p9' } };
+  };
+  for (const [args, code] of [
+    [{ adapterId: 'claude', remote: { kind: 'ssh', host: 'example.com' } }, 'REMOTE_REQUIRES_SHELL'],
+    [{ adapterId: 'shell', remote: { kind: 'ssh', host: 'example.com' }, initialCommand: 'ls' }, 'INITIAL_COMMAND_UNSUPPORTED'],
+    [{ adapterId: 'codex', initialCommand: 'npm test' }, 'INITIAL_COMMAND_UNSUPPORTED'],
+    [{ adapterId: 'shell', initialCommand: 'x'.repeat(2001) }, 'INVALID_ARGUMENTS'],
+    [{ adapterId: 'shell', title: 't'.repeat(81) }, 'INVALID_ARGUMENTS'],
+  ]) {
+    await assert.rejects(spawnTool.handler(args, { api }), (error) => error.code === code, JSON.stringify(args));
+  }
+  assert.equal(calls.length, 0, 'invalid spawn requests must be rejected before any HTTP call');
+  const ok = await spawnTool.handler({ adapterId: 'shell', cwd: 'C:/repo', title: 'ok' }, { api });
+  assert.equal(ok.pane.id, 'p9');
+  assert.deepEqual(calls[0], {
+    method: 'POST',
+    pathname: '/api/panes',
+    body: { adapterId: 'shell', cwd: 'C:/repo', title: 'ok' },
+  });
 });
 
 test('wait_for_pane requireChange ignores the initial state until the pane transitions', async () => {

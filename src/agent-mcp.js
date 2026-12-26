@@ -265,7 +265,10 @@ function paneMatches(pane, until) {
     case 'blocked':
       return Boolean(pane.running) && pane.status === 'blocked';
     case 'idle':
-      return Boolean(pane.running) && pane.status === 'idle';
+      // OSC 7501 maps error to status idle but exposes programStatus.state
+      // 'error'; that pane failed and must not satisfy an idle wait.
+      return Boolean(pane.running) && pane.status === 'idle' &&
+        !(pane.statusSource === 'program-status' && pane.programStatus?.state === 'error');
     case 'stopped':
       return !pane.running;
     case 'attention':
@@ -393,8 +396,8 @@ export const MCP_TOOLS = [
         adapterId: { type: 'string', description: 'Agent or shell adapter id (default "shell").' },
         cwd: { type: 'string', description: 'Working directory (absolute). Defaults to projectPath when omitted.' },
         projectPath: { type: 'string', description: 'Project directory to associate with the pane.' },
-        title: { type: 'string' },
-        initialCommand: { type: 'string', description: 'Command to run in the pane instead of the default adapter command.' },
+        title: { type: 'string', maxLength: 80 },
+        initialCommand: { type: 'string', maxLength: 2000, description: 'Command to run in a local shell pane instead of the default adapter command (shell only; not with remote).' },
         shellProfileId: { type: 'string' },
         remote: {
           type: 'object',
@@ -421,14 +424,27 @@ export const MCP_TOOLS = [
     handler: async (args, { api }) => {
       const body = {};
       for (const key of ['adapterId', 'cwd', 'projectPath', 'title', 'initialCommand', 'shellProfileId']) {
-        const value = optionalString(args, key, key === 'initialCommand' ? 4000 : 2048);
+        const value = optionalString(args, key, key === 'initialCommand' ? 2000 : 2048);
         if (value !== undefined) body[key] = value;
+      }
+      body.adapterId = body.adapterId || 'shell';
+      if (body.title !== undefined && body.title.trim().length > 80) {
+        throw toolError('title 超过 80 字符');
       }
       if (args?.remote !== undefined) {
         if (!args.remote || typeof args.remote !== 'object' || Array.isArray(args.remote)) {
           throw toolError('remote 必须是对象');
         }
+        if (body.adapterId !== 'shell') {
+          throw toolError('remote 仅支持 shell 窗格', 400, 'REMOTE_REQUIRES_SHELL');
+        }
+        if (body.initialCommand && body.initialCommand.trim()) {
+          throw toolError('远程窗格不支持 initialCommand', 400, 'INITIAL_COMMAND_UNSUPPORTED');
+        }
         body.remote = args.remote;
+      }
+      if (body.initialCommand && body.adapterId !== 'shell') {
+        throw toolError('仅 shell 窗格支持 initialCommand', 400, 'INITIAL_COMMAND_UNSUPPORTED');
       }
       if (!body.cwd && body.projectPath) body.cwd = body.projectPath;
       const cols = optionalInteger(args, 'cols', { min: 20, max: 400 });
@@ -535,8 +551,18 @@ export const MCP_TOOLS = [
         const budget = await api('GET', '/api/project-budgets/check', { query: { path: budgetPath } });
         if (budget?.exceeded && args?.overrideBudget !== true) throw budgetExceededError(budget);
       }
-      const initial = { status: pane.status, stateChangedAt: pane.stateChangedAt, running: pane.running, programState: pane.programStatus?.state || '' };
-      const sent = await api('POST', `/api/panes/${encodeURIComponent(paneId)}/input`, { body: { data: prompt, submit: true } });
+      const initial = {
+        status: pane.status,
+        stateChangedAt: pane.stateChangedAt,
+        running: pane.running,
+        programState: pane.programStatus?.state || '',
+        programUpdatedAt: pane.programStatus?.updatedAt ?? null,
+      };
+      // requireIdleAgent makes the server re-check the pane atomically and
+      // claim it before writing so a concurrent delegation cannot interleave.
+      const sent = await api('POST', `/api/panes/${encodeURIComponent(paneId)}/input`, {
+        body: { data: prompt, submit: true, requireIdleAgent: true, claimTtlMs: startTimeoutMs + 5000 },
+      });
       const started = Date.now();
       let outcome = 'timeout';
       let final = null;
@@ -563,12 +589,14 @@ export const MCP_TOOLS = [
           outcome = 'attention';
           break;
         }
-        const reportedDone = programState === 'done' && programState !== initial.programState;
+        const programUpdated = (next.programStatus?.updatedAt ?? null) !== initial.programUpdatedAt;
+        const reportedDone = programState === 'done' && (programState !== initial.programState || programUpdated);
         if (reportedDone) {
           outcome = 'idle';
           break;
         }
-        const changed = next.status !== initial.status || next.stateChangedAt !== initial.stateChangedAt || next.running !== initial.running;
+        const changed = next.status !== initial.status || next.stateChangedAt !== initial.stateChangedAt ||
+          next.running !== initial.running || programUpdated;
         if (changed) {
           if (next.status === 'idle') {
             outcome = 'idle';
@@ -585,7 +613,8 @@ export const MCP_TOOLS = [
         const limit = changed ? timeoutMs : Math.min(timeoutMs, startTimeoutMs);
         await delay(Math.max(50, Math.min(pollMs, limit - elapsedMs)), signal);
       }
-      const elapsedMs = Date.now() - started;
+      const finishedAt = Date.now();
+      const elapsedMs = finishedAt - started;
       const screen = final ? await api('GET', `/api/panes/${encodeURIComponent(paneId)}/screen`, { query: { lines } }) : null;
       const finalPane = screen?.pane || final;
       const result = {
@@ -609,7 +638,7 @@ export const MCP_TOOLS = [
             body: {
               projectPath: archiveProject,
               record: {
-                at: started,
+                at: finishedAt,
                 projectPath: archiveProject,
                 prompt,
                 outcome,

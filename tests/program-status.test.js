@@ -4,6 +4,7 @@ import { OscScanner } from '../src/osc.js';
 import { PROGRAM_STATUS_QUERY_REPLY, parseProgramStatus } from '../src/program-status.js';
 import { loadRuntime } from '../src/config.js';
 import { PaneManager } from '../src/pane-manager.js';
+import { isAvailableAgent } from '../public/src/comparison-target.js';
 
 const b64 = (text) => Buffer.from(text, 'utf8').toString('base64');
 
@@ -311,6 +312,90 @@ test('PaneManager applies OSC 7501 status above screen detection and clears on p
     manager._onData(pane, '\x1b]7501;state=clear\x07');
     assert.equal(await waitFor(() => pane.programStatus === null), true);
     assert.equal(await waitFor(() => pane.statusSource === 'shell'), true);
+  } finally {
+    manager.panes.clear();
+    manager.close();
+  }
+});
+
+test('PaneManager delegation claim blocks concurrent callers until the pane leaves idle', async () => {
+  const runtime = loadRuntime({ env: process.env });
+  const manager = new PaneManager({ runtime, processScan: false, herdrBridge: false, logger: { warn() {} } });
+  const pane = manager._newPaneRecord({
+    id: 'p1', title: 'Test', cwd: process.cwd(), cols: 80, rows: 24, requestedAdapterId: 'shell',
+  });
+  pane.running = true;
+  pane.rootPid = 4321;
+  pane.proc = { write() {}, kill() {} };
+  pane.term = {
+    cols: 80,
+    rows: 24,
+    write(data, callback) {
+      callback?.();
+    },
+    dispose() {},
+    registerMarker() {
+      return { line: 0, dispose() {} };
+    },
+    buffer: { active: { baseY: 0, length: 0, cursorX: 0 } },
+  };
+  manager.panes.set(pane.id, pane);
+  try {
+    manager._onData(pane, '\x1b]7501;state=idle:app=claude-code\x07');
+    assert.equal(await waitFor(() => pane.status === 'idle' && pane.identity.agentId === 'claude'), true);
+    const initial = manager._buildMeta(pane);
+    assert.equal(Number.isInteger(initial.programStatus.updatedAt) && initial.programStatus.updatedAt > 0, true);
+    assert.equal(isAvailableAgent(initial), true);
+    assert.equal(initial.delegatePending, false);
+
+    assert.equal(manager.claimIdleAgent('p1'), true);
+    const claimed = manager._buildMeta(pane);
+    assert.equal(claimed.delegatePending, true);
+    assert.equal(isAvailableAgent(claimed), false);
+    assert.equal(manager.claimIdleAgent('p1'), false, 'a claimed pane cannot be claimed again');
+
+    // Leaving idle releases the claim so the pane becomes targetable again.
+    manager._setStatus(pane, 'working', 'program-status', null, true);
+    assert.equal(manager._buildMeta(pane).delegatePending, false);
+    manager._setStatus(pane, 'idle', 'program-status', null, false);
+    assert.equal(isAvailableAgent(manager._buildMeta(pane)), true);
+
+    // An expired claim (pane never started working) also releases itself.
+    assert.equal(manager.claimIdleAgent('p1', { ttlMs: 100 }), true);
+    assert.equal(manager._buildMeta(pane).delegatePending, true);
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    assert.equal(manager._buildMeta(pane).delegatePending, false);
+    assert.equal(isAvailableAgent(manager._buildMeta(pane)), true);
+  } finally {
+    manager.panes.clear();
+    manager.close();
+  }
+});
+
+test('PaneManager._scheduleEval keeps the earliest pending evaluation', async () => {
+  const runtime = loadRuntime({ env: process.env });
+  const manager = new PaneManager({ runtime, processScan: false, herdrBridge: false, logger: { warn() {} } });
+  const pane = manager._newPaneRecord({
+    id: 'p1', title: 'Test', cwd: process.cwd(), cols: 80, rows: 24, requestedAdapterId: 'shell',
+  });
+  manager.panes.set(pane.id, pane);
+  const evaluated = [];
+  manager._evaluatePane = () => {
+    evaluated.push(Date.now());
+  };
+  try {
+    manager._scheduleEval(pane, 60);
+    const started = Date.now();
+    manager._scheduleEval(pane, 0);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(evaluated.length, 1);
+    assert.ok(evaluated[0] - started < 45, `immediate eval was delayed ${evaluated[0] - started}ms`);
+
+    // A later, longer request must not delay an already scheduled immediate eval.
+    manager._scheduleEval(pane, 0);
+    manager._scheduleEval(pane, 60);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(evaluated.length, 2);
   } finally {
     manager.panes.clear();
     manager.close();
