@@ -97,6 +97,57 @@ test('getReplay resets to the retained buffer when missed chunks were dropped', 
   }
 });
 
+test('getReplay resets clients whose seq is ahead of a restored-history stream', () => {
+  const runtime = loadRuntime({ env: process.env });
+  const manager = new PaneManager({
+    runtime,
+    processScan: false,
+    herdrBridge: false,
+    logger: { warn() {} },
+  });
+  try {
+    // Restored history starts at seq 1; a client reconnecting with a stale seq
+    // from before the restore must receive the restored output with reset:true.
+    manager.panes.set('restored', {
+      seq: 1,
+      restartSeq: null,
+      replay: [{ seq: 1, data: 'restored output' }],
+    });
+    assert.deepEqual(manager.getReplay('restored', 120), {
+      data: 'restored output',
+      seq: 1,
+      reset: true,
+      truncated: false,
+    });
+    // A trimmed ring (first retained chunk after seq 1) uses the reset snapshot path.
+    manager.panes.set('trimmed', {
+      seq: 5,
+      restartSeq: null,
+      replay: [
+        { seq: 3, data: 'c' },
+        { seq: 5, data: 'e' },
+      ],
+    });
+    assert.deepEqual(manager.getReplay('trimmed', 9), {
+      data: 'ce',
+      seq: 5,
+      reset: true,
+      truncated: true,
+    });
+    // A pane with no output yet resets a stale client cursor too.
+    manager.panes.set('empty', { seq: 0, restartSeq: null, replay: [] });
+    assert.deepEqual(manager.getReplay('empty', 4), {
+      data: '',
+      seq: 0,
+      reset: true,
+      truncated: false,
+    });
+  } finally {
+    manager.panes.clear();
+    manager.close();
+  }
+});
+
 test('getReplay treats a tail-sliced single chunk as truncated for lagging clients', () => {
   const runtime = loadRuntime({ env: process.env });
   const manager = new PaneManager({

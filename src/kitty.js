@@ -212,10 +212,23 @@ export class KittyGraphicsBridge {
     this._clearApc();
     this.discardApc = true;
     this.discardTail = discardTail;
+    let replied = false;
     const semi = payload.indexOf(';');
     if (semi !== -1) {
       const control = parseControl(payload.slice(0, semi));
-      if (control.i) this._reply(control, false, 'EFBIG:Image data too large', responses);
+      if (control.i) {
+        this._reply(control, false, 'EFBIG:Image data too large', responses);
+        replied = true;
+      }
+    }
+    // A multi-frame transfer (m=1) whose continuation crossed the pending cap
+    // must not survive: otherwise the next APC's data would be appended to the
+    // stale, truncated base64 and decoded as a corrupt image. Reply once with
+    // the transfer's own control id so the client stops waiting for a response.
+    if (this.transfer) {
+      const failed = this.transfer;
+      this.transfer = null;
+      if (!replied) this._reply(failed.controls, false, 'EFBIG:Image data too large', responses);
     }
   }
 

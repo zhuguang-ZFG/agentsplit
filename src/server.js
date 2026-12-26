@@ -3474,7 +3474,9 @@ export async function startServer(options = {}) {
         const bytes = Buffer.from(msg.text.slice(0, 96 * 1024), 'utf8');
         if (bytes.length > 72 * 1024) return;
         const encoded = bytes.toString('base64');
-        manager.write(msg.paneId, `\x1b]52;${selection};${encoded}\x1b\\`);
+        if (!manager.write(msg.paneId, `\x1b]52;${selection};${encoded}\x1b\\`)) {
+          send({ type: 'input-rejected', paneId: msg.paneId, locked: manager.isInputLocked?.(msg.paneId) === true });
+        }
         return;
       }
       if (msg.type === 'resize') {

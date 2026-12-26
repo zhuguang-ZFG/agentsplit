@@ -390,6 +390,38 @@ model = "old-model" # previous model
   }
 });
 
+test('configureEmbitProject fills missing model defaults on an existing embit-default section', () => {
+  const partial = `telemetry = false
+default_model = "embit-default"
+
+[providers.embit]
+type = "openai"
+base_url = "https://old.example/v1"
+api_key_env = "EMBIT_API_KEY"
+
+[models.embit-default]
+provider = "embit"
+model = "old-model"
+`;
+  const ctx = setupProject(partial);
+  try {
+    configureEmbitProject({
+      agentExecutable: ctx.executable,
+      cwd: ctx.project,
+      env: ctx.env,
+      model: 'deepseek/deepseek-chat',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+    });
+    const text = fs.readFileSync(ctx.configFile, 'utf8');
+    assert.equal(text.match(/^\[models\.embit-default\]/gm)?.length, 1);
+    assert.match(text, /^max_context_size = 131072$/m);
+    assert.match(text, /^capabilities = \["tool_use"\]$/m);
+    assert.match(text, /model = "deepseek\/deepseek-chat"/);
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
 test('configureEmbitProject adds model sections to an initialized config that had no model', () => {
   const ctx = setupProject(`telemetry = false\n\n[[permission.rules]]\ndecision = "allow"\npattern = "x"\n`);
   try {

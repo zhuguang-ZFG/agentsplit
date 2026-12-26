@@ -179,6 +179,27 @@ test('Kitty bridge drops oversized unterminated APC payloads instead of leaking 
   assert.deepEqual(bridge.push('next\x1b[31mred\x1b[0m').data, 'next\x1b[31mred\x1b[0m');
 });
 
+test('Kitty bridge resets a stale multi-frame transfer abandoned for oversized APC payloads', () => {
+  const bridge = new KittyGraphicsBridge({ maxPayloadBase64: 500, maxApcPending: 200 });
+  // First frame starts an m=1 transfer.
+  const start = bridge.push('\x1b_Gf=100,a=T,i=77,m=1;AAAA\x1b\\');
+  assert.deepEqual(start.responses, []);
+  assert.ok(bridge.transfer);
+  // A continuation frame streams past maxApcPending before its terminator.
+  const oversized = bridge.push(`\x1b_Gm=1;${'B'.repeat(250)}`);
+  assert.ok(oversized.responses.some((item) => /EFBIG/.test(item) && item.includes('i=77')));
+  assert.equal(bridge.transfer, null);
+  // The discarded remainder must not leak into output.
+  const tail = bridge.push('CCCC\x1b\\');
+  assert.equal(tail.data, '');
+  // The next image starts clean instead of appending to the stale transfer.
+  const png = encodePng(1, 1, Buffer.from([9, 8, 7, 255]), 4);
+  const b64 = png.toString('base64');
+  const next = bridge.push(`\x1b_Gf=100,a=T,i=78;${b64}\x1b\\`);
+  assert.equal(parseIip(next.data).png.equals(png), true);
+  assert.deepEqual(next.responses, ['\x1b_Gi=78;OK\x1b\\']);
+});
+
 test('Kitty bridge rejects unsupported transports/formats and preserves unrelated output', () => {
   const bridge = new KittyGraphicsBridge();
   const unsupported = bridge.push('\x1b_Gi=5,t=f,a=T;L3RtcC9pbWFnZS5wbmc=\x1b\\');

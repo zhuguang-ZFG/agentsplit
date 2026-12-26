@@ -264,13 +264,31 @@ export async function listComparisonRecords(filePath, projectPath, { limit = MAX
   };
 }
 
-/** Replace a project's history with the newest sanitized rounds. Empty input clears the project. */
-export async function saveComparisonRecords(filePath, projectPath, records, { log, now = Date.now() } = {}) {
+/**
+ * Replace a project's history with the newest sanitized rounds. Empty input clears the project.
+ * When `expectedRevision` is supplied the write only applies if the archive
+ * revision still matches, so concurrent writers get 409 ARCHIVE_REVISION
+ * instead of silently overwriting each other's rounds.
+ */
+export async function saveComparisonRecords(filePath, projectPath, records, { log, now = Date.now(), expectedRevision } = {}) {
   const cleanPath = requireProjectPath(projectPath);
   if (!Array.isArray(records)) throw httpError(400, '对比记录必须是数组', 'INVALID_RECORDS');
+  const hasExpected = expectedRevision !== undefined && expectedRevision !== null;
+  if (hasExpected && (!Number.isInteger(expectedRevision) || expectedRevision < 0)) {
+    throw httpError(400, '对比归档 revision 无效', 'INVALID_REVISION');
+  }
   const key = comparisonArchiveKey(cleanPath);
   return serializeFileMutation(filePath, async () => {
     const archive = await readArchiveFile(filePath, { log });
+    if (hasExpected && archive.revision !== expectedRevision) {
+      const error = httpError(
+        409,
+        `对比归档已被其他窗口更新（当前 revision ${archive.revision}），请重新加载后再保存`,
+        'ARCHIVE_REVISION',
+      );
+      error.revision = archive.revision;
+      throw error;
+    }
     const sanitized = sanitizeComparisonRecords(records, { now });
     const dropped = records.length - sanitized.length;
     if (sanitized.length) archive.projects[key] = { projectPath: cleanPath, records: sanitized };

@@ -2194,6 +2194,14 @@ test('clipboard-read broadcasts and clipboard-reply writes OSC 52 responses to t
     await wait(120);
     assert.equal(writes.length, 2);
     assert.equal(writes[1].data, '\x1b]52;c;\x1b\\');
+
+    // A rejected write (locked or stopped pane) reports input-rejected instead of failing silently.
+    handle.manager.write = () => false;
+    ws.send(JSON.stringify({ type: 'clipboard-reply', paneId: 'p1', selection: 'c', text: 'blocked' }));
+    await wait(120);
+    const rejected = inbox.filter((message) => message.type === 'input-rejected' && message.paneId === 'p1');
+    assert.ok(rejected.length >= 1);
+    assert.equal(typeof rejected.at(-1).locked, 'boolean');
     ws.close();
   } finally {
     await handle?.close();

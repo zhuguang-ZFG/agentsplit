@@ -107,13 +107,13 @@ export function writeFileAtomicSync(filePath, content, { encoding = 'utf8', mode
 }
 
 /** Write a file through a unique temp file and a retrying atomic rename. */
-export async function writeFileAtomic(filePath, content, { encoding = 'utf8' } = {}) {
-  const previousMode = await existingFileMode(filePath);
+export async function writeFileAtomic(filePath, content, { encoding = 'utf8', mode } = {}) {
+  const previousMode = mode === undefined ? await existingFileMode(filePath) : undefined;
   const dir = path.dirname(filePath);
   await fsp.mkdir(dir, { recursive: true });
   const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
-    await fsp.writeFile(tmp, content, encoding);
+    await fsp.writeFile(tmp, content, mode !== undefined ? { encoding, mode } : encoding);
     if (previousMode !== undefined) await fsp.chmod(tmp, previousMode);
     await renameWithRetry(tmp, filePath);
   } catch (err) {

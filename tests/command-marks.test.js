@@ -22,7 +22,7 @@ async function waitFor(predicate, timeoutMs = 1500) {
 
 function createManager(options = {}) {
   return new PaneManager({
-    runtime: { catalog: { byId: new Map(), index: [] } },
+    runtime: { catalog: { adapters: [], byId: new Map(), index: [] } },
     processSampler: {
       onSnapshot: null,
       enabled: false,
@@ -163,6 +163,54 @@ test('PaneManager tracks OSC 133 headers and includes marks in replay snapshots'
     assert.equal(replay.commandMarks[0].command, 'npm test');
     assert.equal(replay.commandMarks[0].line, manager._commandMarkEntryLine(mark));
     assert.equal(replay.commandMarks[0].endLine, manager._commandMarkEndLine(mark));
+  } finally {
+    manager.panes.clear();
+    manager.close();
+    term.dispose();
+  }
+});
+
+test('PaneManager retires an active command mark when a new prompt arrives without OSC 133 D', async () => {
+  const manager = createManager();
+  const term = new HeadlessTerminal({ cols: 40, rows: 6, scrollback: 50, allowProposedApi: true });
+  const pane = manager._newPaneRecord({
+    id: 'p1',
+    title: 'marks',
+    cwd: process.cwd(),
+    cols: 40,
+    rows: 6,
+    requestedAdapterId: 'shell',
+  });
+  pane.term = term;
+  pane.proc = { write() {}, kill() {} };
+  pane.running = true;
+  manager.panes.set(pane.id, pane);
+  try {
+    manager._onData(pane, '\r\n\x1b]133;A\x07PS> \x1b]133;B\x07sleep 100\r\n\x1b]133;C\x07');
+    await sleep(20);
+    const first = pane.activeCommandMark;
+    assert.ok(first);
+    assert.equal(first.command, 'sleep 100');
+    // No `D` between commands (e.g. Ctrl+C then a new prompt): the running mark
+    // must be retired into history instead of being overwritten and leaked.
+    manager._onData(pane, '^C\r\n\x1b]133;A\x07PS> \x1b]133;B\x07echo ok\r\n\x1b]133;C\x07');
+    await sleep(20);
+    assert.equal(pane.commandMarks.includes(first), true);
+    assert.equal(first.running, false);
+    assert.ok(first.endedAt > 0);
+    assert.ok(pane.activeCommandMark);
+    assert.notEqual(pane.activeCommandMark, first);
+    assert.equal(pane.activeCommandMark.command, 'echo ok');
+    // A duplicate `C` for the same pending entry must not retire it.
+    const second = pane.activeCommandMark;
+    manager._onData(pane, '\x1b]133;C\x07');
+    await sleep(20);
+    assert.equal(pane.activeCommandMark, second);
+    assert.equal(pane.commandMarks.length, 1);
+    manager._onData(pane, '\x1b]133;D;0\x07PS> ');
+    await sleep(20);
+    assert.equal(pane.commandMarks.length, 2);
+    assert.equal(pane.activeCommandMark, null);
   } finally {
     manager.panes.clear();
     manager.close();

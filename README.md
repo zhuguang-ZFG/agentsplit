@@ -580,7 +580,7 @@ flowchart LR
 | `GET` | `/api/omp/status?path=` / `/api/pi/status?path=` | Oh My Pi / Pi 就绪检查：版本、配置目录/Profile、工程配置、模型角色/默认思考等级/主题、Provider、扩展/MCP/LSP/技能/Agents/hooks、状态通道模式、Herdr/AgentSplit 扩展、凭据数量（Pi）、是否主目录 |
 | `GET` / `POST` / `DELETE` | `/api/remote-workspaces` | 远程开发工作区：`GET` 列表；`POST` `{ name?, remote: { kind: "ssh", host, user?, port?, identityFile?, cwd? } | { kind: "docker", container, shell?, user?, workdir? } }` 保存/更新；`DELETE ?id=` 或 `/api/remote-workspaces/:id` 删除；保存在 `<AGENTSPLIT_HOME>/remote-workspaces.json` |
 | `GET` / `PUT` / `DELETE` | `/api/project-budgets`，`GET /api/project-budgets/check?path=` | 工程每日/每月 USD 预算：`GET` 读取，`PUT` `{ projectPath, dayLimitUsd, monthLimitUsd }` 保存（0 或空关闭），`DELETE ?path=` 清除，`check` 返回当前用量是否达到 80% / 100% 或超出；调度、对比、委派在 100% 时返回 `409 BUDGET_EXCEEDED`，仅操作者设置 `AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1` 时 `overrideBudget: true` 才被接受（否则 `409 BUDGET_OVERRIDE_FORBIDDEN`） |
-| `GET` / `PUT` / `DELETE` | `/api/agent-comparison/archive?projectPath=` | 并行 Agent 对比轮次持久化（每工程最近 8 轮，单条 ≤128 KiB，输出上限 20k，损坏文件自动隔离） |
+| `GET` / `PUT` / `DELETE` | `/api/agent-comparison/archive?projectPath=` | 并行 Agent 对比轮次持久化（每工程最近 8 轮，单条 ≤128 KiB，输出上限 20k，损坏文件自动隔离）；`PUT/POST` 可带 `revision` 乐观锁，并发写入过期时返回 `409 ARCHIVE_REVISION` 与当前 `revision`，界面会自动重载合并并重试一次 |
 | `GET` / `POST` / `DELETE` | `/api/delegation-archive?projectPath=` | `delegate_prompt` 结果自动归档（每工程 ≤100 条、全局 ≤500 条，输出上限 20k，损坏隔离） |
 | `GET` / `POST` | `/api/webhook/outbox` | Webhook 持久化重试队列：`GET` 查看；`POST { action: "drain" | "retry" | "purge-dead", id? }` 立即重试、复活单条或清理 dead-letter；队列不保存 URL/令牌 |
 | `POST` | `/api/git/worktrees/prune` | `{ path, dryRun? }`：清理目标目录已不存在的 Git worktree 管理记录；保留现有 worktree、分支与锁定项 |

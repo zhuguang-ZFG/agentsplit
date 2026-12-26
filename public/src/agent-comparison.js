@@ -95,6 +95,7 @@ export function openAgentComparison(ctx, brief = '') {
   let timer, active;
   let sending = false;
   let archiveTimer = null;
+  let archiveRevision = null;
   let persistArchive = () => {};
   ctx.openModal({ html, onBeforeClose: () => !sending, onClose() {
     clearInterval(timer);
@@ -125,16 +126,55 @@ export function openAgentComparison(ctx, brief = '') {
         })),
       }));
     }
+    function mergeArchived(archived) {
+      // Keep newer local rounds whose archive write may still be in flight;
+      // archived copies only fill gaps and never overwrite live local state.
+      const merged = [...records];
+      for (const record of archived) {
+        if (merged.some((item) => item.id === record.id)) continue;
+        for (const item of record.panes || []) item.stopped ||= record.updatedAt || record.at || Date.now();
+        merged.push(record);
+      }
+      merged.sort((a, b) => (b.at || 0) - (a.at || 0) || (b.updatedAt || 0) - (a.updatedAt || 0));
+      records.length = 0;
+      for (const record of merged.slice(0, MAX_HISTORY)) records.push(record);
+      comparisons.set(key, records);
+    }
+    async function reloadArchive() {
+      const latest = await ctx.apiFetch(`/api/agent-comparison/archive?projectPath=${encodeURIComponent(ctx.projectPath)}&limit=${MAX_HISTORY}`);
+      if (Number.isInteger(latest?.revision)) archiveRevision = latest.revision;
+      if (Array.isArray(latest?.records)) {
+        mergeArchived(latest.records);
+        renderHistory();
+      }
+    }
     persistArchive = () => {
       clearTimeout(archiveTimer);
       archiveTimer = null;
       const projectPath = ctx.projectPath;
-      const payload = archivePayload();
       return queueArchiveWrite(key, async () => {
-        try {
-          await ctx.apiFetch('/api/agent-comparison/archive', { method: 'PUT', body: { projectPath, records: payload } });
-        } catch (error) {
-          if (modal.isConnected && ctx.isCurrentProject()) status.textContent = `对比记录未能写入归档：${error.message}`;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const body = { projectPath, records: archivePayload() };
+          if (Number.isInteger(archiveRevision)) body.revision = archiveRevision;
+          try {
+            const saved = await ctx.apiFetch('/api/agent-comparison/archive', { method: 'PUT', body });
+            if (Number.isInteger(saved?.revision)) archiveRevision = saved.revision;
+            return;
+          } catch (error) {
+            if (error.status === 409 && error.code === 'ARCHIVE_REVISION' && attempt === 0) {
+              // Another window saved first: merge its rounds into ours, then
+              // retry once against the fresh revision.
+              try {
+                await reloadArchive();
+                continue;
+              } catch (reloadError) {
+                if (modal.isConnected && ctx.isCurrentProject()) status.textContent = `对比记录未能写入归档：${reloadError.message}`;
+                return;
+              }
+            }
+            if (modal.isConnected && ctx.isCurrentProject()) status.textContent = `对比记录未能写入归档：${error.message}`;
+            return;
+          }
         }
       });
     };
@@ -149,7 +189,8 @@ export function openAgentComparison(ctx, brief = '') {
       const projectPath = ctx.projectPath;
       return queueArchiveWrite(key, async () => {
         try {
-          await ctx.apiFetch(`/api/agent-comparison/archive?projectPath=${encodeURIComponent(projectPath)}`, { method: 'DELETE' });
+          const result = await ctx.apiFetch(`/api/agent-comparison/archive?projectPath=${encodeURIComponent(projectPath)}`, { method: 'DELETE' });
+          if (Number.isInteger(result?.revision)) archiveRevision = result.revision;
         } catch (error) {
           if (modal.isConnected && ctx.isCurrentProject()) status.textContent = `未能清除对比归档：${error.message}`;
         }
@@ -187,21 +228,11 @@ export function openAgentComparison(ctx, brief = '') {
     async function loadArchive() {
       try {
         const data = await ctx.apiFetch(`/api/agent-comparison/archive?projectPath=${encodeURIComponent(ctx.projectPath)}&limit=${MAX_HISTORY}`);
+        if (Number.isInteger(data?.revision)) archiveRevision = data.revision;
         if (!modal.isConnected || !ctx.isCurrentProject() || active || sending) return;
         const archived = Array.isArray(data?.records) ? data.records : [];
         if (!archived.length) return;
-        // Keep newer local rounds whose archive write may still be in flight;
-        // archived copies only fill gaps and never overwrite live local state.
-        const merged = [...records];
-        for (const record of archived) {
-          if (merged.some((item) => item.id === record.id)) continue;
-          for (const item of record.panes || []) item.stopped ||= record.updatedAt || record.at || Date.now();
-          merged.push(record);
-        }
-        merged.sort((a, b) => (b.at || 0) - (a.at || 0) || (b.updatedAt || 0) - (a.updatedAt || 0));
-        records.length = 0;
-        for (const record of merged.slice(0, MAX_HISTORY)) records.push(record);
-        comparisons.set(key, records);
+        mergeArchived(archived);
         renderHistory();
       } catch (error) {
         if (modal.isConnected && ctx.isCurrentProject()) status.textContent = `读取对比归档失败，使用当前窗口记录：${error.message}`;

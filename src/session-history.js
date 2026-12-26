@@ -4,6 +4,7 @@ import os from 'node:os';
 import { readClaudeSessions, readCodexHistory, claudeConfigDir, codexHomeDir } from './agent-sessions.js';
 import { parseSessionUsage } from './session-usage.js';
 import { collectOpenCodeUsage, usageCoverage } from './opencode-usage.js';
+import { writeFileAtomic } from './file-store.js';
 import {
   createUsageIndex,
   createUsageSeenProbe,
@@ -80,10 +81,8 @@ async function loadMetadata(configDir) {
 }
 async function saveMetadata(configDir, value) {
   await fs.mkdir(configDir, { recursive: true });
-  const file = metadataFile(configDir);
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(temp, JSON.stringify(value), { mode: 0o600 });
-  await fs.rename(temp, file);
+  // Atomic temp + retrying rename (Windows EPERM/EBUSY), with 0600 permissions.
+  await writeFileAtomic(metadataFile(configDir), JSON.stringify(value), { mode: 0o600 });
 }
 async function updateMetadata(configDir, key, patch) {
   const previous = metadataQueues.get(configDir) || Promise.resolve();

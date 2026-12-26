@@ -2385,7 +2385,15 @@ export class PaneManager extends EventEmitter {
     if (crossedRestart && !replay.length) {
       return { data: '', seq, reset: true, truncated: false };
     }
-    if (!crossedRestart && after >= seq) return { data: '', seq, reset: false, truncated: false };
+    if (!crossedRestart && after === seq) return { data: '', seq, reset: false, truncated: false };
+    if (!crossedRestart && after > seq) {
+      // The client cursor is ahead of this stream: the pane's history was
+      // restored with a fresh sequence (or the pane was recreated). Its screen
+      // cannot be trusted, so reset and replay whatever the server retains.
+      const first = replay[0];
+      if (first && (first.sliced || Number(first.seq) > 1)) return truncatedReplay();
+      return { data: replayData(), seq, reset: true, truncated: false };
+    }
     const first = replay[0];
     const truncated = Boolean(
       first && (after + 1 < first.seq || (first.sliced && after < first.seq) || crossedRestart),
@@ -2761,6 +2769,33 @@ export class PaneManager extends EventEmitter {
     }
   }
 
+  /**
+   * Close an in-flight command mark that never received its OSC 133 D (for
+   * example the shell printed a new prompt after an interrupted command).
+   * Keeps its end line unknown and moves it into the bounded history instead
+   * of overwriting it on the next command start.
+   */
+  _retireActiveCommandMark(pane, now) {
+    const active = pane.activeCommandMark;
+    if (!active) return;
+    pane.activeCommandMark = null;
+    if (pane.pendingCommandMark === active) pane.pendingCommandMark = null;
+    if (!active.running) {
+      this._disposeCommandMarkEntry(active);
+      return;
+    }
+    active.running = false;
+    active.endedAt = now;
+    active.durationMs = active.startedAt > 0 ? Math.max(0, now - active.startedAt) : null;
+    if (!pane.commandMarks.includes(active)) {
+      pane.commandMarks.push(active);
+      while (pane.commandMarks.length > 100) {
+        this._disposeCommandMarkEntry(pane.commandMarks.shift());
+      }
+    }
+    pane.lastCommandMark = active;
+  }
+
   _resetCommandMarks(pane) {
     if (!pane) return;
     for (const entry of pane.commandMarks || []) this._disposeCommandMarkEntry(entry);
@@ -2826,6 +2861,7 @@ export class PaneManager extends EventEmitter {
     try {
       if (type === 'A') {
         this._clearTransientProgramStatus(pane);
+        this._retireActiveCommandMark(pane, now);
         if (pane.pendingCommandMark && !pane.pendingCommandMark.running) {
           this._disposeCommandMarkEntry(pane.pendingCommandMark);
         }
@@ -2851,6 +2887,9 @@ export class PaneManager extends EventEmitter {
       }
       if (type === 'C') {
         const entry = pane.pendingCommandMark || (pane.pendingCommandMark = this._createCommandMarkEntry(pane));
+        if (pane.activeCommandMark && pane.activeCommandMark !== entry) {
+          this._retireActiveCommandMark(pane, now);
+        }
         if (!entry.promptMarker && entry.promptFallbackLine < 0) {
           entry.promptAt = entry.promptAt || now;
           this._registerCommandMarkMarker(pane, entry, 'promptMarker', 'promptFallbackLine');

@@ -165,6 +165,49 @@ test('PUT saves sanitized records and GET returns them newest first', async () =
   }
 });
 
+test('PUT with a stale revision returns 409 ARCHIVE_REVISION and preserves newer rounds', async () => {
+  const root = tempRoot('revision');
+  const configDir = path.join(root, 'config');
+  const projectPath = path.join(root, 'project');
+  try {
+    const request = makeRequest({ configDir });
+    let response = await request(archiveUrl(projectPath), 'GET');
+    assert.equal(response.status, 200);
+    assert.equal(response.data.revision, 0);
+
+    response = await request(archiveUrl(projectPath), 'PUT', {
+      projectPath, revision: 0, records: [record('first writer', 1000)],
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.data.revision, 1);
+
+    // Second window still holds revision 0 (its pre-save snapshot).
+    const staleRecords = [record('first writer', 1000), record('second writer', 2000)];
+    response = await request(archiveUrl(projectPath), 'PUT', {
+      projectPath, revision: 0, records: staleRecords,
+    });
+    assert.equal(response.status, 409);
+    assert.equal(response.data.code, 'ARCHIVE_REVISION');
+    assert.equal(response.data.revision, 1);
+    response = await request(archiveUrl(projectPath), 'GET');
+    assert.deepEqual(response.data.records.map((item) => item.prompt), ['first writer']);
+
+    // Retrying with the fresh revision merges both writers' rounds.
+    response = await request(archiveUrl(projectPath), 'PUT', {
+      projectPath, revision: 1, records: staleRecords,
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.data.revision, 2);
+    assert.deepEqual(response.data.records.map((item) => item.prompt), ['second writer', 'first writer']);
+
+    response = await request(archiveUrl(projectPath), 'PUT', { projectPath, revision: 'bad', records: [] });
+    assert.equal(response.status, 400);
+    assert.equal(response.data.code, 'INVALID_REVISION');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('keeps only the newest 8 rounds per project', async () => {
   const root = tempRoot('limit');
   const configDir = path.join(root, 'config');

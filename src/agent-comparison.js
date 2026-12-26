@@ -26,7 +26,10 @@ async function handleComparisonArchive({ method, url, req, res, configDir, readJ
     }
     if (method === 'PUT' || method === 'POST') {
       const body = (await readJsonBody(req)) || {};
-      sendJson(res, 200, await saveComparisonRecords(filePath, body.projectPath, body.records, { log }));
+      sendJson(res, 200, await saveComparisonRecords(filePath, body.projectPath, body.records, {
+        log,
+        expectedRevision: body.revision,
+      }));
       return true;
     }
     if (method === 'DELETE') {
@@ -36,7 +39,9 @@ async function handleComparisonArchive({ method, url, req, res, configDir, readJ
     }
     sendJson(res, 405, { error: '仅支持 GET、PUT、POST 或 DELETE' });
   } catch (error) {
-    sendJson(res, Number(error?.status) || 500, { error: error?.message || '对比归档操作失败', code: error?.code });
+    const payload = { error: error?.message || '对比归档操作失败', code: error?.code };
+    if (Number.isInteger(error?.revision)) payload.revision = error.revision;
+    sendJson(res, Number(error?.status) || 500, payload);
   }
   return true;
 }

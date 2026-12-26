@@ -294,6 +294,8 @@ export function readEmbitSessions(agentExecutable, cwd, env = process.env, { lim
   } catch {
     return [];
   }
+  // Anti-symlink/hardlink guard: reflink copies keep nlink 1, while a hardlinked
+  // index could expose another file's contents, so only singly-linked files pass.
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 4 * 1024 * 1024) return [];
   const maxRead = 512 * 1024;
   let text = '';
@@ -377,6 +379,8 @@ export async function readEmbitSessionsAsync(agentExecutable, cwd, env = process
   } catch {
     return [];
   }
+  // Anti-symlink/hardlink guard: reflink copies keep nlink 1, while a hardlinked
+  // index could expose another file's contents, so only singly-linked files pass.
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 4 * 1024 * 1024) return [];
   const maxRead = 512 * 1024;
   let text = '';
@@ -957,8 +961,9 @@ function upsertTomlSection(text, section, pairs, extraPairs = []) {
       break;
     }
   }
+  const keyPattern = (key) => new RegExp(`^\\s*${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*=`);
   for (const [key, value] of pairs) {
-    const keyRe = new RegExp(`^\\s*${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*=`);
+    const keyRe = keyPattern(key);
     let replaced = false;
     for (let i = headerIndex + 1; i < end; i++) {
       if (keyRe.test(lines[i])) {
@@ -969,6 +974,22 @@ function upsertTomlSection(text, section, pairs, extraPairs = []) {
       }
     }
     if (!replaced) {
+      lines.splice(end, 0, `${key} = ${value}`);
+      end++;
+    }
+  }
+  // Extra pairs are defaults for an existing section: add them only when the
+  // key is absent so user-customized values (e.g. max_context_size) survive.
+  for (const [key, value] of extraPairs) {
+    const keyRe = keyPattern(key);
+    let present = false;
+    for (let i = headerIndex + 1; i < end; i++) {
+      if (keyRe.test(lines[i])) {
+        present = true;
+        break;
+      }
+    }
+    if (!present) {
       lines.splice(end, 0, `${key} = ${value}`);
       end++;
     }
