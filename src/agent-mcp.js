@@ -13,6 +13,7 @@ import { attentionEvent } from '../public/src/attention-event.js';
 import { comparisonTarget, isAvailableAgent } from '../public/src/comparison-target.js';
 import { activeTaskHandoffPrefix } from './agents/delegation-handoff.js';
 import { waitForSpawnedAgentReady } from './agent-pane-readiness.js';
+import { budgetIndeterminateMessage } from './project-budgets.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const VERSION = JSON.parse(fs.readFileSync(path.resolve(MODULE_DIR, '../package.json'), 'utf8')).version;
@@ -612,8 +613,8 @@ const BASE_MCP_TOOLS = [
       const budgetPath = pane.projectPath || pane.cwd || '';
       if (budgetPath) {
         const budget = await api('GET', '/api/project-budgets/check', { query: { path: budgetPath } });
-        if (budget?.exceeded) {
-          if (args?.overrideBudget !== true) throw budgetExceededError(budget);
+        if (budget?.exceeded || budget?.indeterminate) {
+          if (args?.overrideBudget !== true) throw (budget.exceeded ? budgetExceededError(budget) : toolError(budgetIndeterminateMessage(budget), 409, 'BUDGET_INDETERMINATE'));
           if (!budgetOverrideEnabled(env)) throw budgetOverrideForbiddenError();
         }
       }

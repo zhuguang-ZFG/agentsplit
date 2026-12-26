@@ -157,10 +157,31 @@ export function createDaemonManager({ ROOT, appBuildId, resolveStartupCwd }) {
       }
       if (child && child.exitCode !== null && child.exitCode !== undefined) break;
     }
-    const bad = readDaemonInfo(infoFile);
+    const late = readDaemonInfo(infoFile);
+    if (late && daemonMatchesApp(late, expectedApp) && (await checkDaemonHealth(late, { timeoutMs: 800 }))) {
+      return late;
+    }
+    const bad = late;
     if (bad && !(await checkDaemonHealth(bad, { timeoutMs: 500 }))) {
       if (isProcessAlive(bad.pid)) await terminateDaemonPid(bad.pid);
       clearDaemonInfo(infoFile);
+    }
+    // Reap the detached child we spawned when it missed the readiness
+    // deadline: otherwise it can finish starting and publish daemon.json after
+    // the desktop already fell back to an in-process server.
+    const childPid = Number(child?.pid);
+    if (Number.isInteger(childPid) && childPid > 0 && isProcessAlive(childPid)) {
+      if (!(await terminateDaemonPid(childPid))) {
+        try { child?.kill?.('SIGTERM'); } catch { /* already gone */ }
+      }
+      const reapDeadline = Date.now() + 1500;
+      while (isProcessAlive(childPid) && Date.now() < reapDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      if (isProcessAlive(childPid)) {
+        try { child?.kill?.('SIGKILL'); } catch { /* already gone */ }
+      }
+      clearDaemonInfo(infoFile, childPid);
     }
     return null;
   }

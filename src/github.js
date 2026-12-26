@@ -588,8 +588,8 @@ function sanitizeRemoteUrl(raw) {
   const value = String(raw || '').trim();
   if (!value) return '';
   if (!value.includes('://')) {
-    const scp = /^([^@\s]+@[^:\s]+:)(.*)$/.exec(value);
-    return scp ? `${scp[1]}${scp[2].split(/[?#]/)[0]}` : value;
+    const scp = /^([^@\s]+)@([^:\s]+:)(.*)$/.exec(value);
+    return scp ? `${/^(?:git|ssh|hg)$/i.test(scp[1]) ? `${scp[1]}@` : ''}${scp[2]}${scp[3].split(/[?#]/)[0]}` : value;
   }
   try {
     const url = new URL(value);

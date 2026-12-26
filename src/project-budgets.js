@@ -164,9 +164,19 @@ export function evaluateBudgetStatus(budget, usage) {
   if (budget?.dayLimitUsd) periods.push(periodStatus('今日', budget.dayLimitUsd, budgetPeriodSpent(usage, { month: false, today })));
   if (budget?.monthLimitUsd) periods.push(periodStatus('本月', budget.monthLimitUsd, budgetPeriodSpent(usage, { month: true, today })));
   const level = periods.reduce((max, item) => Math.max(max, item.level), 0);
+  // Usage coverage that may hide spend makes a below-limit result indeterminate
+  // rather than an all-clear.
+  const coverageIncomplete = Boolean(usage) && (
+    usage.limited === true
+    || (Number(usage.truncated) || 0) > 0
+    || (Number(usage.unreadable) || 0) > 0
+    || usage.incomplete === true
+  );
   return {
     enabled: periods.length > 0,
     exceeded: periods.some((item) => item.exceeded),
+    coverageIncomplete,
+    indeterminate: coverageIncomplete && periods.length > 0 && !periods.some((item) => item.exceeded),
     warning: level >= 80,
     level,
     today,
@@ -256,6 +266,16 @@ export async function checkProjectBudget({ configDir, projectPath, env = process
   return { projectPath: target, budget: publicBudget(stored), ...evaluateBudgetStatus(stored, usage) };
 }
 
+export function budgetIndeterminateMessage(status) {
+  const usage = status?.usage || {};
+  const reasons = [];
+  if (usage.limited) reasons.push('会话数量或扫描预算受限');
+  if (Number(usage.truncated) > 0) reasons.push(`${usage.truncated} 个会话被截断`);
+  if (Number(usage.unreadable) > 0) reasons.push(`${usage.unreadable} 个会话不可读`);
+  if (usage.coverage?.openCode === 'partial') reasons.push('OpenCode 用量仅部分覆盖');
+  return `工程用量统计不完整（${reasons.join('；') || '覆盖范围不完整'}），无法确认是否超出预算，已暂停派发；请修复/清理会话数据，或由操作者设置 ${BUDGET_OVERRIDE_ENV}=1 后使用 overrideBudget=true。`;
+}
+
 export function budgetExceededMessage(status) {
   const parts = (status?.periods || [])
     .filter((item) => item.exceeded)
@@ -268,6 +288,11 @@ export async function assertProjectBudget(options = {}) {
   const status = await checkProjectBudget(options);
   if (status.exceeded) {
     const error = httpError(409, budgetExceededMessage(status), 'BUDGET_EXCEEDED');
+    error.details = { budget: status };
+    throw error;
+  }
+  if (status.indeterminate) {
+    const error = httpError(409, budgetIndeterminateMessage(status), 'BUDGET_INDETERMINATE');
     error.details = { budget: status };
     throw error;
   }

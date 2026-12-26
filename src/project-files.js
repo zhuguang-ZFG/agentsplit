@@ -501,14 +501,16 @@ async function searchProjectFilesWithNode(
     }
   }
   const paged = pageSearchMatches(allMatches, start, maxResults);
-  // If file collection hit its own cap, further pages may still have unseen matches.
-  const cappedByFiles = filesTruncated && start + paged.results.length >= allMatches.length;
+  // If file collection hit its own cap, further pages may still have unseen
+  // matches, but an empty page must end the pagination instead of repeating.
+  const fileCapReached = filesTruncated && start + paged.results.length >= allMatches.length;
+  const cappedByFiles = fileCapReached && paged.results.length > 0;
   return {
     projectPath: root,
     query: cleanQuery,
     results: paged.results,
     hasMore: paged.hasMore || cappedByFiles,
-    truncated: paged.truncated || cappedByFiles,
+    truncated: paged.truncated || fileCapReached,
     nextOffset: paged.nextOffset,
     offset: start,
     limit: maxResults,
@@ -957,12 +959,15 @@ export async function searchProjectFiles(
     return runNodeFallback();
   }
   const { results, filesScanned } = filtered;
-  const hasMore = Boolean(filtered.hasMore || bufferLimited);
+  // Truncated ripgrep output is re-scanned on every page; only advertise
+  // another page when this page is non-empty so nextOffset keeps advancing.
+  const bufferMore = bufferLimited && results.length > 0;
+  const hasMore = Boolean(filtered.hasMore || bufferMore);
   return {
     projectPath: root,
     query: cleanQuery,
     results,
-    truncated: hasMore,
+    truncated: Boolean(filtered.truncated || bufferLimited),
     hasMore,
     nextOffset: Number.isFinite(filtered.nextOffset) ? filtered.nextOffset : start + results.length,
     offset: start,

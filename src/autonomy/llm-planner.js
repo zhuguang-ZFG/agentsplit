@@ -210,9 +210,9 @@ const PROMPT_SCHEMA_HINT = `{
 export function buildPlannerPrompt(goal, { verifyCommands = [], topEntries = [], feedback = '', extraContext = '', extraRules = '' } = {}) {
   const budget = Number(goal.constraints?.budgetUsd) || 0;
   const forbidden = Array.isArray(goal.constraints?.forbiddenPaths) ? goal.constraints.forbiddenPaths : [];
-  const checks = verifyCommands.length ? verifyCommands.join(' / ') : '（未检测到标准脚本，可填 node --version 等安全的只读检查命令）';
+  const checks = verifyCommands.length ? verifyCommands.join(' / ').slice(0, 800) : '（未检测到标准脚本，可填 node --version 等安全的只读检查命令）';
   const cleanFeedback = String(feedback || '').trim().slice(0, 1800);
-  const tail = cleanFeedback ? `\n\n## 上一次输出未通过校验，请修正后重新输出完整 JSON\n${cleanFeedback}` : '';
+  const tailFor = (text) => (text ? `\n\n## 上一次输出未通过校验，请修正后重新输出完整 JSON\n${text}` : '');
   const forbiddenText = (forbidden.join(', ').length > 500 ? `${forbidden.join(', ').slice(0, 500)}…` : forbidden.join(', '));
   const topText = topEntries.join(' ').slice(0, 500);
   const cleanExtraRules = String(extraRules || '').trim().slice(0, 1200);
@@ -245,18 +245,26 @@ export function buildPlannerPrompt(goal, { verifyCommands = [], topEntries = [],
     PROMPT_SCHEMA_HINT,
   ].filter(Boolean).join('\n');
 
-  // Shrink free-text brief and extra context before ever cutting rules or the JSON schema block.
-  let budgetChars = 3000;
+  // Shrink free-text brief, extra context and retry feedback before ever
+  // cutting rules or the JSON schema block.
+  let briefChars = 3000;
   let extraChars = 3200;
+  let feedbackChars = cleanFeedback.length;
   const briefSource = String(goal.brief || '');
-  let prompt = `${compose(briefSource.slice(0, budgetChars), String(extraContext || '').slice(0, extraChars))}${tail}`;
-  while (prompt.length > MAX_PROMPT_CHARS && (budgetChars > 100 || extraChars > 400)) {
+  const extraSource = String(extraContext || '');
+  let prompt = '';
+  for (let pass = 0; pass < 16; pass += 1) {
+    prompt = `${compose(briefSource.slice(0, briefChars), extraSource.slice(0, extraChars))}${tailFor(cleanFeedback.slice(0, feedbackChars))}`;
+    if (prompt.length <= MAX_PROMPT_CHARS) break;
     const overflow = prompt.length - MAX_PROMPT_CHARS + 40;
-    if (budgetChars > 100) budgetChars = Math.max(100, budgetChars - Math.ceil(overflow / 2));
-    if (extraChars > 400) extraChars = Math.max(400, extraChars - Math.ceil(overflow / 2));
-    prompt = `${compose(briefSource.slice(0, budgetChars), String(extraContext || '').slice(0, extraChars))}${tail}`;
+    const shrink = (value, amount) => Math.max(0, value - Math.ceil(amount / 3));
+    briefChars = shrink(briefChars, overflow);
+    extraChars = shrink(extraChars, overflow);
+    feedbackChars = shrink(feedbackChars, overflow);
   }
-  return prompt.slice(0, MAX_PROMPT_CHARS);
+  // The schema/rules block fits on its own; this guard only trims pathological
+  // goal metadata while keeping the final segment intact.
+  return prompt.length > MAX_PROMPT_CHARS ? prompt.slice(-MAX_PROMPT_CHARS) : prompt;
 }
 
 /** Fill missing acceptance commands with project defaults when possible, then run schema validation. */

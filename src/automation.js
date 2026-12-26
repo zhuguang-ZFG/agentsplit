@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { normalizeNotificationPayload } from './notification.js';
 import { resolveProjectScript } from './project-scripts.js';
 import { assertSafeVerifyCommand } from './capabilities/verify.js';
-import { budgetExceededMessage } from './project-budgets.js';
+import { budgetExceededMessage, budgetIndeterminateMessage } from './project-budgets.js';
 import {
   ACTION_TYPES,
   automationError,
@@ -309,6 +309,9 @@ export async function createAutomationService(options = {}) {
     const budget = await checkBudget({ projectPath, env });
     if (budget?.exceeded) {
       throw automationError(409, budgetExceededMessage(budget), 'AUTOMATION_BUDGET_EXCEEDED', { budget });
+    }
+    if (budget?.indeterminate) {
+      throw automationError(409, budgetIndeterminateMessage(budget), 'AUTOMATION_BUDGET_INDETERMINATE', { budget });
     }
     return dispatchTask({
       taskId: action.taskId,

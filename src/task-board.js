@@ -8,7 +8,7 @@ import { isPathInsideProject } from './sessions.js';
 import { comparisonTarget, isAvailableAgent, matchesTarget } from '../public/src/comparison-target.js';
 import { recommendInWorkspace, workspacesOverlap } from '../public/src/task-recommendation.js';
 import { deliveryLabel, taskPane, taskSignal } from '../public/src/task-execution.js';
-import { budgetExceededMessage, budgetOverrideAllowed, checkProjectBudget } from './project-budgets.js';
+import { budgetExceededMessage, budgetIndeterminateMessage, budgetOverrideAllowed, checkProjectBudget } from './project-budgets.js';
 
 const TASK_BOARD_VERSION = 2;
 const MAX_TASKS = 5000;
@@ -490,10 +490,24 @@ async function dispatchTasks(data, body, manager, git, file, configDir) {
   const budget = {
     projects: budgetChecks,
     exceeded: budgetChecks.some((item) => item.exceeded),
+    indeterminate: budgetChecks.some((item) => item.indeterminate),
     warning: budgetChecks.some((item) => item.warning),
   };
   if (action === 'preview') return { revision: data.revision, plan, budget };
   const exceeded = budgetChecks.find((item) => item.exceeded);
+  const indeterminate = budgetChecks.find((item) => item.indeterminate);
+  if (indeterminate && body.overrideBudget === true && !budgetOverrideAllowed(git.env)) {
+    const error = fail('工程用量统计不完整：overrideBudget 仅允许在操作者设置 AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1 时使用；请修复/清理会话数据', 409);
+    error.code = 'BUDGET_OVERRIDE_FORBIDDEN';
+    error.details = { budget };
+    throw error;
+  }
+  if (indeterminate && body.overrideBudget !== true) {
+    const error = fail(budgetIndeterminateMessage(indeterminate), 409);
+    error.code = 'BUDGET_INDETERMINATE';
+    error.details = { budget };
+    throw error;
+  }
   if (exceeded && body.overrideBudget === true && !budgetOverrideAllowed(git.env)) {
     const error = fail('工程预算已达上限：overrideBudget 仅允许在操作者设置 AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1 时使用；请由用户调整或清除预算', 409);
     error.code = 'BUDGET_OVERRIDE_FORBIDDEN';

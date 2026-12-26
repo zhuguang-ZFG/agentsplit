@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { writeFileAtomic } from '../file-store.js';
+import { serializeFileMutation, writeFileAtomic } from '../file-store.js';
 import { createProtocolError } from '../protocol.js';
 import {
   hasUtf8Bom, isRealPathInside, isValidUtf8, looksBinary, openVerifiedRegularFile,
@@ -9,6 +9,17 @@ import {
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+const patchRootQueues = new Map();
+
+function serializePatchRoot(rootKey, task) {
+  const prev = patchRootQueues.get(rootKey) || Promise.resolve();
+  const next = prev.then(task, task);
+  const settled = next.catch(() => {});
+  patchRootQueues.set(rootKey, settled);
+  return next.finally(() => {
+    if (patchRootQueues.get(rootKey) === settled) patchRootQueues.delete(rootKey);
+  });
+}
 
 function hunkComplete(hunk) {
   let oldSeen = 0;
@@ -73,12 +84,19 @@ export function parseUnifiedDiff(diffText) {
       hunk = {
         oldStart: Number(match[1]), oldLines: match[2] === undefined ? 1 : Number(match[2]),
         newStart: Number(match[3]), newLines: match[4] === undefined ? 1 : Number(match[4]),
-        lines: [], noNewline: false,
+        lines: [], oldNoNewline: false, newNoNewline: false,
       };
       continue;
     }
     if (line.startsWith('\\ No newline at end of file')) {
-      if (hunk) hunk.noNewline = true;
+      // The marker belongs to the line directly above it: a removed/context
+      // line means the old file lacked a final newline, an added line means
+      // the new file lacks one.
+      if (hunk && hunk.lines.length) {
+        const previous = hunk.lines[hunk.lines.length - 1];
+        if (previous.type === '+') hunk.newNoNewline = true;
+        else hunk.oldNoNewline = true;
+      }
       continue;
     }
     if (hunk && (line.startsWith(' ') || line.startsWith('+') || line.startsWith('-') || line === '')) {
@@ -150,7 +168,10 @@ export function applyHunksToText(originalText, hunks, options = {}) {
   let offset = 0;
   let minIndex = 0;
   for (const hunk of hunks) {
-    const expected = hunk.oldStart === 0 ? 0 : hunk.oldStart - 1 + offset;
+    // For a pure insertion (oldLines === 0) oldStart is the line number the
+    // inserted block follows (0 means before the first line), so the 0-based
+    // splice position is oldStart itself rather than oldStart - 1.
+    const expected = hunk.oldLines === 0 ? hunk.oldStart + offset : hunk.oldStart === 0 ? 0 : hunk.oldStart - 1 + offset;
     const pos = findHunkPosition(output, hunk, Math.max(0, expected), minIndex);
     if (pos < 0) {
       const context = hunk.lines.filter((l) => l.type !== '+').slice(0, 3).map((l) => l.text).join(' | ');
@@ -164,9 +185,11 @@ export function applyHunksToText(originalText, hunks, options = {}) {
   }
   const text = output.join(eol);
   const lastHunk = hunks[hunks.length - 1];
-  const wantTrailing = originalText === ''
-    ? !(lastHunk && lastHunk.noNewline)
-    : trailingNewline || !(lastHunk && lastHunk.noNewline);
+  const oldEnd = lastHunk
+    ? (lastHunk.oldLines === 0 ? lastHunk.oldStart : lastHunk.oldStart - 1 + lastHunk.oldLines)
+    : 0;
+  const touchesEnd = originalText === '' || oldEnd >= source.length;
+  const wantTrailing = lastHunk?.newNoNewline ? false : touchesEnd ? true : trailingNewline;
   return `${text}${wantTrailing && output.length ? eol : ''}`;
 }
 
@@ -227,6 +250,11 @@ export async function applyUnifiedPatch({ root, diff, dryRun = false }) {
   } catch {
     throw createProtocolError('INVALID_ARGUMENTS', `工作区不存在：${resolvedRoot}`);
   }
+  const rootKey = process.platform === 'win32' ? rootReal.toLowerCase() : rootReal;
+  return serializePatchRoot(rootKey, () => applyUnifiedPatchUnlocked({ diff, dryRun, resolvedRoot, rootReal }));
+}
+
+async function applyUnifiedPatchUnlocked({ diff, dryRun, resolvedRoot, rootReal }) {
   const files = parseUnifiedDiff(diff);
   const results = [];
   const writes = [];
@@ -275,18 +303,30 @@ export async function applyUnifiedPatch({ root, diff, dryRun = false }) {
     const applied = [];
     try {
       for (const item of writes) {
-        // Re-check right before each write so a symlink swapped in after the
-        // planning phase cannot redirect the write.
-        await resolvePatchTarget(rootReal, item.rel);
-        await writeFileAtomic(item.abs, item.nextBuffer);
+        await serializeFileMutation(item.abs, async () => {
+          // Re-check path containment and original content right before each
+          // write: a symlink swap, write_file or another process may have
+          // changed the target since the planning phase.
+          await resolvePatchTarget(rootReal, item.rel);
+          const current = await readPatchTarget(item.abs, rootReal, item.rel);
+          if (!item.exists && current.exists) {
+            throw createProtocolError('PATCH_CONFLICT', `补丁目标文件在应用前已被创建：${item.rel}`, 409);
+          }
+          if (item.exists && (!current.exists || !current.originalBuffer.equals(item.originalBuffer))) {
+            throw createProtocolError('PATCH_CONFLICT', `补丁目标文件在应用前已被修改：${item.rel}`, 409);
+          }
+          await writeFileAtomic(item.abs, item.nextBuffer);
+        });
         applied.push(item);
       }
     } catch (err) {
       // Multi-file patches are all-or-nothing: restore files already written.
       for (const item of applied.reverse()) {
         try {
-          if (item.exists) await writeFileAtomic(item.abs, item.originalBuffer);
-          else await fs.rm(item.abs, { force: true });
+          await serializeFileMutation(item.abs, async () => {
+            if (item.exists) await writeFileAtomic(item.abs, item.originalBuffer);
+            else await fs.rm(item.abs, { force: true });
+          });
         } catch {
           // Best-effort rollback; surface the original failure below.
         }

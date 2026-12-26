@@ -458,16 +458,20 @@ export function createManifestStore({ bundledDir, overrideDir, adapters = [], lo
 
   const getByFile = (file) => {
     if (!file) return null;
-    const key = path.basename(String(file)).toLowerCase();
-    if (byFile.has(key)) return byFile.get(key);
-    if (path.isAbsolute(String(file)) && fs.existsSync(file)) {
+    const raw = String(file);
+    const key = path.basename(raw).toLowerCase();
+    // An explicit absolute path refers to that exact file, never to a bundled
+    // or override manifest that merely shares its basename.
+    if (path.isAbsolute(raw)) {
+      if (!fs.existsSync(raw)) return null;
       try {
-        return parseManifestFile(file);
+        return parseManifestFile(raw);
       } catch (err) {
-        errors.push(`manifest ${file}: ${err.message}`);
+        errors.push(`manifest ${raw}: ${err.message}`);
         return null;
       }
     }
+    if (byFile.has(key)) return byFile.get(key);
     // Try inside the override directory for user-provided files not yet loaded.
     if (overrideDir) {
       const candidate = path.join(overrideDir, key);

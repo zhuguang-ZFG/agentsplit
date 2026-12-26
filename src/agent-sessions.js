@@ -617,7 +617,16 @@ export async function findOpenCodeSessionResume({
           (session.updatedAt && session.updatedAt >= start - 5000),
       )
     : sessions;
-  const chosen = selectSessionForProcess(active, hasStart ? start : 0, claimedSessionIds);
+  // A session created for this process wins over an older conversation that
+  // merely happened to be updated right after the process started (and was not
+  // claimed by another pane).
+  const claimed = claimedSessionIds instanceof Set
+    ? claimedSessionIds
+    : new Set(Array.isArray(claimedSessionIds) ? claimedSessionIds : []);
+  const fresh = hasStart
+    ? active.filter((session) => !claimed.has(session.sessionId) && Number(session.createdAt) > 0 && Number(session.createdAt) >= start - 5000)
+    : [];
+  const chosen = selectSessionForProcess(fresh.length ? fresh : active, hasStart ? start : 0, claimedSessionIds);
   if (!chosen) return null;
   return {
     resumeSession: {

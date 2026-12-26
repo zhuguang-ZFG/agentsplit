@@ -272,7 +272,7 @@ async function findExistingPullRequest(cwd, branch, base, { env = process.env, r
       '--json', 'url', '--jq', '.[0].url // ""',
     ], { env, cwd, timeout: 30000 });
     const url = String(result?.stdout ?? result ?? '').trim().split(/\r?\n/)[0] || '';
-    return /^https:\/\/github\.com\/\S+\/pull\/\d+$/.test(url) ? url : '';
+    return /^https:\/\/[^\s/]+\/\S+\/pull\/\d+$/.test(url) ? url : '';
   } catch {
     return '';
   }

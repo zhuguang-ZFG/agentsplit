@@ -414,6 +414,7 @@ export async function collectProjectUsage(projectPath, env = process.env, { conf
   const openCode = res.destroyed ? { rows: [], available: false, reason: 'aborted' } : await collectOpenCodeUsage(cwd, env);
   if (openCode.rows.length) usage.rows.push(...openCode.rows);
   usage.coverage = usageCoverage(openCode);
+  if (openCode.incomplete === true) usage.incomplete = true;
   return usage;
 }
 

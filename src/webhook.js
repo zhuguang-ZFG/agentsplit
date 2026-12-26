@@ -342,14 +342,43 @@ export async function sendWebhook(config, event, { fetchImpl, timeoutMs, resolve
   } catch {
     return { ok: false, error: 'Webhook URL 格式不合法' };
   }
-  const resolved = await resolveWebhookAddresses(parsed, { resolveHost });
-  if (!resolved.ok) return { ok: false, error: resolved.reason };
   const format = detectWebhookFormat(normalized.url, normalized.format);
   const request = buildWebhookRequest(event, format);
   const limit = Math.max(500, Math.min(15000, Number(timeoutMs) || normalized.timeoutMs || WEBHOOK_TIMEOUT_MS));
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), limit);
   const combinedSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+  // DNS resolution shares the delivery deadline and cancellation signal; a
+  // stalled lookup must not block the serialized notifier or outbox drain.
+  const resolution = resolveWebhookAddresses(parsed, { resolveHost });
+  let resolved;
+  try {
+    resolved = await new Promise((resolve, reject) => {
+      if (combinedSignal.aborted) {
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        return;
+      }
+      const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      combinedSignal.addEventListener('abort', onAbort, { once: true });
+      resolution.then(
+        (value) => { combinedSignal.removeEventListener('abort', onAbort); resolve(value); },
+        (err) => { combinedSignal.removeEventListener('abort', onAbort); reject(err); },
+      );
+    });
+  } catch (err) {
+    clearTimeout(timer);
+    const timedOut = controller.signal.aborted;
+    const cancelled = Boolean(signal?.aborted) && !timedOut;
+    return {
+      ok: false,
+      format,
+      error: timedOut ? `Webhook 请求超时（${limit}ms）` : cancelled ? 'Webhook 请求已取消' : String(err?.message || err),
+    };
+  }
+  if (!resolved.ok) {
+    clearTimeout(timer);
+    return { ok: false, error: resolved.reason };
+  }
   try {
     const response = typeof fetchImpl === 'function'
       ? await fetchImpl(normalized.url, {

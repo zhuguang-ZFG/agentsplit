@@ -171,6 +171,18 @@ async function runRemote(remote, script, { env, input, timeout = 20000 } = {}) {
   }
 }
 
+const remoteWriteQueues = new Map();
+
+function serializeRemoteWrite(key, task) {
+  const prev = remoteWriteQueues.get(key) || Promise.resolve();
+  const next = prev.then(task, task);
+  const settled = next.catch(() => {});
+  remoteWriteQueues.set(key, settled);
+  return next.finally(() => {
+    if (remoteWriteQueues.get(key) === settled) remoteWriteQueues.delete(key);
+  });
+}
+
 function remoteError(result, label) {
   const detail = String(result.stderr || result.message || '').trim().slice(0, 600);
   if (result.tooLarge) return createProtocolError('REMOTE_OUTPUT_TOO_LARGE', `${label}输出超过上限，结果已截断`, 413);
@@ -283,6 +295,9 @@ export const routes = [
           `AG_D=$(ag_canon "$AG_D") || exit ${REMOTE_EXIT.target}`,
           `ag_inside "$AG_R" "$AG_D" || exit ${REMOTE_EXIT.outside}`,
           'AG_T="$AG_D/${AG_T##*/}"',
+          // A directory at the destination would absorb the temp file instead
+          // of being replaced; reject non-regular destinations explicitly.
+          `if [ -e "$AG_T" ] && [ ! -f "$AG_T" ]; then exit ${REMOTE_EXIT.type}; fi`,
           'AG_F="$AG_D/.agentsplit-$$.tmp"',
           `cat > "$AG_F" || { rm -f -- "$AG_F"; exit ${REMOTE_EXIT.write}; }`,
           'if [ -f "$AG_T" ]; then',
@@ -294,7 +309,10 @@ export const routes = [
           `mv -f -- "$AG_F" "$AG_T" || { rm -f -- "$AG_F"; exit ${REMOTE_EXIT.write}; }`,
         ].join('\n'),
       });
-      const result = await runRemote(workspace.remote, script, { env, input: body.content });
+      // Serialize compare-and-replace per remote target so two concurrent saves
+      // against the same expectedHash cannot both pass the check.
+      const writeKey = `${workspace.remote.user || ''}@${workspace.remote.host}:${workspace.remote.port || 22}\u0000${file}`;
+      const result = await serializeRemoteWrite(writeKey, () => runRemote(workspace.remote, script, { env, input: body.content }));
       if (!result.ok) throw remotePathError(result, '写入远端文件');
       return {
         ok: true, workspaceId: workspace.id, file,
@@ -316,7 +334,8 @@ export const routes = [
           `[ -e "$AG_T" ] || exit ${REMOTE_EXIT.target}`,
           `[ -d "$AG_T" ] || exit ${REMOTE_EXIT.type}`,
           `cd -- "$AG_T" || exit ${REMOTE_EXIT.type}`,
-          `grep -RInF --binary-files=without-match --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=build --exclude-dir=release -- ${shellQuote(q)} . 2>/dev/null | head -n 120`,
+          // -r (not -R): nested symlinks inside the workspace must not be followed.
+          `grep -rInF --binary-files=without-match --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=build --exclude-dir=release -- ${shellQuote(q)} . 2>/dev/null | head -n 120`,
         ].join('\n'),
       });
       const result = await runRemote(workspace.remote, script, { env, timeout: 25000 });

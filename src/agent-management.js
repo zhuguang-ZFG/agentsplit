@@ -1144,21 +1144,19 @@ export function createAgentManagementService(options = {}) {
         tempClone = '';
       } catch (err) {
         if (backup) {
-          try {
-            renameSyncWithRetry(backup, destination);
-            backup = '';
-          } catch {
-            // ignore restore failure and report original error
+          try { renameSyncWithRetry(backup, destination); backup = ''; }
+          catch {
+            // Keep the only previous copy out of stale cleanup (matches only -old-/-tmp-) and report it.
+            const recovery = path.join(dir, `.agentsplit-recovery-${cleanName}-${crypto.randomBytes(4).toString('hex')}`);
+            try { renameSyncWithRetry(backup, recovery); err.recoveryPath = recovery; backup = ''; }
+            catch { err.recoveryPath = backup; }
+            err.message = `${err.message}；旧版本未能恢复到原位置，已保留在 ${err.recoveryPath}`;
           }
         }
         throw err;
       }
       if (backup) {
-        try {
-          fs.rmSync(backup, { recursive: true, force: true });
-        } catch {
-          // New skill is in place; stale backup cleanup failure should not fail the update.
-        }
+        try { fs.rmSync(backup, { recursive: true, force: true }); } catch { /* new skill in place; stale backup cleanup failure should not fail update */ }
       }
       setSourceFor(agentId, 'skills', cleanName, rawSource);
       return { name: cleanName, action, source: rawSource };

@@ -32,6 +32,7 @@ export const routes = [
     handler: async (ctx) => {
       const handled = await handler({
         ...ctx,
+        pathname: ctx.decodedPathname || ctx.pathname,
         onMutated: () => ctx.caches?.project?.clear?.(),
       });
       if (handled === false && !ctx.res.writableEnded) {
@@ -47,6 +48,7 @@ export const routes = [
     handler: async (ctx) => {
       const handled = await handleGitApiRoute({
         ...ctx,
+        pathname: ctx.decodedPathname || ctx.pathname,
         onMutated: () => ctx.caches?.project?.clear?.(),
       });
       if (handled === false && !ctx.res.writableEnded) {

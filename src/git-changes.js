@@ -1,16 +1,18 @@
-import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { resolveCommandInvocation, runCommandCapture, terminateProcessTree } from './command-launch.js';
+import { runCommandCapture } from './command-launch.js';
+import { runWithInput } from './git-run.js';
+import { serializeFileMutation } from './file-store.js';
 import { findGitRootUp, hasLiteralBackslashPath } from './workspace.js';
 import { removeStashEntry } from './git-stash-store.js';
+
+export { runWithInput } from './git-run.js';
 
 const MAX_CHANGES = 500;
 const MAX_DIFF_BYTES = 512 * 1024;
 const DEFAULT_SYNTH_BYTES = 256 * 1024;
-const MAX_RUN_OUTPUT_CHARS = 16 * 1024 * 1024;
 
 function httpError(status, message, code) {
   const err = new Error(message);
@@ -21,77 +23,6 @@ function httpError(status, message, code) {
 
 function gitCommand(env) {
   return String(env?.AGENTSPLIT_GIT || 'git');
-}
-
-export function runWithInput(command, args, { env, cwd, timeout = 15000, input = '' } = {}) {
-  return new Promise((resolve, reject) => {
-    const childEnv = env || process.env;
-    const invocation = resolveCommandInvocation(command, args, { env: childEnv });
-    const detached = process.platform !== 'win32';
-    const child = spawn(invocation.command, invocation.args, {
-      env: childEnv,
-      cwd,
-      detached,
-      windowsHide: true,
-      ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-    });
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-    let timer = null;
-    const decoders = { stdout: new TextDecoder('utf-8', { ignoreBOM: true }), stderr: new TextDecoder('utf-8', { ignoreBOM: true }) };
-    const finish = (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      stdout += decoders.stdout.decode(); stderr += decoders.stderr.decode();
-      if (err) {
-        err.stdout = stdout;
-        err.stderr = stderr;
-        reject(err);
-        return;
-      }
-      resolve({ stdout, stderr });
-    };
-    const killTree = () => terminateProcessTree(child, { env: childEnv, processGroup: detached });
-    timer = setTimeout(() => {
-      killTree();
-      const err = new Error(`命令超时（${timeout}ms）`);
-      err.killed = true;
-      finish(err);
-    }, timeout);
-    const failOutputLimit = () => {
-      if (settled) return;
-      killTree();
-      const err = new Error(`命令输出超过 ${MAX_RUN_OUTPUT_CHARS / (1024 * 1024)} MB 上限`);
-      err.code = 'OUTPUT_LIMIT';
-      finish(err);
-    };
-    const appendOutput = (stream, chunk) => {
-      if (settled) return;
-      const text = decoders[stream].decode(chunk, { stream: true });
-      if (stdout.length + stderr.length + text.length > MAX_RUN_OUTPUT_CHARS) {
-        failOutputLimit();
-        return;
-      }
-      if (stream === 'stdout') stdout += text;
-      else stderr += text;
-    };
-    child.stdout?.on('data', (chunk) => appendOutput('stdout', chunk));
-    child.stderr?.on('data', (chunk) => appendOutput('stderr', chunk));
-    child.on('error', finish);
-    child.on('close', (code) => {
-      if (code === 0) {
-        finish(null);
-      } else {
-        const err = new Error(`命令失败（退出码 ${code}）`);
-        err.code = code;
-        finish(err);
-      }
-    });
-    child.stdin?.on('error', () => {});
-    child.stdin?.end(String(input ?? ''), 'utf8');
-  });
 }
 
 function defaultRun(command, args, { env, cwd, timeout = 15000, input = null } = {}) {
@@ -1426,7 +1357,12 @@ export async function pushChanges(rawPath, { env = process.env, run = defaultRun
  * tracked changes block the merge, and conflicting merges abort by default and
  * return the conflict list.
  */
-export async function mergeRef(
+export function mergeRef(rawPath, source, options = {}) {
+  const key = path.resolve(String(rawPath || '')) || '.';
+  return serializeFileMutation(`merge:${process.platform === 'win32' ? key.toLowerCase() : key}`, () => mergeRefUnlocked(rawPath, source, options));
+}
+
+async function mergeRefUnlocked(
   rawPath,
   source,
   { env = process.env, run = defaultRun, noFf = false, message = '', expectedHead = '', abortOnConflict = true } = {},
@@ -1479,6 +1415,19 @@ export async function mergeRef(
     if (err?.status) throw err;
     throw httpError(502, `读取 Git 状态失败：${commandFailure(err)}`, 'GIT_STATUS_FAILED');
   }
+  // Re-read HEAD immediately before merging so the check and merge are not
+  // separated by unrelated work; a concurrent advance surfaces as HEAD_CHANGED.
+  try {
+    const fresh = String((await run(gitCommand(env), ['rev-parse', 'HEAD'], { env, cwd: gitRoot, timeout: 10000 })).stdout || '').trim();
+    if (fresh && fresh !== head) {
+      if (expected) {
+        throw httpError(409, `HEAD 已变化（当前 ${fresh.slice(0, 8)}，期望 ${expected}）`, 'HEAD_CHANGED');
+      }
+      head = fresh;
+    }
+  } catch (err) {
+    if (err?.status) throw err;
+  }
   const args = ['merge', '--no-edit'];
   if (noFf === true) args.push('--no-ff');
   if (cleanMessage) args.push('-m', cleanMessage);
@@ -1494,6 +1443,18 @@ export async function mergeRef(
     } catch {
       // keep the pre-merge head when re-reading fails
     }
+    if (expected && !alreadyUpToDate && newHead !== sourceHash) {
+      // A merge commit's first parent must be the HEAD we validated before merging.
+      let firstParent = '';
+      try {
+        firstParent = String((await run(gitCommand(env), ['rev-parse', '--verify', '--quiet', 'HEAD^1'], { env, cwd: gitRoot, timeout: 10000 })).stdout || '').trim();
+      } catch {
+        firstParent = '';
+      }
+      if (firstParent && firstParent !== head) {
+        throw httpError(409, `合并期间 HEAD 已被其它操作推进（当前 ${newHead.slice(0, 8)}），请检查仓库状态后重试`, 'HEAD_CHANGED');
+      }
+    }
     return {
       ok: true,
       head: newHead,
@@ -1505,6 +1466,7 @@ export async function mergeRef(
       changes: await listProjectChanges(projectPath, { env, run }),
     };
   } catch (err) {
+    if (err?.status) throw err;
     const detail = commandFailure(err);
     let conflicts = [];
     try {

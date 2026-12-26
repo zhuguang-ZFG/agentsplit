@@ -10,6 +10,14 @@ import { resolveMagpieExecutable, runMagpieCli } from './magpie.js';
 
 const CCS_PROXY_PORT = 15721;
 const PROXY_PATTERNS = [/127\.0\.0\.1:15721/i, /localhost:15721/i];
+const REMOVABLE_PROVIDER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/;
+
+function providerFingerprint(text) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  return clean && !/no provider/i.test(clean)
+    ? crypto.createHash('sha256').update(clean).digest('hex').slice(0, 32)
+    : '';
+}
 
 function httpError(status, message, code) {
   const err = new Error(message);
@@ -708,10 +716,21 @@ export async function importCcsProviders({
             timeout: timeoutMs,
             input: `${item.apiKey}\n`,
           });
+          let fingerprint = '';
+          try {
+            const shown = await run(exeInfo.path, ['provider', 'show', actualId], {
+              env: { ...env, NO_COLOR: '1' },
+              timeout: 15000,
+            });
+            fingerprint = providerFingerprint(`${shown?.stdout || ''}\n${shown?.stderr || ''}`);
+          } catch {
+            // Ownership fingerprint is best-effort; rollback still validates IDs.
+          }
           imported.push({
             id,
             name: item.displayName,
             providerId: actualId,
+            ...(fingerprint ? { fingerprint } : {}),
             protocol: item.protocol,
             baseUrl: item.displayUrl,
             modelCount: item.models.length,
@@ -755,7 +774,7 @@ export async function importCcsProviders({
         batches.push({
           id: nextId,
           createdAt: Date.now(),
-          imported: imported.map((item) => ({ providerId: item.providerId, name: item.name })),
+          imported: imported.map((item) => ({ providerId: item.providerId, name: item.name, ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}) })),
           rolledBackAt: null,
         });
         writeCcsImportHistory(historyFile, batches.slice(-20));
@@ -809,6 +828,30 @@ export async function rollbackCcsImport({
     for (const entry of Array.isArray(batch.imported) ? batch.imported : []) {
       const providerId = String(entry?.providerId || '').trim();
       if (!providerId) continue;
+      if (!REMOVABLE_PROVIDER_ID_RE.test(providerId)) {
+        failed.push({ providerId, name: entry.name || providerId, error: 'Provider ID 不合法，已拒绝删除' });
+        continue;
+      }
+      if (entry.fingerprint) {
+        // Verify the provider still looks like the one this batch created so a
+        // recreated or manually edited provider is never deleted by rollback.
+        try {
+          const shown = await run(exeInfo.path, ['provider', 'show', providerId], {
+            env: { ...env, NO_COLOR: '1' },
+            timeout: timeoutMs,
+          });
+          const actual = providerFingerprint(`${shown?.stdout || ''}\n${shown?.stderr || ''}`);
+          if (actual !== entry.fingerprint) {
+            if (!actual) skipped.push({ providerId, name: entry.name || providerId, reason: 'Magpie 中已不存在' });
+            else failed.push({ providerId, name: entry.name || providerId, error: 'Provider 配置已变化，无法确认属于本批次，已跳过删除' });
+            continue;
+          }
+        } catch (err) {
+          const message = scrubSecret(`${err?.stderr || ''}\n${err?.stdout || ''}`.trim(), '').slice(0, 300) || '校验 Provider 归属失败';
+          failed.push({ providerId, name: entry.name || providerId, error: message });
+          continue;
+        }
+      }
       try {
         await run(exeInfo.path, ['provider', 'rm', providerId], {
           env: { ...env, NO_COLOR: '1' },

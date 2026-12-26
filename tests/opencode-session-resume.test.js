@@ -117,15 +117,17 @@ test('findOpenCodeSessionResume selects active unclaimed sessions around process
     run,
     claimedSessionIds: new Set(['ses_claimed']),
   });
+  // A session created for this process (ses_new) wins over an older
+  // conversation that only happened to be updated after process start.
   assert.deepEqual(found?.resumeSession, {
     agent: 'opencode',
-    id: 'ses_resumed',
+    id: 'ses_new',
     path: null,
     source: 'opencode:session-list',
   });
-  assert.equal(found.session.createdAt, startedAt - 86400000);
-  assert.equal(found.session.updatedAt, startedAt + 500);
-  assert.equal(found.session.title, 'Resumed');
+  assert.equal(found.session.createdAt, startedAt + 800);
+  assert.equal(found.session.updatedAt, startedAt + 800);
+  assert.equal(found.session.title, 'New');
 
   const withoutResumed = await findOpenCodeSessionResume({
     cwd: project,
@@ -135,6 +137,17 @@ test('findOpenCodeSessionResume selects active unclaimed sessions around process
     claimedSessionIds: new Set(['ses_claimed', 'ses_resumed']),
   });
   assert.equal(withoutResumed?.resumeSession.id, 'ses_new');
+
+  // Without any session created around start, an older session updated after
+  // start is still treated as a resumed conversation.
+  const resumedOnly = await findOpenCodeSessionResume({
+    cwd: project,
+    startedAt,
+    env: {},
+    run,
+    claimedSessionIds: new Set(['ses_claimed', 'ses_new']),
+  });
+  assert.equal(resumedOnly?.resumeSession.id, 'ses_resumed');
 
   const none = await findOpenCodeSessionResume({
     cwd: project,

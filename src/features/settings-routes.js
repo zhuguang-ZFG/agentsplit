@@ -1,10 +1,12 @@
 import fsp from 'node:fs/promises';
+import path from 'node:path';
 import { readSettings, readSettingsStrict, writeSettings } from '../settings.js';
 import { readSnippets, importSnippets } from '../snippets.js';
 import { listTemplates, importTemplates } from '../templates.js';
 import { parseConfigImport } from '../config-backup.js';
 import { sendWebhook, validateWebhookUrl } from '../webhook.js';
-import { writeFileAtomic } from '../file-store.js';
+import { serializeFileMutation, writeFileAtomic } from '../file-store.js';
+import { getStoredSecret, storeSecret, deleteSecret } from '../secret-store.js';
 
 /**
  * Settings, config import and webhook routes (moved verbatim from server.js).
@@ -132,6 +134,27 @@ async function importConfig(ctx) {
         snapshots.set(file, { exists: false });
       }
     }
+    // The webhook URL lives in the encrypted vault behind a stable reference;
+    // snapshot the value so a rollback restores what the old settings file points to.
+    const settingsConfigDir = path.dirname(path.resolve(settingsFile));
+    const previousSecret = parsed.hasSettings ? await getStoredSecret(settingsConfigDir, 'settings.webhookUrl') : null;
+    // file -> bytes written by this import, so rollback never clobbers a
+    // concurrent successful edit made after our write.
+    const writtenFiles = new Map();
+    const recordWritten = async (file) => {
+      try { writtenFiles.set(file, await fsp.readFile(file)); } catch { writtenFiles.set(file, null); }
+    };
+    const fileUnchanged = async (file) => {
+      const recorded = writtenFiles.get(file);
+      if (!recorded) return false;
+      try { return (await fsp.readFile(file)).equals(recorded); } catch { return false; }
+    };
+    const restoreFileIfUnchanged = async (file) => {
+      const snapshot = snapshots.get(file);
+      if (!(await fileUnchanged(file))) return;
+      if (snapshot.exists) await writeFileAtomic(file, snapshot.content);
+      else await fsp.rm(file, { force: true });
+    };
     let settings = null;
     let snippetsResult = null;
     let templatesResult = null;
@@ -142,16 +165,38 @@ async function importConfig(ctx) {
           applySettingsToRuntime(next, parsed.settings);
           return next;
         });
+        await recordWritten(settingsFile);
       }
-      if (parsed.hasSnippets) snippetsResult = await importSnippets(snippetsFile, parsed.snippets, { mode });
-      if (parsed.hasTemplates) templatesResult = await importTemplates(templateFile, parsed.templates, { mode });
+      if (parsed.hasSnippets) {
+        snippetsResult = await importSnippets(snippetsFile, parsed.snippets, { mode });
+        await recordWritten(snippetsFile);
+      }
+      if (parsed.hasTemplates) {
+        templatesResult = await importTemplates(templateFile, parsed.templates, { mode });
+        await recordWritten(templateFile);
+      }
     } catch (error) {
-      // Roll back already-written files and the live runtime settings.
-      for (const file of targets) {
-        const snapshot = snapshots.get(file);
+      // Roll back already-written files under their mutation queues, and only
+      // when no concurrent writer replaced the imported content.
+      if (writtenFiles.has(settingsFile)) {
         try {
-          if (snapshot.exists) await writeFileAtomic(file, snapshot.content);
-          else await fsp.rm(file, { force: true });
+          await enqueue(settingsQueues, settingsFile, async () => {
+            if (!(await fileUnchanged(settingsFile))) return;
+            const importedSecret = settings?.webhookUrl || null;
+            if (importedSecret !== previousSecret) {
+              if (previousSecret === null) await deleteSecret(settingsConfigDir, 'settings.webhookUrl').catch(() => {});
+              else await storeSecret(settingsConfigDir, 'settings.webhookUrl', previousSecret);
+            }
+            await restoreFileIfUnchanged(settingsFile);
+          });
+        } catch {
+          // Best-effort rollback; the original error is still reported.
+        }
+      }
+      for (const file of [snippetsFile, templateFile].filter(Boolean)) {
+        if (!writtenFiles.has(file)) continue;
+        try {
+          await serializeFileMutation(path.resolve(file), () => restoreFileIfUnchanged(file));
         } catch {
           // Best-effort rollback; the original error is still reported.
         }

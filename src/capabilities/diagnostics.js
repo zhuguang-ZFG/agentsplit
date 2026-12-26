@@ -130,6 +130,7 @@ async function normalizeTargets(cwd, paths) {
   const input = Array.isArray(paths) ? paths : (paths ? [paths] : []);
   const seen = new Set();
   const targets = [];
+  const rootReal = await fsp.realpath(cwd).catch(() => path.resolve(cwd));
   for (const raw of input.slice(0, MAX_TARGETS * 2)) {
     if (typeof raw !== 'string' || !raw.trim()) continue;
     const candidate = path.resolve(cwd, raw);
@@ -137,8 +138,15 @@ async function normalizeTargets(cwd, paths) {
     if (!rel) throw Object.assign(new Error(`路径越出项目目录：${raw}`), { status: 400, code: 'DIAGNOSTICS_PATH_OUTSIDE' });
     if (seen.has(rel)) continue;
     let stat;
-    try { stat = await fsp.stat(candidate); } catch { continue; }
+    try { stat = await fsp.lstat(candidate); } catch { continue; }
+    if (stat.isSymbolicLink()) {
+      throw Object.assign(new Error(`不支持检查符号链接：${raw}`), { status: 400, code: 'DIAGNOSTICS_PATH_OUTSIDE' });
+    }
     if (!stat.isFile()) continue;
+    const real = await fsp.realpath(candidate).catch(() => '');
+    if (!real || !relativeInside(rootReal, real)) {
+      throw Object.assign(new Error(`路径越出项目目录：${raw}`), { status: 400, code: 'DIAGNOSTICS_PATH_OUTSIDE' });
+    }
     if (stat.size > MAX_FILE_BYTES) continue;
     seen.add(rel);
     targets.push({ abs: candidate, rel });
@@ -194,7 +202,7 @@ export async function getDiagnostics({
   const eslintBin = localBin(root, 'eslint/bin/eslint.js');
   let eslintTargets = targetRels;
   if (!eslintTargets.length) eslintTargets = ['.'];
-  const eslintArgs = ['--format', 'json', '--no-warn-ignored', ...eslintTargets];
+  const eslintArgs = ['--format', 'json', '--no-warn-ignored', '--', ...eslintTargets];
   const eslintResult = eslintBin
     ? await runCapture(process.execPath, [eslintBin, ...eslintArgs], { cwd: root, env, timeoutMs: Math.min(budget, 30000) })
     : await runCapture('eslint', eslintArgs, { cwd: root, env, timeoutMs: Math.min(budget, 30000) });

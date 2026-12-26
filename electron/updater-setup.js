@@ -5,7 +5,10 @@ export function setupAutoUpdater(autoUpdater, {
   app, setUpdateState, updateState, Notification, showMainWindow, isPortableUnpacked, notificationState,
 }) {
   autoUpdater.autoDownload = false;
-  autoUpdater.autoInstallOnAppQuit = true;
+  // Never install on an ordinary app quit (for example "exit UI only" keeps
+  // the background daemon running); installs go through the guarded
+  // installUpdate() path that stops the daemon first.
+  autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.allowPrerelease = false;
   autoUpdater.logger = {
     info: (...args) => console.log('[updater]', ...args),

@@ -182,18 +182,31 @@ export async function collectOpenCodeUsage(projectPath, env = process.env) {
     const messageColumns = tableColumns(db, 'message');
     const messageReady = MESSAGE_REQUIRED_COLUMNS.every((name) => messageColumns.has(name));
     let scannedMessages = 0;
+    let incomplete = false;
+    let partialSession = '';
     if (messageReady && sessions.length) {
+      // ORDER BY session_id groups each session's rows so the row cutoff can
+      // only split one session; that session falls back to its complete
+      // session-level aggregate below instead of emitting partial totals.
+      scanMessages:
       for (let index = 0; index < sessions.length; index += MESSAGE_CHUNK_SIZE) {
-        if (scannedMessages >= MAX_MESSAGE_ROWS) break;
+        if (scannedMessages >= MAX_MESSAGE_ROWS) {
+          incomplete = true;
+          break;
+        }
         const chunk = sessions.slice(index, index + MESSAGE_CHUNK_SIZE);
         const placeholders = chunk.map(() => '?').join(', ');
         const wanted = new Set(chunk.map((session) => session.id));
         const byId = new Map(chunk.map((session) => [session.id, session]));
         const rows = db.prepare(
-          `SELECT session_id, time_created, data FROM message WHERE session_id IN (${placeholders})`,
+          `SELECT session_id, time_created, data FROM message WHERE session_id IN (${placeholders}) ORDER BY session_id, time_created`,
         ).all(...chunk.map((session) => session.id));
         for (const row of rows) {
-          if (scannedMessages >= MAX_MESSAGE_ROWS) break;
+          if (scannedMessages >= MAX_MESSAGE_ROWS) {
+            incomplete = true;
+            partialSession = String(row.session_id || '');
+            break scanMessages;
+          }
           if (!wanted.has(row.session_id)) continue;
           scannedMessages += 1;
           const session = byId.get(row.session_id);
@@ -209,6 +222,7 @@ export async function collectOpenCodeUsage(projectPath, env = process.env) {
         }
       }
     }
+    if (partialSession) eventsBySession.delete(partialSession);
 
     const rows = [];
     for (const session of sessions) {
@@ -220,7 +234,7 @@ export async function collectOpenCodeUsage(projectPath, env = process.env) {
       const fallback = sessionEvent(session);
       if (fallback) rows.push(...usageRowsFromEvents(OPENCODE_USAGE_TOOL, session.id, [fallback]));
     }
-    return { rows, available: true };
+    return { rows, available: true, ...(incomplete ? { incomplete: true } : {}) };
   } catch {
     return { rows: [], available: false, reason: 'read-failed' };
   } finally {
@@ -313,6 +327,6 @@ export function usageCoverage(openCode) {
   return {
     counted: [...FILE_USAGE_TOOLS, ...(available ? [OPENCODE_USAGE_TOOL] : [])],
     excluded: [...EXCLUDED_USAGE_TOOLS],
-    openCode: available ? 'ok' : (openCode?.reason || 'unavailable'),
+    openCode: available ? (openCode?.incomplete ? 'partial' : 'ok') : (openCode?.reason || 'unavailable'),
   };
 }

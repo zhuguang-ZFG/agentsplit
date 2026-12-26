@@ -328,8 +328,10 @@ export default function agentsplitStateExtension(pi) {
     return true;
   };
   const setBlocked = (key, label) => {
-    if (label == null) blocked.delete(key);
-    else {
+    if (label == null) {
+      blocked.delete(key);
+      blockedLabel = [...blocked.values()].pop() || '';
+    } else {
       blocked.set(key, label);
       blockedLabel = label;
     }

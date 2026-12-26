@@ -89,6 +89,8 @@ async function openRemoteFiles(context) {
       let workspaces = [];
       let currentPath = '';
       let readSeq = 0;
+      let listSeq = 0;
+      let searchSeq = 0;
       let editorMode = 'draft';
       let loaded = null;
       const contentEl = $('#rf-content');
@@ -98,13 +100,28 @@ async function openRemoteFiles(context) {
         contentEl.readOnly = mode === 'loading' || mode === 'blocked';
         writeBtn.disabled = mode === 'loading' || mode === 'blocked';
       };
+      const resetEditor = () => {
+        readSeq += 1;
+        listSeq += 1;
+        searchSeq += 1;
+        loaded = null;
+        $('#rf-file').value = '';
+        $('#rf-file-label').textContent = '';
+        $('#rf-search-results').textContent = '';
+        contentEl.value = '';
+        syncEditor('draft');
+      };
       const workspace = () => workspaces.find((item) => item.id === $('#rf-workspace').value) || null;
       const loadWorkspaces = async (keepId = '') => {
         try {
+          const previousId = $('#rf-workspace').value;
           const data = await apiFetch('/api/remote-workspaces');
           workspaces = (data.workspaces || []).filter((item) => item.remote?.kind === 'ssh');
           $('#rf-workspace').innerHTML = workspaces.map((item) => `<option value="${esc(item.id)}">${esc(item.name)} · ${esc(item.remote.host)}</option>`).join('') || '<option value="">没有 SSH 工作区</option>';
           if (keepId && workspaces.some((item) => item.id === keepId)) $('#rf-workspace').value = keepId;
+          // Switching to another workspace (for example right after creating
+          // one) must not leave the previous workspace's content loadable/savable.
+          if ($('#rf-workspace').value !== previousId) resetEditor();
           const ws = workspace();
           $('#rf-forwards').value = ws ? formatForwards(ws.remote) : '';
           if (ws) {
@@ -135,11 +152,13 @@ async function openRemoteFiles(context) {
       const loadList = async () => {
         const ws = workspace();
         if (!ws) return;
+        const seq = ++listSeq;
         setError('');
         try {
           const data = await apiFetch(`/api/remote-files/list?workspaceId=${encodeURIComponent(ws.id)}&path=${encodeURIComponent(currentPath || '/')}`);
+          if (seq !== listSeq || workspace()?.id !== ws.id) return;
           renderList(data);
-        } catch (err) { setError(err?.message || '列出远端目录失败'); }
+        } catch (err) { if (seq === listSeq) setError(err?.message || '列出远端目录失败'); }
       };
       const readFile = async () => {
         const ws = workspace();
@@ -196,13 +215,8 @@ async function openRemoteFiles(context) {
       });
       $('#rf-workspace').onchange = async () => {
         const ws = workspace();
-        readSeq += 1;
-        loaded = null;
+        resetEditor();
         $('#rf-forwards').value = ws ? formatForwards(ws.remote) : '';
-        $('#rf-file').value = '';
-        $('#rf-file-label').textContent = '';
-        $('#rf-content').value = '';
-        syncEditor('draft');
         if (ws) { currentPath = ws.remote.cwd || '/'; $('#rf-path-input').value = currentPath; await loadList(); }
       };
       $('#rf-refresh').onclick = () => loadWorkspaces(workspace()?.id || '');
@@ -289,14 +303,21 @@ async function openRemoteFiles(context) {
         const ws = workspace();
         const q = $('#rf-query').value.trim();
         if (!ws || !q) return setError('请选择工作区并填写搜索关键词');
+        const seq = ++searchSeq;
+        const requestedPath = currentPath || '/';
         setError('');
         $('#rf-search-results').textContent = '搜索中…';
         try {
-          const data = await apiFetch(`/api/remote-files/search?workspaceId=${encodeURIComponent(ws.id)}&path=${encodeURIComponent(currentPath || '/')}&q=${encodeURIComponent(q)}`);
+          const data = await apiFetch(`/api/remote-files/search?workspaceId=${encodeURIComponent(ws.id)}&path=${encodeURIComponent(requestedPath)}&q=${encodeURIComponent(q)}`);
+          if (seq !== searchSeq || workspace()?.id !== ws.id || currentPath !== requestedPath || $('#rf-query').value.trim() !== q) return;
           $('#rf-search-results').innerHTML = data.results?.length
             ? `<table class="data-table"><thead><tr><th>文件:行</th><th>内容</th></tr></thead><tbody>${data.results.map((item) => `<tr><td><code>${esc(item.file)}:${esc(item.line)}</code></td><td>${esc(item.text)}</td></tr>`).join('')}</tbody></table>`
             : '<p class="au-muted">没有匹配结果。</p>';
-        } catch (err) { $('#rf-search-results').textContent = ''; setError(err?.message || '搜索远端文件失败'); }
+        } catch (err) {
+          if (seq !== searchSeq) return;
+          $('#rf-search-results').textContent = '';
+          setError(err?.message || '搜索远端文件失败');
+        }
       };
       $('#rf-add').onclick = async () => {
         setError('');

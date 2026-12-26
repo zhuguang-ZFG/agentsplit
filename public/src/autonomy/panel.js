@@ -109,6 +109,8 @@ export function initAutonomyPanel() {
   let bannerEl = null;
   let previousFocus = null;
   let pollTimer = null;
+  let loadGeneration = 0;
+  let openSeq = 0;
   let dirtySinceEdit = false;
   let activePlanStream = null;
   let streamTickTimer = null;
@@ -519,12 +521,15 @@ export function initAutonomyPanel() {
   }
 
   async function loadData({ forceRender = false } = {}) {
+    const generation = ++loadGeneration;
     try {
       const [goalsRes, runsRes, decisionsRes] = await Promise.all([
         apiFetch('/api/goals'),
         apiFetch('/api/runs'),
         apiFetch('/api/decisions'),
       ]);
+      // A slower earlier poll must not overwrite state from a newer load/mutation.
+      if (generation !== loadGeneration) return;
       state.goals = goalsRes?.goals || [];
       state.runs = runsRes?.runs || [];
       state.decisions = decisionsRes?.decisions || [];
@@ -533,6 +538,7 @@ export function initAutonomyPanel() {
       }
       renderAll();
     } catch (error) {
+      if (generation !== loadGeneration) return;
       if (modalEl) setError(`读取数据失败：${error?.message || error}`);
       renderBanner();
     }
@@ -954,6 +960,17 @@ export function initAutonomyPanel() {
     // Keep app.js global shortcuts (Ctrl/Cmd/Alt chords) and drawer traps from
     // acting on background panes while our modal is open. Plain typing is untouched.
     if (event.ctrlKey || event.metaKey || event.altKey) {
+      const editable = event.target && typeof event.target.closest === 'function'
+        && event.target.closest('input, textarea, select, [contenteditable="true"]');
+      const key = String(event.key || '').toLowerCase();
+      const nativeEdit = Boolean(editable) && (event.ctrlKey || event.metaKey) && !event.altKey
+        && ['a', 'c', 'v', 'x', 'z', 'y'].includes(key);
+      // Let native copy/paste/undo/select-all run inside form controls while
+      // still blocking background global shortcuts.
+      if (nativeEdit) {
+        event.stopPropagation();
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -979,6 +996,7 @@ export function initAutonomyPanel() {
       if (options.tab) { state.tab = options.tab; renderAll(); }
       return;
     }
+    const myOpen = ++openSeq;
     previousFocus = document.activeElement;
     state.errorText = '';
     state.noticeText = '';
@@ -1020,11 +1038,13 @@ export function initAutonomyPanel() {
 
     modalEl.focus();
     await loadData({ forceRender: true });
+    if (myOpen !== openSeq || !root) return;
     try {
       const [plannerStatus, statePayload] = await Promise.all([
         apiFetch('/api/planner/status'),
         apiFetch('/api/state'),
       ]);
+      if (myOpen !== openSeq || !root) return;
       state.plannerStatus = plannerStatus?.providers || {};
       state.defaultProvider = plannerStatus?.defaultProvider || 'workbuddy';
       state.defaultCwd = pickDefaultProjectPath(statePayload);
@@ -1033,10 +1053,12 @@ export function initAutonomyPanel() {
     } catch {
       // Planner status or state endpoint unavailable; defaults remain usable.
     }
+    if (myOpen !== openSeq || !root) return;
     if (!state.decisions.some((d) => d.status === 'open') && !options.tab) {
       state.tab = 'goals';
       if (modalEl) renderAll();
     }
+    clearInterval(pollTimer);
     pollTimer = setInterval(() => {
       if (modalEl && document.visibilityState !== 'hidden') loadData();
     }, POLL_MS);
@@ -1044,6 +1066,9 @@ export function initAutonomyPanel() {
 
   function close() {
     if (!root) return;
+    // Invalidate a still-pending open() so it cannot create a polling timer after close.
+    openSeq += 1;
+    loadGeneration += 1;
     // Cancel any in-flight live planning stream when the modal closes.
     activePlanStream?.controller?.abort();
     activePlanStream = null;

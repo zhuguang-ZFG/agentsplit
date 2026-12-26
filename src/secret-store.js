@@ -192,6 +192,15 @@ export async function deleteSecret(configDir, name) {
   });
 }
 
+/** Read a named secret value without exposing its reference, or null when absent. */
+export async function getStoredSecret(configDir, name) {
+  const id = String(secretRefFor(name)).slice(REF_PREFIX.length);
+  const vault = await readVault(configDir);
+  const entry = vault.entries[id];
+  if (!entry) return null;
+  return decryptEntry(configDir, entry);
+}
+
 export function isSecretRef(value) {
   return isRef(value);
 }

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { isPathInsideProject } from './sessions.js';
 import { isAvailableAgent, matchesTarget } from '../public/src/comparison-target.js';
 import { clearComparisonProject, listComparisonRecords, saveComparisonRecords } from './comparison-archive.js';
-import { budgetExceededMessage, budgetOverrideAllowed, checkProjectBudget } from './project-budgets.js';
+import { budgetExceededMessage, budgetIndeterminateMessage, budgetOverrideAllowed, checkProjectBudget } from './project-budgets.js';
 
 const ARCHIVE_FILE = 'agent-comparison.json';
 
@@ -85,6 +85,22 @@ export async function handleAgentComparison({ pathname, method, url, req, res, m
       sendJson(res, 409, {
         error: budgetExceededMessage(budget),
         code: 'BUDGET_EXCEEDED',
+        budget,
+      });
+      return true;
+    }
+    if (budget.indeterminate && body.overrideBudget === true && !budgetOverrideAllowed(env)) {
+      sendJson(res, 409, {
+        error: '工程用量统计不完整：overrideBudget 仅允许在操作者设置 AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1 时使用；请修复/清理会话数据',
+        code: 'BUDGET_OVERRIDE_FORBIDDEN',
+        budget,
+      });
+      return true;
+    }
+    if (budget.indeterminate && body.overrideBudget !== true) {
+      sendJson(res, 409, {
+        error: budgetIndeterminateMessage(budget),
+        code: 'BUDGET_INDETERMINATE',
         budget,
       });
       return true;

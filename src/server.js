@@ -910,9 +910,11 @@ export async function startServer(options = {}) {
   const handler = async (req, res) => {
     let url;
     let pathname;
+    let rawPathname;
     try {
       url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-      pathname = decodeURIComponent(url.pathname);
+      rawPathname = url.pathname;
+      pathname = decodeURIComponent(rawPathname);
     } catch {
       sendText(res, 400, 'Bad request');
       return;
@@ -978,9 +980,11 @@ export async function startServer(options = {}) {
             return;
           }
         }
-        if (await extendedRouteTable.handle({ pathname, method, url, req, res, env, manager, configDir: runtime.configDir, defaultCwd: manager.defaultCwd, readJsonBody, sendJson, getOrchestrator })) return;
+        // Route tables match and decode params from the raw (still encoded)
+        // path exactly once; legacy handlers use the already-decoded pathname.
+        if (await extendedRouteTable.handle({ pathname: rawPathname, decodedPathname: pathname, method, url, req, res, env, manager, configDir: runtime.configDir, defaultCwd: manager.defaultCwd, readJsonBody, sendJson, getOrchestrator })) return;
         if (await featureRouteTable.handle({
-          pathname, method, url, req, res, env, manager, configDir: runtime.configDir,
+          pathname: rawPathname, decodedPathname: pathname, method, url, req, res, env, manager, configDir: runtime.configDir,
           defaultCwd: manager.defaultCwd, readJsonBody, sendJson, getOrchestrator,
           run: options.gitRun || options.githubRun,
           githubRun: options.githubRun, caches: githubCaches,
@@ -1085,16 +1089,6 @@ export async function startServer(options = {}) {
       }
     }
   };
-
-  try {
-    featureCleanup = await startFeatureRuntime({
-      configDir: runtime.configDir, manager, env, defaultCwd: manager.defaultCwd, logger,
-      run: options.gitRun || options.githubRun, githubRun: options.githubRun || options.gitRun,
-      webhookNotifier, broadcast,
-    });
-  } catch (err) {
-    logger.warn?.(`[agentsplit] feature runtime startup failed: ${err?.message || err}`);
-  }
 
   const presenceSnapshot = () => {
     const now = Date.now();
@@ -1502,6 +1496,18 @@ export async function startServer(options = {}) {
   httpServer.on('error', (err) => {
     logger.warn?.(`[agentsplit] http server error: ${err?.message || err}`);
   });
+
+  // Start schedulers/automation only after the port is bound: a failed listen
+  // (for example EADDRINUSE) must not run catch-up rules that mutate tasks.
+  try {
+    featureCleanup = await startFeatureRuntime({
+      configDir: runtime.configDir, manager, env, defaultCwd: manager.defaultCwd, logger,
+      run: options.gitRun || options.githubRun, githubRun: options.githubRun || options.gitRun,
+      webhookNotifier, broadcast,
+    });
+  } catch (err) {
+    logger.warn?.(`[agentsplit] feature runtime startup failed: ${err?.message || err}`);
+  }
 
   if (
     options.magpieAutoStart === true &&
