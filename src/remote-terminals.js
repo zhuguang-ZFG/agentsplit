@@ -24,6 +24,32 @@ function cleanOptionalString(value, label, max = 256) {
   return text;
 }
 
+function normalizeForwards(raw) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw remoteError('SSH 端口转发规则必须是数组');
+  const list = [];
+  for (const item of raw.slice(0, 12)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw remoteError('SSH 端口转发规则格式无效');
+    const type = String(item.type || 'local').toLowerCase();
+    if (!['local', 'remote', 'dynamic'].includes(type)) throw remoteError('端口转发类型仅支持 local / remote / dynamic');
+    const port = Number(item.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw remoteError('本地/远端监听端口必须是 1-65535 的整数');
+    const bind = cleanOptionalString(item.bind, '转发绑定地址', 64) || '127.0.0.1';
+    if (bind !== 'localhost' && !HOSTNAME_RE.test(bind) && !IPV6_RE.test(bind)) throw remoteError('转发绑定地址不合法');
+    const rule = { type, bind, port };
+    if (type !== 'dynamic') {
+      const host = cleanOptionalString(item.host, '转发目标主机', 253);
+      if (!host || (!HOSTNAME_RE.test(host) && !IPV6_RE.test(host))) throw remoteError('转发目标主机不合法');
+      const targetPort = Number(item.targetPort);
+      if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) throw remoteError('转发目标端口必须是 1-65535 的整数');
+      rule.host = host;
+      rule.targetPort = targetPort;
+    }
+    list.push(rule);
+  }
+  return list;
+}
+
 function normalizeSsh(raw) {
   let host = cleanOptionalString(raw.host, 'SSH 主机', 256);
   if (!host) throw remoteError('请填写 SSH 主机地址');
@@ -50,7 +76,8 @@ function normalizeSsh(raw) {
   if (cwd && !cwd.startsWith('/')) {
     throw remoteError('SSH 远程目录必须是绝对路径（以 / 开头）');
   }
-  return { kind: 'ssh', host, user, port, identityFile, ...(cwd ? { cwd } : {}) };
+  const forwards = normalizeForwards(raw.forwards ?? raw.forwarding);
+  return { kind: 'ssh', host, user, port, identityFile, ...(cwd ? { cwd } : {}), ...(forwards.length ? { forwards } : {}) };
 }
 
 function normalizeDocker(raw) {
@@ -88,6 +115,11 @@ function shellQuotePosix(value) {
 export function buildRemoteSpawnSpec(remote, { env = process.env } = {}) {
   if (remote?.kind === 'ssh') {
     const args = ['-t'];
+    for (const rule of Array.isArray(remote.forwards) ? remote.forwards : []) {
+      if (rule.type === 'local') args.push('-L', `${rule.bind}:${rule.port}:${rule.host}:${rule.targetPort}`);
+      else if (rule.type === 'remote') args.push('-R', `${rule.bind}:${rule.port}:${rule.host}:${rule.targetPort}`);
+      else args.push('-D', `${rule.bind}:${rule.port}`);
+    }
     if (remote.port) args.push('-p', String(remote.port));
     if (remote.identityFile) args.push('-i', remote.identityFile);
     args.push(`${remote.user ? `${remote.user}@` : ''}${remote.host}`);

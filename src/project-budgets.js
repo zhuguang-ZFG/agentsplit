@@ -1,12 +1,12 @@
-import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { renameWithRetry, serializeFileMutation, writeFileAtomic } from './file-store.js';
+import { renameWithRetry } from './file-store.js';
+import { createJsonStore } from './store/json-store.js';
 import { collectProjectUsage } from './session-history.js';
 
 // Server-persisted per-project USD budgets and pre-dispatch checks.
 // Envelope: { version: 1, revision, projects: { [key]: { projectPath, dayLimitUsd, monthLimitUsd, updatedAt } } }
 
-export const PROJECT_BUDGETS_VERSION = 1;
+export const PROJECT_BUDGETS_VERSION = 2;
 export const MAX_BUDGET_USD = 1_000_000;
 export const BUDGET_OVERRIDE_ENV = 'AGENTSPLIT_ALLOW_BUDGET_OVERRIDE';
 const CONTROL_RE = /[\x00-\x1f\x7f]/;
@@ -98,34 +98,39 @@ async function quarantine(file, log, error) {
   });
 }
 
-async function readData(file, { log } = {}) {
-  let text;
-  try {
-    text = await fsp.readFile(file, 'utf8');
-  } catch (error) {
-    if (error?.code === 'ENOENT') return emptyData();
-    throw httpError(503, `无法读取工程预算：${error?.message || error}`, 'BUDGET_UNREADABLE');
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch (error) {
-    await quarantine(file, log, error);
-    return emptyData();
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
-      parsed.version !== PROJECT_BUDGETS_VERSION ||
-      (parsed.projects !== undefined && (typeof parsed.projects !== 'object' || Array.isArray(parsed.projects)))) {
-    await quarantine(file, log, new Error('工程预算文件结构或版本不合法'));
-    return emptyData();
-  }
-  return normalizeData(parsed);
+function budgetStore(file) {
+  return createJsonStore({
+    file,
+    version: PROJECT_BUDGETS_VERSION,
+    mode: 0o600,
+    defaults: emptyData,
+    migrations: {
+      1: (data) => ({ revision: data?.revision, projects: data?.projects }),
+    },
+    quarantine: false,
+    validate(data) {
+      if (!data || typeof data !== 'object' || Array.isArray(data) ||
+          (data.projects !== undefined && (!data.projects || typeof data.projects !== 'object' || Array.isArray(data.projects)))) {
+        throw Object.assign(new Error('工程预算文件结构不合法'), { code: 'STORE_CORRUPT' });
+      }
+      return normalizeData(data);
+    },
+  });
 }
 
-async function writeData(file, data) {
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  await writeFileAtomic(file, `${JSON.stringify(data, null, 2)}\n`);
-  if (process.platform !== 'win32') await fsp.chmod(file, 0o600).catch(() => {});
+async function readData(file, { log } = {}) {
+  try {
+    return await budgetStore(file).read();
+  } catch (error) {
+    if (error?.code === 'STORE_CORRUPT') {
+      await quarantine(file, log, error);
+      return emptyData();
+    }
+    if (error?.code === 'STORE_VERSION_AHEAD') {
+      throw httpError(409, `工程预算文件来自较新版本，当前版本拒绝覆盖：${error.message}`, error.code);
+    }
+    throw httpError(503, `无法读取工程预算：${error?.message || error}`, 'BUDGET_UNREADABLE');
+  }
 }
 
 function publicBudget(budget) {
@@ -190,7 +195,7 @@ export async function getProjectBudget({ configDir, projectPath, log } = {}) {
   const file = budgetFile(configDir);
   const target = requireProjectPath(projectPath);
   if (!file) return { revision: 0, projectPath: target, budget: publicBudget(null) };
-  const data = await serializeFileMutation(file, () => readData(file, { log }));
+  const data = await readData(file, { log });
   return { revision: data.revision, projectPath: target, budget: publicBudget(data.projects[budgetKey(target)]) };
 }
 
@@ -201,23 +206,21 @@ export async function saveProjectBudget({ configDir, projectPath, dayLimitUsd, m
   const target = requireProjectPath(projectPath);
   const day = normalizeLimit(dayLimitUsd, 'dayLimitUsd');
   const month = normalizeLimit(monthLimitUsd, 'monthLimitUsd');
-  return serializeFileMutation(file, async () => {
-    const data = await readData(file, { log });
+  const data = await budgetStore(file).update((current) => {
+    const next = { ...current, projects: { ...current.projects } };
     const key = budgetKey(target);
     if (day === null && month === null) {
-      if (data.projects[key]) {
-        delete data.projects[key];
-        data.revision += 1;
-        await writeData(file, data);
+      if (next.projects[key]) {
+        delete next.projects[key];
+        next.revision += 1;
       }
-      return { revision: data.revision, projectPath: target, budget: publicBudget(null) };
+      return next;
     }
-    const budget = { projectPath: target, dayLimitUsd: day, monthLimitUsd: month, updatedAt: now };
-    data.projects[key] = budget;
-    data.revision += 1;
-    await writeData(file, data);
-    return { revision: data.revision, projectPath: target, budget: publicBudget(budget) };
+    next.projects[key] = { projectPath: target, dayLimitUsd: day, monthLimitUsd: month, updatedAt: now };
+    next.revision += 1;
+    return next;
   });
+  return { revision: data.revision, projectPath: target, budget: publicBudget(data.projects[budgetKey(target)]) };
 }
 
 /** Remove one project budget. */
@@ -225,17 +228,16 @@ export async function clearProjectBudget({ configDir, projectPath, log } = {}) {
   const file = budgetFile(configDir);
   const target = requireProjectPath(projectPath);
   if (!file) return { revision: 0, projectPath: target, cleared: false };
-  return serializeFileMutation(file, async () => {
-    const data = await readData(file, { log });
+  let cleared = false;
+  const data = await budgetStore(file).update((current) => {
     const key = budgetKey(target);
-    const cleared = Boolean(data.projects[key]);
-    if (cleared) {
-      delete data.projects[key];
-      data.revision += 1;
-      await writeData(file, data);
-    }
-    return { revision: data.revision, projectPath: target, cleared };
+    if (!current.projects[key]) return current;
+    cleared = true;
+    const projects = { ...current.projects };
+    delete projects[key];
+    return { ...current, projects, revision: current.revision + 1 };
   });
+  return { revision: data.revision, projectPath: target, cleared };
 }
 
 /** Evaluate a project's budget against current local session usage. */
@@ -245,7 +247,7 @@ export async function checkProjectBudget({ configDir, projectPath, env = process
   if (!file) {
     return { projectPath: target, budget: publicBudget(null), ...evaluateBudgetStatus(null, null) };
   }
-  const data = await serializeFileMutation(file, () => readData(file, { log }));
+  const data = await readData(file, { log });
   const stored = data.projects[budgetKey(target)] || null;
   if (!stored || (!stored.dayLimitUsd && !stored.monthLimitUsd)) {
     return { projectPath: target, budget: publicBudget(null), ...evaluateBudgetStatus(null, null) };

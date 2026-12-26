@@ -1,0 +1,145 @@
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { createJsonStore } from '../store/json-store.js';
+import { createProtocolError } from '../protocol.js';
+
+const MAX_ENTRIES = 500;
+const MAX_TEXT = 2000;
+const KINDS = new Set(['convention', 'pitfall', 'command', 'decision', 'failed-attempt', 'fact']);
+
+const SECRET_PATTERNS = [
+  /sk-[A-Za-z0-9_-]{16,}/,
+  /gh[pousr]_[A-Za-z0-9]{16,}/,
+  /github_pat_[A-Za-z0-9_]{16,}/,
+  /xox[baprs]-[A-Za-z0-9-]{10,}/,
+  /AKIA[0-9A-Z]{16}/,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
+  /(?:api[_-]?key|secret|token|password)\s*[:=]\s*['"]?[^\s'"`]{12,}/i,
+];
+
+export function containsSecret(text) {
+  return SECRET_PATTERNS.some((pattern) => pattern.test(String(text || '')));
+}
+
+function projectKey(projectPath) {
+  return String(projectPath || '').trim().replace(/\\/g, '/').toLowerCase() || 'default';
+}
+
+function storeFile(configDir, projectPath, scope) {
+  if (scope === 'global') return path.join(configDir, 'memory', 'global.json');
+  const hash = crypto.createHash('sha256').update(projectKey(projectPath)).digest('hex').slice(0, 16);
+  return path.join(configDir, 'memory', `${hash}.json`);
+}
+
+function makeStore(configDir, projectPath, scope) {
+  return createJsonStore({
+    file: storeFile(configDir, projectPath, scope),
+    version: 1,
+    defaults: { projectPath: scope === 'global' ? '' : String(projectPath || ''), entries: [] },
+    validate(data) {
+      const entries = Array.isArray(data?.entries) ? data.entries.filter((entry) => entry && typeof entry.id === 'string' && typeof entry.text === 'string') : [];
+      return { ...data, entries };
+    },
+  });
+}
+
+function normalizeText(value) {
+  return String(value || '').replace(/\s+/g, ' ').trim();
+}
+
+export async function rememberMemory({ configDir, projectPath = '', scope = 'project', kind = 'fact', text, source, confidence = 1, ttlMs = 0, now = Date.now() }) {
+  const clean = normalizeText(text);
+  if (!clean || clean.length > MAX_TEXT) {
+    throw createProtocolError('INVALID_ARGUMENTS', `记忆内容须为 1–${MAX_TEXT} 字符`);
+  }
+  if (containsSecret(clean)) {
+    throw createProtocolError('MEMORY_SECRET');
+  }
+  if (scope !== 'project' && scope !== 'global') {
+    throw createProtocolError('INVALID_ARGUMENTS', '记忆 scope 只能是 project 或 global');
+  }
+  const normalizedKind = KINDS.has(kind) ? kind : 'fact';
+  const key = clean.toLowerCase();
+  const store = makeStore(configDir, projectPath, scope);
+  const entry = await store.update((current) => {
+    const cutoff = now;
+    const alive = current.entries.filter((item) => !item.expiresAt || item.expiresAt > cutoff);
+    const existingIndex = alive.findIndex((item) => item.text.toLowerCase() === key);
+    let nextEntry;
+    if (existingIndex >= 0) {
+      nextEntry = { ...alive[existingIndex], confidence: Math.min(1, Math.max(alive[existingIndex].confidence || 1, confidence)), updatedAt: new Date(now).toISOString() };
+      if (source) nextEntry.source = source;
+      alive[existingIndex] = nextEntry;
+    } else {
+      nextEntry = {
+        id: `m_${crypto.randomBytes(6).toString('hex')}`,
+        kind: normalizedKind,
+        text: clean,
+        confidence: Math.max(0, Math.min(1, Number(confidence) || 1)),
+        createdAt: new Date(now).toISOString(),
+        updatedAt: new Date(now).toISOString(),
+        expiresAt: ttlMs > 0 ? now + Number(ttlMs) : 0,
+        projectPath: scope === 'global' ? '' : String(projectPath || ''),
+        source: source && typeof source === 'object' ? { agentId: String(source.agentId || '').slice(0, 120), paneId: String(source.paneId || '').slice(0, 120), sessionId: String(source.sessionId || '').slice(0, 200) } : undefined,
+      };
+      alive.push(nextEntry);
+    }
+    const sorted = [...alive].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, MAX_ENTRIES);
+    current.entries = sorted;
+    current.projectPath = scope === 'global' ? '' : String(projectPath || '');
+    return current;
+  });
+  const saved = entry.entries.find((item) => item.text.toLowerCase() === key);
+  return { entry: saved, count: entry.entries.length };
+}
+
+function scoreEntry(entry, terms, queryLower, now) {
+  const text = entry.text.toLowerCase();
+  let score = 0;
+  if (queryLower && text.includes(queryLower)) score += 30;
+  for (const term of terms) {
+    if (text.includes(term)) score += term.length >= 4 ? 6 : 3;
+  }
+  const ageDays = Math.max(0, (now - Date.parse(entry.updatedAt || entry.createdAt || 0)) / 86400000);
+  score += Math.max(0, 3 - ageDays / 30);
+  return score * (0.5 + (Number(entry.confidence) || 1) * 0.5);
+}
+
+export async function recallMemory({ configDir, projectPath = '', query = '', kind, limit = 20, now = Date.now() }) {
+  const queryLower = normalizeText(query).toLowerCase();
+  const terms = [...new Set(queryLower.split(/[^\p{L}\p{N}_.-]+/u).map((t) => t.trim()).filter((t) => t.length >= 2))].slice(0, 20);
+  const take = Math.min(100, Math.max(1, Number(limit) || 20));
+  const readScope = async (scope) => {
+    const data = await makeStore(configDir, projectPath, scope).read();
+    return data.entries
+      .filter((entry) => !entry.expiresAt || entry.expiresAt > now)
+      .filter((entry) => !kind || entry.kind === kind)
+      .map((entry) => ({ entry, score: queryLower ? scoreEntry(entry, terms, queryLower, now) : scoreEntry(entry, [], '', now) }))
+      .filter((item) => !queryLower || item.score > 4);
+  };
+  const projectItems = projectPath ? await readScope('project') : [];
+  const globalItems = await readScope('global');
+  const combined = new Map();
+  for (const item of [...projectItems, ...globalItems]) {
+    if (!combined.has(item.entry.id)) combined.set(item.entry.id, item);
+  }
+  const results = [...combined.values()]
+    .sort((a, b) => b.score - a.score || String(b.entry.updatedAt).localeCompare(String(a.entry.updatedAt)))
+    .slice(0, take);
+  return { entries: results.map((item) => ({ ...item.entry, score: Math.round(item.score * 10) / 10 })) };
+}
+
+export async function buildMemoryDigest({ configDir, projectPath, maxChars = 2200, now = Date.now() }) {
+  const { entries } = await recallMemory({ configDir, projectPath, limit: 30, now });
+  if (!entries.length) return '';
+  const labels = { convention: '约定', pitfall: '坑', command: '有效命令', decision: '决策', 'failed-attempt': '无效尝试', fact: '事实' };
+  const lines = ['## 项目记忆（来自 AgentSplit，可能过时，请结合代码核实）'];
+  for (const entry of entries) {
+    const prefix = `- [${labels[entry.kind] || entry.kind}] `;
+    const remaining = maxChars - lines.join('\n').length - prefix.length - 1;
+    if (remaining < 30) break;
+    lines.push(prefix + (entry.text.length > remaining ? `${entry.text.slice(0, remaining - 1)}…` : entry.text));
+  }
+  return lines.join('\n');
+}

@@ -1,0 +1,276 @@
+import fsp from 'node:fs/promises';
+import { readSettings, readSettingsStrict, writeSettings } from '../settings.js';
+import { readSnippets, importSnippets } from '../snippets.js';
+import { listTemplates, importTemplates } from '../templates.js';
+import { parseConfigImport } from '../config-backup.js';
+import { sendWebhook, validateWebhookUrl } from '../webhook.js';
+import { writeFileAtomic } from '../file-store.js';
+
+/**
+ * Settings, config import and webhook routes (moved verbatim from server.js).
+ *
+ * Required context keys (passed by the parent through the route table mount):
+ *   - settingsFile          absolute path to settings.json
+ *   - snippetsFile          absolute path to snippets.json (config import only)
+ *   - templateFile          absolute path to templates.json (config import only)
+ *   - manager               pane manager (uses manager.maxPanes for template validation)
+ *   - applySettingsToRuntime(settings, patch) applies live settings; MUST be the
+ *                           server's own closure (it also touches magpie state)
+ *   - webhookNotifier       createWebhookNotifier() instance (outbox API)
+ * Optional:
+ *   - webhookFetch, webhookResolveHost  forwarded to sendWebhook for /api/webhook/test
+ *
+ * Settings writes (settings PUT/PATCH/POST and the settings leg of a config
+ * import) share one module-local per-file queue, so concurrent requests cannot
+ * interleave writeSettings + applySettingsToRuntime. Config imports are
+ * serialized by their own per-settings-file queue.
+ */
+
+const settingsQueues = new Map();
+const importQueues = new Map();
+
+function routeError(status, message, code) {
+  const error = new Error(message);
+  error.status = status;
+  if (code) error.code = code;
+  return error;
+}
+
+/** Mirror of server.js `settingsWriteQueue = next.catch(() => {})` chaining. */
+function enqueue(map, key, task) {
+  const previous = map.get(key) || Promise.resolve();
+  const next = previous.then(task, task);
+  const settled = next.catch(() => {});
+  map.set(key, settled);
+  settled.then(() => {
+    if (map.get(key) === settled) map.delete(key);
+  });
+  return next;
+}
+
+function requirePath(ctx, key) {
+  const value = ctx?.[key];
+  if (typeof value !== 'string' || !value) {
+    throw routeError(500, `settings route missing context key: ${key}`, 'SETTINGS_ROUTE_CONTEXT_MISSING');
+  }
+  return value;
+}
+
+function requireApplySettings(ctx) {
+  const apply = ctx?.applySettingsToRuntime;
+  if (typeof apply !== 'function') {
+    throw routeError(
+      500,
+      'settings route missing context key: applySettingsToRuntime',
+      'SETTINGS_ROUTE_CONTEXT_MISSING',
+    );
+  }
+  return apply;
+}
+
+function requireWebhookNotifier(ctx) {
+  const notifier = ctx?.webhookNotifier;
+  if (!notifier || typeof notifier.listOutbox !== 'function') {
+    throw routeError(500, 'webhook route missing context key: webhookNotifier', 'WEBHOOK_ROUTE_CONTEXT_MISSING');
+  }
+  return notifier;
+}
+
+function outboxSummary(entries) {
+  return {
+    entries,
+    pending: entries.filter((entry) => entry.state === 'pending').length,
+    dead: entries.filter((entry) => entry.state === 'dead').length,
+  };
+}
+
+async function updateSettings(ctx) {
+  const settingsFile = requirePath(ctx, 'settingsFile');
+  const body = ctx.body || {};
+  if (Object.prototype.hasOwnProperty.call(body, 'webhookUrl') && body.webhookUrl) {
+    const checked = validateWebhookUrl(body.webhookUrl);
+    if (!checked.ok) throw routeError(400, checked.reason, 'INVALID_WEBHOOK_URL');
+  }
+  const applySettingsToRuntime = requireApplySettings(ctx);
+  const settings = await enqueue(settingsQueues, settingsFile, async () => {
+    const next = await writeSettings(settingsFile, body);
+    applySettingsToRuntime(next, body);
+    return next;
+  });
+  return { settings };
+}
+
+async function importConfig(ctx) {
+  const settingsFile = requirePath(ctx, 'settingsFile');
+  const body = ctx.body || {};
+  const payload =
+    body.config && typeof body.config === 'object' && !Array.isArray(body.config) ? body.config : body;
+  const mode = body.mode === 'replace' ? 'replace' : 'merge';
+  const parsed = parseConfigImport(payload);
+  const snippetsFile = parsed.hasSnippets ? requirePath(ctx, 'snippetsFile') : null;
+  const templateFile = parsed.hasTemplates ? requirePath(ctx, 'templateFile') : null;
+  const maxPanes = ctx.manager?.maxPanes;
+
+  const runImport = async () => {
+    const applySettingsToRuntime = parsed.hasSettings ? requireApplySettings(ctx) : null;
+    // Validate every affected store before the first write so a corrupt or
+    // unreadable later store cannot leave a partial import behind.
+    if (parsed.hasSettings) await readSettingsStrict(settingsFile);
+    if (parsed.hasSnippets) await readSnippets(snippetsFile, { strict: true });
+    if (parsed.hasTemplates) await listTemplates(templateFile, { maxPanes, strict: true });
+    const targets = [
+      parsed.hasSettings ? settingsFile : null,
+      parsed.hasSnippets ? snippetsFile : null,
+      parsed.hasTemplates ? templateFile : null,
+    ].filter(Boolean);
+    const snapshots = new Map();
+    for (const file of targets) {
+      try {
+        snapshots.set(file, { exists: true, content: await fsp.readFile(file) });
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+        snapshots.set(file, { exists: false });
+      }
+    }
+    let settings = null;
+    let snippetsResult = null;
+    let templatesResult = null;
+    try {
+      if (parsed.hasSettings) {
+        settings = await enqueue(settingsQueues, settingsFile, async () => {
+          const next = await writeSettings(settingsFile, parsed.settings);
+          applySettingsToRuntime(next, parsed.settings);
+          return next;
+        });
+      }
+      if (parsed.hasSnippets) snippetsResult = await importSnippets(snippetsFile, parsed.snippets, { mode });
+      if (parsed.hasTemplates) templatesResult = await importTemplates(templateFile, parsed.templates, { mode });
+    } catch (error) {
+      // Roll back already-written files and the live runtime settings.
+      for (const file of targets) {
+        const snapshot = snapshots.get(file);
+        try {
+          if (snapshot.exists) await writeFileAtomic(file, snapshot.content);
+          else await fsp.rm(file, { force: true });
+        } catch {
+          // Best-effort rollback; the original error is still reported.
+        }
+      }
+      if (parsed.hasSettings) {
+        try {
+          const restored = await readSettings(settingsFile);
+          applySettingsToRuntime(restored, restored);
+        } catch {
+          // Runtime restoration is best-effort as well.
+        }
+      }
+      const rollbackError = error instanceof Error ? error : new Error(String(error));
+      rollbackError.message = `配置导入失败，已回滚：${rollbackError.message}`;
+      throw rollbackError;
+    }
+    return { settings, snippetsResult, templatesResult };
+  };
+
+  const { settings, snippetsResult, templatesResult } = await enqueue(importQueues, settingsFile, runImport);
+  return {
+    ok: true,
+    mode,
+    settings,
+    settingsUpdated: Boolean(settings),
+    snippets: snippetsResult
+      ? {
+          added: snippetsResult.added,
+          updated: snippetsResult.updated,
+          total: snippetsResult.total,
+          dropped: snippetsResult.dropped,
+        }
+      : null,
+    templates: templatesResult
+      ? {
+          added: templatesResult.added,
+          updated: templatesResult.updated,
+          total: templatesResult.total,
+          dropped: templatesResult.dropped,
+        }
+      : null,
+    invalidSnippets: parsed.invalidSnippets,
+    invalidTemplates: parsed.invalidTemplates,
+  };
+}
+
+async function handleOutbox(ctx) {
+  const webhookNotifier = requireWebhookNotifier(ctx);
+  const body = ctx.body || {};
+  const action = String(body.action || 'drain');
+  if (action === 'drain') {
+    const result = await webhookNotifier.drainOutbox();
+    const entries = await webhookNotifier.listOutbox();
+    return { ...result, ...outboxSummary(entries) };
+  }
+  if (action === 'retry') {
+    if (typeof body.id !== 'string' || !body.id.trim()) {
+      throw routeError(400, 'retry 需要条目 id', 'OUTBOX_ID_REQUIRED');
+    }
+    const result = await webhookNotifier.retryOutbox(body.id.trim());
+    const entries = await webhookNotifier.listOutbox();
+    return { status: result.retried ? 200 : 404, data: { ...result, entries } };
+  }
+  if (action === 'purge-dead') {
+    const result = await webhookNotifier.purgeDeadOutbox();
+    const entries = await webhookNotifier.listOutbox();
+    return { ...result, entries };
+  }
+  throw routeError(400, '不支持的 outbox 操作', 'INVALID_OUTBOX_ACTION');
+}
+
+async function sendTestWebhook(ctx) {
+  const settingsFile = requirePath(ctx, 'settingsFile');
+  const body = ctx.body || {};
+  const current = await readSettings(settingsFile);
+  const candidateUrl = typeof body.url === 'string' && body.url.trim() ? body.url : current.webhookUrl;
+  const checked = validateWebhookUrl(candidateUrl);
+  if (!checked.ok) throw routeError(400, checked.reason, 'INVALID_WEBHOOK_URL');
+  if (!checked.url) throw routeError(400, '请先填写 Webhook URL', 'WEBHOOK_URL_REQUIRED');
+  const result = await sendWebhook(
+    {
+      webhookEnabled: true,
+      webhookUrl: checked.url,
+      webhookFormat: body.format || current.webhookFormat,
+    },
+    {
+      type: 'test',
+      title: 'AgentSplit 测试通知',
+      body: '这是一条来自 AgentSplit 的测试 Webhook 通知。',
+    },
+    { fetchImpl: ctx.webhookFetch, resolveHost: ctx.webhookResolveHost },
+  );
+  return { status: result.ok ? 200 : 502, data: result };
+}
+
+export const routes = [
+  {
+    method: 'GET',
+    path: '/api/settings',
+    handler: async (ctx) => ({ settings: await readSettings(requirePath(ctx, 'settingsFile')) }),
+  },
+  { method: 'PUT', path: '/api/settings', handler: updateSettings },
+  { method: 'PATCH', path: '/api/settings', handler: updateSettings },
+  { method: 'POST', path: '/api/settings', handler: updateSettings },
+  {
+    method: 'POST',
+    path: '/api/config/import',
+    // The inline handler accepted up to 2 MB of backup JSON.
+    bodyLimit: 2 * 1024 * 1024,
+    handler: importConfig,
+  },
+  {
+    method: 'GET',
+    path: '/api/webhook/outbox',
+    handler: async (ctx) => {
+      const webhookNotifier = requireWebhookNotifier(ctx);
+      return outboxSummary(await webhookNotifier.listOutbox());
+    },
+  },
+  { method: 'POST', path: '/api/webhook/outbox', handler: handleOutbox },
+  { method: 'POST', path: '/api/webhook/test', handler: sendTestWebhook },
+];

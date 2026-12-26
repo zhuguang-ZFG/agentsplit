@@ -1,0 +1,205 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { writeFileAtomic } from '../file-store.js';
+import { createProtocolError } from '../protocol.js';
+
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+export function cleanPatchPath(rawPath) {
+  let value = String(rawPath || '').trim();
+  if (!value || value === '/dev/null') return '';
+  if (value.includes('\0')) throw createProtocolError('INVALID_ARGUMENTS', '补丁路径包含非法字符');
+  value = value.replace(/\\/g, '/').replace(/^"|"$/g, '');
+  value = value.replace(/^(?:a|b)\//, '');
+  if (path.posix.isAbsolute(value) || /^[A-Za-z]:/.test(value) || value.startsWith('..') || value.includes('/../')) {
+    throw createProtocolError('INVALID_ARGUMENTS', `补丁包含越界路径：${value}`);
+  }
+  const normalized = path.posix.normalize(value);
+  if (!normalized || normalized === '.' || normalized.startsWith('../')) {
+    throw createProtocolError('INVALID_ARGUMENTS', `补丁路径无效：${value}`);
+  }
+  return normalized;
+}
+
+export function parseUnifiedDiff(diffText) {
+  const raw = String(diffText || '');
+  if (!raw.trim() || raw.length > 8 * 1024 * 1024) {
+    throw createProtocolError('INVALID_ARGUMENTS', '补丁为空或超过 8 MB 上限');
+  }
+  const lines = raw.split(/\r?\n/);
+  const files = [];
+  let current = null;
+  let hunk = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.startsWith('--- ')) {
+      if (hunk) { current.hunks.push(hunk); hunk = null; }
+      const oldPath = cleanPatchPath(line.slice(4).split('\t')[0]);
+      const nextLine = lines[i + 1] || '';
+      if (!nextLine.startsWith('+++ ')) throw createProtocolError('INVALID_ARGUMENTS', '补丁缺少 +++ 文件头');
+      const newPath = cleanPatchPath(nextLine.slice(4).split('\t')[0]);
+      current = { oldPath, newPath, hunks: [] };
+      files.push(current);
+      i += 1;
+      continue;
+    }
+    if (line.startsWith('diff --git') || line.startsWith('index ') || line.startsWith('new file mode') || line.startsWith('deleted file mode') || line.startsWith('Binary files')) {
+      if (line.startsWith('Binary files')) throw createProtocolError('INVALID_ARGUMENTS', '不支持二进制补丁');
+      continue;
+    }
+    if (line.startsWith('@@')) {
+      if (!current) throw createProtocolError('INVALID_ARGUMENTS', '补丁 hunk 缺少文件头');
+      const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+      if (!match) throw createProtocolError('INVALID_ARGUMENTS', `无法解析 hunk 头：${line}`);
+      if (hunk) current.hunks.push(hunk);
+      hunk = {
+        oldStart: Number(match[1]), oldLines: match[2] === undefined ? 1 : Number(match[2]),
+        newStart: Number(match[3]), newLines: match[4] === undefined ? 1 : Number(match[4]),
+        lines: [], noNewline: false,
+      };
+      continue;
+    }
+    if (line.startsWith('\\ No newline at end of file')) {
+      if (hunk) hunk.noNewline = true;
+      continue;
+    }
+    if (hunk && (line.startsWith(' ') || line.startsWith('+') || line.startsWith('-') || line === '')) {
+      // Unified diff context lines always start with a space; tolerate bare empty line
+      // only when hunk still expects old lines, to avoid swallowing trailing newline.
+      if (line === '' && hunk.lines.length >= Math.max(hunk.oldLines, hunk.newLines) && hunk.lines.length > 0) continue;
+      const prefix = line === '' ? ' ' : line[0];
+      hunk.lines.push({ type: prefix, text: line.slice(1) });
+      continue;
+    }
+    if (hunk && line.trim() === '') {
+      current.hunks.push(hunk);
+      hunk = null;
+    }
+  }
+  if (hunk && current) current.hunks.push(hunk);
+  for (const file of files) {
+    if (file.hunks.length === 0) throw createProtocolError('INVALID_ARGUMENTS', `补丁缺少有效 hunk：${file.newPath || file.oldPath}`);
+    if (file.oldPath && !file.newPath) {
+      throw createProtocolError('INVALID_ARGUMENTS', '不支持通过补丁删除文件，请改用显式删除流程');
+    }
+    for (const hunk of file.hunks) {
+      const oldCount = hunk.lines.filter((l) => l.type !== '+').length;
+      const newCount = hunk.lines.filter((l) => l.type !== '-').length;
+      if (oldCount !== hunk.oldLines || newCount !== hunk.newLines) {
+        throw createProtocolError('INVALID_ARGUMENTS', `hunk 行数与头部声明不符（@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@）`);
+      }
+    }
+  }
+  if (!files.length) throw createProtocolError('INVALID_ARGUMENTS', '未找到可应用的补丁内容');
+  return files;
+}
+
+function lineMatches(a, b) {
+  return a === b;
+}
+
+function findHunkPosition(sourceLines, hunk, expected, minIndex) {
+  const pattern = hunk.lines.filter((l) => l.type !== '+').map((l) => l.text);
+  if (pattern.length === 0) {
+    const pos = Math.max(minIndex, Math.min(sourceLines.length, expected));
+    return pos;
+  }
+  const fits = (pos) => {
+    if (pos < minIndex || pos < 0 || pos + pattern.length > sourceLines.length) return false;
+    for (let j = 0; j < pattern.length; j += 1) {
+      if (!lineMatches(sourceLines[pos + j], pattern[j])) return false;
+    }
+    return true;
+  };
+  const matches = [];
+  for (let pos = minIndex; pos <= sourceLines.length - pattern.length; pos += 1) {
+    if (fits(pos)) matches.push(pos);
+  }
+  if (!matches.length) return -1;
+  const minDistance = Math.min(...matches.map((pos) => Math.abs(pos - expected)));
+  const nearest = matches.filter((pos) => Math.abs(pos - expected) === minDistance);
+  if (nearest.length > 1 && minDistance > 0) return -1;
+  return nearest[0];
+}
+
+export function applyHunksToText(originalText, hunks, options = {}) {
+  const eol = originalText.includes('\r\n') ? '\r\n' : '\n';
+  const trailingNewline = originalText.endsWith('\n');
+  const source = originalText === '' ? [] : originalText.split(/\r?\n/);
+  if (trailingNewline && source.length && source[source.length - 1] === '') source.pop();
+
+  const output = [...source];
+  let offset = 0;
+  let minIndex = 0;
+  for (const hunk of hunks) {
+    const expected = hunk.oldStart === 0 ? 0 : hunk.oldStart - 1 + offset;
+    const pos = findHunkPosition(output, hunk, Math.max(0, expected), minIndex);
+    if (pos < 0) {
+      const context = hunk.lines.filter((l) => l.type !== '+').slice(0, 3).map((l) => l.text).join(' | ');
+      throw createProtocolError('PATCH_CONFLICT', `无法匹配补丁上下文（@@ -${hunk.oldStart} @@）：${context}`);
+    }
+    const replacement = hunk.lines.filter((l) => l.type !== '-').map((l) => l.text);
+    const removed = hunk.lines.filter((l) => l.type !== '+').length;
+    output.splice(pos, removed, ...replacement);
+    offset += replacement.length - removed;
+    minIndex = pos + replacement.length;
+  }
+  const text = output.join(eol);
+  const lastHunk = hunks[hunks.length - 1];
+  const wantTrailing = originalText === ''
+    ? !(lastHunk && lastHunk.noNewline)
+    : trailingNewline || !(lastHunk && lastHunk.noNewline);
+  return `${text}${wantTrailing && output.length ? eol : ''}`;
+}
+
+export async function applyUnifiedPatch({ root, diff, dryRun = false }) {
+  const resolvedRoot = path.resolve(String(root || ''));
+  const files = parseUnifiedDiff(diff);
+  const results = [];
+  const writes = [];
+  for (const filePatch of files) {
+    const rel = filePatch.newPath || filePatch.oldPath;
+    const abs = path.resolve(resolvedRoot, rel);
+    if (!abs.startsWith(`${resolvedRoot}${path.sep}`) && abs !== resolvedRoot) {
+      throw createProtocolError('INVALID_ARGUMENTS', `文件路径越出工作区：${rel}`);
+    }
+    let original = '';
+    let exists = true;
+    try {
+      original = await fs.readFile(abs, 'utf8');
+    } catch (err) {
+      if (err?.code === 'ENOENT') exists = false;
+      else throw err;
+    }
+    if (!exists && filePatch.oldPath) {
+      throw createProtocolError('PATCH_CONFLICT', `补丁目标文件不存在：${rel}`);
+    }
+    const nextText = applyHunksToText(original, filePatch.hunks);
+    if (Buffer.byteLength(nextText, 'utf8') > MAX_FILE_BYTES) {
+      throw createProtocolError('INVALID_ARGUMENTS', `补丁结果超过单文件 ${MAX_FILE_BYTES / 1024 / 1024} MB 上限：${rel}`);
+    }
+    const added = filePatch.hunks.reduce((sum, h) => sum + h.lines.filter((l) => l.type === '+').length, 0);
+    const removed = filePatch.hunks.reduce((sum, h) => sum + h.lines.filter((l) => l.type === '-').length, 0);
+    const previewLines = [];
+    for (const h of filePatch.hunks.slice(0, 6)) {
+      for (const l of h.lines.slice(0, 12)) {
+        if (l.type !== ' ') previewLines.push(`${l.type}${l.text}`.slice(0, 160));
+        if (previewLines.length >= 30) break;
+      }
+      if (previewLines.length >= 30) break;
+    }
+    results.push({
+      file: rel, created: !exists, changed: original !== nextText, hunks: filePatch.hunks.length,
+      added, removed, sha256: crypto.createHash('sha256').update(nextText).digest('hex'),
+      preview: previewLines.slice(0, 30),
+    });
+    writes.push({ abs, nextText, original, exists });
+  }
+  if (!dryRun) {
+    for (const item of writes) {
+      await writeFileAtomic(item.abs, item.nextText);
+    }
+  }
+  return { ok: true, dryRun: Boolean(dryRun), root: resolvedRoot, files: results };
+}

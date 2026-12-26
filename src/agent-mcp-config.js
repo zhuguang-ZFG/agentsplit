@@ -1,7 +1,10 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { profileHintLines } from './capabilities/profiles.js';
+import { buildProjectMemoryDigestSync } from './agents/memory-hint.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const MCP_SCRIPT_PATH = path.resolve(MODULE_DIR, '../bin/agentsplit-mcp.js');
@@ -21,6 +24,7 @@ export function mcpLaunchSpec({
   isElectron = Boolean(process.versions.electron),
 } = {}) {
   const envVars = { AGENTSPLIT_HOME: resolveAgentConfigDir({ env, configDir }) };
+  if (env.AGENTSPLIT_MCP_PROFILE) envVars.AGENTSPLIT_MCP_PROFILE = String(env.AGENTSPLIT_MCP_PROFILE).trim();
   // A packaged AgentSplit runs this script through its Electron binary as Node.
   if (isElectron) envVars.ELECTRON_RUN_AS_NODE = '1';
   return { command: execPath, args: [MCP_SCRIPT_PATH], env: envVars };
@@ -92,13 +96,14 @@ export function mcpWrapperScript(spec, platform = process.platform) {
   return `${lines.join('\n')}\n`;
 }
 
-export function toolHintText(spec, { cliPath } = {}) {
+export function toolHintText(spec, { cliPath, profile = spec.env?.AGENTSPLIT_MCP_PROFILE, digest = '' } = {}) {
   const command = cliPath ? `"${cliPath}"` : `"${spec.command}" "${spec.args[0]}"`;
   return [
     '## AgentSplit workspace tools',
     'AgentSplit is running on this machine and exposes multi-agent workspace tools through a CLI:',
     `- List tools: ${command} list`,
     `- Call a tool: ${command} call <tool> '<json>' (or pipe JSON on stdin: ... call <tool> -)`,
+    ...profileHintLines(profile),
     '',
     'When to collaborate proactively:',
     '- Delegate when the user asks to hand off, split, parallelize or fan out work, asks another agent or model to implement or review something, or an independent subtask can run in another idle agent pane. Keep quick reads, searches, edits and work needing shared context in your own pane.',
@@ -106,9 +111,11 @@ export function toolHintText(spec, { cliPath } = {}) {
     `- Probe agents, models and capabilities with ${command} call probe_agents '{}' (per-pane detected model, delegation readiness/reason, adapter tool-injection/status/resume/history/usage). To call a named agent when no idle pane exists, use call_agent {"agentId":"codex","prompt":"...","cwd":"..."}: it spawns or reuses a pane, waits until ready, delegates and returns output + detected model.`,
     '- Send a self-contained single-line task with goal, files/scope, constraints, acceptance criteria and required evidence. Prefer delegate_prompt {"paneId":"p2","prompt":"..."}: it sends, waits for the agent to start and settle, and returns its final output (outcome idle/attention/stopped/unchanged/timeout). For 2-6 independent targets use delegate_batch {"tasks":[{"paneId":"p2","prompt":"..."}]} to run them concurrently. For stepwise control use send_input + wait_for_pane(requireChange:true) + read_pane.',
     '- If outcome is attention/blocked, read_pane and resolve or report the blocker; never report timeout/unchanged/blocked as success. Summarize each worker outcome, evidence and blockers. Avoid several agents editing the same files concurrently.',
+    `- Git/worktree autonomy: worktree_create → spawn_pane(cwd) → update_task(allocateWorktree) (todo tasks stay dispatchable) → preview_dispatch/dispatch_tasks → merge_preflight → git_merge → worktree_remove. git_stage/git_unstage/git_stage_all/git_commit/git_push/git_branch/git_switch/git_fetch/git_pull/git_merge mutate the repository; verify paths and never auto-retry uncertain writes.`,
     '',
-    'Key tools: list_panes, probe_agents, call_agent, read_pane, delegate_prompt, delegate_batch, send_input, wait_for_pane, list_attention, spawn_pane, list_tasks, create_task, preview_dispatch, dispatch_tasks, agent_comparison, search_project, read_file, write_file, git_status, git_diff, run_workbuddy, run_zcode.',
+    'Key tools: list_panes, probe_agents, call_agent, audit_log, diagnostics_bundle, read_pane, delegate_prompt, delegate_batch, send_input, wait_for_pane, list_attention, spawn_pane, list_tasks, create_task, preview_dispatch, dispatch_tasks, agent_comparison, search_project, read_file, write_file, git_status, git_diff, git_stage, git_commit, git_push, git_merge, worktree_create, worktree_remove, run_workbuddy, run_zcode.',
     'Safety: send_input, delegate_prompt, dispatch_tasks(send=true), run_script and restore_checkpoint write to real terminals or files; verify targets first.',
+    ...(digest ? ['', digest] : []),
     '',
   ].join('\n');
 }
@@ -138,6 +145,20 @@ export function codexProfileToml(spec) {
 }
 
 /**
+ * Per-project hint file. The shared tools-hint.md stays project-neutral; this
+ * one appends the current project's memory digest so projects never leak notes
+ * into each other's prompts.
+ */
+export function projectHintFile({ spec, configDir, cliPath, projectPath, env = process.env }) {
+  const root = resolveAgentConfigDir({ env, configDir });
+  const digest = buildProjectMemoryDigestSync({ configDir: root, projectPath });
+  const hash = crypto.createHash('sha256').update(String(projectPath || '')).digest('hex').slice(0, 16);
+  const file = path.join(root, 'agent-mcp', 'hints', hash, 'tools-hint.md');
+  writeIfChanged(file, toolHintText(spec, { cliPath, digest }));
+  return file;
+}
+
+/**
  * Materialize per-user MCP config files under <configDir>/agent-mcp/ (and a
  * Codex profile in CODEX_HOME when that directory exists). Agent CLIs receive
  * these paths/flags on their launch command line, so existing user config is
@@ -151,7 +172,8 @@ export function prepareAgentMcpConfig({
   isElectron,
   platform = process.platform,
 } = {}) {
-  const dir = path.join(resolveAgentConfigDir({ env, configDir }), 'agent-mcp');
+  const root = resolveAgentConfigDir({ env, configDir });
+  const dir = path.join(root, 'agent-mcp');
   const spec = mcpLaunchSpec({ env, configDir, execPath, isElectron });
   const claudeFile = path.join(dir, 'claude.json');
   const mcpServers = { agentsplit: { command: spec.command, args: spec.args, env: spec.env } };
@@ -160,6 +182,14 @@ export function prepareAgentMcpConfig({
   writeIfChanged(wrapperFile, mcpWrapperScript(spec, platform), platform === 'win32' ? 0o600 : 0o755);
   const hintFile = path.join(dir, 'tools-hint.md');
   writeIfChanged(hintFile, toolHintText(spec, { cliPath: wrapperFile }));
+  const projectHint = (projectPath) => {
+    if (!projectPath) return hintFile;
+    try {
+      return projectHintFile({ spec, configDir: root, cliPath: wrapperFile, projectPath, env });
+    } catch {
+      return hintFile;
+    }
+  };
   let codexProfile = null;
   if (codexHome && fs.existsSync(codexHome)) {
     try {
@@ -169,7 +199,10 @@ export function prepareAgentMcpConfig({
       codexProfile = null;
     }
   }
-  return { dir, claudeFile, hintFile, codexProfile, spec, wrapper: wrapperFile };
+  return {
+    dir, claudeFile, hintFile, codexProfile, codexProfileName: CODEX_MCP_PROFILE,
+    spec, wrapper: wrapperFile, projectHint, merge: {}, mergeErrors: {},
+  };
 }
 
 /** Return both the injected env and a user-facing warning when injection is skipped. */

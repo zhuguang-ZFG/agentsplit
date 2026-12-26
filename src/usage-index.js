@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { renameWithRetry, serializeFileMutation, writeFileAtomic } from './file-store.js';
+import { renameWithRetry } from './file-store.js';
+import { createJsonStore } from './store/json-store.js';
 
 export const USAGE_INDEX_VERSION = 1;
 export const USAGE_INDEX_FILE = 'session-usage-index.json';
@@ -170,15 +171,21 @@ function capEntries(index) {
   return { ...index, entries };
 }
 
-function parseEnvelope(text) {
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (!isObject(data) || data.version !== USAGE_INDEX_VERSION || !isObject(data.entries)) return null;
-  return normalizeIndex(data);
+function usageStore(file) {
+  return createJsonStore({
+    file,
+    version: USAGE_INDEX_VERSION,
+    mode: USAGE_INDEX_MODE,
+    maxBytes: MAX_INDEX_BYTES,
+    defaults: emptyUsageIndex,
+    quarantine: false,
+    validate(value) {
+      if (!isObject(value) || value.version !== USAGE_INDEX_VERSION || !isObject(value.entries)) {
+        throw Object.assign(new Error('usage index 结构不合法'), { code: 'STORE_CORRUPT' });
+      }
+      return normalizeIndex(value);
+    },
+  });
 }
 
 async function quarantineIndexFile(file) {
@@ -191,41 +198,41 @@ async function quarantineIndexFile(file) {
   }
 }
 
-// Read-only helper; callers that also write must already hold the file mutation lock.
-async function readIndexFile(file) {
+/** Quarantine oversized or non-file cache paths before the store reads them. */
+async function guardIndexFile(file) {
   let stat;
   try {
     stat = await fs.stat(file);
-  } catch (err) {
-    if (err?.code === 'ENOENT') return emptyUsageIndex();
-    throw err;
+  } catch {
+    return;
   }
-  if (!stat.isFile() || stat.size > MAX_INDEX_BYTES) {
-    await quarantineIndexFile(file);
-    return emptyUsageIndex();
-  }
-  let text;
-  try {
-    text = await fs.readFile(file, 'utf8');
-  } catch (err) {
-    if (err?.code === 'ENOENT') return emptyUsageIndex();
-    throw err;
-  }
-  const parsed = parseEnvelope(text);
-  if (parsed) return parsed;
-  await quarantineIndexFile(file);
-  return emptyUsageIndex();
+  if (!stat.isFile() || stat.size > MAX_INDEX_BYTES) await quarantineIndexFile(file);
 }
 
-async function writeIndexFile(file, index) {
-  await writeFileAtomic(file, JSON.stringify(index), { encoding: 'utf8' });
-  if (process.platform !== 'win32') {
-    // New files start with the umask default; force the private mode that config files use.
-    try {
-      await fs.chmod(file, USAGE_INDEX_MODE);
-    } catch {
-      // mode is best effort; the atomic write already succeeded
+const isStoreCorruption = (error) => error?.code === 'STORE_CORRUPT' || error?.code === 'STORE_VERSION_AHEAD';
+
+async function readIndexFile(file) {
+  await guardIndexFile(file);
+  try {
+    return await usageStore(file).read();
+  } catch (error) {
+    if (isStoreCorruption(error) || error?.code === 'STORE_TOO_LARGE') {
+      await quarantineIndexFile(file);
+      return emptyUsageIndex();
     }
+    throw error;
+  }
+}
+
+async function updateIndexFile(file, merge) {
+  await guardIndexFile(file);
+  const store = usageStore(file);
+  try {
+    return await store.update(merge);
+  } catch (error) {
+    if (!isStoreCorruption(error)) throw error;
+    await quarantineIndexFile(file);
+    return store.update(merge);
   }
 }
 
@@ -236,7 +243,7 @@ async function writeIndexFile(file, index) {
  */
 export async function loadUsageIndex(filePath) {
   const file = path.resolve(String(filePath));
-  return serializeFileMutation(file, () => readIndexFile(file));
+  return readIndexFile(file);
 }
 
 /**
@@ -247,27 +254,23 @@ export async function loadUsageIndex(filePath) {
 export async function saveUsageIndex(filePath, index) {
   const file = path.resolve(String(filePath));
   const incoming = normalizeIndex(index);
-  return serializeFileMutation(file, async () => {
-    const current = await readIndexFile(file);
+  return updateIndexFile(file, (current) => {
     const entries = { ...current.entries };
     for (const [key, entry] of Object.entries(incoming.entries)) {
       const previous = entries[key];
       if (!previous || entry.updatedAt >= previous.updatedAt) entries[key] = entry;
     }
-    const merged = capEntries({
+    return capEntries({
       version: USAGE_INDEX_VERSION,
       revision: Math.max(current.revision, incoming.revision) + 1,
       entries,
     });
-    await writeIndexFile(file, merged);
-    return merged;
   });
 }
 
 /** Remove the cache file (used by tests and maintenance paths). */
 export async function clearUsageIndex(configDir) {
-  const file = usageIndexFile(configDir);
-  await serializeFileMutation(file, () => fs.rm(file, { force: true }));
+  await fs.rm(usageIndexFile(configDir), { force: true });
 }
 
 /**

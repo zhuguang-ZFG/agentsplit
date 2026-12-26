@@ -1,4 +1,5 @@
 import { esc, formatLocalTimestamp } from './format-utils.js';
+import { getToken } from './api.js';
 import { openErrorDiagnosis } from './error-diagnosis.js';
 import { ATTENTION_KINDS as kinds, attentionEvent } from './attention-event.js';
 
@@ -7,6 +8,24 @@ function elapsed(ms) {
   if (!minutes) return '不到 1 分钟';
   if (minutes < 60) return `${minutes} 分钟`;
   return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`;
+}
+
+function reportAttentionEvent(item) {
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    const token = typeof getToken === 'function' ? getToken() : '';
+    if (token) headers.Authorization = `Bearer ${token}`;
+    void fetch('/api/inbox/events', {
+      method: 'POST', headers, keepalive: true,
+      body: JSON.stringify({
+        key: [item.paneId, item.createdAt, item.restarts, item.since, item.kind, item.detail].join('|'),
+        paneId: item.paneId, kind: item.kind, agent: item.agent, project: item.project,
+        detail: item.detail, createdAt: item.createdAt, restarts: item.restarts, since: item.since,
+      }),
+    }).catch(() => {});
+  } catch {
+    // Rule reporting is best-effort and must never affect the terminal UI.
+  }
 }
 
 export function createAttentionCenter({ onChange, onReminder }) {
@@ -57,6 +76,7 @@ export function createAttentionCenter({ onChange, onReminder }) {
     if (prev && !prev.handled) finish(prev, '状态已变更');
     active.set(pane.id, { ...next, id: ++sequence });
     changed();
+    reportAttentionEvent(next);
   }
 
   function act(item, action) {

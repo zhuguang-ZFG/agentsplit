@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
-import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { renameWithRetry, serializeFileMutation, writeFileAtomic } from './file-store.js';
+import { renameWithRetry } from './file-store.js';
+import { createJsonStore } from './store/json-store.js';
 import { defaultRemoteTitle, normalizeRemoteTarget } from './remote-terminals.js';
 
 // Saved remote development workspaces: an SSH host + remote directory, or a
@@ -78,38 +78,57 @@ async function quarantine(file, log, error) {
   });
 }
 
-async function readData(file, { log } = {}) {
-  let text;
-  try {
-    text = await fsp.readFile(file, 'utf8');
-  } catch (error) {
-    if (error?.code === 'ENOENT') return emptyData();
-    throw httpError(503, `无法读取远程工作区：${error?.message || error}`, 'WORKSPACES_UNREADABLE');
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch (error) {
-    await quarantine(file, log, error);
-    return emptyData();
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
-      parsed.version !== REMOTE_WORKSPACES_VERSION || !Array.isArray(parsed.workspaces)) {
-    await quarantine(file, log, new Error('远程工作区文件结构或版本不合法'));
-    return emptyData();
-  }
-  return normalizeData(parsed);
+function workspaceStore(file, { log } = {}) {
+  return createJsonStore({
+    file,
+    version: REMOTE_WORKSPACES_VERSION,
+    defaults: emptyData,
+    quarantine: false,
+    mode: process.platform === 'win32' ? undefined : 0o600,
+    validate: (raw) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+          raw.version !== REMOTE_WORKSPACES_VERSION || !Array.isArray(raw.workspaces)) {
+        throw Object.assign(new Error('远程工作区文件结构或版本不合法'), { code: 'STORE_CORRUPT' });
+      }
+      return normalizeData(raw);
+    },
+  });
 }
 
-async function writeData(file, data) {
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  await writeFileAtomic(file, `${JSON.stringify(data, null, 2)}\n`);
-  if (process.platform !== 'win32') await fsp.chmod(file, 0o600).catch(() => {});
+function isRecoverableCorruption(error) {
+  return error?.code === 'STORE_CORRUPT' || error?.code === 'STORE_VERSION_AHEAD' || error?.code === 'STORE_TOO_LARGE';
+}
+
+async function readData(file, { log } = {}) {
+  try {
+    return await workspaceStore(file, { log }).read();
+  } catch (error) {
+    if (isRecoverableCorruption(error)) {
+      await quarantine(file, log, error);
+      return emptyData();
+    }
+    if (error?.code === 'ENOENT') return emptyData();
+    if (Number.isInteger(error?.status) && error.status < 500) throw error;
+    throw httpError(503, `无法读取远程工作区：${error?.message || error}`, 'WORKSPACES_UNREADABLE');
+  }
+}
+
+async function mutateData(file, { log } = {}, task) {
+  const store = workspaceStore(file, { log });
+  try {
+    return await store.update(task);
+  } catch (error) {
+    if (isRecoverableCorruption(error)) {
+      await quarantine(file, log, error);
+      return store.update(task);
+    }
+    throw error;
+  }
 }
 
 /** List saved remote workspaces. */
 export async function listRemoteWorkspaces(file, { log } = {}) {
-  const data = await serializeFileMutation(file, () => readData(file, { log }));
+  const data = await readData(file, { log });
   return { revision: data.revision, workspaces: data.workspaces };
 }
 
@@ -126,18 +145,18 @@ export async function saveRemoteWorkspace(file, input, { log, now = Date.now() }
   }
   const name = cleanName(input.name, remote);
   const requestedId = typeof input.id === 'string' && /^rw_[A-Za-z0-9_-]{1,80}$/.test(input.id) ? input.id : '';
-  return serializeFileMutation(file, async () => {
-    const data = await readData(file, { log });
+  let workspace;
+  const data = await mutateData(file, { log }, (current) => {
     const signature = remoteSignature(remote);
     let existing = requestedId
-      ? data.workspaces.find((item) => item.id === requestedId)
-      : data.workspaces.find((item) => remoteSignature(item.remote) === signature);
+      ? current.workspaces.find((item) => item.id === requestedId)
+      : current.workspaces.find((item) => remoteSignature(item.remote) === signature);
     if (existing) {
       existing.name = name;
       existing.remote = remote;
       existing.updatedAt = now;
     } else {
-      if (data.workspaces.length >= MAX_REMOTE_WORKSPACES) {
+      if (current.workspaces.length >= MAX_REMOTE_WORKSPACES) {
         throw httpError(413, `远程工作区最多保存 ${MAX_REMOTE_WORKSPACES} 个`, 'WORKSPACE_LIMIT');
       }
       existing = {
@@ -147,12 +166,13 @@ export async function saveRemoteWorkspace(file, input, { log, now = Date.now() }
         createdAt: now,
         updatedAt: now,
       };
-      data.workspaces.push(existing);
+      current.workspaces.push(existing);
     }
-    data.revision += 1;
-    await writeData(file, data);
-    return { revision: data.revision, workspace: existing, workspaces: data.workspaces };
+    current.revision += 1;
+    workspace = existing;
+    return current;
   });
+  return { revision: data.revision, workspace, workspaces: data.workspaces };
 }
 
 /** Delete one saved remote workspace by id. */
@@ -161,17 +181,17 @@ export async function removeRemoteWorkspace(file, id, { log } = {}) {
   if (!target || !/^rw_[A-Za-z0-9_-]{1,80}$/.test(target)) {
     throw httpError(400, '远程工作区 ID 不合法', 'INVALID_WORKSPACE_ID');
   }
-  return serializeFileMutation(file, async () => {
-    const data = await readData(file, { log });
-    const next = data.workspaces.filter((item) => item.id !== target);
-    const deleted = next.length !== data.workspaces.length;
+  let deleted = false;
+  const data = await mutateData(file, { log }, (current) => {
+    const next = current.workspaces.filter((item) => item.id !== target);
+    deleted = next.length !== current.workspaces.length;
     if (deleted) {
-      data.workspaces = next;
-      data.revision += 1;
-      await writeData(file, data);
+      current.workspaces = next;
+      current.revision += 1;
     }
-    return { revision: data.revision, deleted, workspaces: data.workspaces };
+    return current;
   });
+  return { revision: data.revision, deleted, workspaces: data.workspaces };
 }
 
 /** HTTP handler mounted at /api/remote-workspaces. */

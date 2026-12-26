@@ -26,6 +26,7 @@
     "test": "node --test --test-concurrency=1 tests/*.test.js",
     "lint": "eslint .",
     "check": "node scripts/check.mjs",
+    "check:arch": "node scripts/check-arch.mjs",
     "postinstall": "node scripts/fix-node-pty.mjs",
     "fetch:magpie": "node scripts/fetch-magpie.mjs",
     "release": "node scripts/release.mjs",

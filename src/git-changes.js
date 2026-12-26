@@ -1422,6 +1422,125 @@ export async function pushChanges(rawPath, { env = process.env, run = defaultRun
   }
 }
 
+/**
+ * Merge one commit-ish into the current branch of a working tree. The source is
+ * resolved to a full commit hash before use (no option injection), uncommitted
+ * tracked changes block the merge, and conflicting merges abort by default and
+ * return the conflict list.
+ */
+export async function mergeRef(
+  rawPath,
+  source,
+  { env = process.env, run = defaultRun, noFf = false, message = '', expectedHead = '', abortOnConflict = true } = {},
+) {
+  const sourceText = String(source ?? '').trim();
+  if (!sourceText || sourceText.length > 200 || /[\u0000-\u001f\u007f]/.test(sourceText) || sourceText.startsWith('-')) {
+    throw httpError(400, '合并来源不合法', 'INVALID_SOURCE');
+  }
+  const cleanMessage = message === undefined || message === null ? '' : String(message).replace(/\r\n/g, '\n').trim();
+  if (cleanMessage.length > 5000 || cleanMessage.includes('\u0000')) {
+    throw httpError(400, '合并提交信息最多 5000 个字符', 'INVALID_MESSAGE');
+  }
+  const { projectPath, gitRoot } = await requireGitRoot(rawPath);
+  let sourceHash = '';
+  try {
+    const res = await run(gitCommand(env), ['rev-parse', '--verify', '--quiet', `${sourceText}^{commit}`], {
+      env,
+      cwd: gitRoot,
+      timeout: 10000,
+    });
+    sourceHash = String(res.stdout || '').trim();
+  } catch {
+    throw httpError(400, `合并来源不存在或不是提交：${sourceText}`, 'INVALID_SOURCE');
+  }
+  if (!/^[0-9a-f]{40}$/i.test(sourceHash)) throw httpError(400, `合并来源不存在或不是提交：${sourceText}`, 'INVALID_SOURCE');
+  let head = '';
+  try {
+    const res = await run(gitCommand(env), ['rev-parse', 'HEAD'], { env, cwd: gitRoot, timeout: 10000 });
+    head = String(res.stdout || '').trim();
+  } catch {
+    throw httpError(400, '当前仓库还没有任何提交', 'NO_COMMITS');
+  }
+  const expected = String(expectedHead ?? '').trim().toLowerCase();
+  if (expected) {
+    if (!/^[0-9a-f]{4,40}$/.test(expected)) throw httpError(400, 'expectedHead 不合法', 'INVALID_EXPECTED_HEAD');
+    if (!head.toLowerCase().startsWith(expected)) {
+      throw httpError(409, `HEAD 已变化（当前 ${head.slice(0, 8)}，期望 ${expected}）`, 'HEAD_CHANGED');
+    }
+  }
+  try {
+    const res = await run(gitCommand(env), ['status', '--porcelain=v1', '-z', '--untracked-files=no'], {
+      env,
+      cwd: gitRoot,
+      timeout: 15000,
+    });
+    if (String(res.stdout || '').trim()) {
+      throw httpError(409, '工作区有未提交的修改，请先提交或暂存后再合并', 'WORKTREE_DIRTY');
+    }
+  } catch (err) {
+    if (err?.status) throw err;
+    throw httpError(502, `读取 Git 状态失败：${commandFailure(err)}`, 'GIT_STATUS_FAILED');
+  }
+  const args = ['merge', '--no-edit'];
+  if (noFf === true) args.push('--no-ff');
+  if (cleanMessage) args.push('-m', cleanMessage);
+  args.push(sourceHash);
+  try {
+    const res = await run(gitCommand(env), args, { env: nonInteractiveEnv(env), cwd: gitRoot, timeout: 60000 });
+    const output = `${res.stdout || ''}${res.stderr || ''}`.trim().slice(0, 2000);
+    const alreadyUpToDate = /Already up[ -]to[ -]date/i.test(output);
+    let newHead = head;
+    try {
+      const headRes = await run(gitCommand(env), ['rev-parse', 'HEAD'], { env, cwd: gitRoot, timeout: 10000 });
+      newHead = String(headRes.stdout || '').trim() || head;
+    } catch {
+      // keep the pre-merge head when re-reading fails
+    }
+    return {
+      ok: true,
+      head: newHead,
+      source: sourceText,
+      sourceHash,
+      alreadyUpToDate,
+      noFf: noFf === true,
+      output,
+      changes: await listProjectChanges(projectPath, { env, run }),
+    };
+  } catch (err) {
+    const detail = commandFailure(err);
+    let conflicts = [];
+    try {
+      const res = await run(gitCommand(env), ['diff', '--name-only', '--diff-filter=U'], { env, cwd: gitRoot, timeout: 15000 });
+      conflicts = String(res.stdout || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(0, 200);
+    } catch {
+      // conflict list unavailable; fall through to the generic error below
+    }
+    if (conflicts.length) {
+      let aborted = false;
+      if (abortOnConflict !== false) {
+        try {
+          await run(gitCommand(env), ['merge', '--abort'], { env: nonInteractiveEnv(env), cwd: gitRoot, timeout: 30000 });
+          aborted = true;
+        } catch {
+          aborted = false;
+        }
+      }
+      const error = httpError(
+        409,
+        `合并 ${sourceText} 产生冲突：${conflicts.join('、')}${aborted ? '（已自动中止合并，工作区保持原状）' : '（合并处于冲突状态，请手动解决或执行 git merge --abort）'}`,
+        'MERGE_CONFLICT',
+      );
+      error.conflicts = conflicts;
+      error.aborted = aborted;
+      throw error;
+    }
+    if (/not something we can merge|bad object|unknown revision/i.test(detail)) {
+      throw httpError(400, `无法合并 ${sourceText}：${detail}`, 'INVALID_SOURCE');
+    }
+    throw httpError(502, `合并失败：${detail}`, 'GIT_MERGE_FAILED');
+  }
+}
+
 async function resolvePushRemote(gitRoot, branch, env, run) {
   const readConfig = async (key) => {
     try {

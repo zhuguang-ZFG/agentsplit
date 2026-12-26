@@ -1,11 +1,11 @@
 import crypto from 'node:crypto';
-import fsp from 'node:fs/promises';
-import { serializeFileMutation, writeFileAtomic } from './file-store.js';
+import { createJsonStore } from './store/json-store.js';
 
 const MAX_TEMPLATE_PANES = 6;
 const STORAGE_MAX_PANES = 32;
 const MAX_TEMPLATE_DEPTH = 8;
 const MAX_TEMPLATES = 50;
+const NO_TEMPLATE_MATCH = Symbol('no-template-match');
 
 function httpError(status, message, code) {
   const err = new Error(message);
@@ -110,38 +110,56 @@ function sanitizeStoredTemplate(raw, options = {}) {
   };
 }
 
+// Writes keep templates saved under a larger pane limit; only listing filters by the current limit.
+function templateStore(filePath, maxPanes = MAX_TEMPLATE_PANES) {
+  return createJsonStore({
+    file: filePath,
+    version: 1,
+    defaults: () => ({ templates: [] }),
+    // Reads are tolerant: a corrupt file is left untouched (never quarantined)
+    // so a later strict read-modify-write cannot silently replace it.
+    quarantine: false,
+    validate: (value) => ({
+      version: Number.isInteger(value?.version) ? value.version : 1,
+      templates: (Array.isArray(value?.templates) ? value.templates : [])
+        .map((item) => sanitizeStoredTemplate(item, { maxPanes }))
+        .filter(Boolean)
+        .sort((a, b) => b.updatedAt - a.updatedAt),
+    }),
+  });
+}
+
+function corruptError(filePath) {
+  return httpError(500, `模板文件已损坏，请修复或移走后重试：${filePath}`, 'TEMPLATES_CORRUPT');
+}
+
+function mapReadError(filePath, error) {
+  if (error?.code === 'STORE_CORRUPT') return corruptError(filePath);
+  return httpError(503, `无法读取模板文件，已停止写入以免覆盖：${error?.message || error}`, 'TEMPLATES_UNREADABLE');
+}
+
+function mapWriteError(filePath, error) {
+  if (error?.code === 'TEMPLATES_CORRUPT' || error?.code === 'TEMPLATES_UNREADABLE') return error;
+  if (error?.code === 'STORE_CORRUPT') return corruptError(filePath);
+  if (typeof error?.code === 'string' && error.code.startsWith('STORE_')) {
+    return httpError(503, `无法写入模板文件，已保留原文件：${error?.message || error}`, 'TEMPLATES_UNREADABLE');
+  }
+  if (Number.isInteger(error?.status) && error.status < 500) return error;
+  return httpError(503, `无法写入模板文件，已保留原文件：${error?.message || error}`, 'TEMPLATES_UNREADABLE');
+}
+
 /**
  * `strict` is for read-modify-write paths: only a missing file counts as
  * empty, so a locked or corrupt file is never overwritten.
  */
 export async function readTemplateStore(filePath, options = {}) {
-  let text;
+  const { maxPanes = MAX_TEMPLATE_PANES, strict = false } = options;
   try {
-    text = await fsp.readFile(filePath, 'utf8');
-  } catch (err) {
-    if (err?.code === 'ENOENT' || !options.strict) return { templates: [] };
-    throw httpError(503, `无法读取模板文件，已停止写入以免覆盖：${err?.message || err}`, 'TEMPLATES_UNREADABLE');
+    return { templates: (await templateStore(filePath, maxPanes).read()).templates };
+  } catch (error) {
+    if (!strict) return { templates: [] };
+    throw mapReadError(filePath, error);
   }
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    if (!options.strict) return { templates: [] };
-    throw httpError(500, `模板文件已损坏，请修复或移走后重试：${filePath}`, 'TEMPLATES_CORRUPT');
-  }
-  const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.templates) ? parsed.templates : [];
-  const templates = list.map((item) => sanitizeStoredTemplate(item, options)).filter(Boolean);
-  templates.sort((a, b) => b.updatedAt - a.updatedAt);
-  return { templates };
-}
-
-// Writes keep templates saved under a larger pane limit; only listing filters by the current limit.
-const STORAGE_READ_OPTIONS = { maxPanes: STORAGE_MAX_PANES, strict: true };
-
-async function writeTemplateStore(filePath, templates) {
-  const sorted = templates.slice().sort((a, b) => b.updatedAt - a.updatedAt);
-  const payload = `${JSON.stringify({ version: 1, templates: sorted }, null, 2)}\n`;
-  await writeFileAtomic(filePath, payload);
 }
 
 export async function listTemplates(filePath, options = {}) {
@@ -150,7 +168,9 @@ export async function listTemplates(filePath, options = {}) {
 }
 
 export function saveTemplate(filePath, { name, layout } = {}, options = {}) {
-  return serializeFileMutation(filePath, () => saveTemplateUnlocked(filePath, { name, layout }, options));
+  return saveTemplateUnlocked(filePath, { name, layout }, options).catch((error) => {
+    throw mapWriteError(filePath, error);
+  });
 }
 
 async function saveTemplateUnlocked(
@@ -166,31 +186,42 @@ async function saveTemplateUnlocked(
 ) {
   const cleanName = normalizeTemplateName(name);
   const cleanLayout = normalizeTemplateLayout(layout, { allowedAdapters, allowedShellProfiles, maxPanes });
-  const store = await readTemplateStore(filePath, STORAGE_READ_OPTIONS);
-  const existingIndex = store.templates.findIndex((item) => item.name === cleanName);
-  let saved;
-  if (existingIndex >= 0) {
-    saved = { ...store.templates[existingIndex], layout: cleanLayout, updatedAt: now };
-    store.templates[existingIndex] = saved;
-  } else {
-    saved = { id: idFactory(), name: cleanName, layout: cleanLayout, createdAt: now, updatedAt: now };
-    store.templates.push(saved);
-  }
-  store.templates.sort((a, b) => b.updatedAt - a.updatedAt);
-  if (store.templates.length > MAX_TEMPLATES) store.templates = store.templates.slice(0, MAX_TEMPLATES);
-  await writeTemplateStore(filePath, store.templates);
+  let saved = null;
+  await templateStore(filePath, STORAGE_MAX_PANES).update((current) => {
+    const templates = current.templates;
+    const existingIndex = templates.findIndex((item) => item.name === cleanName);
+    if (existingIndex >= 0) {
+      saved = { ...templates[existingIndex], layout: cleanLayout, updatedAt: now };
+      templates[existingIndex] = saved;
+    } else {
+      saved = { id: idFactory(), name: cleanName, layout: cleanLayout, createdAt: now, updatedAt: now };
+      templates.push(saved);
+    }
+    templates.sort((a, b) => b.updatedAt - a.updatedAt);
+    return { templates: templates.slice(0, MAX_TEMPLATES) };
+  });
   return saved;
 }
 
 export function deleteTemplate(filePath, id, options = {}) {
-  return serializeFileMutation(filePath, async () => {
-    const store = await readTemplateStore(filePath, STORAGE_READ_OPTIONS);
-    const index = store.templates.findIndex((item) => item.id === id);
-    if (index < 0) return false;
-    store.templates.splice(index, 1);
-    await writeTemplateStore(filePath, store.templates);
-    return true;
-  });
+  let removed = false;
+  return templateStore(filePath, STORAGE_MAX_PANES)
+    .update((current) => {
+      const index = current.templates.findIndex((item) => item.id === id);
+      // A no-op delete must not create or rewrite the file.
+      if (index < 0) throw NO_TEMPLATE_MATCH;
+      const templates = current.templates.slice();
+      templates.splice(index, 1);
+      removed = true;
+      return { templates };
+    })
+    .then(
+      () => removed,
+      (error) => {
+        if (error === NO_TEMPLATE_MATCH) return false;
+        throw mapWriteError(filePath, error);
+      },
+    );
 }
 
 /**
@@ -198,36 +229,44 @@ export function deleteTemplate(filePath, id, options = {}) {
  * templates and replaces entries sharing the same id or name.
  */
 export function importTemplates(filePath, incoming, { mode = 'merge', now = Date.now() } = {}) {
-  return serializeFileMutation(filePath, async () => {
-    const existing = mode === 'replace' ? [] : (await readTemplateStore(filePath, STORAGE_READ_OPTIONS)).templates;
-    const prepared = [];
-    for (const item of Array.isArray(incoming) ? incoming : []) {
-      if (!item || typeof item !== 'object') continue;
-      let name;
-      let layout;
-      try {
-        name = normalizeTemplateName(item.name);
-        layout = normalizeTemplateLayout(item.layout, { maxPanes: STORAGE_MAX_PANES });
-      } catch {
-        continue;
+  let result = null;
+  return templateStore(filePath, STORAGE_MAX_PANES)
+    .update((current) => {
+      const existing = mode === 'replace' ? [] : current.templates;
+      const prepared = [];
+      for (const item of Array.isArray(incoming) ? incoming : []) {
+        if (!item || typeof item !== 'object') continue;
+        let name;
+        let layout;
+        try {
+          name = normalizeTemplateName(item.name);
+          layout = normalizeTemplateLayout(item.layout, { maxPanes: STORAGE_MAX_PANES });
+        } catch {
+          continue;
+        }
+        const id = typeof item.id === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(item.id) ? item.id : crypto.randomUUID();
+        const createdAt = Number.isFinite(Number(item.createdAt)) && Number(item.createdAt) > 0 ? Number(item.createdAt) : now;
+        const updatedAt = Number.isFinite(Number(item.updatedAt)) && Number(item.updatedAt) > 0 ? Number(item.updatedAt) : createdAt;
+        prepared.push({ id, name, layout, createdAt, updatedAt });
       }
-      const id = typeof item.id === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(item.id) ? item.id : crypto.randomUUID();
-      const createdAt = Number.isFinite(Number(item.createdAt)) && Number(item.createdAt) > 0 ? Number(item.createdAt) : now;
-      const updatedAt = Number.isFinite(Number(item.updatedAt)) && Number(item.updatedAt) > 0 ? Number(item.updatedAt) : createdAt;
-      prepared.push({ id, name, layout, createdAt, updatedAt });
-    }
-    const merged = existing.filter(
-      (old) => !prepared.some((item) => item.id === old.id || item.name === old.name),
+      const merged = existing.filter(
+        (old) => !prepared.some((item) => item.id === old.id || item.name === old.name),
+      );
+      let updated = 0;
+      let added = 0;
+      for (const item of prepared) {
+        if (existing.some((old) => old.id === item.id || old.name === item.name)) updated += 1;
+        else added += 1;
+        merged.unshift(item);
+      }
+      const capped = merged.slice(0, MAX_TEMPLATES);
+      result = { templates: capped, added, updated, total: capped.length, dropped: Math.max(0, merged.length - MAX_TEMPLATES) };
+      return { templates: capped };
+    })
+    .then(
+      () => result,
+      (error) => {
+        throw mapWriteError(filePath, error);
+      },
     );
-    let updated = 0;
-    let added = 0;
-    for (const item of prepared) {
-      if (existing.some((old) => old.id === item.id || old.name === item.name)) updated += 1;
-      else added += 1;
-      merged.unshift(item);
-    }
-    const capped = merged.slice(0, MAX_TEMPLATES);
-    await writeTemplateStore(filePath, capped);
-    return { templates: capped, added, updated, total: capped.length, dropped: Math.max(0, merged.length - MAX_TEMPLATES) };
-  });
 }

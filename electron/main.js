@@ -1,5 +1,4 @@
 import electron from 'electron';
-import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,14 +9,13 @@ import {
   checkDaemonHealth,
   clearDaemonInfo,
   computeAppBuildId,
-  daemonMatchesApp,
-  daemonPaths,
-  isLikelyDaemonProcess,
   isProcessAlive,
   readDaemonInfo,
-  resolveDaemonConfigDir,
 } from '../src/daemon.js';
-import { isRendererPermissionAllowed, isTrustedAppOrigin, normalizeUpdateFeedUrl } from './security.js';
+import { isRendererPermissionAllowed, isTrustedAppOrigin } from './security.js';
+import { createDaemonManager } from './daemon-manager.js';
+import { setupAutoUpdater } from './updater-setup.js';
+import { rebuildTrayMenuImpl } from './tray-renderer.js';
 import { writeFileAtomicSync } from '../src/file-store.js';
 import { writeWebSession, clearWebSession } from '../src/agent-discovery.js';
 import {
@@ -79,6 +77,8 @@ if (!process.env.AGENTSPLIT_MAX_PANES) {
 }
 
 let mainWindow = null;
+const appWindows = new Map();
+const MAX_APP_WINDOWS = 4;
 let serverHandle = null;
 let quitting = false;
 let serverShutdownStarted = false;
@@ -110,7 +110,7 @@ let updaterLoadPromise = null;
 let updaterInitPromise = null;
 let updateCheckInFlight = false;
 let updateCheckTimer = null;
-let lastUpdateNotifiedVersion = null;
+const updaterNotification = { lastVersion: null };
 let appUrl = null;
 let appBaseUrl = null;
 let magpiePanelWindow = null;
@@ -121,11 +121,11 @@ let windowStateSaveTimer = null;
 let shortcutsEnabled = false;
 
 const GLOBAL_SHORTCUTS = [
-  { accelerator: 'CommandOrControl+Alt+Up', action: () => stepZoom(0.1) },
-  { accelerator: 'CommandOrControl+Alt+Down', action: () => stepZoom(-0.1) },
-  { accelerator: 'CommandOrControl+Alt+0', action: () => applyZoom(1) },
-  { accelerator: 'CommandOrControl+Alt+F', action: () => setFullscreen(!windowState.fullscreen) },
-  { accelerator: 'CommandOrControl+Alt+T', action: () => setAlwaysOnTop(!windowState.alwaysOnTop) },
+  { accelerator: 'CommandOrControl+Alt+Up', action: () => stepZoom(0.1, activeWindowRecord()) },
+  { accelerator: 'CommandOrControl+Alt+Down', action: () => stepZoom(-0.1, activeWindowRecord()) },
+  { accelerator: 'CommandOrControl+Alt+0', action: () => applyZoom(1, activeWindowRecord()) },
+  { accelerator: 'CommandOrControl+Alt+F', action: () => toggleFullscreen(activeWindowRecord()) },
+  { accelerator: 'CommandOrControl+Alt+T', action: () => toggleAlwaysOnTop(activeWindowRecord()) },
 ];
 
 app.setName('AgentSplit');
@@ -136,11 +136,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    }
+    showMainWindow();
   });
 }
 
@@ -184,6 +180,113 @@ function isSameOrigin(target, base) {
   }
 }
 
+function windowRecordFor(win) {
+  if (!win || typeof win.isDestroyed !== 'function' || win.isDestroyed()) return null;
+  const id = win.webContents && typeof win.webContents.id === 'number' ? win.webContents.id : null;
+  return id === null ? null : appWindows.get(id) || null;
+}
+
+function windowRecordForSender(sender) {
+  if (!sender || typeof sender.id !== 'number') return null;
+  const record = appWindows.get(sender.id) || null;
+  if (!record || !record.win || record.win.isDestroyed()) return null;
+  return record;
+}
+
+function liveAppWindows() {
+  const list = [];
+  for (const record of appWindows.values()) {
+    if (record.win && !record.win.isDestroyed()) list.push(record);
+  }
+  return list;
+}
+
+function primaryWindowRecord() {
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  return win ? windowRecordFor(win) : null;
+}
+
+function anyAppWindowRecord() {
+  const live = liveAppWindows();
+  return live[live.length - 1] || null;
+}
+
+function resolveWindowRecord(target) {
+  if (target) return target.state && target.win ? target : windowRecordFor(target);
+  return primaryWindowRecord() || anyAppWindowRecord();
+}
+
+function activeWindowRecord() {
+  try {
+    const focused = BrowserWindow.getFocusedWindow();
+    const record = focused ? windowRecordFor(focused) : null;
+    if (record) return record;
+  } catch {
+    // Fall back to the primary window when focus is unavailable.
+  }
+  return resolveWindowRecord(null);
+}
+
+function focusWindowRecord(record) {
+  const win = record?.win;
+  if (!win || win.isDestroyed()) return false;
+  try {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Place an additional window relative to `baseBounds` with a cascade offset,
+ * clamped inside the nearest display work area so it can never open off-screen.
+ */
+function cascadeWindowBounds(baseBounds, displays, step = 36) {
+  const validBase =
+    baseBounds && ['x', 'y', 'width', 'height'].every((key) => Number.isFinite(Number(baseBounds[key])));
+  const base = validBase ? baseBounds : initialBounds(null, displays);
+  const offset = Math.max(0, Math.round(Number(step) || 0));
+  const next = {
+    x: Math.round(Number(base.x)) + offset,
+    y: Math.round(Number(base.y)) + offset,
+    width: Math.round(Number(base.width)),
+    height: Math.round(Number(base.height)),
+  };
+  const areas = (Array.isArray(displays) ? displays : [])
+    .map((display) => display?.workArea || display?.bounds)
+    .filter(
+      (area) => area && ['x', 'y', 'width', 'height'].every((key) => Number.isFinite(Number(area[key]))),
+    );
+  if (!areas.length) return next;
+  let area = areas[0];
+  let best = Infinity;
+  for (const candidate of areas) {
+    const dx =
+      next.x < candidate.x
+        ? candidate.x - next.x
+        : next.x > candidate.x + candidate.width
+          ? next.x - (candidate.x + candidate.width)
+          : 0;
+    const dy =
+      next.y < candidate.y
+        ? candidate.y - next.y
+        : next.y > candidate.y + candidate.height
+          ? next.y - (candidate.y + candidate.height)
+          : 0;
+    const distance = dx * dx + dy * dy;
+    if (distance < best) {
+      best = distance;
+      area = candidate;
+    }
+  }
+  next.x = Math.max(area.x, Math.min(next.x, area.x + area.width - Math.min(next.width, area.width)));
+  next.y = Math.max(area.y, Math.min(next.y, area.y + area.height - Math.min(next.height, area.height)));
+  return next;
+}
+
 function displayList() {
   const primaryId = screen.getPrimaryDisplay().id;
   return screen.getAllDisplays().map((display) => ({
@@ -196,10 +299,11 @@ function displayList() {
   }));
 }
 
-function windowStateSnapshot() {
-  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+function windowStateSnapshot(target = null) {
+  const record = resolveWindowRecord(target);
+  const win = record && record.win && !record.win.isDestroyed() ? record.win : null;
   const displays = displayList();
-  const bounds = win ? win.getNormalBounds() : windowState.bounds;
+  const bounds = win ? win.getNormalBounds() : record ? record.state.bounds : windowState.bounds;
   let currentDisplayId = null;
   if (win && displays.length) {
     try {
@@ -209,10 +313,10 @@ function windowStateSnapshot() {
     }
   }
   return {
-    zoomFactor: windowState.zoomFactor,
-    fullscreen: win ? win.isFullScreen() : windowState.fullscreen,
+    zoomFactor: record ? record.state.zoomFactor : windowState.zoomFactor,
+    fullscreen: win ? win.isFullScreen() : record ? record.state.fullscreen : windowState.fullscreen,
     maximized: win ? win.isMaximized() : false,
-    alwaysOnTop: win ? win.isAlwaysOnTop() : windowState.alwaysOnTop,
+    alwaysOnTop: win ? win.isAlwaysOnTop() : record ? record.state.alwaysOnTop : windowState.alwaysOnTop,
     globalShortcuts: shortcutsEnabled,
     bounds: bounds || null,
     displays,
@@ -222,17 +326,16 @@ function windowStateSnapshot() {
 }
 
 function showMainWindow() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
+  const record = primaryWindowRecord() || anyAppWindowRecord();
+  if (record) focusWindowRecord(record);
 }
 
 function sendTrayAction(action, payload = {}) {
   showMainWindow();
-  if (mainWindow && !mainWindow.isDestroyed()) {
+  const record = primaryWindowRecord() || anyAppWindowRecord();
+  if (record) {
     try {
-      mainWindow.webContents.send('tray:action', action, payload);
+      record.win.webContents.send('tray:action', action, payload);
     } catch {
       // ignore
     }
@@ -240,73 +343,12 @@ function sendTrayAction(action, payload = {}) {
 }
 
 function rebuildTrayMenu() {
-  if (!tray) return;
-  const recent = Array.isArray(trayState.recentProjects) ? trayState.recentProjects : [];
-  const statusParts = [];
-  if (trayState.paneCount > 0) statusParts.push(`${trayState.paneCount} 个窗格`);
-  if (trayState.workingCount > 0) statusParts.push(`${trayState.workingCount} 个工作`);
-  if (trayState.blockedCount > 0) statusParts.push(`${trayState.blockedCount} 个等待输入`);
-  const template = [
-    { label: trayState.projectName ? `当前工程：${trayState.projectName}` : 'AgentSplit', enabled: false },
-    { label: statusParts.length ? statusParts.join(' · ') : '无运行窗格', enabled: false },
-    { type: 'separator' },
-    { label: '显示主窗口', click: () => showMainWindow() },
-    { label: '新建智能体 / 窗格…', click: () => sendTrayAction('new-pane') },
-    { label: '命令面板…', click: () => sendTrayAction('command-palette') },
-    { label: '选择工程…', click: () => sendTrayAction('pick-project') },
-    {
-      label: '快速切换工程',
-      enabled: recent.length > 0,
-      submenu: recent.length
-        ? recent.map((projectPath) => ({
-            label: `${path.basename(projectPath) || projectPath} — ${projectPath}`,
-            click: () => sendTrayAction('switch-project', { path: projectPath }),
-          }))
-        : [{ label: '暂无最近工程', enabled: false }],
-    },
-    { type: 'separator' },
-    { label: '设置…', click: () => sendTrayAction('settings') },
-    { label: '检查更新…', click: () => sendTrayAction('settings-update') },
-    { label: 'Magpie 管理…', click: () => sendTrayAction('magpie-manage') },
-    { type: 'separator' },
-    ...(usedDaemon
-      ? [
-          {
-            label: '仅退出界面（保留后台终端）',
-            click: () => {
-              quitting = true;
-              app.quit();
-            },
-          },
-          {
-            label: '彻底退出（关闭所有终端与守护）',
-            click: () => {
-              quitting = true;
-              clearInterval(daemonWatchdogTimer);
-              daemonWatchdogTimer = null;
-              stopDaemonProcess().finally(() => app.quit());
-            },
-          },
-        ]
-      : [
-          {
-            label: '退出 AgentSplit（关闭所有终端）',
-            click: () => {
-              quitting = true;
-              app.quit();
-            },
-          },
-        ]),
-  ];
-  try {
-    tray.setContextMenu(Menu.buildFromTemplate(template));
-    const tooltipParts = ['AgentSplit'];
-    if (trayState.projectName) tooltipParts.push(trayState.projectName);
-    if (trayState.blockedCount) tooltipParts.push(`${trayState.blockedCount} 个等待输入`);
-    tray.setToolTip(tooltipParts.join(' · '));
-  } catch {
-    // ignore tray menu errors
-  }
+  rebuildTrayMenuImpl({
+    tray, trayState, appUrl, usedDaemon, app, Menu, showMainWindow, sendTrayAction, openNewAppWindow,
+    stopDaemonProcess,
+    onQuit: () => { quitting = true; },
+    clearWatchdog: () => { clearInterval(daemonWatchdogTimer); daemonWatchdogTimer = null; },
+  });
 }
 
 function updateTrayState(payload = {}) {
@@ -342,9 +384,11 @@ function createTray() {
     tray = new Tray(image);
     tray.setToolTip('AgentSplit');
     tray.on('click', () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        if (mainWindow.isVisible() && mainWindow.isFocused()) mainWindow.hide();
-        else showMainWindow();
+      const record = primaryWindowRecord() || anyAppWindowRecord();
+      if (record) {
+        const win = record.win;
+        if (win.isVisible() && win.isFocused()) win.hide();
+        else focusWindowRecord(record);
       } else if (appUrl) {
         createWindow(appUrl, appBaseUrl);
       }
@@ -394,11 +438,13 @@ function updateSnapshot() {
 }
 
 function broadcastUpdateStatus() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  try {
-    mainWindow.webContents.send('update:status', updateSnapshot());
-  } catch {
-    // ignore
+  const snapshot = updateSnapshot();
+  for (const record of liveAppWindows()) {
+    try {
+      record.win.webContents.send('update:status', snapshot);
+    } catch {
+      // ignore windows that are tearing down
+    }
   }
 }
 
@@ -536,108 +582,9 @@ async function initAutoUpdater() {
     });
     return null;
   }
-  autoUpdater.autoDownload = false;
-  autoUpdater.autoInstallOnAppQuit = true;
-  autoUpdater.allowPrerelease = false;
-  autoUpdater.logger = {
-    info: (...args) => console.log('[updater]', ...args),
-    warn: (...args) => console.warn('[updater]', ...args),
-    error: (...args) => console.error('[updater]', ...args),
-    debug: () => {},
-  };
-  const feedOverrideRaw = String(process.env.AGENTSPLIT_UPDATE_FEED_URL || '').trim();
-  if (feedOverrideRaw) {
-    const feedOverride = normalizeUpdateFeedUrl(feedOverrideRaw);
-    if (!feedOverride) {
-      console.warn('[updater] 自定义更新源必须使用 https（http 仅允许本机地址），已忽略：', feedOverrideRaw);
-    } else {
-      try {
-        autoUpdater.setFeedURL({ provider: 'generic', url: feedOverride });
-      } catch (err) {
-        console.warn('[updater] 自定义更新源无效：', err?.message || err);
-      }
-    }
-  }
-  autoUpdater.on('checking-for-update', () => {
-    setUpdateState({ status: 'checking', message: '正在检查更新…', error: null, percent: null });
-  });
-  autoUpdater.on('update-available', (info) => {
-    const version = info?.version ? String(info.version) : null;
-    setUpdateState({
-      status: 'available',
-      version,
-      releaseName: info?.releaseName || null,
-      releaseDate: info?.releaseDate || null,
-      percent: null,
-      message: `发现新版本 v${version || ''}`,
-      error: null,
-      checkedAt: Date.now(),
-    });
-    if (version && lastUpdateNotifiedVersion !== version) {
-      lastUpdateNotifiedVersion = version;
-      try {
-        if (Notification.isSupported()) {
-          const portable = isPortableUnpacked();
-          const notification = new Notification({
-            title: 'AgentSplit 有新版本',
-            body: portable
-              ? `v${version} 已发布；免安装版可检查/下载，安装请使用 NSIS 安装版`
-              : `v${version} 已发布，可在设置中下载并安装更新`,
-          });
-          notification.on('click', () => showMainWindow());
-          notification.show();
-        }
-      } catch {
-        // Notification is best-effort.
-      }
-    }
-  });
-  autoUpdater.on('update-not-available', (info) => {
-    setUpdateState({
-      status: 'not-available',
-      version: info?.version ? String(info.version) : null,
-      percent: null,
-      message: `当前已是最新版本 v${app.getVersion()}`,
-      error: null,
-      checkedAt: Date.now(),
-    });
-  });
-  autoUpdater.on('download-progress', (progress) => {
-    const percent = Math.max(0, Math.min(100, Math.round(Number(progress?.percent) || 0)));
-    setUpdateState({
-      status: 'downloading',
-      percent,
-      message: `正在下载更新 ${percent}%`,
-      error: null,
-    });
-  });
-  autoUpdater.on('update-downloaded', (info) => {
-    const version = info?.version ? String(info.version) : updateState.version;
-    const portable = isPortableUnpacked();
-    setUpdateState({
-      status: 'downloaded',
-      version,
-      percent: 100,
-      message: portable
-        ? `新版本 v${version || ''} 已下载；当前为免安装版（win-unpacked），无法自动替换安装，请使用 NSIS 安装版`
-        : `新版本 v${version || ''} 已下载，重启后安装`,
-      error: null,
-      checkedAt: Date.now(),
-    });
-    try {
-      if (Notification.isSupported()) {
-        const notification = new Notification({
-          title: 'AgentSplit 更新已下载',
-          body: portable
-            ? `v${version || ''} 已下载；当前为免安装版，请使用 NSIS 安装版更新`
-            : `v${version || ''} 已就绪，点击设置中的“重启并安装”完成更新`,
-        });
-        notification.on('click', () => showMainWindow());
-        notification.show();
-      }
-    } catch {
-      // ignore
-    }
+  setupAutoUpdater(autoUpdater, {
+    app, setUpdateState, updateState, Notification, showMainWindow, isPortableUnpacked,
+    notificationState: updaterNotification,
   });
   autoUpdater.on('error', (err) => {
     if (daemonMaintenance === 'installing') daemonMaintenance = null;
@@ -792,241 +739,164 @@ async function installUpdate() {
 }
 
 function broadcastWindowState() {
-  const snapshot = windowStateSnapshot();
-  try {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('window:state-changed', snapshot);
+  return broadcastWindowStateFor(resolveWindowRecord(null));
+}
+
+function broadcastWindowStateFor(target = null) {
+  const record = resolveWindowRecord(target);
+  const snapshot = windowStateSnapshot(record);
+  const win = record?.win;
+  if (win && !win.isDestroyed()) {
+    try {
+      win.webContents.send('window:state-changed', snapshot);
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
   return snapshot;
 }
 
-function applyZoom(value) {
+function broadcastWindowStateToAll() {
+  const live = liveAppWindows();
+  if (!live.length) return broadcastWindowState();
+  let snapshot = windowStateSnapshot();
+  for (const record of live) snapshot = broadcastWindowStateFor(record);
+  return snapshot;
+}
+
+function applyZoom(value, target = null) {
+  const record = resolveWindowRecord(target);
   const next = clampZoom(value, 1);
-  windowState.zoomFactor = next;
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    try {
-      mainWindow.webContents.setZoomFactor(next);
-    } catch {
-      // ignore
-    }
-  }
-  scheduleSaveWindowState();
-  return broadcastWindowState();
-}
-
-function stepZoom(delta) {
-  return applyZoom(Math.round((windowState.zoomFactor + Number(delta || 0)) * 100) / 100);
-}
-
-function setFullscreen(enabled) {
-  windowState.fullscreen = Boolean(enabled);
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    try {
-      mainWindow.setFullScreen(windowState.fullscreen);
-    } catch {
-      // ignore
-    }
-  }
-  scheduleSaveWindowState();
-  return broadcastWindowState();
-}
-
-function setAlwaysOnTop(enabled) {
-  windowState.alwaysOnTop = Boolean(enabled);
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    try {
-      mainWindow.setAlwaysOnTop(windowState.alwaysOnTop);
-    } catch {
-      // ignore
-    }
-  }
-  scheduleSaveWindowState();
-  return broadcastWindowState();
-}
-
-function moveToNextDisplay() {
-  if (!mainWindow || mainWindow.isDestroyed()) return windowStateSnapshot();
-  const target = nextDisplayBounds(mainWindow.getNormalBounds(), displayList());
-  if (target) {
-    try {
-      if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
-      if (mainWindow.isMaximized()) mainWindow.unmaximize();
-      mainWindow.setBounds(target);
-      windowState.bounds = target;
-      windowState.fullscreen = false;
-    } catch {
-      // ignore
-    }
-  }
-  scheduleSaveWindowState();
-  return broadcastWindowState();
-}
-
-function resetWindowPosition() {
-  if (!mainWindow || mainWindow.isDestroyed()) return windowStateSnapshot();
-  const target = resetBounds(displayList());
-  try {
-    if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
-    if (mainWindow.isMaximized()) mainWindow.unmaximize();
-    mainWindow.setBounds(target);
-    windowState.bounds = target;
-    windowState.fullscreen = false;
-  } catch {
-    // ignore
-  }
-  scheduleSaveWindowState();
-  return broadcastWindowState();
-}
-
-function daemonContext() {
-  const configDir = resolveDaemonConfigDir({ env: process.env });
-  return { configDir, ...daemonPaths(configDir) };
-}
-
-function ownElectronPids() {
-  try {
-    return app.getAppMetrics().map((metric) => metric.pid);
-  } catch {
-    return [];
-  }
-}
-
-function daemonPidIsOurs(pid) {
-  return isLikelyDaemonProcess(pid, { execPath: process.execPath, excludePids: ownElectronPids() });
-}
-
-async function terminateDaemonPid(pid) {
-  if (!(await daemonPidIsOurs(pid))) {
-    console.warn(`[agentsplit] PID ${pid} is not an AgentSplit daemon (PID reused?); not signalling it`);
-    return false;
-  }
-  try {
-    process.kill(pid, 'SIGTERM');
-    return true;
-  } catch {
-    // The process may have exited between the check and the signal.
-    return false;
-  }
-}
-
-async function requestDaemonShutdown(info, { clearPanes = false } = {}) {
-  if (!info?.baseUrl || !info?.token) return false;
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1500);
-    try {
-      await fetch(`${info.baseUrl}/api/daemon/shutdown${clearPanes ? '?clearPanes=1' : ''}`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${info.token}` },
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-    const deadline = Date.now() + 3500;
-    while (Date.now() < deadline) {
-      if (!(await checkDaemonHealth(info, { timeoutMs: 400 }))) return true;
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    }
-    return !(await checkDaemonHealth(info, { timeoutMs: 400 }));
-  } catch {
-    return false;
-  }
-}
-
-async function ensureDaemonServer() {
-  if (process.env.AGENTSPLIT_NO_DAEMON === '1') return null;
-  const { configDir, infoFile, logFile } = daemonContext();
-  const existing = readDaemonInfo(infoFile);
-  const baseApp = { version: app.getVersion(), appPath: ROOT };
-  const expectedApp = {
-    ...baseApp,
-    buildId: existing && daemonMatchesApp(existing, baseApp) ? appBuildId() : '',
-  };
-  if (existing) {
-    if (daemonMatchesApp(existing, expectedApp)) {
-      // A live daemon can briefly miss a health probe while under heavy
-      // multi-pane load. Retry with a grace period before shutting it down,
-      // otherwise every transient probe failure kills all active PTYs.
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        if (await checkDaemonHealth(existing, { timeoutMs: 3000 })) return existing;
-        if (!isProcessAlive(existing.pid) || attempt === 2) break;
-        await new Promise((resolve) => setTimeout(resolve, 500));
-      }
-      if (await daemonPidIsOurs(existing.pid)) {
-        // Keep a live, matching-version daemon even when the health probe timed
-        // out. Under heavy multi-pane output the event loop can stall long
-        // enough to miss probes while PTYs are still healthy; killing the
-        // daemon here would terminate every active terminal.
-        console.warn('[agentsplit] daemon health probe timed out; keeping live daemon and panes');
-        return existing;
-      }
-    }
-    if (isProcessAlive(existing.pid)) {
-      const stopped = await requestDaemonShutdown(existing);
-      if (!stopped && isProcessAlive(existing.pid) && (await terminateDaemonPid(existing.pid))) {
-        await new Promise((resolve) => setTimeout(resolve, 350));
-      }
-    }
-    clearDaemonInfo(infoFile);
-  }
-  try {
-    if (fs.existsSync(logFile) && fs.statSync(logFile).size > 2 * 1024 * 1024) {
-      fs.rmSync(logFile, { force: true });
-    }
-  } catch {
-    // ignore log rotation errors
-  }
-  fs.mkdirSync(configDir, { recursive: true });
-  let logFd = null;
-  let child = null;
-  try {
-    logFd = fs.openSync(logFile, 'a');
-    const daemonScript = path.join(ROOT, 'bin', 'agentsplit-daemon.js');
-    child = spawn(process.execPath, [daemonScript], {
-      env: {
-        ...process.env,
-        ELECTRON_RUN_AS_NODE: '1',
-        AGENTSPLIT_DAEMON_CHILD: '1',
-        AGENTSPLIT_DAEMON_CWD: resolveStartupCwd(),
-        AGENTSPLIT_HOME: configDir,
-      },
-      detached: true,
-      stdio: ['ignore', logFd, logFd],
-      windowsHide: true,
-    });
-    child.unref();
-  } catch {
-    return null;
-  } finally {
-    if (logFd !== null) {
+  if (record) {
+    record.state.zoomFactor = next;
+    if (record.win && !record.win.isDestroyed()) {
       try {
-        fs.closeSync(logFd);
+        record.win.webContents.setZoomFactor(next);
       } catch {
         // ignore
       }
     }
-  }
-  const deadline = Date.now() + 12000;
-  const spawnedAt = Date.now();
-  while (Date.now() < deadline) {
-    const elapsed = Date.now() - spawnedAt;
-    await new Promise((resolve) => setTimeout(resolve, elapsed < 2000 ? 35 : 150));
-    const info = readDaemonInfo(infoFile);
-    if (info && daemonMatchesApp(info, expectedApp) && (await checkDaemonHealth(info, { timeoutMs: 800 }))) {
-      return info;
+    if (record.primary) {
+      windowState.zoomFactor = next;
+      scheduleSaveWindowState();
     }
-    if (child && child.exitCode !== null && child.exitCode !== undefined) break;
+  } else {
+    windowState.zoomFactor = next;
+    scheduleSaveWindowState();
   }
-  const bad = readDaemonInfo(infoFile);
-  if (bad && !(await checkDaemonHealth(bad, { timeoutMs: 500 }))) {
-    if (isProcessAlive(bad.pid)) await terminateDaemonPid(bad.pid);
-    clearDaemonInfo(infoFile);
+  return broadcastWindowStateFor(record);
+}
+
+function stepZoom(delta, target = null) {
+  const record = resolveWindowRecord(target);
+  const current = record ? record.state.zoomFactor : windowState.zoomFactor;
+  return applyZoom(Math.round((current + Number(delta || 0)) * 100) / 100, record);
+}
+
+function setFullscreen(enabled, target = null) {
+  const record = resolveWindowRecord(target);
+  const value = Boolean(enabled);
+  if (record) {
+    record.state.fullscreen = value;
+    if (record.win && !record.win.isDestroyed()) {
+      try {
+        record.win.setFullScreen(value);
+      } catch {
+        // ignore
+      }
+    }
+    if (record.primary) {
+      windowState.fullscreen = value;
+      scheduleSaveWindowState();
+    }
+  } else {
+    windowState.fullscreen = value;
+    scheduleSaveWindowState();
   }
-  return null;
+  return broadcastWindowStateFor(record);
+}
+
+function toggleFullscreen(target = null) {
+  const record = resolveWindowRecord(target);
+  const win = record?.win;
+  const current = win && !win.isDestroyed() ? win.isFullScreen() : windowState.fullscreen;
+  return setFullscreen(!current, record);
+}
+
+function setAlwaysOnTop(enabled, target = null) {
+  const record = resolveWindowRecord(target);
+  const value = Boolean(enabled);
+  if (record) {
+    record.state.alwaysOnTop = value;
+    if (record.win && !record.win.isDestroyed()) {
+      try {
+        record.win.setAlwaysOnTop(value);
+      } catch {
+        // ignore
+      }
+    }
+    if (record.primary) {
+      windowState.alwaysOnTop = value;
+      scheduleSaveWindowState();
+    }
+  } else {
+    windowState.alwaysOnTop = value;
+    scheduleSaveWindowState();
+  }
+  return broadcastWindowStateFor(record);
+}
+
+function toggleAlwaysOnTop(target = null) {
+  const record = resolveWindowRecord(target);
+  const win = record?.win;
+  const current = win && !win.isDestroyed() ? win.isAlwaysOnTop() : windowState.alwaysOnTop;
+  return setAlwaysOnTop(!current, record);
+}
+
+function moveToNextDisplay(target = null) {
+  const record = resolveWindowRecord(target);
+  const win = record?.win;
+  if (!win || win.isDestroyed()) return windowStateSnapshot(record);
+  const next = nextDisplayBounds(win.getNormalBounds(), displayList());
+  if (next) {
+    try {
+      if (win.isFullScreen()) win.setFullScreen(false);
+      if (win.isMaximized()) win.unmaximize();
+      win.setBounds(next);
+      record.state.bounds = next;
+      record.state.fullscreen = false;
+      if (record.primary) {
+        windowState.bounds = next;
+        windowState.fullscreen = false;
+        scheduleSaveWindowState();
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return broadcastWindowStateFor(record);
+}
+
+function resetWindowPosition(target = null) {
+  const record = resolveWindowRecord(target);
+  const win = record?.win;
+  if (!win || win.isDestroyed()) return windowStateSnapshot(record);
+  const next = resetBounds(displayList());
+  try {
+    if (win.isFullScreen()) win.setFullScreen(false);
+    if (win.isMaximized()) win.unmaximize();
+    win.setBounds(next);
+    record.state.bounds = next;
+    record.state.fullscreen = false;
+    if (record.primary) {
+      windowState.bounds = next;
+      windowState.fullscreen = false;
+      scheduleSaveWindowState();
+    }
+  } catch {
+    // ignore
+  }
+  return broadcastWindowStateFor(record);
 }
 
 function startDaemonWatchdog() {
@@ -1062,11 +932,22 @@ function startDaemonWatchdog() {
         const previousUrl = appUrl;
         appUrl = recovered.url;
         appBaseUrl = recovered.baseUrl;
-        if (mainWindow && !mainWindow.isDestroyed() && previousUrl !== recovered.url) {
-          try {
-            await mainWindow.loadURL(recovered.url);
-          } catch {
-            // The renderer retry path will handle transient load failures.
+        if (previousUrl !== recovered.url) {
+          // Reload every app window against the recovered daemon URL so a
+          // token change does not leave secondary windows on a stale URL.
+          const targets = [];
+          if (mainWindow && !mainWindow.isDestroyed()) targets.push(mainWindow);
+          if (typeof BrowserWindow !== 'undefined' && typeof BrowserWindow.getAllWindows === 'function') {
+            for (const win of BrowserWindow.getAllWindows()) {
+              if (win && win.__agentsplitAppWindow && !targets.includes(win) && !win.isDestroyed()) targets.push(win);
+            }
+          }
+          for (const win of targets) {
+            try {
+              await win.loadURL(recovered.url);
+            } catch {
+              // The renderer retry path will handle transient load failures.
+            }
           }
         }
       } catch {
@@ -1138,7 +1019,7 @@ function applyGlobalShortcuts(enabled) {
     shortcutsEnabled = false;
     windowState.globalShortcuts = false;
     scheduleSaveWindowState();
-    return broadcastWindowState();
+    return broadcastWindowStateToAll();
   }
   const registered = [];
   const failed = [];
@@ -1169,7 +1050,7 @@ function applyGlobalShortcuts(enabled) {
   shortcutsEnabled = true;
   windowState.globalShortcuts = true;
   scheduleSaveWindowState();
-  return broadcastWindowState();
+  return broadcastWindowStateToAll();
 }
 
 function resolveStartupCwd() {
@@ -1180,9 +1061,18 @@ function resolveStartupCwd() {
   return process.cwd();
 }
 
+function daemonContext() {
+  return daemonContextImpl();
+}
+
+const {
+  daemonContext: daemonContextImpl, daemonPidIsOurs,
+  terminateDaemonPid, requestDaemonShutdown, ensureDaemonServer,
+} = createDaemonManager({ ROOT, appBuildId, resolveStartupCwd });
+
 function isTrustedIpcSender(event) {
-  if (!mainWindow || mainWindow.isDestroyed()) return false;
-  if (!event || event.sender !== mainWindow.webContents) return false;
+  if (!event || !event.sender) return false;
+  if (!windowRecordForSender(event.sender)) return false;
   try {
     const frame = event.senderFrame;
     if (!frame || frame.parent) return false;
@@ -1282,9 +1172,9 @@ function registerIpc() {
       // ignore nativeTheme failures on unsupported platforms
     }
     const backgroundColor = resolved === 'dark' ? '#141413' : '#f3f2ee';
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    for (const record of liveAppWindows()) {
       try {
-        mainWindow.setBackgroundColor(backgroundColor);
+        record.win.setBackgroundColor(backgroundColor);
       } catch {
         // ignore
       }
@@ -1297,8 +1187,8 @@ function registerIpc() {
       shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
     };
   });
-  handleTrustedIpc('dialog:pickDirectory', async (_event, options = {}) => {
-    const owner = BrowserWindow.getFocusedWindow() || mainWindow;
+  handleTrustedIpc('dialog:pickDirectory', async (event, options = {}) => {
+    const owner = windowRecordForSender(event.sender)?.win || BrowserWindow.getFocusedWindow() || mainWindow;
     const result = await dialog.showOpenDialog(owner || undefined, {
       title: typeof options.title === 'string' ? options.title : '选择工程文件夹',
       defaultPath: typeof options.defaultPath === 'string' && options.defaultPath ? options.defaultPath : undefined,
@@ -1308,7 +1198,7 @@ function registerIpc() {
     if (result.canceled || !result.filePaths?.length) return null;
     return result.filePaths[0];
   });
-  handleTrustedIpc('dialog:saveTextFile', async (_event, options = {}) => {
+  handleTrustedIpc('dialog:saveTextFile', async (event, options = {}) => {
     try {
       const content = String(options?.content ?? '');
       const bytes = Buffer.byteLength(content, 'utf8');
@@ -1317,7 +1207,7 @@ function registerIpc() {
         .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '-')
         .replace(/^[.\s-]+|[.\s-]+$/g, '')
         .slice(0, 120) || 'agentsplit-export.log';
-      const owner = BrowserWindow.getFocusedWindow() || mainWindow;
+      const owner = windowRecordForSender(event.sender)?.win || BrowserWindow.getFocusedWindow() || mainWindow;
       const saveOptions = {
         title: typeof options?.title === 'string' ? options.title.slice(0, 120) : '导出文本文件',
         defaultPath: path.join(app.getPath('documents'), rawName),
@@ -1334,21 +1224,33 @@ function registerIpc() {
       return { ok: false, error: String(err?.message || err) };
     }
   });
-  handleTrustedIpc('window:getState', () => windowStateSnapshot());
-  handleTrustedIpc('window:setZoom', (_event, value) => applyZoom(value));
-  handleTrustedIpc('window:stepZoom', (_event, delta) => stepZoom(delta));
-  handleTrustedIpc('window:setFullscreen', (_event, enabled) => setFullscreen(enabled));
-  handleTrustedIpc('window:setAlwaysOnTop', (_event, enabled) => setAlwaysOnTop(enabled));
-  handleTrustedIpc('window:moveToNextDisplay', () => moveToNextDisplay());
-  handleTrustedIpc('window:resetPosition', () => resetWindowPosition());
-  handleTrustedIpc('window:setGlobalShortcuts', (_event, enabled) => {
+  handleTrustedIpc('window:getState', (event) => windowStateSnapshot(windowRecordForSender(event.sender)));
+  handleTrustedIpc('window:setZoom', (event, value) => applyZoom(value, windowRecordForSender(event.sender)));
+  handleTrustedIpc('window:stepZoom', (event, delta) => stepZoom(delta, windowRecordForSender(event.sender)));
+  handleTrustedIpc('window:setFullscreen', (event, enabled) =>
+    setFullscreen(enabled, windowRecordForSender(event.sender)),
+  );
+  handleTrustedIpc('window:setAlwaysOnTop', (event, enabled) =>
+    setAlwaysOnTop(enabled, windowRecordForSender(event.sender)),
+  );
+  handleTrustedIpc('window:moveToNextDisplay', (event) => moveToNextDisplay(windowRecordForSender(event.sender)));
+  handleTrustedIpc('window:resetPosition', (event) => resetWindowPosition(windowRecordForSender(event.sender)));
+  handleTrustedIpc('window:setGlobalShortcuts', (event, enabled) => {
+    const record = windowRecordForSender(event.sender);
     try {
-      return { ok: true, state: applyGlobalShortcuts(enabled) };
+      const state = applyGlobalShortcuts(enabled);
+      return { ok: true, state: record ? windowStateSnapshot(record) : state };
     } catch (err) {
-      return { ok: false, error: err?.message || '无法注册全局快捷键', state: windowStateSnapshot() };
+      return {
+        ok: false,
+        error: err?.message || '无法注册全局快捷键',
+        state: record ? windowStateSnapshot(record) : windowStateSnapshot(),
+      };
     }
   });
-  handleTrustedIpc('app:notify', (_event, payload = {}) => {
+  handleTrustedIpc('window:openNew', () => openNewAppWindow());
+  handleTrustedIpc('app:notify', (event, payload = {}) => {
+    const source = windowRecordForSender(event.sender);
     try {
       if (!Notification.isSupported()) return false;
       const { title, body, paneId, silent } = normalizeNotificationPayload(payload);
@@ -1356,10 +1258,12 @@ function registerIpc() {
       if (silent) options.silent = true;
       const notification = new Notification(options);
       notification.on('click', () => {
-        showMainWindow();
-        if (paneId && mainWindow && !mainWindow.isDestroyed()) {
+        const record = source && !source.win.isDestroyed() ? source : null;
+        if (record) focusWindowRecord(record);
+        else showMainWindow();
+        if (paneId && record) {
           try {
-            mainWindow.webContents.send('notification:clicked', { paneId });
+            record.win.webContents.send('notification:clicked', { paneId });
           } catch {
             // renderer may be reloading
           }
@@ -1442,16 +1346,31 @@ function registerIpc() {
   handleTrustedIpc('update:install', () => installUpdate());
 }
 
-function createWindow(url, origin) {
+function createWindow(url, origin, options = {}) {
   const icon = fs.existsSync(ICON_PATH) ? ICON_PATH : undefined;
-  const bounds = initialBounds(windowState.bounds, displayList());
-  windowState.bounds = bounds;
+  const secondary = options.secondary === true;
+  const primaryRecord = primaryWindowRecord();
+  const primary = !secondary || !primaryRecord;
+  const displays = displayList();
+  const bounds =
+    options.bounds || initialBounds(primary ? windowState.bounds : primaryRecord?.state.bounds, displays);
+  const record = {
+    win: null,
+    primary,
+    state: {
+      bounds,
+      zoomFactor: primary ? windowState.zoomFactor : clampZoom(primaryRecord?.state.zoomFactor, windowState.zoomFactor),
+      fullscreen: primary ? windowState.fullscreen : false,
+      alwaysOnTop: primary ? windowState.alwaysOnTop : Boolean(primaryRecord?.state.alwaysOnTop),
+    },
+  };
+  if (primary) windowState.bounds = bounds;
   let loadFailures = 0;
   let loadRetryTimer = null;
   let rendererReloads = 0;
   let rendererReloadTimer = null;
   let rendererReloadResetTimer = null;
-  mainWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     x: bounds.x,
     y: bounds.y,
     width: bounds.width,
@@ -1459,7 +1378,7 @@ function createWindow(url, origin) {
     minWidth: 980,
     minHeight: 640,
     show: false,
-    alwaysOnTop: windowState.alwaysOnTop,
+    alwaysOnTop: record.state.alwaysOnTop,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#141413' : '#f3f2ee',
     title: 'AgentSplit',
     icon,
@@ -1473,20 +1392,33 @@ function createWindow(url, origin) {
       backgroundThrottling: false,
     },
   });
+  win.__agentsplitAppWindow = true;
+  record.win = win;
+  if (primary) mainWindow = win;
+  const windowId = win.webContents.id;
+  appWindows.set(windowId, record);
+  // Explicit, setup-free user action: Ctrl/Cmd+Shift+N opens another window.
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    if (String(input.key || '').toLowerCase() !== 'n') return;
+    if (!(input.control || input.meta) || !input.shift || input.alt) return;
+    event.preventDefault();
+    openNewAppWindow();
+  });
   const applySavedZoom = () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (win.isDestroyed()) return;
     try {
-      mainWindow.webContents.setZoomFactor(windowState.zoomFactor);
+      win.webContents.setZoomFactor(record.state.zoomFactor);
     } catch {
       // ignore
     }
   };
   applySavedZoom();
-  mainWindow.webContents.on('did-finish-load', () => {
+  win.webContents.on('did-finish-load', () => {
     applySavedZoom();
     let loadedUrl = '';
     try {
-      loadedUrl = mainWindow.webContents.getURL();
+      loadedUrl = win.webContents.getURL();
     } catch {
       loadedUrl = '';
     }
@@ -1501,13 +1433,13 @@ function createWindow(url, origin) {
     }, 30000);
     rendererReloadResetTimer.unref?.();
     try {
-      mainWindow.webContents.send('update:status', updateSnapshot());
+      win.webContents.send('update:status', updateSnapshot());
     } catch {
       // ignore
     }
   });
 
-  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
     // -3 is ERR_ABORTED (normal for rapid navigation/reloads).
     const retryUrl = appUrl || url;
     if (!isMainFrame || errorCode === -3 || quitting || !/^https?:\/\//i.test(String(retryUrl || ''))) return;
@@ -1519,14 +1451,14 @@ function createWindow(url, origin) {
     clearTimeout(loadRetryTimer);
     loadRetryTimer = setTimeout(() => {
       loadRetryTimer = null;
-      if (quitting || !mainWindow || mainWindow.isDestroyed()) return;
-      Promise.resolve(mainWindow.loadURL(retryUrl)).catch(() => {});
+      if (quitting || win.isDestroyed()) return;
+      Promise.resolve(win.loadURL(retryUrl)).catch(() => {});
     }, 800 * loadFailures);
     loadRetryTimer.unref?.();
   });
 
-  mainWindow.webContents.on('render-process-gone', (_event, details) => {
-    if (quitting || !mainWindow || mainWindow.isDestroyed()) return;
+  win.webContents.on('render-process-gone', (_event, details) => {
+    if (quitting || win.isDestroyed()) return;
     const reason = details?.reason || 'unknown';
     if (reason === 'clean-exit') return;
     rendererReloads += 1;
@@ -1541,9 +1473,9 @@ function createWindow(url, origin) {
     clearTimeout(rendererReloadTimer);
     rendererReloadTimer = setTimeout(() => {
       rendererReloadTimer = null;
-      if (quitting || !mainWindow || mainWindow.isDestroyed()) return;
+      if (quitting || win.isDestroyed()) return;
       try {
-        mainWindow.reload();
+        win.reload();
       } catch {
         // ignore reload failures
       }
@@ -1551,27 +1483,27 @@ function createWindow(url, origin) {
     rendererReloadTimer.unref?.();
   });
 
-  mainWindow.once('ready-to-show', () => {
-    if (!mainWindow) return;
-    if (windowState.fullscreen) {
+  win.once('ready-to-show', () => {
+    if (win.isDestroyed()) return;
+    if (record.state.fullscreen) {
       try {
-        mainWindow.setFullScreen(true);
+        win.setFullScreen(true);
       } catch {
         // ignore
       }
     }
-    mainWindow.show();
-    broadcastWindowState();
+    win.show();
+    broadcastWindowStateFor(record);
   });
 
-  mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
+  win.webContents.setWindowOpenHandler(({ url: target }) => {
     if (/^https?:\/\//i.test(target) && !isSameOrigin(target, appBaseUrl || origin)) {
       shell.openExternal(target).catch(() => {});
     }
     return { action: 'deny' };
   });
 
-  mainWindow.webContents.on('will-navigate', (event, target) => {
+  win.webContents.on('will-navigate', (event, target) => {
     if (!isSameOrigin(target, appBaseUrl || origin)) {
       event.preventDefault();
       if (/^https?:\/\//i.test(target)) shell.openExternal(target).catch(() => {});
@@ -1579,60 +1511,110 @@ function createWindow(url, origin) {
   });
 
   const rememberBounds = () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (win.isDestroyed()) return;
     try {
-      windowState.bounds = mainWindow.getNormalBounds();
+      record.state.bounds = win.getNormalBounds();
     } catch {
       // ignore
     }
-    scheduleSaveWindowState();
+    if (record.primary) {
+      windowState.bounds = record.state.bounds;
+      scheduleSaveWindowState();
+    }
   };
-  mainWindow.on('resize', rememberBounds);
-  mainWindow.on('move', rememberBounds);
-  mainWindow.on('maximize', () => {
+  win.on('resize', rememberBounds);
+  win.on('move', rememberBounds);
+  win.on('maximize', () => {
     rememberBounds();
-    broadcastWindowState();
+    broadcastWindowStateFor(record);
   });
-  mainWindow.on('unmaximize', () => {
+  win.on('unmaximize', () => {
     rememberBounds();
-    broadcastWindowState();
+    broadcastWindowStateFor(record);
   });
-  mainWindow.on('enter-full-screen', () => {
-    windowState.fullscreen = true;
-    scheduleSaveWindowState();
-    broadcastWindowState();
+  win.on('enter-full-screen', () => {
+    record.state.fullscreen = true;
+    if (record.primary) {
+      windowState.fullscreen = true;
+      scheduleSaveWindowState();
+    }
+    broadcastWindowStateFor(record);
   });
-  mainWindow.on('leave-full-screen', () => {
-    windowState.fullscreen = false;
-    scheduleSaveWindowState();
-    broadcastWindowState();
+  win.on('leave-full-screen', () => {
+    record.state.fullscreen = false;
+    if (record.primary) {
+      windowState.fullscreen = false;
+      scheduleSaveWindowState();
+    }
+    broadcastWindowStateFor(record);
   });
-  mainWindow.on('close', (event) => {
-    if (!quitting && tray) {
+  win.on('close', (event) => {
+    // Closing the primary window keeps the tray/server alive, matching the
+    // single-window behaviour. Secondary windows close and destroy cleanly;
+    // the shared local server keeps running until the last window closes.
+    if (record.primary && !quitting && tray) {
       event.preventDefault();
-      mainWindow.hide();
+      win.hide();
     }
   });
-  mainWindow.on('closed', () => {
-    clearTimeout(windowStateSaveTimer);
+  win.on('closed', () => {
     clearTimeout(loadRetryTimer);
     clearTimeout(rendererReloadTimer);
     clearTimeout(rendererReloadResetTimer);
-    saveWindowStateNow();
-    mainWindow = null;
+    appWindows.delete(windowId);
+    if (record.primary) {
+      clearTimeout(windowStateSaveTimer);
+      saveWindowStateNow();
+      if (mainWindow === win) mainWindow = null;
+    }
   });
 
-  if (url) Promise.resolve(mainWindow.loadURL(url)).catch(() => {});
+  if (url) Promise.resolve(win.loadURL(url)).catch(() => {});
+  return record;
 }
 
 function openAppWindow(url, origin) {
   appUrl = url;
   appBaseUrl = origin;
-  if (!mainWindow || mainWindow.isDestroyed()) {
+  const record = primaryWindowRecord() || anyAppWindowRecord();
+  if (!record) {
     createWindow(url, origin);
     return;
   }
-  Promise.resolve(mainWindow.loadURL(url)).catch(() => {});
+  Promise.resolve(record.win.loadURL(url)).catch(() => {});
+}
+
+/**
+ * Open another app window against the same running local server. No URL is
+ * accepted from the renderer: both windows always load the trusted app URL.
+ */
+function openNewAppWindow() {
+  if (!appUrl || !appBaseUrl) return { ok: false, error: '本地服务尚未就绪' };
+  const existing = liveAppWindows().filter((record) => !record.primary);
+  if (existing.length >= MAX_APP_WINDOWS - 1) {
+    const record = existing[existing.length - 1];
+    if (focusWindowRecord(record)) return { ok: true, reused: true, windowId: record.win.id };
+    return { ok: false, error: '没有可用的窗口' };
+  }
+  const primary = primaryWindowRecord();
+  let base = null;
+  if (primary) {
+    try {
+      base = primary.win.getNormalBounds();
+    } catch {
+      base = null;
+    }
+  }
+  if (!base) base = windowState.bounds || null;
+  const bounds = cascadeWindowBounds(base, displayList(), 36 * (existing.length + 1));
+  let record = null;
+  try {
+    record = createWindow(appUrl, appBaseUrl, { secondary: true, bounds });
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err || '无法创建窗口') };
+  }
+  if (!record || !record.win) return { ok: false, error: '无法创建窗口' };
+  return { ok: true, windowId: record.win.id };
 }
 
 async function shutdownServer() {
@@ -1751,8 +1733,9 @@ if (gotLock) {
   });
 
   app.on('activate', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      showMainWindow();
+    const record = primaryWindowRecord() || anyAppWindowRecord();
+    if (record) {
+      focusWindowRecord(record);
       return;
     }
     if (appUrl) {

@@ -1,0 +1,194 @@
+import os from 'node:os';
+import path from 'node:path';
+import { createAutomationService } from '../automation.js';
+import { createProtocolError } from '../protocol.js';
+import { createTaskBoardBridge } from '../autonomy/task-board-bridge.js';
+import { checkProjectBudget } from '../project-budgets.js';
+import { appendAudit } from '../audit.js';
+import { listProjectGithubItems } from '../github.js';
+
+const services = new Map();
+
+function serviceFor(configDir) {
+  const service = services.get(configDir);
+  if (!service) throw createProtocolError('AUTOMATION_NOT_READY', '自动化服务尚未启动', 503);
+  return service;
+}
+
+export const routes = [
+  {
+    method: 'GET', path: '/api/automation/rules',
+    handler: async ({ configDir }) => {
+      const service = serviceFor(configDir);
+      const [rules, status] = await Promise.all([service.listRules(), service.status()]);
+      return { rules, status, eventSources: service.listEventSources() };
+    },
+  },
+  {
+    method: 'POST', path: '/api/automation/rules',
+    handler: async ({ configDir, body }) => ({ status: 201, data: { rule: await serviceFor(configDir).createRule(body) } }),
+  },
+  {
+    method: 'PATCH', path: '/api/automation/rules/:id',
+    handler: async ({ configDir, params, body }) => ({ rule: await serviceFor(configDir).updateRule(params.id, body) }),
+  },
+  {
+    method: 'DELETE', path: '/api/automation/rules/:id',
+    handler: async ({ configDir, params }) => ({ ok: true, rule: await serviceFor(configDir).deleteRule(params.id) }),
+  },
+  {
+    method: 'POST', path: '/api/automation/rules/:id/run',
+    handler: async ({ configDir, params, body }) => serviceFor(configDir).runRule(params.id, { now: body?.now }),
+  },
+  {
+    method: 'GET', path: '/api/automation/runs',
+    handler: async ({ configDir, query }) => ({
+      runs: await serviceFor(configDir).listRuns({
+        ruleId: query.get('ruleId') || undefined,
+        limit: Number(query.get('limit')) || undefined,
+      }),
+    }),
+  },
+  {
+    method: 'GET', path: '/api/automation/status',
+    handler: async ({ configDir }) => {
+      const service = serviceFor(configDir);
+      return { ...(await service.status()), eventSources: service.listEventSources() };
+    },
+  },
+  {
+    method: 'POST', path: '/api/automation/events',
+    handler: async ({ configDir, body }) => serviceFor(configDir).ingestEvent(body),
+  },
+  {
+    method: 'POST', path: '/api/automation/tick',
+    handler: async ({ configDir, body }) => serviceFor(configDir).tick(body?.now),
+  },
+];
+
+async function listPullRequests({ manager, defaultCwd, env, run }) {
+  const paths = new Set();
+  if (defaultCwd) paths.add(defaultCwd);
+  for (const pane of manager?.listPanes?.() || []) {
+    if (typeof pane.projectPath === 'string' && path.isAbsolute(pane.projectPath)) paths.add(pane.projectPath);
+    if (typeof pane.cwd === 'string' && path.isAbsolute(pane.cwd)) paths.add(pane.cwd);
+  }
+  const out = [];
+  for (const projectPath of [...paths].slice(0, 12)) {
+    try {
+      const result = await listProjectGithubItems('prs', projectPath, { env, run, limit: 20, state: 'open' });
+      for (const item of result?.items || []) {
+        const number = Number(item?.number);
+        if (!Number.isInteger(number) || number <= 0) continue;
+        const repo = item?.repository?.nameWithOwner || item?.repository?.fullName || item?.repository || item?.repo || '';
+        out.push({
+          number,
+          projectPath,
+          repo: typeof repo === 'string' ? repo : '',
+          headSha: item?.headRefOid || item?.headSha || '',
+          updatedAt: item?.updatedAt || '',
+          state: item?.state || '',
+        });
+      }
+    } catch {
+      // A non-GitHub project is a valid project; PR polling simply skips it.
+    }
+  }
+  return out;
+}
+
+export async function start({ manager, configDir, env = process.env, defaultCwd, logger = console, run, githubRun, webhookNotifier, broadcast } = {}) {
+  if (!configDir) return () => {};
+  if (services.has(configDir)) return () => {};
+  const board = createTaskBoardBridge({ configDir, manager, env, run });
+  const roots = [...new Set([defaultCwd || manager?.defaultCwd, os.homedir()].filter(Boolean).map((item) => path.resolve(item)))];
+  const service = await createAutomationService({
+    configDir,
+    allowedProjectRoots: roots,
+    env,
+    log: logger,
+    callbacks: {
+      async createTask(input) {
+        const result = await board('POST', '/api/tasks', {
+          title: input.title,
+          description: input.description || '',
+          priority: input.priority || 'normal',
+          projectPath: input.projectPath || defaultCwd || manager?.defaultCwd || '',
+          source: 'automation',
+          ruleId: input.ruleId || '',
+          ruleName: input.ruleName || '',
+        });
+        return result?.task || result;
+      },
+      async getTask({ taskId }) {
+        const result = await board('GET', '/api/tasks');
+        const task = (result?.tasks || []).find((item) => item.id === taskId);
+        if (!task) return null;
+        return { ...task };
+      },
+      async dispatchTask({ taskId, prompt }) {
+        const current = await board('GET', '/api/tasks');
+        const task = (current?.tasks || []).find((item) => item.id === taskId);
+        const text = String(prompt || task?.description || task?.title || '').trim().slice(0, 6000);
+        if (!task) throw createProtocolError('TASK_NOT_FOUND', `任务不存在：${taskId}`, 404);
+        if (!text) throw createProtocolError('INVALID_ARGUMENTS', '自动派发缺少提示词', 400);
+        const items = [{ id: taskId, prompt: text }];
+        const preview = await board('POST', '/api/tasks/dispatch', { action: 'preview', revision: current.revision, items });
+        const entry = (preview?.plan || [])[0];
+        if (!entry) throw createProtocolError('PANE_NOT_READY', `任务「${task.title || taskId}」没有可用的空闲 Agent`, 409);
+        const sent = await board('POST', '/api/tasks/dispatch', {
+          action: 'send', revision: preview.revision,
+          items: [{ ...entry, prompt: text }],
+        });
+        if (!Array.isArray(sent?.sent) || !sent.sent.includes(taskId)) {
+          throw createProtocolError('DISPATCH_FAILED', `任务「${task.title || taskId}」写入 Agent 失败，保留为待办`, 502, sent);
+        }
+        return sent;
+      },
+      async checkBudget({ projectPath }) {
+        return checkProjectBudget({ configDir, projectPath, env, log: logger });
+      },
+      async runScript({ projectPath, command, ruleId, ruleName }) {
+        if (!manager?.spawn) throw createProtocolError('AUTOMATION_ACTION_UNAVAILABLE', '当前服务没有可用的终端管理器', 503);
+        const pane = manager.spawn({
+          adapterId: 'shell',
+          cwd: projectPath,
+          projectPath,
+          title: `自动化: ${String(ruleName || ruleId || '脚本').slice(0, 60)}`,
+          initialCommand: command,
+        });
+        return { ok: true, paneId: pane?.id || '', command };
+      },
+      async notify(payload) {
+        let webhook = null;
+        try {
+          if (webhookNotifier?.notify) {
+            webhook = await webhookNotifier.notify({
+              type: 'automation',
+              title: payload.title,
+              body: payload.body,
+              silent: payload.silent,
+              ruleId: payload.ruleId,
+              ruleName: payload.ruleName,
+            });
+          }
+        } catch (error) {
+          logger.warn?.(`[agentsplit] automation notification failed: ${error?.message || error}`);
+        }
+        try { broadcast?.({ type: 'automation-notification', payload: { title: payload.title, body: payload.body, silent: payload.silent, ruleId: payload.ruleId } }); } catch { /* best effort */ }
+        return { ok: true, webhook };
+      },
+      async listPullRequests() {
+        return listPullRequests({ manager, defaultCwd: defaultCwd || manager?.defaultCwd, env, run: githubRun || run });
+      },
+      async audit(entry) {
+        await appendAudit(configDir, entry);
+      },
+    },
+  });
+  services.set(configDir, service);
+  return async () => {
+    if (services.get(configDir) === service) services.delete(configDir);
+    await service.stop();
+  };
+}

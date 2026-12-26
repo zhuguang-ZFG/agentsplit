@@ -759,6 +759,20 @@ test('probe_agents forwards path and paneId to the probe endpoint', async () => 
   );
 });
 
+test('audit_log forwards filters to the audit endpoint', async () => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = new URL(String(url));
+    calls.push({ path: target.pathname, query: Object.fromEntries(target.searchParams) });
+    if (target.pathname === '/api/state') return fakeJson({ panes: [] });
+    if (target.pathname === '/api/audit') return fakeJson({ entries: [] });
+    return fakeJson({ error: 'not found' }, 404);
+  };
+  const result = await callTool('audit_log', { actor: 'mcp', limit: 5 }, { env: FAKE_MCP_ENV, fetchImpl });
+  assert.deepEqual(result, { entries: [] });
+  assert.deepEqual(calls.find((call) => call.path === '/api/audit').query, { actor: 'mcp', limit: '5' });
+});
+
 test('call_agent reuses an idle matching pane, delegates and reports the detected model', async () => {
   const idleInitial = fakeAgentPane({ id: 'p1', stateChangedAt: 10 });
   const working = fakeAgentPane({ id: 'p1', status: 'working', stateChangedAt: 20 });
@@ -1121,12 +1135,14 @@ test('pane screen/input endpoints, MCP stdio tools and CLI share the running ser
     const names = listed.result.tools.map((tool) => tool.name);
     for (const expected of [
       'list_panes', 'read_pane', 'send_input', 'spawn_pane', 'wait_for_pane', 'delegate_prompt', 'delegate_batch', 'call_agent', 'list_attention', 'agent_comparison',
-      'probe_agents',
+      'probe_agents', 'audit_log', 'diagnostics_bundle',
       'list_tasks', 'create_task', 'update_task', 'preview_dispatch', 'dispatch_tasks',
       'session_history', 'session_usage', 'worktree_risks', 'merge_preflight',
       'list_checkpoints', 'create_checkpoint', 'restore_checkpoint',
       'search_project', 'list_project_files', 'read_file', 'write_file', 'list_scripts', 'run_script', 'list_ports',
-      'git_status', 'git_diff', 'git_log', 'git_branches', 'list_project_sessions', 'restart_pane', 'close_pane',
+      'git_status', 'git_diff', 'git_log', 'git_branches',
+      'git_stage', 'git_unstage', 'git_stage_all', 'git_commit', 'git_push', 'git_branch', 'git_switch', 'git_fetch', 'git_pull', 'git_merge',
+      'worktree_list', 'worktree_create', 'worktree_remove', 'list_project_sessions', 'restart_pane', 'close_pane',
       'run_workbuddy', 'run_zcode',
     ]) {
       assert.ok(names.includes(expected), `missing MCP tool ${expected}`);
@@ -1213,6 +1229,35 @@ test('pane screen/input endpoints, MCP stdio tools and CLI share the running ser
     const branches = await callMcp(mcp, 'git_branches', { path: repo });
     assert.equal(branches.isError, false);
     assert.ok(Array.isArray(branches.payload.local));
+
+    const staged = await callMcp(mcp, 'git_stage', { path: repo, file: 'hello.txt' });
+    assert.equal(staged.isError, false);
+    const unstaged = await callMcp(mcp, 'git_unstage', { path: repo, file: 'hello.txt' });
+    assert.equal(unstaged.isError, false);
+    const stageAll = await callMcp(mcp, 'git_stage_all', { path: repo });
+    assert.equal(stageAll.isError, false);
+    const committed = await callMcp(mcp, 'git_commit', { path: repo, message: 'agent commit' });
+    assert.equal(committed.isError, false);
+    assert.ok(committed.payload.hash);
+    const logAfterCommit = await callMcp(mcp, 'git_log', { path: repo, limit: 5 });
+    assert.ok(logAfterCommit.payload.commits.some((commit) => commit.subject === 'agent commit'));
+    const mergeNoop = await callMcp(mcp, 'git_merge', { path: repo, source: 'HEAD' });
+    assert.equal(mergeNoop.isError, false);
+    assert.equal(mergeNoop.payload.alreadyUpToDate, true);
+    const createdBranch = await callMcp(mcp, 'git_branch', { path: repo, name: 'agent-feature' });
+    assert.equal(createdBranch.isError, false);
+    const switched = await callMcp(mcp, 'git_switch', { path: repo, name: 'agent-feature' });
+    assert.equal(switched.isError, false);
+    const createdWorktree = await callMcp(mcp, 'worktree_create', { path: repo, branch: 'agent-wt' });
+    assert.equal(createdWorktree.isError, false);
+    const worktreePath = createdWorktree.payload.worktree?.path || createdWorktree.payload.projectPath;
+    assert.ok(worktreePath && fs.existsSync(worktreePath));
+    const listedWorktrees = await callMcp(mcp, 'worktree_list', { path: repo });
+    assert.equal(listedWorktrees.isError, false);
+    assert.ok(listedWorktrees.payload.worktrees.some((item) => item.path === worktreePath));
+    const removedWorktree = await callMcp(mcp, 'worktree_remove', { path: repo, worktreePath });
+    assert.equal(removedWorktree.isError, false);
+    assert.equal(fs.existsSync(worktreePath), false);
 
     const sessions = await callMcp(mcp, 'list_project_sessions', { path: root, refresh: true });
     assert.equal(sessions.isError, false);

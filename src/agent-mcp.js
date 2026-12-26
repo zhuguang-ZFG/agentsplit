@@ -3,10 +3,15 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { resolveAgentServer } from './agent-discovery.js';
-import { prepareAgentMcpConfig } from './agent-mcp-config.js';
+import { prepareAgentMcpConfig, resolveAgentConfigDir } from './agent-mcp-config.js';
+import { appendAudit } from './audit.js';
+import { SERVER_INSTRUCTIONS } from './mcp-instructions.js';
+import { EXTRA_MCP_TOOLS } from './mcp-extra-tools.js';
+import { filterToolsForProfile, isToolAllowedForProfile } from './capabilities/profiles.js';
 import { describeExternalAgents, runExternalAgent, WORKBUDDY_PERMISSION_MODES, ZCODE_MODES } from './external-agents.js';
 import { attentionEvent } from '../public/src/attention-event.js';
 import { comparisonTarget, isAvailableAgent } from '../public/src/comparison-target.js';
+import { activeTaskHandoffPrefix } from './agents/delegation-handoff.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const VERSION = JSON.parse(fs.readFileSync(path.resolve(MODULE_DIR, '../package.json'), 'utf8')).version;
@@ -17,20 +22,7 @@ const VERSION = JSON.parse(fs.readFileSync(path.resolve(MODULE_DIR, '../package.
 const LEGACY_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const DEFAULT_PROTOCOL_VERSION = '2025-11-25';
 const SUPPORTED_VERSIONS = [...LEGACY_PROTOCOL_VERSIONS, '2026-07-28'];
-const SERVER_INSTRUCTIONS = [
-  'AgentSplit is a local multi-agent terminal workspace with panes running Claude Code, Codex, OpenCode, Pi, OMP, WorkBuddy, ZCode or shells.',
-  '',
-  'Proactive collaboration: when the user asks to hand off, split, parallelize or fan out work, asks for another agent or model to implement or review something, or an independent subtask can run in another agent while an idle peer pane exists, delegate it. Keep quick reads, searches, edits and work that needs shared context in your own pane; do not delegate trivial steps or duplicate work.',
-  '',
-  'How to delegate:',
-  '0. Before choosing a worker, call probe_agents (optionally with path) to read each pane\'s detected model, delegation readiness/reason and per-adapter capabilities (tool injection, status detection, resume, history, usage). When no idle pane runs the agent you need, call call_agent({agentId, prompt, cwd, projectPath}) to spawn or reuse a pane, wait until it is ready, delegate and return output with the detected model; spawned panes close after an idle outcome unless keepPane=true and stay open when attention is needed.',
-  '1. Call list_panes (optionally with projectPath) and pick an idle local agent pane (idleAgent: true). If none is idle, spawn_pane with adapterId claude/codex/opencode/pi/omp and wait_for_pane(until: "idle"). Use list_attention or wait_for_pane(until: "idle", requireChange: true) when waiting on a busy pane.',
-  '2. Write a self-contained single-line task: goal, files/scope, constraints, acceptance criteria and required evidence. Prefer delegate_prompt({paneId, prompt}), which sends the prompt, waits for the agent to leave idle and settle, and returns its final output (outcome idle/attention/stopped/closed/unchanged/timeout). For 2-6 independent targets call delegate_batch({tasks:[{paneId, prompt}], ...}) to run them concurrently and get per-target outcomes/errors. For stepwise control use send_input + wait_for_pane(requireChange: true) + read_pane.',
-  '3. If outcome is attention/blocked, read_pane and resolve or report the blocker. Never treat timeout, unchanged, blocked or stopped as success. Report each worker outcome, evidence and open blockers to the user; avoid several agents editing the same files concurrently (use separate worktrees).',
-  '',
-  'Other tools: list_tasks/create_task/update_task, preview_dispatch/dispatch_tasks/task_monitor and record_task_review/create_task_fix/recheck_task_findings/list_task_findings for the task board (fix tasks can only be created after the source task is done); agent_comparison/comparison_archive to race 2-6 idle agents and read or clear persisted comparison rounds; delegation_history to read or clear automatically archived delegate_prompt results; remote_workspaces to list/save/open/remove saved SSH or Docker development workspaces (spawn_pane also accepts a remote target); project_budget to read/check server-persisted project USD budgets (budgets are changed by the user; task dispatch, comparison and delegation block at 100%, and overrideBudget is rejected unless the operator sets AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1); worktree_risks/merge_preflight/worktree_prune and list_checkpoints/create_checkpoint/checkpoint_diff/restore_checkpoint for parallel workspaces; agent_catalog/agent_resources to inspect installed agents and their skills/MCP/plugins; webhook_outbox to inspect or retry durable webhook deliveries; search_project/list_project_files/read_file/write_file/list_scripts/run_script/list_ports and git_status/git_diff/git_log/git_branches for project work; session_history/session_detail/session_usage; run_workbuddy/run_zcode headless.',
-  'Safety: send_input, spawn_pane(remote), remote_workspaces(open/remove/save), delegate_prompt, delegate_batch, dispatch_tasks(send=true), record_task_review, create_task_fix, recheck_task_findings, comparison_archive(clear), worktree_prune, webhook_outbox(retry/drain), run_script, restore_checkpoint, run_workbuddy and run_zcode write to real terminals, files or the task board, retry network deliveries, or start external agents; verify targets first. project_budget is read-only for agents; budget overrides require the operator to set AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1. Input-locked panes return 409 INPUT_LOCKED.',
-].join('\n');
+
 
 function toolError(message, status, code = 'INVALID_ARGUMENTS') {
   return Object.assign(new Error(message), { status, code });
@@ -353,7 +345,7 @@ function createApi(server, fetchImpl = fetch, signal = null) {
         if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
       }
     }
-    const headers = {};
+    const headers = { 'X-AgentSplit-Client': 'mcp' };
     if (server.token) headers.Authorization = `Bearer ${server.token}`;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
@@ -391,7 +383,7 @@ function createApi(server, fetchImpl = fetch, signal = null) {
 const paneIdSchema = { type: 'string', description: 'Pane id from list_panes, e.g. "p1".' };
 const SINGLE_LINE_CONTROL = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 
-export const MCP_TOOLS = [
+const BASE_MCP_TOOLS = [
   {
     name: 'list_panes',
     description: 'List AgentSplit panes with agent identity, status (working/blocked/idle), cwd, project, session, input lock, MCP injection warning and dispatch target. Call this before delegating: panes with idleAgent=true are safe idle local agent targets for delegate_prompt.',
@@ -609,7 +601,9 @@ export const MCP_TOOLS = [
       if (!pane.running) throw toolError(`窗格未在运行：${paneId}`, 409, 'PANE_NOT_RUNNING');
       if (pane.inputLocked) throw toolError(`窗格输入已锁定：${paneId}`, 409, 'INPUT_LOCKED');
       if (!pane.agent) throw toolError(`窗格不是 Agent：${paneId}`, 409, 'PANE_NOT_AGENT');
-      if (pane.remote) throw toolError(`远程窗格不支持委派：${paneId}`, 409, 'PANE_REMOTE');
+      const remoteTrusted = pane.agent?.source === 'program-status'
+        && (pane.programStatus?.state === 'idle' || pane.programStatus?.state === 'done');
+      if (pane.remote && !remoteTrusted) throw toolError(`远程窗格不支持委派：${paneId}`, 409, 'PANE_REMOTE');
       if (pane.status !== 'idle') throw toolError(`窗格当前状态为 ${pane.status}，请先等待其空闲`, 409, 'PANE_BUSY');
       if (!isAvailableAgent(pane)) {
         throw toolError(`窗格不是可委派的本地空闲 Agent（idleAgent=false）：${paneId}`, 409, 'PANE_NOT_READY');
@@ -631,8 +625,10 @@ export const MCP_TOOLS = [
       };
       // requireIdleAgent makes the server re-check the pane atomically and
       // claim it before writing so a concurrent delegation cannot interleave.
+      const handoff = await activeTaskHandoffPrefix(api, paneId);
+      const wirePrompt = `${handoff}${prompt}`;
       const sent = await api('POST', `/api/panes/${encodeURIComponent(paneId)}/input`, {
-        body: { data: prompt, submit: true, requireIdleAgent: true, claimTtlMs: startTimeoutMs + 5000 },
+        body: { data: wirePrompt, submit: true, requireIdleAgent: true, claimTtlMs: startTimeoutMs + 5000 },
       });
       const started = Date.now();
       const watcher = createPaneWatcher(api, paneId, { pollMs });
@@ -1297,6 +1293,34 @@ export const MCP_TOOLS = [
     }),
   },
   {
+    name: 'audit_log',
+    description: 'Read the local audit log of mutating requests newest-first (actor ui/mcp/read, method, route, status, durationMs, reqId, project). Entries contain summaries only (no bodies or secrets). Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        since: { type: 'string', description: 'ISO timestamp or epoch ms; only newer entries.' },
+        project: { type: 'string', description: 'Filter by project path (query path/projectPath).' },
+        actor: { type: 'string', enum: ['ui', 'mcp', 'read', 'system'] },
+        limit: { type: 'integer', minimum: 1, maximum: 1000, description: 'Default 200.' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/audit', {
+      query: {
+        since: optionalString(args, 'since', 64),
+        project: optionalString(args, 'project', 2048),
+        actor: optionalString(args, 'actor', 20),
+        limit: optionalInteger(args, 'limit', { min: 1, max: 1000 }),
+      },
+    }),
+  },
+  {
+    name: 'diagnostics_bundle',
+    description: 'Export a redacted diagnostics bundle as JSON: app/version/platform, settings (secrets redacted), data file inventory, pane metadata (no terminal output), process-scan health, installed adapters, recent audit entries and server log ring buffer. Read-only; safe to attach to a bug report (contains local paths).',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: async (args, { api }) => api('GET', '/api/diagnostics/bundle'),
+  },
+  {
     name: 'list_tasks',
     description: 'List task-board tasks (id, title, status, priority, projectPath, dependencies, acceptance, reviews...). Use projectPath to focus on one project.',
     inputSchema: {
@@ -1934,7 +1958,7 @@ export const MCP_TOOLS = [
     },
     handler: async (args, { api }) => {
       if (typeof args?.content !== 'string') throw toolError('content 必须是字符串');
-      const body = { path: requireString(args, 'path', 2048), file: requireString(args, 'file', 1024), content: args.content };
+      const body = { path: requireString(args, 'path', 2048), file: requireString(args, 'file', 1024), content: args.content, autoCheck: true };
       const expectedHash = optionalString(args, 'expectedHash', 128);
       if (expectedHash !== undefined) body.expectedHash = expectedHash;
       if (args?.force === true) body.force = true;
@@ -2062,6 +2086,226 @@ export const MCP_TOOLS = [
     handler: async (args, { api }) => api('GET', '/api/git/branches', { query: { path: requireString(args, 'path', 2048) } }),
   },
   {
+    name: 'git_stage',
+    description: 'Stage one file (git add) in a repository. Mutates the index; verify the path and file first.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string' }, file: { type: 'string', description: 'Repository-relative file path.' } },
+      required: ['path', 'file'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/git/stage', {
+      body: { path: requireString(args, 'path', 2048), file: requireString(args, 'file', 1024) },
+    }),
+  },
+  {
+    name: 'git_unstage',
+    description: 'Unstage one file (git restore --staged, or rm --cached on an unborn branch). Mutates the index.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string' }, file: { type: 'string', description: 'Repository-relative file path.' } },
+      required: ['path', 'file'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/git/unstage', {
+      body: { path: requireString(args, 'path', 2048), file: requireString(args, 'file', 1024) },
+    }),
+  },
+  {
+    name: 'git_stage_all',
+    description: 'Stage all changes (git add -A) in a repository. Mutates the index.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string' } },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/git/stage-all', { body: { path: requireString(args, 'path', 2048) } }),
+  },
+  {
+    name: 'git_commit',
+    description: 'Commit staged changes with a message (git commit -m, non-interactive). Returns the new hash and updated changes; nothing staged returns 409 NOTHING_TO_COMMIT. Mutates the repository; not retried automatically.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        message: { type: 'string', minLength: 1, maxLength: 5000 },
+      },
+      required: ['path', 'message'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/git/commit', {
+      body: { path: requireString(args, 'path', 2048), message: requireString(args, 'message', 5000) },
+    }),
+  },
+  {
+    name: 'git_push',
+    description: 'Push the current branch to its remote (auto-sets upstream on first push; non-interactive). Network + repository mutation; not retried automatically.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string' } },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/git/push', { body: { path: requireString(args, 'path', 2048) } }),
+  },
+  {
+    name: 'git_branch',
+    description: 'Create and check out a new branch in a repository. Validates the branch name; mutates Git refs and the working tree.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string' }, name: { type: 'string', description: 'New branch name.' } },
+      required: ['path', 'name'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/git/branch', {
+      body: { path: requireString(args, 'path', 2048), name: requireString(args, 'name', 300) },
+    }),
+  },
+  {
+    name: 'git_switch',
+    description: 'Switch to an existing local branch in a repository. Refuses when uncommitted changes would be lost.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string' }, name: { type: 'string', description: 'Existing branch name.' } },
+      required: ['path', 'name'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/git/switch', {
+      body: { path: requireString(args, 'path', 2048), name: requireString(args, 'name', 300) },
+    }),
+  },
+  {
+    name: 'git_fetch',
+    description: 'Fetch from a Git remote (default remote with prune enabled). Network access; updates remote-tracking refs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        remote: { type: 'string', description: 'Remote name (optional).' },
+        prune: { type: 'boolean', description: 'Prune deleted remote branches (default true).' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const body = { path: requireString(args, 'path', 2048) };
+      const remote = optionalString(args, 'remote', 200);
+      if (remote !== undefined) body.remote = remote;
+      const prune = optionalBoolean(args, 'prune');
+      if (prune !== undefined) body.prune = prune;
+      return api('POST', '/api/git/fetch', { body });
+    },
+  },
+  {
+    name: 'git_pull',
+    description: 'Pull the current branch from its upstream (fast-forward only by default; optional rebase). Mutates the working tree and history.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        rebase: { type: 'boolean', description: 'Rebase instead of merge (default false).' },
+        ffOnly: { type: 'boolean', description: 'Fast-forward only (default true).' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const body = { path: requireString(args, 'path', 2048) };
+      const rebase = optionalBoolean(args, 'rebase');
+      if (rebase !== undefined) body.rebase = rebase;
+      const ffOnly = optionalBoolean(args, 'ffOnly');
+      if (ffOnly !== undefined) body.ffOnly = ffOnly;
+      return api('POST', '/api/git/pull', { body });
+    },
+  },
+  {
+    name: 'git_merge',
+    description: 'Merge a branch, commit or worktree into the current checkout (git merge --no-edit; optional --no-ff/-m). Refuses uncommitted tracked changes (409 WORKTREE_DIRTY); expectedHead guards concurrent HEAD moves (409 HEAD_CHANGED); conflicts return 409 MERGE_CONFLICT with conflicts[] and abort the merge by default (abortOnConflict=false leaves the conflict state). Run merge_preflight first. Mutates the repository; not retried automatically.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Destination repository or worktree path.' },
+        source: { type: 'string', description: 'Branch name, worktree branch or commit hash to merge.' },
+        expectedHead: { type: 'string', description: 'Optional HEAD hash prefix guard (409 HEAD_CHANGED when it moved).' },
+        noFf: { type: 'boolean', description: 'Always create a merge commit (--no-ff).' },
+        message: { type: 'string', maxLength: 5000, description: 'Optional merge commit message.' },
+        abortOnConflict: { type: 'boolean', description: 'Abort the merge on conflicts (default true).' },
+      },
+      required: ['path', 'source'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const body = { path: requireString(args, 'path', 2048), source: requireString(args, 'source', 200) };
+      const expectedHead = optionalString(args, 'expectedHead', 64);
+      if (expectedHead !== undefined) body.expectedHead = expectedHead;
+      const noFf = optionalBoolean(args, 'noFf');
+      if (noFf !== undefined) body.noFf = noFf;
+      const message = optionalString(args, 'message', 5000);
+      if (message !== undefined) body.message = message;
+      const abortOnConflict = optionalBoolean(args, 'abortOnConflict');
+      if (abortOnConflict !== undefined) body.abortOnConflict = abortOnConflict;
+      return api('POST', '/api/git/merge', { body });
+    },
+  },
+  {
+    name: 'worktree_list',
+    description: 'List Git worktrees of a repository (path, branch, head, locked, prunable, isMain, isCurrent). Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string' } },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/git/worktrees', { query: { path: requireString(args, 'path', 2048) } }),
+  },
+  {
+    name: 'worktree_create',
+    description: 'Create a Git worktree for a branch (checks out an existing local branch or creates a new one from base/HEAD) at targetPath or the default sibling directory. Returns the new worktree path and branch.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Repository or project path.' },
+        branch: { type: 'string' },
+        base: { type: 'string', description: 'Optional base ref for a new branch.' },
+        targetPath: { type: 'string', description: 'Optional absolute target directory (default sibling <repo>-worktrees/<branch>).' },
+      },
+      required: ['path', 'branch'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const body = { path: requireString(args, 'path', 2048), branch: requireString(args, 'branch', 300) };
+      const base = optionalString(args, 'base', 200);
+      if (base !== undefined) body.base = base;
+      const targetPath = optionalString(args, 'targetPath', 2048);
+      if (targetPath !== undefined) body.targetPath = targetPath;
+      return api('POST', '/api/git/worktrees', { body });
+    },
+  },
+  {
+    name: 'worktree_remove',
+    description: 'Remove a linked Git worktree (the branch itself is kept). Dirty worktrees return 409 WORKTREE_DIRTY unless force=true. Mutates the filesystem and Git metadata.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Repository or current project path.' },
+        worktreePath: { type: 'string', description: 'Absolute path of the linked worktree to remove.' },
+        force: { type: 'boolean', description: 'Force removal even with uncommitted changes.' },
+      },
+      required: ['path', 'worktreePath'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const body = {
+        path: requireString(args, 'path', 2048),
+        worktreePath: requireString(args, 'worktreePath', 2048),
+      };
+      const force = optionalBoolean(args, 'force');
+      if (force !== undefined) body.force = force;
+      return api('DELETE', '/api/git/worktrees', { body });
+    },
+  },
+  {
     name: 'list_project_sessions',
     description: 'Discover running agents for a project, including in-app panes and external terminals (with process identity and resume metadata).',
     inputSchema: {
@@ -2172,7 +2416,28 @@ export const MCP_TOOLS = [
   },
 ];
 
+export const MCP_TOOLS = [...BASE_MCP_TOOLS, ...EXTRA_MCP_TOOLS];
 const TOOL_BY_NAME = new Map(MCP_TOOLS.map((tool) => [tool.name, tool]));
+
+// Standalone tools (run_workbuddy / run_zcode) bypass REST, so audit them here.
+async function recordStandaloneAudit(name, args, { env, configDir, started, ok, status }) {
+  try {
+    const dir = resolveAgentConfigDir({ env, configDir });
+    const project = typeof args?.path === 'string' ? args.path : '';
+    await appendAudit(dir, {
+      actor: 'mcp',
+      method: 'TOOL',
+      route: name,
+      status: ok ? 200 : Number.isInteger(status) ? status : 500,
+      durationMs: Date.now() - started,
+      project,
+      target: name,
+      summary: `${name} ${ok ? 'ok' : 'failed'}`,
+    });
+  } catch {
+    // Audit writes are best-effort and must never fail the tool call.
+  }
+}
 
 // Tools whose handlers only read state. Only these may be retried automatically
 // after a cached server connection becomes unreachable: a dropped response on a
@@ -2180,7 +2445,7 @@ const TOOL_BY_NAME = new Map(MCP_TOOLS.map((tool) => [tool.name, tool]));
 // been executed by the server, so replaying it could duplicate side effects.
 const RETRY_SAFE_TOOLS = new Set([
   'list_panes', 'read_pane', 'wait_for_pane', 'list_attention',
-  'agent_catalog', 'agent_resources', 'probe_agents', 'project_budget',
+  'agent_catalog', 'agent_resources', 'probe_agents', 'audit_log', 'diagnostics_bundle', 'project_budget',
   'list_tasks', 'preview_dispatch', 'task_monitor', 'list_task_findings',
   'session_history', 'session_detail', 'session_usage',
   'worktree_risks', 'merge_preflight',
@@ -2194,10 +2459,23 @@ const RETRY_SAFE_TOOLS = new Set([
 export async function callTool(name, args, { env = process.env, configDir, fetchImpl = fetch, signal, serverCache } = {}) {
   const tool = TOOL_BY_NAME.get(name);
   if (!tool) throw toolError(`未知工具：${name}`, undefined, 'UNKNOWN_TOOL');
+  if (!isToolAllowedForProfile(name, env.AGENTSPLIT_MCP_PROFILE)) throw toolError(`工具 ${name} 不在当前工具集（profile=${env.AGENTSPLIT_MCP_PROFILE}）内`, 403, 'TOOL_NOT_IN_PROFILE');
   if (signal?.aborted) throw toolError('请求已取消', undefined, 'CANCELLED');
   const normalized = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
   // Standalone tools (external agent CLIs) do not need a running AgentSplit server.
-  if (tool.standalone) return tool.handler(normalized, { env, configDir, signal });
+  if (tool.standalone) {
+    const started = Date.now();
+    try {
+      const result = await tool.handler(normalized, { env, configDir, signal });
+      await recordStandaloneAudit(name, normalized, { env, configDir, started, ok: true });
+      return result;
+    } catch (error) {
+      await recordStandaloneAudit(name, normalized, {
+        env, configDir, started, ok: false, status: Number(error?.status) || 500, error,
+      });
+      throw error;
+    }
+  }
   const cache = serverCache && typeof serverCache === 'object' ? serverCache : null;
   const ttlMs = Math.max(0, Number(cache?.ttlMs) || 30000);
   const cached = cache?.server && Date.now() - (Number(cache.at) || 0) < ttlMs ? { ...cache.server } : null;
@@ -2299,7 +2577,7 @@ export function createMcpServer({ env = process.env, configDir, fetchImpl = fetc
             resultType: 'complete',
             ttlMs: 0,
             cacheScope: 'private',
-            tools: MCP_TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+            tools: filterToolsForProfile(MCP_TOOLS, env.AGENTSPLIT_MCP_PROFILE).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
           },
         };
       case 'tools/call': {
@@ -2413,7 +2691,7 @@ export async function runCli(argv, { env = process.env, configDir, fetchImpl = f
     return 0;
   }
   if (command === 'list') {
-    const tools = MCP_TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+    const tools = filterToolsForProfile(MCP_TOOLS, env.AGENTSPLIT_MCP_PROFILE).map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
     stdout.write(`${JSON.stringify({ tools }, null, 2)}\n`);
     return 0;
   }

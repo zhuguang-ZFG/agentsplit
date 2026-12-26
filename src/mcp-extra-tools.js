@@ -1,0 +1,333 @@
+// Extra MCP tools backed by the AgentSplit REST server (inherits auth scopes,
+// rate limits and audit logging from server.js). Handlers use the shared `api`
+// helper provided by callTool in agent-mcp.js.
+
+function str(value, max = 4000) {
+  return String(value || '').trim().slice(0, max);
+}
+
+function requireStr(value, name, max = 4000) {
+  const text = str(value, max);
+  if (!text) throw Object.assign(new Error(`缺少必填参数 ${name}`), { status: 400, code: 'INVALID_ARGUMENTS' });
+  return text;
+}
+
+const pathProp = { type: 'string', description: 'Project/worktree directory path. Defaults to the server default cwd.' };
+
+export const EXTRA_MCP_TOOLS = [
+  {
+    name: 'apply_patch',
+    description: 'Apply a unified diff patch inside a project/worktree directory. Rejects paths outside the directory and conflicting hunks (409 PATCH_CONFLICT). Use dryRun=true first to preview. Safer and smaller than whole-file write_file.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: pathProp,
+        diff: { type: 'string', description: 'Standard unified diff (--- a/... +++ b/... @@ ...). New files supported; deletions rejected.' },
+        dryRun: { type: 'boolean', description: 'Preview changes without writing files.' },
+      },
+      required: ['diff'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/apply-patch', { body: { path: args.path, diff: args.diff, dryRun: args.dryRun }, timeoutMs: 60000 }),
+  },
+  {
+    name: 'verify',
+    description: 'Run verification commands (tests/lint/typecheck) in a project/worktree directory and return structured results {ok, checks:[{command, exitCode, timedOut, outputTail}]}. Stops at first failure. Destructive commands are rejected.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: pathProp,
+        commands: { type: 'array', items: { type: 'string', maxLength: 300 }, minItems: 1, maxItems: 8, description: 'Commands to run sequentially; defaults to package.json lint/test scripts when omitted.' },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'Per-command timeout in ms (default 120000).' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/verify', { body: { path: args.path, commands: args.commands, timeoutMs: args.timeoutMs }, timeoutMs: 600000 }),
+  },
+  {
+    name: 'remember',
+    description: 'Save a durable project memory (convention, pitfall, working command, decision, failed-attempt or fact) shared across sessions and agents on this machine. Never store secrets or API keys.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', minLength: 1, maxLength: 2000, description: 'Concise memory statement.' },
+        projectPath: { type: 'string', description: 'Absolute project path the memory belongs to.' },
+        scope: { type: 'string', enum: ['project', 'global'], description: 'Default project.' },
+        kind: { type: 'string', enum: ['convention', 'pitfall', 'command', 'decision', 'failed-attempt', 'fact'] },
+        confidence: { type: 'number', minimum: 0, maximum: 1 },
+        ttlMs: { type: 'integer', minimum: 0, description: 'Optional expiry in ms (0 = no expiry).' },
+      },
+      required: ['text'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/memory', { body: args }),
+  },
+  {
+    name: 'recall',
+    description: 'Retrieve relevant project and global memories saved via remember. Use at task start to recall project conventions and past pitfalls.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', maxLength: 500, description: 'Keywords or question to match.' },
+        projectPath: { type: 'string', description: 'Absolute project path.' },
+        kind: { type: 'string', enum: ['convention', 'pitfall', 'command', 'decision', 'failed-attempt', 'fact'] },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/memory', { query: { q: args.query, projectPath: args.projectPath, kind: args.kind, limit: args.limit } }),
+  },
+  {
+    name: 'recall_sessions',
+    description: 'Search the local cross-session index (Claude/Codex/Pi/OMP transcripts of one project) for keywords and return matching secret-redacted snippets with stable session IDs and continuation metadata. The index builds and updates automatically whenever session history is used; no setup needed. Use it to answer "how did we fix this last time?". OpenCode/Embit transcripts are not indexed and are reported in per-provider limitations instead of fabricated results.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', minLength: 1, maxLength: 300, description: 'Keywords to match across indexed session messages (every term must appear in the session).' },
+        path: pathProp,
+        tool: { type: 'string', enum: ['Claude', 'Codex', 'Pi', 'OMP'], description: 'Only search this provider.' },
+        limit: { type: 'integer', minimum: 1, maximum: 20, description: 'Maximum sessions to return (default 8).' },
+        maxSnippets: { type: 'integer', minimum: 1, maximum: 5, description: 'Maximum matching snippets per session (default 3).' },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/session-history/recall', {
+      query: {
+        path: args.path,
+        q: requireStr(args.query, 'query', 300),
+        tool: args.tool,
+        limit: args.limit,
+        maxSnippets: args.maxSnippets,
+      },
+      timeoutMs: 30000,
+    }),
+  },
+
+  {
+    name: 'get_diagnostics',
+    description: 'Collect structured lint, TypeScript, JavaScript syntax and optional verification diagnostics for project files. Runs only locally available tools, reports unavailable/skipped checks honestly, and never edits files. Use after edits to locate errors without manually parsing command output.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: pathProp,
+        paths: { type: 'array', items: { type: 'string' }, maxItems: 40, description: 'Project-relative files to check; omit for project-level lint/type checks.' },
+        commands: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 8, description: 'Optional verification commands to run and parse as additional diagnostics.' },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 120000, description: 'Diagnostic timeout budget.' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/diagnostics', {
+      body: { path: args.path, paths: args.paths, commands: args.commands, timeoutMs: args.timeoutMs },
+      timeoutMs: Math.min(150000, Math.max(5000, Number(args.timeoutMs || 30000) + 10000)),
+    }),
+  },
+  {
+    name: 'review_diff',
+    description: 'Ask an independent headless reviewer (read-only plan mode, different provider where possible) to inspect a diff and return a structured verdict with issues. Fails closed if no independent reviewer is available. Does not modify files or run mutating commands.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: pathProp,
+        diff: { type: 'string', description: 'Unified diff text to review. Omit to read the diff from the Git worktree.' },
+        base: { type: 'string', description: 'Base commit/branch for git diff (for example main).' },
+        head: { type: 'string', description: 'Head commit/branch (default HEAD).' },
+        executor: { type: 'string', description: 'Executing agent id/model; used to keep the reviewer independent.' },
+        provider: { type: 'string', enum: ['workbuddy', 'zcode'], description: 'Optional reviewer provider override.' },
+        timeoutMs: { type: 'integer', minimum: 5000, maximum: 600000, description: 'Reviewer timeout in ms.' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/review-diff', {
+      body: { path: args.path, diff: args.diff, base: args.base, head: args.head, executor: args.executor, provider: args.provider, timeoutMs: args.timeoutMs },
+      timeoutMs: Math.min(600000, Math.max(10000, Number(args.timeoutMs || 180000) + 15000)),
+    }),
+  },
+  {
+    name: 'repo_map',
+    description: 'Summarize a project repository map (directory layout, key source files and exported symbols) within a character budget. Use before planning or large edits to avoid blind searching.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: pathProp,
+        maxChars: { type: 'integer', minimum: 500, maximum: 20000, description: 'Maximum characters of the returned summary (default 6000).' },
+        maxFiles: { type: 'integer', minimum: 10, maximum: 5000, description: 'Maximum files to scan (default 500).' },
+        maxDepth: { type: 'integer', minimum: 1, maximum: 8, description: 'Maximum directory depth (default 3).' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('GET', '/api/repo-map', { query: { path: args.path, maxChars: args.maxChars, maxFiles: args.maxFiles, maxDepth: args.maxDepth }, timeoutMs: 30000 }),
+  },
+  {
+    name: 'replan_run',
+    description: 'Ask the headless planner to re-plan the remaining steps of a blocked or running autonomous run. mode="propose" (default) creates a plan_replan decision for human approval; mode="auto" applies the new plan immediately.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string' },
+        reason: { type: 'string', maxLength: 500, description: 'Why re-planning is needed (failure root cause or changed requirements).' },
+        mode: { type: 'string', enum: ['propose', 'auto'], description: 'propose = decision inbox approval; auto = apply immediately.' },
+        provider: { type: 'string', enum: ['workbuddy', 'zcode'] },
+        model: { type: 'string', maxLength: 100 },
+      },
+      required: ['runId'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', `/api/runs/${encodeURIComponent(requireStr(args.runId, 'runId'))}/replan`, {
+      body: { reason: args.reason, mode: args.mode, provider: args.provider, model: args.model },
+      timeoutMs: 300000,
+    }),
+  },
+  {
+    name: 'create_goal',
+    description: 'Create an autonomous goal: title, brief, projectPath, constraints {budgetUsd, forbiddenPaths}, policy {riskTier L0/L1/L2, maxParallel, maxAttempts, autoVerify, autoReplan off/propose/auto, maxReplans 0-5}, optional steps array. Next: plan_goal -> approve_plan -> start_run.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', minLength: 1, maxLength: 200 },
+        brief: { type: 'string', maxLength: 4000, description: 'Background and constraints of the goal.' },
+        projectPath: { type: 'string', description: 'Absolute project directory.' },
+        constraints: { type: 'object' },
+        policy: { type: 'object' },
+        steps: { type: 'array', description: 'Optional explicit steps array (each {title, spec, deps, scope, acceptance, isolation, risk}).' },
+      },
+      required: ['title', 'projectPath'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/goals', { body: args, timeoutMs: 60000 }),
+  },
+  {
+    name: 'plan_goal',
+    description: 'Generate and validate a DAG plan for a goal. Default uses the template planner; pass planner="llm" (or useLlm=true) to invoke a headless model (WorkBuddy/ZCode in read-only plan mode) with repository-map context, JSON schema validation and retry. Pass plan/steps to submit an agent-authored plan directly.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goalId: { type: 'string', description: 'Goal ID returned by create_goal.' },
+        planner: { type: 'string', enum: ['llm', 'template', 'agent'], description: 'llm = call headless model planner; template = deterministic template; agent = plan supplied via plan/steps.' },
+        useLlm: { type: 'boolean', description: 'Shorthand for planner="llm".' },
+        provider: { type: 'string', enum: ['workbuddy', 'zcode'], description: 'Headless CLI used for LLM planning (default workbuddy or AGENTSPLIT_LLM_PLANNER).' },
+        model: { type: 'string', maxLength: 100, description: 'Optional model override passed to the WorkBuddy CLI.' },
+        fallbackToTemplate: { type: 'boolean', description: 'When LLM planning fails validation/timeout, fall back to the template plan instead of returning an error.' },
+        timeoutMs: { type: 'integer', minimum: 5000, maximum: 600000, description: 'Per-LLM-call timeout in ms (default 180000).' },
+        plan: { type: 'object', description: 'Optional explicit plan {steps:[{id,title,spec,deps,scope:{paths,forbidden},acceptance:{commands,manualGate},risk,estimateUsd}]}' },
+        steps: { type: 'array', description: 'Optional steps array shorthand.' },
+      },
+      required: ['goalId'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const llm = args.planner === 'llm' || args.useLlm === true;
+      return api('POST', `/api/goals/${encodeURIComponent(requireStr(args.goalId, 'goalId'))}/plan`, {
+        body: {
+          plan: args.plan, steps: args.steps,
+          planner: llm ? 'llm' : (args.planner === 'agent' || args.plan || args.steps ? 'agent' : 'template'),
+          useLlm: llm || undefined,
+          provider: args.provider, model: args.model,
+          fallbackToTemplate: args.fallbackToTemplate, timeoutMs: args.timeoutMs,
+        },
+        timeoutMs: llm ? Math.min(600000, Math.max(60000, Number(args.timeoutMs || 180000) + 30000)) : 60000,
+      });
+    },
+  },
+  {
+    name: 'approve_plan',
+    description: 'Approve a validated plan for a goal and materialize its steps as tasks on the task board (preserving dependencies). Required before start_run.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goalId: { type: 'string' },
+        policy: { type: 'object', description: 'Optional run policy overrides {maxParallel, maxAttempts, autoVerify, autoReplan, maxReplans}.' },
+      },
+      required: ['goalId'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', `/api/goals/${encodeURIComponent(requireStr(args.goalId, 'goalId'))}/plan/approve`, { body: { policy: args.policy }, timeoutMs: 120000 }),
+  },
+  {
+    name: 'start_run',
+    description: 'Start a run for an approved goal. The orchestrator dispatches ready steps to idle agents, verifies completion, retries failures and raises escalations. Humans are only asked via decision inbox.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goalId: { type: 'string' },
+        autoApprove: { type: 'boolean', description: 'Approve the current plan first if it is in planned state.' },
+        policy: { type: 'object' },
+      },
+      required: ['goalId'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', `/api/goals/${encodeURIComponent(requireStr(args.goalId, 'goalId'))}/runs`, { body: { autoApprove: args.autoApprove, policy: args.policy }, timeoutMs: 120000 }),
+  },
+  {
+    name: 'run_status',
+    description: 'Read a run snapshot (status, per-step status/attempts/verification, recent events) or list runs for a goal.',
+    inputSchema: {
+      type: 'object',
+      properties: { runId: { type: 'string' }, goalId: { type: 'string' } },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => args.runId
+      ? api('GET', `/api/runs/${encodeURIComponent(str(args.runId))}`)
+      : api('GET', '/api/runs', { query: { goalId: args.goalId } }),
+  },
+  ...['pause', 'resume', 'cancel'].map((verb) => ({
+    name: `${verb}_run`,
+    description: `${verb} a running autonomous run. Cancel never kills running Agent processes; it only stops orchestration.`,
+    inputSchema: { type: 'object', properties: { runId: { type: 'string' } }, required: ['runId'], additionalProperties: false },
+    handler: async (args, { api }) => api('POST', `/api/runs/${encodeURIComponent(requireStr(args.runId, 'runId'))}/${verb}`, { body: {} }),
+  })),
+  {
+    name: 'report_step_result',
+    description: 'Report the result of an autonomous run step (status done/failed/blocked, summary, evidence, questions). Orchestrator verifies done claims with commands before marking a step complete.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string' },
+        stepId: { type: 'string' },
+        status: { type: 'string', enum: ['done', 'failed', 'blocked'] },
+        summary: { type: 'string', maxLength: 1000 },
+        evidence: { type: 'string', maxLength: 2000 },
+        questions: { type: 'array', items: { type: 'string', maxLength: 300 } },
+      },
+      required: ['runId', 'stepId', 'status'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', `/api/runs/${encodeURIComponent(requireStr(args.runId, 'runId'))}/report`, { body: args, timeoutMs: 180000 }),
+  },
+  {
+    name: 'ask_orchestrator',
+    description: 'Ask a structured question to a human via the run decision inbox (blocks the run or step until answered). Use instead of stalling silently on ambiguity.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string' },
+        stepId: { type: 'string' },
+        question: { type: 'string', maxLength: 500 },
+        detail: { type: 'string', maxLength: 2000 },
+        options: { type: 'array', items: { type: 'object' } },
+        recommended: { type: 'string' },
+      },
+      required: ['runId', 'question'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', `/api/runs/${encodeURIComponent(requireStr(args.runId, 'runId'))}/escalate`, { body: args }),
+  },
+  {
+    name: 'get_run_context',
+    description: 'Read shared run context (completed step summaries and accumulated notes) so subtasks do not repeat work.',
+    inputSchema: { type: 'object', properties: { runId: { type: 'string' } }, required: ['runId'], additionalProperties: false },
+    handler: async (args, { api }) => api('GET', `/api/runs/${encodeURIComponent(requireStr(args.runId, 'runId'))}/context`),
+  },
+  {
+    name: 'append_run_context',
+    description: 'Append a fact, decision or finding to the shared run context for other agents in the same run.',
+    inputSchema: { type: 'object', properties: { runId: { type: 'string' }, text: { type: 'string', minLength: 1, maxLength: 800 } }, required: ['runId', 'text'], additionalProperties: false },
+    handler: async (args, { api }) => api('POST', `/api/runs/${encodeURIComponent(requireStr(args.runId, 'runId'))}/context`, { body: { text: args.text } }),
+  },
+  {
+    name: 'list_decisions',
+    description: 'List decision inbox items (kind escalation/plan/budget; status open/answered). Decisions themselves can only be answered by a human UI client.',
+    inputSchema: { type: 'object', properties: { status: { type: 'string', enum: ['open', 'answered'] } }, additionalProperties: false },
+    handler: async (args, { api }) => api('GET', '/api/decisions', { query: { status: args.status } }),
+  },
+];

@@ -266,7 +266,7 @@ function killProcessTree(child, { platform = process.platform, spawnImpl = spawn
   }
 }
 
-function collectProcess(command, args, { cwd, env, timeoutMs, spawnImpl = spawn, signal, platform = process.platform }) {
+function collectProcess(command, args, { cwd, env, timeoutMs, spawnImpl = spawn, signal, platform = process.platform, onOutput = null }) {
   return new Promise((resolve) => {
     let child;
     try {
@@ -291,6 +291,16 @@ function collectProcess(command, args, { cwd, env, timeoutMs, spawnImpl = spawn,
     let graceTimer = null;
     let cancelKill = null;
     const append = (current, chunk) => (current.length >= MAX_OUTPUT_BYTES ? current : `${current}${chunk}`.slice(-MAX_OUTPUT_BYTES));
+    // Stream every raw chunk exactly once to the optional live consumer. A
+    // consumer error must never break or duplicate the CLI run.
+    const forward = (stream, chunk) => {
+      if (!onOutput || settled) return;
+      try {
+        onOutput(chunk, stream);
+      } catch {
+        // Progress consumers are best-effort.
+      }
+    };
     const finish = (exitCode, spawnError = null) => {
       if (settled) return;
       settled = true;
@@ -331,9 +341,11 @@ function collectProcess(command, args, { cwd, env, timeoutMs, spawnImpl = spawn,
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
     child.stdout?.on('data', (chunk) => {
+      forward('stdout', chunk);
       stdout = append(stdout, chunk);
     });
     child.stderr?.on('data', (chunk) => {
+      forward('stderr', chunk);
       stderr = append(stderr, chunk);
     });
     timer = setTimeout(() => {
@@ -367,6 +379,10 @@ function hintForFailure(name, text, timedOut) {
  * Run WorkBuddy AI (CodeBuddy CLI) or ZCode headless with one prompt and
  * return its output. Authentication and model selection remain the user's
  * CLI configuration; failures include an actionable hint.
+ *
+ * `onOutput(chunk, stream)` is an optional live tap on the real CLI
+ * stdout/stderr, invoked once per chunk while the process runs. It never
+ * changes the buffered result below.
  */
 export async function runExternalAgent(
   name,
@@ -380,6 +396,7 @@ export async function runExternalAgent(
     mcpConfigFile,
     spawnImpl = spawn,
     signal,
+    onOutput = null,
   } = {},
 ) {
   const prompt = typeof input.prompt === 'string' ? input.prompt : '';
@@ -430,6 +447,7 @@ export async function runExternalAgent(
     spawnImpl,
     signal,
     platform,
+    onOutput: typeof onOutput === 'function' ? onOutput : null,
   });
   const text = result.stdout.trim();
   let output = text;

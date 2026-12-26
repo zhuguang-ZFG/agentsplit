@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
-import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { renameWithRetry, serializeFileMutation, writeFileAtomic } from './file-store.js';
+import { renameWithRetry } from './file-store.js';
+import { createJsonStore } from './store/json-store.js';
 
 // Durable archive for delegate_prompt results. It stores sanitized prompts and
 // terminal outputs without webhook URLs, tokens or arbitrary pane fields.
@@ -195,35 +195,53 @@ async function quarantine(filePath, log, error) {
   });
 }
 
-async function readArchiveFile(filePath, { log } = {}) {
-  let text;
-  try {
-    text = await fsp.readFile(filePath, 'utf8');
-  } catch (error) {
-    if (error?.code === 'ENOENT') return emptyArchive();
-    throw httpError(503, `无法读取委派归档：${error?.message || error}`, 'ARCHIVE_UNREADABLE');
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch (error) {
-    await quarantine(filePath, log, error);
-    return emptyArchive();
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
-      parsed.version !== DELEGATION_ARCHIVE_VERSION ||
-      (parsed.projects !== undefined && (typeof parsed.projects !== 'object' || Array.isArray(parsed.projects)))) {
-    await quarantine(filePath, log, new Error('委派归档结构或版本不合法'));
-    return emptyArchive();
-  }
-  return normalizeArchive(parsed);
+function archiveStore(filePath, { log } = {}) {
+  return createJsonStore({
+    file: filePath,
+    version: DELEGATION_ARCHIVE_VERSION,
+    defaults: emptyArchive,
+    quarantine: false,
+    mode: process.platform === 'win32' ? undefined : 0o600,
+    validate: (parsed) => {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+          parsed.version !== DELEGATION_ARCHIVE_VERSION ||
+          (parsed.projects !== undefined && (typeof parsed.projects !== 'object' || Array.isArray(parsed.projects)))) {
+        throw Object.assign(new Error('委派归档结构或版本不合法'), { code: 'STORE_CORRUPT' });
+      }
+      return normalizeArchive(parsed);
+    },
+  });
 }
 
-async function writeArchiveFile(filePath, archive) {
-  await fsp.mkdir(path.dirname(filePath), { recursive: true });
-  const content = `${JSON.stringify(archive, null, 2)}\n`;
-  await writeFileAtomic(filePath, content);
-  if (process.platform !== 'win32') await fsp.chmod(filePath, 0o600).catch(() => {});
+function isRecoverableCorruption(error) {
+  return error?.code === 'STORE_CORRUPT' || error?.code === 'STORE_VERSION_AHEAD' || error?.code === 'STORE_TOO_LARGE';
+}
+
+async function readArchiveFile(filePath, { log } = {}) {
+  try {
+    return await archiveStore(filePath, { log }).read();
+  } catch (error) {
+    if (isRecoverableCorruption(error)) {
+      await quarantine(filePath, log, error);
+      return emptyArchive();
+    }
+    if (error?.code === 'ENOENT') return emptyArchive();
+    if (Number.isInteger(error?.status) && error.status < 500) throw error;
+    throw httpError(503, `无法读取委派归档：${error?.message || error}`, 'ARCHIVE_UNREADABLE');
+  }
+}
+
+async function mutateArchive(filePath, { log } = {}, task) {
+  const store = archiveStore(filePath, { log });
+  try {
+    return await store.update(task);
+  } catch (error) {
+    if (isRecoverableCorruption(error)) {
+      await quarantine(filePath, log, error);
+      return store.update(task);
+    }
+    throw error;
+  }
 }
 
 function projectRecords(archive, projectPath) {
@@ -235,11 +253,8 @@ function projectRecords(archive, projectPath) {
 export async function listDelegations(filePath, projectPath, { limit = 50, log } = {}) {
   const target = requireProjectPath(projectPath);
   const max = Math.max(1, Math.min(MAX_DELEGATION_PROJECT_RECORDS, Number(limit) || 50));
-  const result = await serializeFileMutation(filePath, async () => {
-    const archive = await readArchiveFile(filePath, { log });
-    return { revision: archive.revision, projectPath: target, records: projectRecords(archive, target).slice(0, max) };
-  });
-  return result;
+  const archive = await readArchiveFile(filePath, { log });
+  return { revision: archive.revision, projectPath: target, records: projectRecords(archive, target).slice(0, max) };
 }
 
 /** Append one sanitized delegation result; older rounds are evicted by caps. */
@@ -247,8 +262,8 @@ export async function appendDelegation(filePath, projectPath, record, { log, now
   const target = requireProjectPath(projectPath);
   const sanitized = sanitizeDelegationRecord({ ...(record || {}), projectPath: target }, { now });
   if (!sanitized) throw httpError(400, '委派记录格式无效', 'INVALID_DELEGATION_RECORD');
-  return serializeFileMutation(filePath, async () => {
-    const archive = await readArchiveFile(filePath, { log });
+  let outcome;
+  await mutateArchive(filePath, { log }, (archive) => {
     const key = delegationArchiveKey(target);
     const existing = archive.projects[key]?.records || [];
     const records = [sanitized, ...existing.filter((item) => item.id !== sanitized.id)]
@@ -256,25 +271,27 @@ export async function appendDelegation(filePath, projectPath, record, { log, now
     archive.projects[key] = { projectPath: target, records };
     enforceTotal(archive);
     archive.revision += 1;
-    await writeArchiveFile(filePath, archive);
-    return { revision: archive.revision, record: sanitized, count: archive.projects[key]?.records.length || 0 };
+    outcome = { revision: archive.revision, record: sanitized, count: archive.projects[key]?.records.length || 0 };
+    return archive;
   });
+  return outcome;
 }
 
 /** Remove all archived delegation results for one project. */
 export async function clearDelegations(filePath, projectPath, { log } = {}) {
   const target = requireProjectPath(projectPath);
-  return serializeFileMutation(filePath, async () => {
-    const archive = await readArchiveFile(filePath, { log });
+  let outcome;
+  await mutateArchive(filePath, { log }, (archive) => {
     const key = delegationArchiveKey(target);
     const cleared = Boolean(archive.projects[key]);
     if (cleared) {
       delete archive.projects[key];
       archive.revision += 1;
-      await writeArchiveFile(filePath, archive);
     }
-    return { revision: archive.revision, cleared };
+    outcome = { revision: archive.revision, cleared };
+    return archive;
   });
+  return outcome;
 }
 
 /** HTTP handler mounted at /api/delegation-archive. */

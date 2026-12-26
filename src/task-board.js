@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { addWorktree, listWorktrees } from './worktrees.js';
+import { createJsonStore } from './store/json-store.js';
 import { workspaceKey } from './project-workspaces.js';
 import { isPathInsideProject } from './sessions.js';
 import { comparisonTarget, isAvailableAgent, matchesTarget } from '../public/src/comparison-target.js';
@@ -9,6 +10,7 @@ import { recommendInWorkspace, workspacesOverlap } from '../public/src/task-reco
 import { deliveryLabel, taskPane, taskSignal } from '../public/src/task-execution.js';
 import { budgetExceededMessage, budgetOverrideAllowed, checkProjectBudget } from './project-budgets.js';
 
+const TASK_BOARD_VERSION = 2;
 const MAX_TASKS = 5000;
 const MAX_ACTIVITY = 100;
 const STATUSES = new Set(['todo', 'in_progress', 'blocked', 'done']);
@@ -59,29 +61,30 @@ function fail(message, status = 400) {
 }
 function taskFile(configDir) { return path.join(configDir, 'task-board.json'); }
 
+function taskBoardStore(file) {
+  return createJsonStore({
+    file,
+    version: TASK_BOARD_VERSION,
+    mode: 0o600,
+    defaults: () => ({ revision: 0, tasks: [], templates: [] }),
+    migrations: { 1: (data) => data },
+    quarantine: false,
+    validate(value) {
+      return {
+        revision: Number.isSafeInteger(value?.revision) && value.revision >= 0 ? value.revision : 0,
+        tasks: Array.isArray(value?.tasks) ? value.tasks.filter((task) => task && typeof task.id === 'string') : [],
+        templates: Array.isArray(value?.templates) ? value.templates : [],
+      };
+    },
+  });
+}
+
 async function load(file) {
-  try {
-    const value = JSON.parse(await fs.readFile(file, 'utf8'));
-    return {
-      revision: Number.isSafeInteger(value.revision) && value.revision >= 0 ? value.revision : 0,
-      tasks: Array.isArray(value.tasks) ? value.tasks.filter((task) => task && typeof task.id === 'string') : [],
-      templates: value.templates ?? [],
-    };
-  } catch (error) {
-    if (error.code === 'ENOENT') return { revision: 0, tasks: [], templates: [] };
-    throw error;
-  }
+  return taskBoardStore(file).read();
 }
 
 async function writeBoard(file, data) {
-  const temp = `${file}.${crypto.randomUUID()}.tmp`;
-  try {
-    await fs.writeFile(temp, JSON.stringify(data, null, 2), { mode: 0o600 });
-    await fs.rename(temp, file);
-  } catch (error) {
-    await fs.rm(temp, { force: true }).catch(() => {});
-    throw error;
-  }
+  return taskBoardStore(file).write(data);
 }
 
 function pickText(input, old) {
@@ -346,7 +349,11 @@ function updateReadiness(tasks, before, after, now) {
 }
 
 async function allocateWorktree(task, options, git) {
-  if (task.status !== 'in_progress') throw fail('请先将任务移到「进行中」再分配工作区');
+  // Todo tasks can own an isolated worktree and still go through preview_dispatch /
+  // dispatch_tasks (which only accept todo tasks); in_progress stays supported.
+  if (task.status !== 'todo' && task.status !== 'in_progress') {
+    throw fail('请先将任务设为待办或进行中再分配工作区');
+  }
   if (!path.isAbsolute(task.projectPath)) throw fail('任务必须关联有效工程路径');
   const branch = String(options.branch || task.branch || '').trim();
   if (!branch) throw fail('请输入分支名');
@@ -523,6 +530,16 @@ async function dispatchTasks(data, body, manager, git, file, configDir) {
         : manager.write(entry.target.id, `${items[i].prompt}\r`) ? 'written' : 'failed';
       if (delivery === 'written') result.sent.push(entry.id);
       task.dispatch.delivery = delivery;
+      if (delivery !== 'written') {
+        task.status = 'todo';
+        task.startedAt = '';
+        task.finishedAt = '';
+        task.elapsedMs = 0;
+        task.paneId = '';
+        task.paneCreatedAt = '';
+        task.agentId = '';
+        task.sessionId = '';
+      }
       data.tasks[index] = withActivity(task, `调度写入：${deliveryLabel(delivery)}`);
     }
     result.deliveries[entry.id] = task.dispatch.delivery;

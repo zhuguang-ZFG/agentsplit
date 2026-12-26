@@ -13,154 +13,33 @@ import { loadRuntime } from './config.js';
 import { PaneManager } from './pane-manager.js';
 import { createAgentVersionService } from './agent-versions.js';
 import { createAgentManagementService } from './agent-management.js';
-import { listDirectories, discoverProjects } from './workspace.js';
-import {
-  listGithubRepos,
-  searchGithubRepos,
-  cloneGithubRepo,
-  GITHUB_PROJECT_LIST_MAX_LIMIT,
-  GITHUB_PAGED_LIST_MAX_PAGE,
-  GITHUB_PAGED_LIST_SCAN_MAX,
-  describeProjectGithub,
-  listProjectGithubItems,
-  normalizeGithubRunStatus,
-  getPullRequestDetails,
-  createPullRequest,
-  submitPullRequestReview,
-  getIssueDetails,
-  getWorkflowRunDetails,
-  listGithubNotifications,
-  mergePullRequest,
-  checkoutPullRequest,
-  createIssue,
-  addIssueComment,
-  setIssueState,
-  editIssue,
-  markGithubNotificationsRead,
-  rerunWorkflowRun,
-  cancelWorkflowRun,
-  setPullRequestDraft,
-  setPullRequestState,
-  editPullRequest,
-  addPullRequestLineComment,
-  replyPullRequestComment,
-  setPullRequestThreadResolved,
-} from './github.js';
-import { handleGitApiRoute } from './routes-git.js';
-import { handleCheckpoints } from './checkpoints.js';
-import { handleTaskBoard } from './task-board.js';
-import { handleAgentComparison } from './agent-comparison.js';
+import { discoverProjects } from './workspace.js';
+import { createExtendedRouteTable } from './extended-routes.js';
+import { createFeatureRouteTable, startFeatureRuntime } from './features/runtime.js';
+import { createOrchestrator } from './autonomy/orchestrator.js';
 import { probeAgents } from './agent-probe.js';
-import { isAvailableAgent } from '../public/src/comparison-target.js';
+import { appendAudit } from './audit.js';
 import { attentionEvent } from '../public/src/attention-event.js';
-import { handleDelegationArchive } from './delegation-archive.js';
-import { handleRemoteWorkspaces } from './remote-workspaces.js';
-import { handleProjectBudgets } from './project-budgets.js';
-import { handleSessionHistory } from './session-history.js';
-import { handleWorktreeRisks } from './worktree-risks.js';
-import { saveClipboardImage } from './clipboard-image.js';
-import { openFileLocation, revealFileLocation } from './open-file.js';
-import { listTemplates, saveTemplate, deleteTemplate, importTemplates } from './templates.js';
-import {
-  createMagpieManager,
-  resolveMagpieUrl,
-  resolveMagpieApiKey,
-  magpieQuota,
-  magpieUsage,
-  selectMagpieModel,
-  magpiePluginsList,
-  setMagpiePluginState,
-  updateMagpiePlugins,
-  listMagpieProviders,
-  addMagpieProvider,
-  updateMagpieProvider,
-  deleteMagpieProvider,
-  testMagpieProvider,
-  listMagpieProfiles,
-  magpieProfileAction,
-  getProjectProfileBinding,
-  setProjectProfileBinding,
-  applyProjectProfileBinding,
-  renameProjectProfileBindings,
-  testAllMagpieProviders,
-  installMagpiePlugin,
-  removeMagpiePlugin,
-  setMagpiePluginAutoUpdate,
-} from './magpie.js';
-import {
-  describeEmbit,
-  configureEmbitProject,
-  readEmbitConfig,
-  initializeAndConfigureEmbitProject,
-  saveEmbitProjectCredential,
-  clearEmbitProjectCredential,
-  secureEmbitProjectCredential,
-  testEmbitModel,
-  inspectEmbitDoctor,
-} from './embit.js';
-import { readSettings, readSettingsStrict, writeSettings } from './settings.js';
-import { writeFileAtomic } from './file-store.js';
+import { openFileLocation } from './open-file.js';
+import { createMagpieManager } from './magpie.js';
+import { readSettings, migrateSettingsSecrets } from './settings.js';
 import { ensureShellIntegrationScripts } from './shell-integration.js';
-import {
-  detectCcsStatus,
-  backupCcsConfig,
-  listCcsProviders,
-  importCcsProviders,
-  rollbackCcsImport,
-} from './ccs.js';
-import { describeOmpAsync, describePi } from './omp-pi.js';
-import { resolveWorkingDirectory } from './shell.js';
-import { listProjectTree, readProjectFile, searchProjectFiles, writeProjectFile } from './project-files.js';
-import { readProjectScripts, resolveProjectScript } from './project-scripts.js';
-import { listListeningPorts } from './ports.js';
-import { deleteSnippet, importSnippets, readSnippets, upsertSnippet } from './snippets.js';
-import { createWebhookNotifier, sendWebhook, validateWebhookUrl } from './webhook.js';
+import { createWebhookNotifier } from './webhook.js';
 import { createWebhookOutbox } from './webhook-outbox.js';
-import { buildConfigExport, parseConfigImport } from './config-backup.js';
-import {
-  deleteProjectWorkspace,
-  getProjectWorkspace,
-  readProjectWorkspaces,
-  saveProjectWorkspace,
-} from './project-workspaces.js';
-import { readClientPrefs, writeClientPrefs } from './client-prefs.js';
-import { aggregatePaneResources, createProcessChildrenIndex, paneTreePids } from './pane-resources.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(MODULE_DIR, '../public');
-const MAX_PANE_INPUT_CHARS = 100000;
-const WORKBENCH_ROUTES = new Map([
-  ['/api/checkpoints', handleCheckpoints],
-  ['/api/tasks', handleTaskBoard],
-  ['/api/agent-comparison', handleAgentComparison],
-  ['/api/delegation-archive', handleDelegationArchive],
-  ['/api/remote-workspaces', handleRemoteWorkspaces],
-  ['/api/project-budgets', handleProjectBudgets],
-  ['/api/session-history', handleSessionHistory],
-  ['/api/worktree-risks', handleWorktreeRisks],
-]);
 const VERSION = JSON.parse(fs.readFileSync(path.resolve(MODULE_DIR, '../package.json'), 'utf8')).version;
 
 const VENDOR_FILES = {
-  '/vendor/xterm.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/xterm/lib/xterm.js'),
-  '/vendor/xterm.css': path.resolve(MODULE_DIR, '../node_modules/@xterm/xterm/css/xterm.css'),
-  '/vendor/addon-fit.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-fit/lib/addon-fit.js'),
-  '/vendor/addon-webgl.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-webgl/lib/addon-webgl.js'),
-  '/vendor/addon-search.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-search/lib/addon-search.js'),
-  '/vendor/addon-web-links.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-web-links/lib/addon-web-links.js'),
-  '/vendor/addon-unicode11.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js'),
-  '/vendor/addon-image.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-image/lib/addon-image.js'),
+  '/vendor/xterm.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/xterm/lib/xterm.js'), '/vendor/xterm.css': path.resolve(MODULE_DIR, '../node_modules/@xterm/xterm/css/xterm.css'), '/vendor/addon-fit.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-fit/lib/addon-fit.js'),
+  '/vendor/addon-webgl.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-webgl/lib/addon-webgl.js'), '/vendor/addon-search.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-search/lib/addon-search.js'), '/vendor/addon-web-links.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-web-links/lib/addon-web-links.js'),
+  '/vendor/addon-unicode11.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js'), '/vendor/addon-image.js': path.resolve(MODULE_DIR, '../node_modules/@xterm/addon-image/lib/addon-image.js'),
 };
 
 const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
   '.map': 'application/json; charset=utf-8',
 };
 
@@ -174,6 +53,28 @@ function securityHeaders(res) {
   if (res.req?.bodyTooLarge) res.setHeader('Connection', 'close');
 }
 
+function recordRequestAudit(res, status) {
+  const context = res?.__audit;
+  if (!context || context.recorded) return;
+  context.recorded = true;
+  const durationMs = Math.max(0, Date.now() - (Number(context.startedAt) || Date.now()));
+  if (durationMs > 1000) {
+    context.logger?.warn?.(`[agentsplit] slow request ${context.method} ${context.route} ${status} ${durationMs}ms (${context.reqId})`);
+  }
+  if (!context.configDir) return;
+  void appendAudit(context.configDir, {
+    ms: Date.now(),
+    actor: context.actor,
+    method: context.method,
+    route: context.route,
+    status,
+    durationMs,
+    reqId: context.reqId,
+    project: context.project || undefined,
+    target: context.route,
+  });
+}
+
 function sendJson(res, status, body) {
   const payload = JSON.stringify(body);
   securityHeaders(res);
@@ -183,6 +84,7 @@ function sendJson(res, status, body) {
     'Cache-Control': 'no-store',
   });
   res.end(payload);
+  recordRequestAudit(res, status);
 }
 
 function sendText(res, status, text, contentType = 'text/plain; charset=utf-8') {
@@ -587,7 +489,28 @@ function wsProtocolToken(req) {
 
 export async function startServer(options = {}) {
   const env = options.env || process.env;
-  const logger = options.logger || console;
+  const baseLogger = options.logger || console;
+  const logRing = [];
+  const recordLog = (level, args) => {
+    try {
+      const message = args
+        .map((item) => (typeof item === 'string' ? item : item instanceof Error ? item.message : (() => {
+          try { return JSON.stringify(item); } catch { return String(item); }
+        })()))
+        .join(' ');
+      logRing.push({ at: new Date().toISOString(), level, message: message.slice(0, 2000) });
+      if (logRing.length > 500) logRing.shift();
+    } catch {
+      // Log capture is best-effort.
+    }
+  };
+  const logger = {
+    ...baseLogger,
+    warn: (...args) => { recordLog('warn', args); baseLogger.warn?.(...args); },
+    error: (...args) => { recordLog('error', args); baseLogger.error?.(...args); },
+    info: (...args) => { recordLog('info', args); baseLogger.info?.(...args); },
+    debug: (...args) => { recordLog('debug', args); baseLogger.debug?.(...args); },
+  };
   // First listen with an explicit host pays a one-off resolution/setup cost.
   // Start it now so it overlaps module-independent synchronous setup.
   try {
@@ -612,11 +535,43 @@ export async function startServer(options = {}) {
     }
   }
   const settingsFile = path.join(runtime.configDir, 'settings.json');
+  try {
+    const migrated = await migrateSettingsSecrets(settingsFile);
+    if (migrated?.migrated) logger.info?.('[agentsplit] migrated legacy settings secrets into protected storage');
+  } catch (err) {
+    logger.warn?.(`[agentsplit] settings secret migration failed: ${err?.message || err}`);
+  }
   const initialSettings = await readSettings(settingsFile);
   const host = options.host || env.AGENTSPLIT_HOST || '127.0.0.1';
   const loopbackOnly = isLoopbackHost(host);
   const port = Number(options.port ?? env.AGENTSPLIT_PORT ?? 4310);
   const token = String(options.token ?? env.AGENTSPLIT_TOKEN ?? '');
+  const readToken = String(options.readToken ?? env.AGENTSPLIT_READ_TOKEN ?? '');
+  const mcpWriteRate = (() => {
+    const raw = options.mcpWriteLimit ?? env.AGENTSPLIT_MCP_WRITE_RATE;
+    if (raw === undefined || raw === null || raw === '') return 120;
+    const numeric = Number(raw);
+    return Number.isFinite(numeric) && numeric >= 0 ? Math.trunc(numeric) : 120;
+  })();
+  const mcpWriteWindow = new Map();
+  const MCP_WRITE_WINDOW_MS = 60_000;
+  const allowMcpWrite = (bucket) => {
+    if (!mcpWriteRate) return true;
+    const now = Date.now();
+    const list = (mcpWriteWindow.get(bucket) || []).filter((at) => now - at < MCP_WRITE_WINDOW_MS);
+    if (list.length >= mcpWriteRate) {
+      mcpWriteWindow.set(bucket, list);
+      return false;
+    }
+    list.push(now);
+    mcpWriteWindow.set(bucket, list);
+    if (mcpWriteWindow.size > 500) {
+      for (const [key, times] of mcpWriteWindow) {
+        if (!times.length || now - times[times.length - 1] >= MCP_WRITE_WINDOW_MS) mcpWriteWindow.delete(key);
+      }
+    }
+    return true;
+  };
   if (!isLoopbackHost(host) && !token) {
     throw new Error('绑定非回环地址时必须设置 --token 或 AGENTSPLIT_TOKEN，否则会把本机终端暴露给网络');
   }
@@ -680,25 +635,38 @@ export async function startServer(options = {}) {
   }
   manager.setClientPresence?.(false);
   manager.start();
+  const extendedRouteTable = createExtendedRouteTable();
+  const featureRouteTable = createFeatureRouteTable();
+  let featureCleanup = null;
+  let orchestrator = null;
+  const getOrchestrator = () => {
+    if (!orchestrator) {
+      orchestrator = createOrchestrator({
+        configDir: runtime.configDir, manager, env,
+        run: options.gitRun || options.githubRun,
+        githubRun: options.githubRun || options.gitRun,
+        logger,
+      });
+      orchestrator.startDriver({ intervalMs: Number(options.autonomyIntervalMs) || 5000 });
+    }
+    return orchestrator;
+  };
 
   const serverId = crypto.randomUUID();
   const clients = new Set();
   let projectsCache = null;
-  let githubReposCache = null;
-  let githubNotificationsCache = null;
-  const githubProjectCache = new Map();
+  const githubCaches = {
+    repos: null,
+    notifications: null,
+    project: new Map(),
+    resetProjects: () => {
+      projectsCache = null;
+    },
+  };
   const templateFile = path.join(runtime.configDir, 'templates.json');
-  const projectProfilesFile = path.join(runtime.configDir, 'project-profiles.json');
-  const ccsImportHistoryFile = path.join(runtime.configDir, 'ccs-imports.json');
   const snippetsFile = path.join(runtime.configDir, 'snippets.json');
   const workspacesFile = path.join(runtime.configDir, 'project-workspaces.json');
   const clientPrefsFile = path.join(runtime.configDir, 'client-prefs.json');
-  let resourcePrevious = new Map();
-  let resourceRequest = null;
-  let resourceCache = null;
-  const RESOURCE_CACHE_TTL_MS = 2000;
-  let settingsWriteQueue = Promise.resolve();
-  let configImportQueue = Promise.resolve();
   const embitInitQueues = new Map();
   const runSerializedEmbitInit = (cwdTarget, task) => {
     const key = process.platform === 'win32' ? path.resolve(cwdTarget).toLowerCase() : path.resolve(cwdTarget);
@@ -785,7 +753,6 @@ export async function startServer(options = {}) {
   webhookNotifier.drainOutbox().catch((err) => {
     logger.warn?.(`[agentsplit] webhook outbox startup drain failed: ${err?.message || err}`);
   });
-
   const applySettingsToRuntime = (settings, patch = {}) => {
     const has = (key) => Object.prototype.hasOwnProperty.call(patch, key);
     if (has('shellAutoIntegration')) {
@@ -817,11 +784,18 @@ export async function startServer(options = {}) {
     return projectsCache;
   };
 
-  const authorized = (req) => {
-    if (!token) return true;
+  const tokenScope = (req) => {
+    if (!token) return 'full';
     const header = req.headers.authorization || '';
-    return header.startsWith('Bearer ') && tokensEqual(header.slice(7), token);
+    const presented = header.startsWith('Bearer ') ? header.slice(7) : '';
+    if (!presented) return '';
+    if (tokensEqual(presented, token)) return 'full';
+    if (readToken && tokensEqual(presented, readToken)) return 'read';
+    return '';
   };
+  // WebSocket upgrades and privileged paths require the full token; the
+  // optional AGENTSPLIT_READ_TOKEN is accepted only for read-only HTTP calls.
+  const authorized = (req) => tokenScope(req) === 'full';
 
   const statePayload = () => ({
     serverId,
@@ -944,6 +918,30 @@ export async function startServer(options = {}) {
       return;
     }
     const method = req.method || 'GET';
+    const reqId = `r-${crypto.randomBytes(4).toString('hex')}`;
+    const requestStartedAt = Date.now();
+    const clientHeader = String(req.headers['x-agentsplit-client'] || '').trim().toLowerCase();
+    if (pathname.startsWith('/api/')) {
+      try {
+        res.setHeader('X-Request-Id', reqId);
+      } catch {
+        // Headers may already be sent on aborted sockets.
+      }
+      if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+        res.__audit = {
+          configDir: runtime.configDir,
+          logger,
+          method,
+          route: pathname,
+          reqId,
+          startedAt: requestStartedAt,
+          project: url.searchParams.get('path') || url.searchParams.get('projectPath') || '',
+          actor: clientHeader === 'mcp' ? 'mcp' : 'ui',
+          clientHeader,
+          recorded: false,
+        };
+      }
+    }
 
     try {
       if (loopbackOnly && !hostHeaderIsLoopback(req)) {
@@ -960,2167 +958,39 @@ export async function startServer(options = {}) {
           sendJson(res, 403, { error: '跨站请求被拒绝', code: 'CROSS_ORIGIN' });
           return;
         }
-        if (!authorized(req)) {
+        const scope = tokenScope(req);
+        if (!scope) {
           sendJson(res, 401, { error: '需要访问令牌', code: 'UNAUTHORIZED' });
           return;
         }
-        if (pathname === '/api/state' && method === 'GET') {
-          sendJson(res, 200, statePayload());
+        const mutatingRequest = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+        if (res.__audit) {
+          res.__audit.actor = scope === 'read' ? 'read' : clientHeader === 'mcp' ? 'mcp' : 'ui';
+        }
+        if (scope === 'read' && mutatingRequest) {
+          sendJson(res, 403, { error: '只读令牌不能执行写操作', code: 'INSUFFICIENT_SCOPE' });
           return;
         }
-        if (pathname === '/api/state/wait' && method === 'GET') {
-          const sinceRaw = url.searchParams.get('since');
-          const since = sinceRaw !== null && /^\d+$/.test(sinceRaw) ? Number(sinceRaw) : null;
-          const timeoutRaw = Number.parseInt(url.searchParams.get('timeoutMs') || '', 10);
-          const timeoutMs = Number.isFinite(timeoutRaw) ? Math.min(600000, Math.max(0, timeoutRaw)) : 0;
-          const attention = url.searchParams.get('attention') === '1';
-          const key = attention ? 'attention' : '*';
-          const currentVersion = () => (attention ? attentionVersion : (paneVersions.get('*') || 0));
-          const respond = (timedOut) => {
-            const version = currentVersion();
-            sendJson(res, 200, { version, changed: since !== null && version !== since, timedOut });
-          };
-          if (since === null || currentVersion() !== since || timeoutMs === 0) {
-            respond(false);
+        if (res.__audit?.actor === 'mcp' && mutatingRequest) {
+          const bucket = (res.__audit.project || 'global').toLowerCase();
+          if (!allowMcpWrite(bucket)) {
+            sendJson(res, 429, { error: 'MCP 写操作过于频繁，请稍后再试', code: 'WRITE_RATE_LIMITED' });
             return;
           }
-          registerVersionWaiter(key, timeoutMs, res, respond);
-          return;
         }
-        if (pathname === '/api/agents/status') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          sendJson(res, 200, await agentVersions.getStatus({ refresh: url.searchParams.get('refresh') === '1' }));
-          return;
-        }
-        if (pathname === '/api/agents/check-updates') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          const body = await readJsonBody(req);
-          sendJson(res, 200, await agentVersions.checkUpdates({ refresh: body.refresh === true }));
-          return;
-        }
-        if (pathname === '/api/agents/catalog') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          sendJson(res, 200, { agents: agentManagement.listManagedAgents() });
-          return;
-        }
-        if (pathname === '/api/agents/probe') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          const projectPath = (url.searchParams.get('path') || '').trim();
-          if (projectPath && !path.isAbsolute(projectPath)) {
-            sendJson(res, 400, { error: 'path 必须是绝对路径', code: 'INVALID_PATH' });
-            return;
-          }
-          const paneId = (url.searchParams.get('paneId') || '').trim().slice(0, 200);
-          sendJson(res, 200, await probeAgents({ manager, env, projectPath, paneId }));
-          return;
-        }
-        if (pathname === '/api/agents/action') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          const body = await readJsonBody(req);
-          const result = await agentManagement.runAgentAction({ agentId: body.agentId, action: body.action });
-          if (typeof agentVersions.invalidate === 'function') {
-            agentVersions.invalidate(body.agentId);
-          } else if (typeof agentVersions.getStatus === 'function') {
-            try {
-              await agentVersions.getStatus({ refresh: true });
-            } catch {
-              // Fallback cache refresh is best-effort; the action itself succeeded.
-            }
-          }
-          sendJson(res, 200, {
-            ...result,
-            agents: agentManagement.listManagedAgents(),
-            adapters: runtime.publicAdapters,
-          });
-          return;
-        }
-        if (pathname === '/api/agents/resources') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          const agentId = url.searchParams.get('agentId') || '';
-          sendJson(res, 200, await agentManagement.getAgentResources({ agentId }));
-          return;
-        }
-        if (pathname === '/api/agents/resources/action') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          const body = await readJsonBody(req);
-          sendJson(res, 200, await agentManagement.runResourceAction(body));
-          return;
-        }
-        if (pathname === '/api/daemon/shutdown') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          if (typeof options.onDaemonShutdown !== 'function') {
-            sendJson(res, 404, { error: '后台守护未启用' });
-            return;
-          }
-          const clearPanes =
-            url.searchParams.get('clearPanes') === '1' || url.searchParams.get('clearPanes') === 'true';
-          sendJson(res, 200, { ok: true, clearPanes });
-          setTimeout(() => {
-            Promise.resolve()
-              .then(() => options.onDaemonShutdown({ clearPanes }))
-              .catch((err) => logger.error?.(`[agentsplit] daemon shutdown failed: ${err?.message || err}`));
-          }, 80);
-          return;
-        }
-        if (pathname === '/api/settings') {
-          if (method === 'GET') {
-            sendJson(res, 200, { settings: await readSettings(settingsFile) });
-            return;
-          }
-          if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
-            const body = await readJsonBody(req);
-            if (Object.prototype.hasOwnProperty.call(body, 'webhookUrl') && body.webhookUrl) {
-              const checked = validateWebhookUrl(body.webhookUrl);
-              if (!checked.ok) {
-                sendJson(res, 400, { error: checked.reason, code: 'INVALID_WEBHOOK_URL' });
-                return;
-              }
-            }
-            const apply = async () => {
-              const settings = await writeSettings(settingsFile, body);
-              applySettingsToRuntime(settings, body);
-              return settings;
-            };
-            const next = settingsWriteQueue.then(apply, apply);
-            settingsWriteQueue = next.catch(() => {});
-            const settings = await next;
-            sendJson(res, 200, { settings });
-            return;
-          }
-          sendJson(res, 405, { error: '不支持的请求方法' });
-          return;
-        }
-        if (pathname === '/api/snippets') {
-          if (method === 'GET') {
-            sendJson(res, 200, { snippets: await readSnippets(snippetsFile) });
-            return;
-          }
-          if (method === 'POST' || method === 'PUT') {
-            const body = await readJsonBody(req);
-            const wantsUpdate = typeof body?.id === 'string' && body.id.trim().length > 0;
-            const result = await upsertSnippet(snippetsFile, body);
-            sendJson(res, wantsUpdate ? 200 : 201, result);
-            return;
-          }
-          if (method === 'DELETE') {
-            const body =
-              req.headers['content-length'] && Number(req.headers['content-length']) > 0
-                ? await readJsonBody(req)
-                : {};
-            const id = url.searchParams.get('id') || body?.id || '';
-            sendJson(res, 200, await deleteSnippet(snippetsFile, id));
-            return;
-          }
-          sendJson(res, 405, { error: '不支持的请求方法' });
-          return;
-        }
-        if (pathname === '/api/config/export' && method === 'GET') {
-          const [settings, snippets, templates] = await Promise.all([
-            readSettings(settingsFile),
-            readSnippets(snippetsFile),
-            listTemplates(templateFile, { maxPanes: manager.maxPanes }),
-          ]);
-          sendJson(res, 200, buildConfigExport({ settings, snippets, templates }));
-          return;
-        }
-        if (pathname === '/api/config/import' && method === 'POST') {
-          const body = await readJsonBody(req, 2 * 1024 * 1024);
-          const payload =
-            body && typeof body === 'object' && body.config && typeof body.config === 'object' && !Array.isArray(body.config)
-              ? body.config
-              : body;
-          const mode = body?.mode === 'replace' ? 'replace' : 'merge';
-          const parsed = parseConfigImport(payload);
-          const runImport = async () => {
-            // Validate every affected store before the first write so a corrupt
-            // or unreadable later store cannot leave a partial import behind.
-            if (parsed.hasSettings) await readSettingsStrict(settingsFile);
-            if (parsed.hasSnippets) await readSnippets(snippetsFile, { strict: true });
-            if (parsed.hasTemplates) await listTemplates(templateFile, { maxPanes: manager.maxPanes, strict: true });
-            const targets = [
-              parsed.hasSettings ? settingsFile : null,
-              parsed.hasSnippets ? snippetsFile : null,
-              parsed.hasTemplates ? templateFile : null,
-            ].filter(Boolean);
-            const snapshots = new Map();
-            for (const file of targets) {
-              try {
-                snapshots.set(file, { exists: true, content: await fsp.readFile(file) });
-              } catch (err) {
-                if (err?.code !== 'ENOENT') throw err;
-                snapshots.set(file, { exists: false });
-              }
-            }
-            let settings = null;
-            let snippetsResult = null;
-            let templatesResult = null;
-            try {
-              if (parsed.hasSettings) {
-                const apply = async () => {
-                  const next = await writeSettings(settingsFile, parsed.settings);
-                  applySettingsToRuntime(next, parsed.settings);
-                  return next;
-                };
-                const next = settingsWriteQueue.then(apply, apply);
-                settingsWriteQueue = next.catch(() => {});
-                settings = await next;
-              }
-              if (parsed.hasSnippets) snippetsResult = await importSnippets(snippetsFile, parsed.snippets, { mode });
-              if (parsed.hasTemplates) templatesResult = await importTemplates(templateFile, parsed.templates, { mode });
-            } catch (error) {
-              // Roll back already-written files and the live runtime settings.
-              for (const file of targets) {
-                const snapshot = snapshots.get(file);
-                try {
-                  if (snapshot.exists) await writeFileAtomic(file, snapshot.content);
-                  else await fsp.rm(file, { force: true });
-                } catch {
-                  // Best-effort rollback; the original error is still reported.
-                }
-              }
-              if (parsed.hasSettings) {
-                try {
-                  const restored = await readSettings(settingsFile);
-                  applySettingsToRuntime(restored, restored);
-                } catch {
-                  // Runtime restoration is best-effort as well.
-                }
-              }
-              const rollbackError = error instanceof Error ? error : new Error(String(error));
-              rollbackError.message = `配置导入失败，已回滚：${rollbackError.message}`;
-              throw rollbackError;
-            }
-            return { settings, snippetsResult, templatesResult };
-          };
-          const nextImport = configImportQueue.then(runImport, runImport);
-          configImportQueue = nextImport.catch(() => {});
-          try {
-            const { settings, snippetsResult, templatesResult } = await nextImport;
-            sendJson(res, 200, {
-              ok: true,
-              mode,
-              settings,
-              settingsUpdated: Boolean(settings),
-              snippets: snippetsResult
-                ? {
-                    added: snippetsResult.added,
-                    updated: snippetsResult.updated,
-                    total: snippetsResult.total,
-                    dropped: snippetsResult.dropped,
-                  }
-                : null,
-              templates: templatesResult
-                ? {
-                    added: templatesResult.added,
-                    updated: templatesResult.updated,
-                    total: templatesResult.total,
-                    dropped: templatesResult.dropped,
-                  }
-                : null,
-              invalidSnippets: parsed.invalidSnippets,
-              invalidTemplates: parsed.invalidTemplates,
-            });
-          } catch (error) {
-            sendJson(res, Number(error?.status) || 500, {
-              error: error?.message || '配置导入失败，已回滚',
-              code: error?.code,
-            });
-          }
-          return;
-        }
-        if (pathname === '/api/webhook/outbox') {
-          if (method === 'GET') {
-            const entries = await webhookNotifier.listOutbox();
-            sendJson(res, 200, {
-              entries,
-              pending: entries.filter((entry) => entry.state === 'pending').length,
-              dead: entries.filter((entry) => entry.state === 'dead').length,
-            });
-            return;
-          }
-          if (method === 'POST') {
-            const body = (await readJsonBody(req)) || {};
-            const action = String(body.action || 'drain');
-            if (action === 'drain') {
-              const result = await webhookNotifier.drainOutbox();
-              const entries = await webhookNotifier.listOutbox();
-              sendJson(res, 200, {
-                ...result,
-                entries,
-                pending: entries.filter((entry) => entry.state === 'pending').length,
-                dead: entries.filter((entry) => entry.state === 'dead').length,
-              });
-              return;
-            }
-            if (action === 'retry') {
-              if (typeof body.id !== 'string' || !body.id.trim()) {
-                sendJson(res, 400, { error: 'retry 需要条目 id', code: 'OUTBOX_ID_REQUIRED' });
-                return;
-              }
-              const result = await webhookNotifier.retryOutbox(body.id.trim());
-              const entries = await webhookNotifier.listOutbox();
-              sendJson(res, result.retried ? 200 : 404, { ...result, entries });
-              return;
-            }
-            if (action === 'purge-dead') {
-              const result = await webhookNotifier.purgeDeadOutbox();
-              const entries = await webhookNotifier.listOutbox();
-              sendJson(res, 200, { ...result, entries });
-              return;
-            }
-            sendJson(res, 400, { error: '不支持的 outbox 操作', code: 'INVALID_OUTBOX_ACTION' });
-            return;
-          }
-          sendJson(res, 405, { error: '不支持的请求方法' });
-          return;
-        }
-        if (pathname === '/api/webhook/test' && method === 'POST') {
-          const body = await readJsonBody(req);
-          const current = await readSettings(settingsFile);
-          const candidateUrl = typeof body?.url === 'string' && body.url.trim() ? body.url : current.webhookUrl;
-          const checked = validateWebhookUrl(candidateUrl);
-          if (!checked.ok) {
-            sendJson(res, 400, { error: checked.reason, code: 'INVALID_WEBHOOK_URL' });
-            return;
-          }
-          if (!checked.url) {
-            sendJson(res, 400, { error: '请先填写 Webhook URL', code: 'WEBHOOK_URL_REQUIRED' });
-            return;
-          }
-          const result = await sendWebhook(
-            {
-              webhookEnabled: true,
-              webhookUrl: checked.url,
-              webhookFormat: body?.format || current.webhookFormat,
-            },
-            {
-              type: 'test',
-              title: 'AgentSplit 测试通知',
-              body: '这是一条来自 AgentSplit 的测试 Webhook 通知。',
-            },
-            { fetchImpl: options.webhookFetch, resolveHost: options.webhookResolveHost },
-          );
-          sendJson(res, result.ok ? 200 : 502, result);
-          return;
-        }
-        if (pathname === '/api/projects/workspaces' && method === 'GET') {
-          const workspaces = await readProjectWorkspaces(workspacesFile, { platform: process.platform });
-          sendJson(res, 200, { workspaces: Object.values(workspaces) });
-          return;
-        }
-        if (pathname === '/api/client-prefs') {
-          if (method === 'GET') {
-            sendJson(res, 200, { prefs: await readClientPrefs(clientPrefsFile) });
-            return;
-          }
-          if (method === 'PUT' || method === 'POST') {
-            const body = await readJsonBody(req);
-            sendJson(res, 200, { prefs: await writeClientPrefs(clientPrefsFile, body) });
-            return;
-          }
-          sendJson(res, 405, { error: '不支持的请求方法' });
-          return;
-        }
-        if (pathname === '/api/project/workspace') {
-          if (method === 'GET') {
-            const target = url.searchParams.get('path') || '';
-            sendJson(res, 200, {
-              workspace: await getProjectWorkspace(workspacesFile, target, { platform: process.platform }),
-            });
-            return;
-          }
-          if (method === 'PUT' || method === 'POST') {
-            const body = await readJsonBody(req);
-            const workspace = await saveProjectWorkspace(
-              workspacesFile,
-              body?.path || url.searchParams.get('path') || '',
-              body || {},
-              { platform: process.platform },
-            );
-            sendJson(res, 200, { workspace });
-            return;
-          }
-          if (method === 'DELETE') {
-            const target = url.searchParams.get('path') || '';
-            sendJson(
-              res,
-              200,
-              await deleteProjectWorkspace(workspacesFile, target, { platform: process.platform }),
-            );
-            return;
-          }
-          sendJson(res, 405, { error: '不支持的请求方法' });
-          return;
-        }
-        if (pathname === '/api/panes/resources' && method === 'GET') {
-          const forceRefresh = url.searchParams.get('fresh') === '1';
-          const paneSignature = manager
-            .listPanes()
-            .map((pane) => `${pane.id}:${pane.pid || 0}:${pane.status || ''}`)
-            .join('|');
-          if (
-            !forceRefresh &&
-            resourceCache &&
-            resourceCache.signature === paneSignature &&
-            Date.now() - resourceCache.at < RESOURCE_CACHE_TTL_MS
-          ) {
-            sendJson(res, 200, resourceCache.data);
-            return;
-          }
-          if (!resourceRequest) {
-            resourceRequest = (async () => {
-              const panes = manager.listPanes();
-              const snapshot = manager.sampler?.getSnapshot?.() || new Map();
-              const children = createProcessChildrenIndex(snapshot);
-              const pids = new Set();
-              for (const pane of panes) {
-                for (const pid of paneTreePids(snapshot, pane.pid, children)) pids.add(pid);
-              }
-              let usage = new Map();
-              if (manager.sampler?.queryUsage) {
-                try {
-                  usage = await manager.sampler.queryUsage(Array.from(pids));
-                } catch {
-                  usage = new Map();
-                }
-              }
-              const now = Date.now();
-              if (!resourcePrevious.__at || now - resourcePrevious.__at > 30000) resourcePrevious = new Map();
-              const aggregated = aggregatePaneResources({
-                panes,
-                snapshot,
-                usage,
-                previous: resourcePrevious,
-                now,
-                cpuCount: os.cpus().length,
-                children,
-              });
-              resourcePrevious = aggregated.next;
-              const payload = { at: now, panes: aggregated.panes };
-              resourceCache = {
-                at: now,
-                signature: panes.map((pane) => `${pane.id}:${pane.pid || 0}:${pane.status || ''}`).join('|'),
-                data: payload,
-              };
-              return payload;
-            })();
-          }
-          try {
-            sendJson(res, 200, await resourceRequest);
-          } finally {
-            resourceRequest = null;
-          }
-          return;
-        }
-        if (pathname === '/api/fs/list' && method === 'GET') {
-          try {
-            const data = await listDirectories(url.searchParams.get('path') || manager.defaultCwd, {
-              home: os.homedir(),
-              defaultCwd: manager.defaultCwd,
-              platform: process.platform,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '无法读取目录' });
-          }
-          return;
-        }
-        if (pathname === '/api/projects' && method === 'GET') {
-          const data = await getProjects(url.searchParams.get('refresh') === '1');
-          sendJson(res, 200, data);
-          return;
-        }
-        if (pathname === '/api/projects/sessions' && method === 'GET') {
-          const target = url.searchParams.get('path') || manager.defaultCwd;
-          const data = await manager.discoverProjectSessions(target, {
-            refresh: url.searchParams.get('refresh') === '1',
-          });
-          sendJson(res, 200, data);
-          return;
-        }
-        if (pathname === '/api/projects/sessions/external-resume' && method === 'GET') {
-          try {
-            const data = await manager.resolveExternalSessionResumeAsync({
-              agentId: url.searchParams.get('agent'),
-              cwd: url.searchParams.get('cwd'),
-              startedAt: url.searchParams.get('startedAt'),
-              projectPath: url.searchParams.get('path') || '',
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, {
-              error: err?.message || '无法查找可恢复的会话',
-              code: err?.code,
-            });
-          }
-          return;
-        }
-        if (pathname === '/api/project/tree') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const data = await listProjectTree(target, {
-              dir: url.searchParams.get('dir') || '',
-              limit: url.searchParams.get('limit') || undefined,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '无法读取工程目录', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/project/file' && method === 'GET') {
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const data = await readProjectFile(target, url.searchParams.get('file') || '', {
-              maxBytes: url.searchParams.get('maxBytes') || undefined,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, {
-              error: err?.message || '读取工程文件失败',
-              code: err?.code,
-            });
-          }
-          return;
-        }
-        if (pathname === '/api/project/file' && (method === 'PUT' || method === 'POST')) {
-          try {
-            const body = await readJsonBody(req, 8 * 1024 * 1024);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await writeProjectFile(target, body.file, body.content, {
-              expectedHash: body.expectedHash,
-              force: body.force === true,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            const details = err?.details && typeof err.details === 'object' ? err.details : {};
-            sendJson(res, Number(err?.status) || 400, {
-              error: err?.message || '保存工程文件失败',
-              code: err?.code,
-              ...details,
-            });
-          }
-          return;
-        }
-        if (pathname === '/api/project/ports') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            if (manager.sampler?.enabled) {
-              try {
-                await manager.sampler.refreshNow();
-              } catch {
-                // fall back to last snapshot
-              }
-            }
-            let excludePorts = [];
-            try {
-              const address = httpServer.address();
-              if (address && typeof address === 'object' && address.port) excludePorts = [address.port];
-            } catch {
-              excludePorts = [];
-            }
-            const data = await listListeningPorts({
-              manager,
-              paneId: url.searchParams.get('paneId') || '',
-              projectPath: target,
-              platform: options.platform || process.platform,
-              run: options.portsRun,
-              excludePorts,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, {
-              error: err?.message || '检测监听端口失败',
-              code: err?.code,
-            });
-          }
-          return;
-        }
-        if (pathname === '/api/project/scripts') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            sendJson(res, 200, await readProjectScripts(target));
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, {
-              error: err?.message || '读取工程脚本失败',
-              code: err?.code,
-            });
-          }
-          return;
-        }
-        if (pathname === '/api/project/run-script') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const resolved = await resolveProjectScript(target, body.name);
-            const pane = manager.spawn({
-              adapterId: 'shell',
-              cwd: target,
-              projectPath: body.projectPath || target,
-              cols: body.cols,
-              rows: body.rows,
-              title: `脚本: ${resolved.script.name}`.slice(0, 80),
-              initialCommand: resolved.command,
-            });
-            sendJson(res, 201, {
-              pane,
-              packageManager: resolved.packageManager,
-              runner: resolved.script?.runner || resolved.packageManager || null,
-              script: resolved.script,
-            });
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, {
-              error: err?.message || '启动工程脚本失败',
-              code: err?.code,
-            });
-          }
-          return;
-        }
-        if (pathname === '/api/project/search') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const flag = (name) => ['1', 'true'].includes(String(url.searchParams.get(name) || '').toLowerCase());
-            const data = await searchProjectFiles(target, url.searchParams.get('q') || '', {
-              limit: url.searchParams.get('limit') || undefined,
-              offset: url.searchParams.get('offset') || 0,
-              caseSensitive: flag('case'),
-              regex: flag('regex'),
-              include: url.searchParams.get('include') || '',
-              exclude: url.searchParams.get('exclude') || '',
-              type: url.searchParams.get('type') || '',
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '搜索工程失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/repos') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          const query = String(url.searchParams.get('q') || '').trim();
-          if (query) {
-            const data = await searchGithubRepos({
-              query,
-              limit: url.searchParams.get('limit') || 30,
-              sort: url.searchParams.get('sort') || '',
-              env,
-              run: options.githubRun,
-            });
-            sendJson(res, 200, data);
-            return;
-          }
-          const refresh = url.searchParams.get('refresh') === '1';
-          if (!refresh && githubReposCache && Date.now() - githubReposCache.at < 60000) {
-            sendJson(res, 200, githubReposCache.data);
-            return;
-          }
-          const data = await listGithubRepos({ env, run: options.githubRun });
-          githubReposCache = { at: Date.now(), data };
-          sendJson(res, 200, data);
-          return;
-        }
-        if (pathname === '/api/github/clone') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          const body = await readJsonBody(req);
-          const result = await cloneGithubRepo(
-            { repo: body.repo, dir: body.dir, name: body.name },
-            { env, run: options.githubRun, home: os.homedir() },
-          );
-          projectsCache = null;
-          githubProjectCache.clear();
-          sendJson(res, 201, {
-            project: { name: result.name, path: result.path, isGit: true },
-            repo: result.repo,
-            method: result.method,
-          });
-          return;
-        }
-        if (pathname === '/api/github/list') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const kind = url.searchParams.get('kind') || 'prs';
-            if (!['prs', 'issues', 'runs'].includes(kind)) {
-              sendJson(res, 400, { error: '列表类型不合法', code: 'INVALID_LIST_KIND' });
-              return;
-            }
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const requestedLimit = Number(url.searchParams.get('limit'));
-            const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
-              ? Math.max(1, Math.min(GITHUB_PAGED_LIST_MAX_PAGE, Math.floor(requestedLimit)))
-              : 20;
-            const requestedOffset = Number(url.searchParams.get('offset'));
-            const offset = Number.isFinite(requestedOffset) && requestedOffset > 0
-              ? Math.min(GITHUB_PAGED_LIST_SCAN_MAX, Math.floor(requestedOffset))
-              : 0;
-            const cursor = url.searchParams.get('cursor') || '';
-            if (cursor.length > 4096) {
-              sendJson(res, 400, { error: '分页游标不合法', code: 'INVALID_CURSOR' });
-              return;
-            }
-            const requestedState = url.searchParams.get('state');
-            const listState = requestedState === 'closed' || requestedState === 'all' ? requestedState : 'open';
-            const actionStatus = normalizeGithubRunStatus(url.searchParams.get('runStatus'));
-            const search = url.searchParams.get('search') || '';
-            const filter = url.searchParams.get('filter') || 'all';
-            const refresh = url.searchParams.get('refresh') === '1';
-            const cacheKey = `list|${JSON.stringify([
-              process.platform === 'win32' ? target.toLowerCase() : target,
-              kind,
-              limit,
-              offset,
-              cursor,
-              listState,
-              actionStatus,
-              search.trim(),
-              filter,
-            ])}`;
-            const cached = githubProjectCache.get(cacheKey);
-            if (!refresh && cached && Date.now() - cached.at < 30000) {
-              sendJson(res, 200, cached.data);
-              return;
-            }
-            const data = await listProjectGithubItems(kind, target, {
-              env,
-              run: options.githubRun,
-              limit,
-              offset,
-              cursor,
-              state: listState,
-              runStatus: actionStatus,
-              search,
-              filter,
-            });
-            if (githubProjectCache.size > 24) githubProjectCache.clear();
-            githubProjectCache.set(cacheKey, { at: Date.now(), data });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, {
-              error: err?.message || '无法读取 GitHub 列表',
-              code: err?.code,
-            });
-          }
-          return;
-        }
-        if (pathname === '/api/github/project') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const refresh = url.searchParams.get('refresh') === '1';
-            const requestedLimit = Number(url.searchParams.get('limit'));
-            const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
-              ? Math.max(1, Math.min(GITHUB_PROJECT_LIST_MAX_LIMIT, Math.floor(requestedLimit)))
-              : 5;
-            const requestedState = url.searchParams.get('state');
-            const listState = requestedState === 'closed' || requestedState === 'all' ? requestedState : 'open';
-            const actionStatus = normalizeGithubRunStatus(url.searchParams.get('runStatus'));
-            const probeMore = url.searchParams.get('probe') === '1';
-            const cacheKey = `${process.platform === 'win32' ? target.toLowerCase() : target}|${limit}|${listState}|${actionStatus}|${probeMore ? 'probe' : 'plain'}`;
-            const cached = githubProjectCache.get(cacheKey);
-            if (!refresh && cached && Date.now() - cached.at < 30000) {
-              sendJson(res, 200, cached.data);
-              return;
-            }
-            const data = await describeProjectGithub(target, { env, run: options.githubRun, limit, state: listState, runStatus: actionStatus, probeMore });
-            if (githubProjectCache.size > 24) githubProjectCache.clear();
-            githubProjectCache.set(cacheKey, { at: Date.now(), data });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, {
-              error: err?.message || '无法读取 GitHub 工程信息',
-              code: err?.code,
-            });
-          }
-          return;
-        }
-        if (pathname === '/api/github/notifications') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const refresh = url.searchParams.get('refresh') === '1';
-            if (!refresh && githubNotificationsCache && Date.now() - githubNotificationsCache.at < 30000) {
-              sendJson(res, 200, githubNotificationsCache.data);
-              return;
-            }
-            const data = await listGithubNotifications({
-              env,
-              run: options.githubRun,
-              limit: url.searchParams.get('limit') || 20,
-            });
-            githubNotificationsCache = { at: Date.now(), data };
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, {
-              error: err?.message || '读取 GitHub 通知失败',
-              code: err?.code,
-            });
-          }
-          return;
-        }
-        if (pathname === '/api/github/notifications/read') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const data = await markGithubNotificationsRead({ id: body.id }, { env, run: options.githubRun });
-            githubNotificationsCache = null;
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '标记通知已读失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/issue') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const data = await getIssueDetails(target, url.searchParams.get('number'), {
-              env,
-              run: options.githubRun,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 Issue 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/run/cancel') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await cancelWorkflowRun(
-              target,
-              body.id,
-              { force: body.force === true },
-              { env, run: options.githubRun },
-            );
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '取消 Actions 运行失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/run/rerun') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await rerunWorkflowRun(
-              target,
-              body.id,
-              { failedOnly: body.failedOnly },
-              { env, run: options.githubRun },
-            );
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '重新运行 Actions 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/run') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const data = await getWorkflowRunDetails(target, url.searchParams.get('id'), {
-              env,
-              run: options.githubRun,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 Actions 运行失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/pr') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const data = await getPullRequestDetails(target, url.searchParams.get('number'), {
-              env,
-              run: options.githubRun,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 PR 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/issue/create') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await createIssue(target, { title: body.title, body: body.body }, { env, run: options.githubRun });
-            githubProjectCache.clear();
-            sendJson(res, 201, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '创建 Issue 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/issue/comment') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await addIssueComment(target, body.number, body.body, { env, run: options.githubRun });
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '评论 Issue 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/issue/state') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await setIssueState(
-              target,
-              body.number,
-              { state: body.state, comment: body.comment },
-              { env, run: options.githubRun },
-            );
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '更新 Issue 状态失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/issue/edit') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await editIssue(
-              target,
-              body.number,
-              {
-                title: body.title,
-                body: body.body,
-                addLabels: body.addLabels,
-                removeLabels: body.removeLabels,
-                addAssignees: body.addAssignees,
-                removeAssignees: body.removeAssignees,
-              },
-              { env, run: options.githubRun },
-            );
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '更新 Issue 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/pr/merge') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await mergePullRequest(
-              target,
-              body.number,
-              { method: body.method, deleteBranch: body.deleteBranch },
-              { env, run: options.githubRun },
-            );
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '合并 PR 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/pr/checkout') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await checkoutPullRequest(target, body.number, { env, run: options.githubRun });
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Checkout PR 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/pr/create') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await createPullRequest(
-              target,
-              { title: body.title, body: body.body, base: body.base, draft: body.draft },
-              { env, run: options.githubRun },
-            );
-            githubProjectCache.clear();
-            sendJson(res, 201, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '创建 PR 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/pr/review') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await submitPullRequestReview(
-              target,
-              body.number,
-              {
-                action: body.action,
-                body: body.body,
-                comments: body.comments,
-                commitId: body.commitId,
-              },
-              { env, run: options.githubRun },
-            );
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '提交 PR 审查失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/pr/comment') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await addPullRequestLineComment(
-              target,
-              body.number,
-              {
-                body: body.body,
-                path: body.file,
-                line: body.line,
-                side: body.side,
-                startLine: body.startLine,
-                startSide: body.startSide,
-                commitId: body.commitId,
-              },
-              { env, run: options.githubRun },
-            );
-            githubProjectCache.clear();
-            sendJson(res, 201, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '添加行内评论失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/pr/comment/reply') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await replyPullRequestComment(
-              target,
-              body.number,
-              { commentId: body.commentId, body: body.body },
-              { env, run: options.githubRun },
-            );
-            githubProjectCache.clear();
-            sendJson(res, 201, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '回复行内评论失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/pr/thread/resolve') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await setPullRequestThreadResolved(
-              target,
-              { threadId: body.threadId, resolved: body.resolved },
-              { env, run: options.githubRun },
-            );
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '更新审查线程状态失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/pr/draft') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await setPullRequestDraft(
-              target,
-              body.number,
-              body.draft,
-              { env, run: options.githubRun },
-            );
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '切换 PR 草稿状态失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/pr/state') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await setPullRequestState(
-              target,
-              body.number,
-              { state: body.state, deleteBranch: body.deleteBranch },
-              { env, run: options.githubRun },
-            );
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '更新 PR 状态失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/github/pr/edit') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const data = await editPullRequest(
-              target,
-              body.number,
-              {
-                addLabels: body.addLabels,
-                removeLabels: body.removeLabels,
-                addReviewers: body.addReviewers,
-                removeReviewers: body.removeReviewers,
-              },
-              { env, run: options.githubRun },
-            );
-            githubProjectCache.clear();
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '更新 PR 失败', code: err?.code });
-          }
-          return;
-        }
-        const subpath = pathname.indexOf('/', 5);
-        const workbenchRoute = WORKBENCH_ROUTES.get(subpath === -1 ? pathname : pathname.slice(0, subpath));
-        if (workbenchRoute && await workbenchRoute({
-          pathname, method, url, req, res, env, manager,
-          configDir: runtime.configDir, defaultCwd: manager.defaultCwd,
-          run: options.gitRun || options.githubRun, readJsonBody, sendJson,
-          onMutated: () => githubProjectCache.clear(),
+        if (await extendedRouteTable.handle({ pathname, method, url, req, res, env, manager, configDir: runtime.configDir, defaultCwd: manager.defaultCwd, readJsonBody, sendJson, getOrchestrator })) return;
+        if (await featureRouteTable.handle({
+          pathname, method, url, req, res, env, manager, configDir: runtime.configDir,
+          defaultCwd: manager.defaultCwd, readJsonBody, sendJson, getOrchestrator,
+          run: options.gitRun || options.githubRun,
+          githubRun: options.githubRun, caches: githubCaches,
+          runtime, settingsFile, snippetsFile, templateFile, logRing, version: VERSION,
+          agentVersions, agentManagement, probeAgents, options, logger, clientPrefsFile, workspacesFile,
+          getProjects, httpServer, opener, applySettingsToRuntime, webhookNotifier,
+          webhookFetch: options.webhookFetch, webhookResolveHost: options.webhookResolveHost,
+          magpie, statePayload, paneVersions, getAttentionVersion: () => attentionVersion,
+          registerVersionWaiter, runSerializedEmbitInit, securityHeaders, recordRequestAudit,
         })) return;
-        if (
-          await handleGitApiRoute({
-            pathname,
-            method,
-            url,
-            req,
-            res,
-            env,
-            defaultCwd: manager.defaultCwd,
-            run: options.gitRun || options.githubRun,
-            readJsonBody,
-            sendJson,
-            onMutated: () => githubProjectCache.clear(),
-          })
-        ) {
-          return;
-        }
-        if (pathname === '/api/templates') {
-          if (method === 'GET') {
-            const templates = await listTemplates(templateFile, { maxPanes: manager.maxPanes });
-            sendJson(res, 200, { templates });
-            return;
-          }
-          if (method === 'POST') {
-            const body = await readJsonBody(req);
-            const allowedAdapters = new Set(['shell', ...runtime.catalog.byId.keys()]);
-            const allowedShellProfiles = new Set(
-              (manager.listShellProfiles ? manager.listShellProfiles() : []).map((profile) => profile.id),
-            );
-            const template = await saveTemplate(
-              templateFile,
-              { name: body.name, layout: body.layout },
-              { allowedAdapters, allowedShellProfiles, maxPanes: manager.maxPanes },
-            );
-            sendJson(res, 201, { template });
-            return;
-          }
-          sendJson(res, 405, { error: '不支持的请求方法' });
-          return;
-        }
-        const templateMatch = /^\/api\/templates\/([^/]+)$/.exec(pathname);
-        if (templateMatch) {
-          if (method !== 'DELETE') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          const ok = await deleteTemplate(templateFile, templateMatch[1], { maxPanes: manager.maxPanes });
-          if (!ok) {
-            sendJson(res, 404, { error: '模板不存在' });
-            return;
-          }
-          sendJson(res, 200, { ok: true });
-          return;
-        }
-        if (pathname === '/api/files/open') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          const body = await readJsonBody(req);
-          const result = await opener(
-            { path: body.path, line: body.line, column: body.column },
-            { env, spawn: options.fileSpawn },
-          );
-          sendJson(res, 200, result);
-          return;
-        }
-        if (pathname === '/api/files/reveal') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const result = await revealFileLocation(
-              { path: body.path, mode: body.mode },
-              { platform: options.platform || process.platform, spawn: options.revealSpawn },
-            );
-            sendJson(res, 200, result);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '无法打开文件所在位置', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/clipboard/image') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          const body = await readJsonBody(req, 12 * 1024 * 1024);
-          const result = await saveClipboardImage(body.dataUrl || body.base64 || body.pngBase64 || '', {
-            env,
-            dir: options.clipboardDir,
-          });
-          sendJson(res, 201, result);
-          return;
-        }
-        if (pathname === '/api/magpie/logs') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          sendJson(
-            res,
-            200,
-            magpie.getLogs ? magpie.getLogs({ lines: Number(url.searchParams.get('lines') || 200) }) : { lines: [], logFile: null },
-          );
-          return;
-        }
-        if (pathname === '/api/magpie/status') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          sendJson(res, 200, await magpie.status());
-          return;
-        }
-        if (pathname === '/api/magpie/start') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          sendJson(res, 200, await magpie.start());
-          return;
-        }
-        if (pathname === '/api/magpie/stop') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          sendJson(res, 200, await magpie.stop());
-          return;
-        }
-        if (pathname === '/api/magpie/quota') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          sendJson(res, 200, await magpieQuota({ env, run: options.magpieCliRun }));
-          return;
-        }
-        if (pathname === '/api/magpie/usage') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          const range = url.searchParams.get('range') || '7d';
-          sendJson(res, 200, await magpieUsage({ env, range, run: options.magpieCliRun }));
-          return;
-        }
-        if (pathname === '/api/magpie/select-model') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const data = await selectMagpieModel({
-              agent: body.agent,
-              model: body.model,
-              env,
-              run: options.magpieCliRun,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '切换模型失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/magpie/providers') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          sendJson(res, 200, listMagpieProviders({ env, home: os.homedir() }));
-          return;
-        }
-        if (pathname === '/api/magpie/provider') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const action = String(body.action || '').trim();
-            let data;
-            if (action === 'add') {
-              data = await addMagpieProvider({
-                name: body.name,
-                protocol: body.protocol,
-                baseUrl: body.baseUrl,
-                apiKey: body.apiKey,
-                models: body.models,
-                env,
-                home: os.homedir(),
-                run: options.magpieCliRun,
-              });
-            } else if (action === 'update') {
-              data = await updateMagpieProvider({
-                id: body.id,
-                name: body.name,
-                baseUrl: body.baseUrl,
-                apiKey: body.apiKey,
-                models: body.models,
-                env,
-                home: os.homedir(),
-                run: options.magpieCliRun,
-              });
-            } else if (action === 'remove') {
-              data = await deleteMagpieProvider({
-                id: body.id,
-                env,
-                home: os.homedir(),
-                run: options.magpieCliRun,
-              });
-            } else if (action === 'test') {
-              data = await testMagpieProvider({ id: body.id, env, run: options.magpieCliRun });
-            } else if (action === 'test-all') {
-              data = await testAllMagpieProviders({ env, home: os.homedir(), run: options.magpieCliRun });
-            } else {
-              sendJson(res, 400, { error: '不支持的 Provider 操作', code: 'INVALID_PROVIDER_ACTION' });
-              return;
-            }
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Provider 操作失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/magpie/profiles') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          const projectPath = url.searchParams.get('path') || '';
-          const data = listMagpieProfiles({ env, home: os.homedir() });
-          const bound = projectPath
-            ? getProjectProfileBinding(projectProfilesFile, projectPath, { platform: process.platform })
-            : null;
-          sendJson(res, 200, {
-            ...data,
-            projectPath: projectPath || null,
-            boundProfile: bound?.profile || null,
-            boundAt: bound?.updatedAt || null,
-          });
-          return;
-        }
-        if (pathname === '/api/magpie/profile') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const action = String(body.action || '').trim();
-            if (action === 'bind' || action === 'unbind') {
-              if (action === 'bind') {
-                const profiles = listMagpieProfiles({ env, home: os.homedir() });
-                const target = String(body.name || '').trim();
-                if (!profiles.profiles.some((item) => item.name === target)) {
-                  sendJson(res, 404, { error: `Profile 不存在：${target || '（空）'}`, code: 'PROFILE_NOT_FOUND' });
-                  return;
-                }
-                const binding = setProjectProfileBinding(projectProfilesFile, body.path, target, {
-                  platform: process.platform,
-                });
-                sendJson(res, 200, { ok: true, action, projectPath: body.path, boundProfile: binding.profile });
-              } else {
-                setProjectProfileBinding(projectProfilesFile, body.path, null, { platform: process.platform });
-                sendJson(res, 200, { ok: true, action, projectPath: body.path, boundProfile: null });
-              }
-              return;
-            }
-            if (!['save', 'use', 'rm', 'rename'].includes(action)) {
-              sendJson(res, 400, { error: '不支持的 Profile 操作', code: 'INVALID_PROFILE_ACTION' });
-              return;
-            }
-            const data = await magpieProfileAction({
-              action,
-              name: body.name,
-              newName: body.newName,
-              env,
-              run: options.magpieCliRun,
-            });
-            if (action === 'rename') {
-              renameProjectProfileBindings(projectProfilesFile, body.name, body.newName);
-            }
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Profile 操作失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/magpie/profile/apply') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const data = await applyProjectProfileBinding({
-              file: projectProfilesFile,
-              projectPath: body.path,
-              env,
-              run: options.magpieCliRun,
-              platform: process.platform,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '应用 Profile 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/magpie/plugins') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          sendJson(res, 200, await magpiePluginsList({ env, run: options.magpieCliRun }));
-          return;
-        }
-        if (pathname === '/api/magpie/plugin') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const action = String(body.action || '').trim();
-            if (action === 'update') {
-              sendJson(res, 200, await updateMagpiePlugins({ env, run: options.magpieCliRun }));
-            } else if (action === 'on' || action === 'off') {
-              sendJson(
-                res,
-                200,
-                await setMagpiePluginState({ action, spec: body.spec, env, run: options.magpieCliRun }),
-              );
-            } else if (action === 'add') {
-              sendJson(res, 200, await installMagpiePlugin({ spec: body.spec, env, run: options.magpieCliRun }));
-            } else if (action === 'rm') {
-              sendJson(res, 200, await removeMagpiePlugin({ spec: body.spec, env, run: options.magpieCliRun }));
-            } else if (action === 'autoupdate') {
-              sendJson(
-                res,
-                200,
-                await setMagpiePluginAutoUpdate({ spec: body.spec, mode: body.mode, env, run: options.magpieCliRun }),
-              );
-            } else {
-              sendJson(res, 400, { error: '不支持的插件操作', code: 'INVALID_PLUGIN_ACTION' });
-            }
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '插件操作失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/ccs/status') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          let projectEmbit = null;
-          try {
-            const target = resolveWorkingDirectory(
-              url.searchParams.get('path') || manager.defaultCwd,
-              manager.defaultCwd,
-            );
-            const adapter = runtime.catalog.byId.get('embit');
-            if (adapter?.executablePath) {
-              const cfg = readEmbitConfig(adapter.executablePath, target, env);
-              if (cfg.initialized) {
-                projectEmbit = { configFile: cfg.configFile, baseUrl: cfg.baseUrl, model: cfg.model };
-              }
-            }
-          } catch {
-            projectEmbit = null;
-          }
-          const data = await detectCcsStatus({
-            env,
-            home: os.homedir(),
-            projectEmbit,
-            probePort: options.ccsProbePort,
-          });
-          sendJson(res, 200, data);
-          return;
-        }
-        if (pathname === '/api/ccs/providers') {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const data = await listCcsProviders({ env, home: os.homedir() });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '读取 CCS Provider 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/ccs/import') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const data = await importCcsProviders({
-              ids: body.ids,
-              env,
-              home: os.homedir(),
-              run: options.magpieCliRun,
-              historyFile: ccsImportHistoryFile,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '导入 CCS Provider 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/ccs/rollback') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const data = await rollbackCcsImport({
-              batchId: body.batchId,
-              historyFile: ccsImportHistoryFile,
-              env,
-              run: options.magpieCliRun,
-            });
-            sendJson(res, 200, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '回滚 CCS 导入失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/ccs/backup') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const data = await backupCcsConfig({
-              env,
-              home: os.homedir(),
-              backupRoot: path.join(runtime.configDir, 'backups'),
-            });
-            sendJson(res, 201, data);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '备份 CCS 失败', code: err?.code });
-          }
-          return;
-        }
-        const agentStatusMatch = /^\/api\/(embit|omp|pi)\/status$/.exec(pathname);
-        if (agentStatusMatch) {
-          if (method !== 'GET') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const target = resolveWorkingDirectory(url.searchParams.get('path') || manager.defaultCwd, manager.defaultCwd);
-            const agentId = agentStatusMatch[1];
-            const adapter = runtime.catalog.byId.get(agentId);
-            const executable = adapter?.executablePath || null;
-            const env = runtime.env || process.env;
-            const info =
-              agentId === 'embit'
-                ? await describeEmbit(executable, target, env)
-                : agentId === 'omp'
-                  ? await describeOmpAsync(executable, target, env)
-                  : describePi(executable, target, env);
-            sendJson(res, 200, info);
-          } catch (err) {
-            sendJson(res, 400, { error: err?.message || '无法读取工程目录' });
-          }
-          return;
-        }
-        if (pathname === '/api/embit/configure') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const adapter = runtime.catalog.byId.get('embit');
-            const executable = adapter?.executablePath;
-            if (!executable) {
-              sendJson(res, 400, { error: '未检测到 Embit 可执行文件', code: 'EMBIT_UNAVAILABLE' });
-              return;
-            }
-            const baseUrl =
-              typeof body.baseUrl === 'string' && body.baseUrl.trim()
-                ? body.baseUrl.trim()
-                : `${resolveMagpieUrl(env).replace(/\/+$/, '')}/v1`;
-            const data = await initializeAndConfigureEmbitProject({
-              agentExecutable: executable,
-              cwd: target,
-              env,
-              model: body.model,
-              baseUrl,
-              providerType: body.providerType || 'openai',
-              apiKeyEnv: body.apiKeyEnv || 'EMBIT_API_KEY',
-              apiKey: typeof body.apiKey === 'string' ? body.apiKey : '',
-              credentialSourceProject:
-                typeof body.credentialSourceProject === 'string' ? body.credentialSourceProject.trim() : '',
-              credentialStore:
-                body.credentialStore === 'file' || body.credentialStore === 'windows-dpapi'
-                  ? body.credentialStore
-                  : undefined,
-            });
-            sendJson(res, 200, { ...data, info: await describeEmbit(executable, target, env) });
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, { error: err?.message || '配置 Embit 失败', code: err?.code });
-          }
-          return;
-        }
-        if (pathname === '/api/embit/credential') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const adapter = runtime.catalog.byId.get('embit');
-            const executable = adapter?.executablePath;
-            if (!executable) {
-              sendJson(res, 400, { error: '未检测到 Embit 可执行文件', code: 'EMBIT_UNAVAILABLE' });
-              return;
-            }
-            const action = String(body.action || '').trim();
-            let data;
-            if (action === 'save') {
-              data = await saveEmbitProjectCredential(executable, target, env, {
-                apiKeyEnv: body.apiKeyEnv || 'EMBIT_API_KEY',
-                apiKey: body.apiKey,
-                credentialStore:
-                  body.credentialStore === 'file' || body.credentialStore === 'windows-dpapi'
-                    ? body.credentialStore
-                    : undefined,
-              });
-            } else if (action === 'clear') {
-              data = await clearEmbitProjectCredential(executable, target, env, {
-                apiKeyEnv: body.apiKeyEnv || 'EMBIT_API_KEY',
-              });
-            } else if (action === 'secure') {
-              data = await secureEmbitProjectCredential(executable, target, env);
-            } else {
-              sendJson(res, 400, { error: '不支持的 Embit 凭据操作', code: 'INVALID_CREDENTIAL_ACTION' });
-              return;
-            }
-            sendJson(res, 200, { ...data, info: await describeEmbit(executable, target, env) });
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, {
-              error: err?.message || '更新 Embit 凭据失败',
-              code: err?.code,
-            });
-          }
-          return;
-        }
-        if (pathname === '/api/embit/doctor') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const adapter = runtime.catalog.byId.get('embit');
-            const executable = adapter?.executablePath;
-            if (!executable) {
-              sendJson(res, 400, { error: '未检测到 Embit 可执行文件', code: 'EMBIT_UNAVAILABLE' });
-              return;
-            }
-            const result = await inspectEmbitDoctor(executable, target, env);
-            sendJson(res, 200, result);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, {
-              error: err?.message || '读取 Embit 诊断失败',
-              code: err?.code,
-            });
-          }
-          return;
-        }
-        if (pathname === '/api/embit/test') {
-          if (method !== 'POST') {
-            sendJson(res, 405, { error: '不支持的请求方法' });
-            return;
-          }
-          try {
-            const body = await readJsonBody(req);
-            const target = resolveWorkingDirectory(body.path || manager.defaultCwd, manager.defaultCwd);
-            const adapter = runtime.catalog.byId.get('embit');
-            const executable = adapter?.executablePath;
-            if (!executable) {
-              sendJson(res, 400, { error: '未检测到 Embit 可执行文件', code: 'EMBIT_UNAVAILABLE' });
-              return;
-            }
-            const result = await testEmbitModel({ agentExecutable: executable, cwd: target, env });
-            sendJson(res, 200, result);
-          } catch (err) {
-            sendJson(res, Number(err?.status) || 400, {
-              error: err?.message || '测试 Embit 模型连接失败',
-              code: err?.code,
-            });
-          }
-          return;
-        }
-        if (pathname === '/api/panes' && method === 'POST') {
-          const body = await readJsonBody(req);
-          let envOverrides = null;
-          const embitModel = typeof body.magpieModel === 'string' ? body.magpieModel.trim() : '';
-          if (body.adapterId === 'embit') {
-            const adapter = runtime.catalog.byId.get('embit');
-            const executable = adapter?.executablePath;
-            if (!executable) {
-              sendJson(res, 400, { error: '未检测到 Embit 可执行文件', code: 'EMBIT_UNAVAILABLE' });
-              return;
-            }
-            let cwdTarget;
-            try {
-              cwdTarget = resolveWorkingDirectory(body.cwd, manager.defaultCwd);
-            } catch (err) {
-              sendJson(res, 400, { error: err?.message || '工作目录不存在', code: 'INVALID_DIR' });
-              return;
-            }
-            if (embitModel) {
-              const magpieBaseUrl = `${resolveMagpieUrl(env).replace(/\/+$/, '')}/v1`;
-              const apiKey = resolveMagpieApiKey({ env });
-              envOverrides = await runSerializedEmbitInit(cwdTarget, async () => {
-                const config = readEmbitConfig(executable, cwdTarget, env);
-                if (config.initialized) {
-                  configureEmbitProject({
-                    agentExecutable: executable,
-                    cwd: cwdTarget,
-                    env,
-                    model: embitModel,
-                    baseUrl: magpieBaseUrl,
-                    providerType: 'openai',
-                    apiKeyEnv: 'EMBIT_API_KEY',
-                  });
-                  return { EMBIT_API_KEY: apiKey };
-                }
-                return { EMBIT_MODEL: embitModel, EMBIT_BASE_URL: magpieBaseUrl, EMBIT_API_KEY: apiKey };
-              });
-            } else {
-              await runSerializedEmbitInit(cwdTarget, async () => {
-                const config = readEmbitConfig(executable, cwdTarget, env);
-                if (!config.initialized) {
-                  const preset = (await readSettings(settingsFile)).embitDefault;
-                  if (preset?.model && preset?.baseUrl) {
-                    try {
-                      await initializeAndConfigureEmbitProject({
-                        agentExecutable: executable,
-                        cwd: cwdTarget,
-                        env,
-                        model: preset.model,
-                        baseUrl: preset.baseUrl,
-                        providerType: preset.providerType,
-                        apiKeyEnv: preset.apiKeyEnv,
-                        credentialSourceProject: preset.sourceProject,
-                      });
-                    } catch (err) {
-                      logger.warn?.(`[agentsplit] could not apply default Embit config: ${err.message}`);
-                    }
-                  }
-                }
-              });
-            }
-          }
-          const pane = manager.spawn({
-            adapterId: body.adapterId,
-            cwd: body.cwd,
-            projectPath: body.projectPath || null,
-            cols: body.cols,
-            rows: body.rows,
-            title: body.title,
-            shellProfileId: body.shellProfileId,
-            initialCommand: body.initialCommand,
-            resumeSession: body.resumeSession,
-            remote: body.remote,
-            envOverrides,
-          });
-          sendJson(res, 201, { pane });
-          return;
-        }
-        const paneMatch = /^\/api\/panes\/([^/]+)(?:\/(restart|input-lock|screen|input|wait|release-claim))?$/.exec(pathname);
-        if (paneMatch) {
-          const paneId = paneMatch[1];
-          const isRestart = paneMatch[2] === 'restart';
-          const isInputLock = paneMatch[2] === 'input-lock';
-          const isScreen = paneMatch[2] === 'screen';
-          const isInput = paneMatch[2] === 'input';
-          const isWait = paneMatch[2] === 'wait';
-          const isReleaseClaim = paneMatch[2] === 'release-claim';
-          if (isReleaseClaim) {
-            if (method !== 'POST') {
-              sendJson(res, 405, { error: '不支持的请求方法' });
-              return;
-            }
-            const released = manager.releaseDelegateClaim?.(paneId) === true;
-            sendJson(res, 200, { ok: true, paneId, released });
-            return;
-          }
-          if (isWait) {
-            if (method !== 'GET') {
-              sendJson(res, 405, { error: '不支持的请求方法' });
-              return;
-            }
-            const sinceRaw = url.searchParams.get('since');
-            const since = sinceRaw !== null && /^\d+$/.test(sinceRaw) ? Number(sinceRaw) : null;
-            const timeoutRaw = Number.parseInt(url.searchParams.get('timeoutMs') || '', 10);
-            const timeoutMs = Number.isFinite(timeoutRaw) ? Math.min(600000, Math.max(0, timeoutRaw)) : 0;
-            const snapshot = () => {
-              const meta = manager.getMeta(paneId);
-              return {
-                paneId,
-                exists: Boolean(meta),
-                version: meta ? (paneVersions.get(paneId) || 0) : 0,
-                pane: meta || null,
-              };
-            };
-            const initial = snapshot();
-            // Without `since` the endpoint returns the current snapshot and
-            // version so callers can then long-poll from that exact version.
-            if (since === null) {
-              sendJson(res, 200, { ...initial, changed: false, timedOut: false });
-              return;
-            }
-            if (!initial.exists || initial.version !== since || timeoutMs === 0) {
-              sendJson(res, 200, {
-                ...initial,
-                changed: initial.exists && initial.version !== since,
-                timedOut: false,
-              });
-              return;
-            }
-            registerVersionWaiter(paneId, timeoutMs, res, (timedOut) => {
-              const current = snapshot();
-              sendJson(res, 200, {
-                ...current,
-                changed: !current.exists || current.version !== since,
-                timedOut,
-              });
-            });
-            return;
-          }
-          if (isScreen) {
-            if (method !== 'GET') {
-              sendJson(res, 405, { error: '不支持的请求方法' });
-              return;
-            }
-            const meta = manager.getMeta(paneId);
-            if (!meta) {
-              sendJson(res, 404, { error: '窗格不存在' });
-              return;
-            }
-            const parsed = Number.parseInt(url.searchParams.get('lines') || '', 10);
-            const screen = manager.getScreenText(paneId, { lines: Number.isFinite(parsed) ? parsed : 120 });
-            if (!screen) {
-              sendJson(res, 404, { error: '窗格不存在' });
-              return;
-            }
-            sendJson(res, 200, { paneId, ...screen, pane: meta });
-            return;
-          }
-          if (isInput) {
-            if (method !== 'POST') {
-              sendJson(res, 405, { error: '不支持的请求方法' });
-              return;
-            }
-            const body = await readJsonBody(req);
-            const data = typeof body?.data === 'string' ? body.data : '';
-            if (!data.length || data.length > MAX_PANE_INPUT_CHARS) {
-              sendJson(res, 400, { error: `输入内容须为 1–${MAX_PANE_INPUT_CHARS} 字符` });
-              return;
-            }
-            const meta = manager.getMeta(paneId);
-            if (!meta) {
-              sendJson(res, 404, { error: '窗格不存在' });
-              return;
-            }
-            if (!meta.running) {
-              sendJson(res, 409, { error: '窗格未在运行', code: 'PANE_NOT_RUNNING' });
-              return;
-            }
-            if (meta.inputLocked) {
-              sendJson(res, 409, { error: '窗格输入已锁定', code: 'INPUT_LOCKED' });
-              return;
-            }
-            // Delegation writes must succeed only while the pane is still an
-            // available idle agent, and atomically claim it so concurrent
-            // callers cannot interleave prompts before the pane leaves idle.
-            if (body?.requireIdleAgent === true) {
-              if (!isAvailableAgent(meta)) {
-                sendJson(res, 409, { error: '窗格当前不可委派（忙碌、已锁定或已被其他委派占用）', code: 'PANE_NOT_READY' });
-                return;
-              }
-              if (!manager.claimIdleAgent(paneId, { ttlMs: body?.claimTtlMs })) {
-                sendJson(res, 409, { error: '窗格已被其他委派占用', code: 'PANE_BUSY' });
-                return;
-              }
-            }
-            const payload = body?.submit === true && !data.endsWith('\r') ? `${data}\r` : data;
-            if (!manager.write(paneId, payload)) {
-              if (body?.requireIdleAgent === true) manager.releaseDelegateClaim(paneId);
-              sendJson(res, 409, { error: '窗格未接受输入', code: 'WRITE_FAILED' });
-              return;
-            }
-            sendJson(res, 200, { ok: true, paneId, bytes: Buffer.byteLength(payload) });
-            return;
-          }
-          if (isRestart && method === 'POST') {
-            sendJson(res, 200, { pane: manager.restart(paneId) });
-            return;
-          }
-          if (isInputLock) {
-            if (method !== 'POST' && method !== 'PUT' && method !== 'PATCH') {
-              sendJson(res, 405, { error: '不支持的请求方法' });
-              return;
-            }
-            const body = await readJsonBody(req);
-            const pane = manager.setInputLock(paneId, body?.locked === true);
-            if (!pane) {
-              sendJson(res, 404, { error: '窗格不存在' });
-              return;
-            }
-            sendJson(res, 200, { pane });
-            return;
-          }
-          if (method === 'PATCH' && !isRestart) {
-            const body = await readJsonBody(req);
-            if (Object.prototype.hasOwnProperty.call(body, 'agentOverride')) {
-              manager.setAgentOverride(paneId, body.agentOverride);
-            }
-            if (Object.prototype.hasOwnProperty.call(body, 'title')) {
-              manager.rename(paneId, body.title);
-            }
-            if (Object.prototype.hasOwnProperty.call(body, 'inputLocked')) {
-              manager.setInputLock(paneId, body.inputLocked === true);
-            }
-            sendJson(res, 200, { pane: manager.getMeta(paneId) });
-            return;
-          }
-          if (method === 'DELETE' && !isRestart) {
-            const ok = manager.kill(paneId);
-            if (!ok) {
-              sendJson(res, 404, { error: '窗格不存在' });
-              return;
-            }
-            sendJson(res, 200, { ok: true });
-            return;
-          }
-          sendJson(res, 405, { error: '不支持的请求方法' });
-          return;
-        }
         sendJson(res, 404, { error: '接口不存在' });
         return;
       }
@@ -3151,6 +1021,7 @@ export async function startServer(options = {}) {
         pathname === '/checkpoints.css' ||
         pathname === '/worktree-risks.css' ||
         pathname === '/workbench-hub.css' ||
+        pathname === '/autonomy.css' ||
         pathname === '/favicon.svg'
       ) {
         await sendFile(req, res, path.join(PUBLIC_DIR, pathname.slice(1)), method);
@@ -3214,6 +1085,16 @@ export async function startServer(options = {}) {
       }
     }
   };
+
+  try {
+    featureCleanup = await startFeatureRuntime({
+      configDir: runtime.configDir, manager, env, defaultCwd: manager.defaultCwd, logger,
+      run: options.gitRun || options.githubRun, githubRun: options.githubRun || options.gitRun,
+      webhookNotifier, broadcast,
+    });
+  } catch (err) {
+    logger.warn?.(`[agentsplit] feature runtime startup failed: ${err?.message || err}`);
+  }
 
   const presenceSnapshot = () => {
     const now = Date.now();
@@ -3591,6 +1472,8 @@ export async function startServer(options = {}) {
     clearInterval(webhookDrainTimer);
     clearTimeout(deferredPaneTimer);
     deferredPaneTimer = null;
+    try { Promise.resolve(featureCleanup?.()).catch(() => {}); } catch {}
+    orchestrator?.stopDriver();
     for (const ws of clients) {
       try {
         ws.terminate();
@@ -3643,6 +1526,13 @@ export async function startServer(options = {}) {
       clearTimeout(deferredPaneTimer);
       deferredPaneTimer = null;
       clearPendingOutput();
+      try {
+        const pending = featureCleanup?.();
+        if (pending && typeof pending.then === 'function') pending.catch((err) => logger.warn?.(`[agentsplit] feature cleanup failed: ${err?.message || err}`));
+      } catch (err) {
+        logger.warn?.(`[agentsplit] feature cleanup failed: ${err?.message || err}`);
+      }
+      orchestrator?.stopDriver();
       for (const ws of clients) {
         try {
           ws.terminate();

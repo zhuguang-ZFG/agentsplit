@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "defaultLimit": 1200,
+  "files": {
+    "electron/main.js": 1770,
+    "public/app.js": 21651,
+    "public/styles.css": 9813,
+    "src/agent-management.js": 1450,
+    "src/agent-mcp.js": 2747,
+    "src/embit.js": 1872,
+    "src/git-changes.js": 1674,
+    "src/github.js": 3128,
+    "src/magpie.js": 1707,
+    "src/pane-manager.js": 3718,
+    "src/server.js": 3849
+  }
+}

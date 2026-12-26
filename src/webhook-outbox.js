@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import fsp from 'node:fs/promises';
-import { renameWithRetry, serializeFileMutation, writeFileAtomic } from './file-store.js';
+import { renameWithRetry } from './file-store.js';
+import { createJsonStore } from './store/json-store.js';
 
 const OUTBOX_VERSION = 1;
 const EVENT_TEXT_LIMITS = {
@@ -14,6 +14,10 @@ const EVENT_TEXT_LIMITS = {
   body: 1000,
   timestamp: 64,
 };
+
+function isObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
 
 function emptyData() {
   return { version: OUTBOX_VERSION, revision: 0, entries: [] };
@@ -71,8 +75,9 @@ export function backoffDelayMs(attempts, { baseMs = 30000, maxMs = 300000 } = {}
 }
 
 /**
- * Durable webhook retry queue. Every mutation is serialized per file path and
- * persisted atomically, so a crash or restart resumes the pending entries.
+ * Durable webhook retry queue. Every mutation is a read-modify-write through the
+ * shared JSON store, so writes are serialized per file path and persisted
+ * atomically; a crash or restart resumes the pending entries.
  */
 export function createWebhookOutbox({
   file,
@@ -88,6 +93,29 @@ export function createWebhookOutbox({
   const limitAttempts = Math.max(1, Math.floor(Number(maxAttempts) || 5));
   const clock = typeof now === 'function' ? now : Date.now;
 
+  const store = createJsonStore({
+    file,
+    version: OUTBOX_VERSION,
+    mode: 0o600,
+    defaults: emptyData,
+    quarantine: false,
+    validate(value) {
+      if (!isObject(value) || value.version !== OUTBOX_VERSION || !Array.isArray(value.entries)) {
+        throw Object.assign(new Error('outbox 结构不合法'), { code: 'STORE_CORRUPT' });
+      }
+      const entries = [];
+      for (const item of value.entries) {
+        const entry = normalizeEntry(item);
+        if (entry) entries.push(entry);
+      }
+      return {
+        version: OUTBOX_VERSION,
+        revision: Number.isSafeInteger(value.revision) && value.revision >= 0 ? value.revision : 0,
+        entries: entries.slice(-limitEntries),
+      };
+    },
+  });
+
   let data = emptyData();
   let loaded = false;
   let loading = null;
@@ -95,39 +123,8 @@ export function createWebhookOutbox({
 
   const backoff = (attempts) => backoffDelayMs(attempts, { baseMs, maxMs });
 
-  async function readOutboxFile() {
-    let raw;
-    try {
-      raw = await fsp.readFile(file, 'utf8');
-    } catch (error) {
-      if (error?.code === 'ENOENT') return { corrupt: false, revision: 0, entries: [] };
-      throw error;
-    }
-    let value;
-    try {
-      value = JSON.parse(raw);
-    } catch (error) {
-      return { corrupt: true, error };
-    }
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      return { corrupt: true, error: new Error('outbox 结构不合法') };
-    }
-    if (value.version !== OUTBOX_VERSION) {
-      return { corrupt: true, error: new Error(`不支持的 outbox 版本：${value.version}`) };
-    }
-    if (!Array.isArray(value.entries)) {
-      return { corrupt: true, error: new Error('outbox entries 不是数组') };
-    }
-    const entries = [];
-    for (const item of value.entries) {
-      const entry = normalizeEntry(item);
-      if (entry) entries.push(entry);
-    }
-    return {
-      corrupt: false,
-      revision: Number.isSafeInteger(value.revision) && value.revision >= 0 ? value.revision : 0,
-      entries: entries.slice(-limitEntries),
-    };
+  function envelope(current, entries, revision = current.revision + 1) {
+    return { version: OUTBOX_VERSION, revision, entries };
   }
 
   async function quarantineFile(error) {
@@ -141,52 +138,55 @@ export function createWebhookOutbox({
     }
   }
 
-  async function persist() {
-    const content = `${JSON.stringify({ version: OUTBOX_VERSION, revision: data.revision, entries: data.entries }, null, 2)}\n`;
-    await writeFileAtomic(file, content);
-    if (process.platform !== 'win32') await fsp.chmod(file, 0o600).catch(() => {});
-  }
-
   async function init() {
     if (loaded) return;
     if (!loading) {
-      loading = serializeFileMutation(file, async () => {
-        if (loaded) return;
-        let outcome;
+      loading = (async () => {
         try {
-          outcome = await readOutboxFile();
+          data = await store.read();
         } catch (error) {
-          logger?.warn?.(`[agentsplit] webhook outbox 读取失败，按空队列启动：${error?.message || error}`);
+          if (error?.code === 'STORE_CORRUPT' || error?.code === 'STORE_VERSION_AHEAD' || error?.code === 'STORE_TOO_LARGE') {
+            await quarantineFile(error);
+          } else {
+            logger?.warn?.(`[agentsplit] webhook outbox 读取失败，按空队列启动：${error?.message || error}`);
+          }
           data = emptyData();
-          loaded = true;
-          return;
-        }
-        if (outcome.corrupt) {
-          await quarantineFile(outcome.error);
-          data = emptyData();
-        } else {
-          data = { version: OUTBOX_VERSION, revision: outcome.revision, entries: outcome.entries };
         }
         loaded = true;
-      }).finally(() => {
+      })().finally(() => {
         loading = null;
       });
     }
     await loading;
   }
 
-  function commit() {
-    data.revision += 1;
-    return persist();
+  /** Read-modify-write through the store; a file that turns corrupt is quarantined once. */
+  async function mutate(task) {
+    try {
+      return await store.update(task);
+    } catch (error) {
+      if (error?.code !== 'STORE_CORRUPT' && error?.code !== 'STORE_VERSION_AHEAD') throw error;
+      await quarantineFile(error);
+      return store.update(task);
+    }
   }
 
-  function updateEntry(id, mutate) {
-    return serializeFileMutation(file, async () => {
-      const entry = data.entries.find((item) => item.id === id);
-      if (!entry) return false;
-      if (!mutate(entry)) return false;
-      await commit();
-      return true;
+  async function updateEntry(id, mutateEntry) {
+    let changed = false;
+    data = await mutate((current) => {
+      const entry = current.entries.find((item) => item.id === id);
+      if (!entry || !mutateEntry(entry)) return current;
+      changed = true;
+      return envelope(current, current.entries);
+    });
+    return changed;
+  }
+
+  async function removeEntry(id) {
+    data = await mutate((current) => {
+      const entries = current.entries.filter((entry) => entry.id !== id);
+      if (entries.length === current.entries.length) return current;
+      return envelope(current, entries);
     });
   }
 
@@ -195,14 +195,22 @@ export function createWebhookOutbox({
     const safeEvent = sanitizeEvent(event);
     const key = eventKey(safeEvent);
     const at = clock();
-    return serializeFileMutation(file, async () => {
-      const existing = data.entries.find((entry) => (entry.state === 'pending' || entry.state === 'dead') && eventKey(entry.event) === key);
-      if (existing) return { queued: true, existing: true, entry: cloneEntry(existing) };
-      while (data.entries.length >= limitEntries) {
-        const dead = data.entries.filter((entry) => entry.state === 'dead');
-        if (!dead.length) return { queued: false, reason: 'outbox-full' };
+    let outcome = { queued: false, reason: 'outbox-full' };
+    data = await mutate((current) => {
+      const existing = current.entries.find((entry) => (entry.state === 'pending' || entry.state === 'dead') && eventKey(entry.event) === key);
+      if (existing) {
+        outcome = { queued: true, existing: true, entry: cloneEntry(existing) };
+        return current;
+      }
+      let entries = current.entries;
+      while (entries.length >= limitEntries) {
+        const dead = entries.filter((entry) => entry.state === 'dead');
+        if (!dead.length) {
+          outcome = { queued: false, reason: 'outbox-full' };
+          return current;
+        }
         const oldest = dead.reduce((pick, entry) => (entry.enqueuedAt < pick.enqueuedAt ? entry : pick));
-        data.entries = data.entries.filter((entry) => entry !== oldest);
+        entries = entries.filter((entry) => entry !== oldest);
       }
       const entry = {
         id: `whk_${crypto.randomUUID()}`,
@@ -216,10 +224,10 @@ export function createWebhookOutbox({
         lastAttemptAt: at,
         lastStatus: Number.isInteger(status) ? status : null,
       };
-      data.entries.push(entry);
-      await commit();
-      return { queued: true, existing: false, entry: cloneEntry(entry) };
+      outcome = { queued: true, existing: false, entry: cloneEntry(entry) };
+      return envelope(current, [...entries, entry]);
     });
+    return outcome;
   }
 
   async function list() {
@@ -235,27 +243,30 @@ export function createWebhookOutbox({
   async function retry(id) {
     await init();
     const at = clock();
-    return serializeFileMutation(file, async () => {
-      const entry = data.entries.find((item) => item.id === id);
-      if (!entry) return { retried: false, reason: 'not-found' };
+    let outcome = { retried: false, reason: 'not-found' };
+    data = await mutate((current) => {
+      const entry = current.entries.find((item) => item.id === id);
+      if (!entry) return current;
       entry.state = 'pending';
       entry.attempts = 0;
       entry.nextAttemptAt = at;
       entry.maxAttempts = Math.max(1, entry.maxAttempts || limitAttempts);
-      await commit();
-      return { retried: true, entry: cloneEntry(entry) };
+      outcome = { retried: true, entry: cloneEntry(entry) };
+      return envelope(current, current.entries);
     });
+    return outcome;
   }
 
   async function purgeDead() {
     await init();
-    return serializeFileMutation(file, async () => {
-      const before = data.entries.length;
-      data.entries = data.entries.filter((entry) => entry.state !== 'dead');
-      const removed = before - data.entries.length;
-      if (removed > 0) await commit();
-      return { removed };
+    let removed = 0;
+    data = await mutate((current) => {
+      const entries = current.entries.filter((entry) => entry.state !== 'dead');
+      removed = current.entries.length - entries.length;
+      if (removed === 0) return current;
+      return envelope(current, entries);
     });
+    return { removed };
   }
 
   function drain(send) {
@@ -279,12 +290,7 @@ export function createWebhookOutbox({
         }
         summary.processed += 1;
         if (result?.ok) {
-          await updateEntry(id, (current) => {
-            const index = data.entries.indexOf(current);
-            if (index === -1) return false;
-            data.entries.splice(index, 1);
-            return true;
-          });
+          await removeEntry(id);
           summary.delivered += 1;
         } else if (result?.skipped) {
           // A skipped delivery (webhook disabled/removed) still consumes an attempt,

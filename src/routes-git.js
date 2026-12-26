@@ -14,6 +14,7 @@ import {
   commitChanges,
   amendCommit,
   pushChanges,
+  mergeRef,
   listCommits,
   getCommitDetails,
   listStashes,
@@ -162,6 +163,28 @@ export async function handleGitApiRoute({
       sendJson(res, 200, data);
     } catch (err) {
       sendJson(res, Number(err?.status) || 400, { error: err?.message || 'Git 推送失败', code: err?.code });
+    }
+    return true;
+  }
+  if (pathname === '/api/git/merge' && method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const target = resolveWorkingDirectory(body.path || defaultCwd, defaultCwd);
+      const data = await mergeRef(target, body.source, {
+        env,
+        run,
+        noFf: body.noFf === true,
+        message: body.message,
+        expectedHead: body.expectedHead,
+        abortOnConflict: body.abortOnConflict !== false,
+      });
+      onMutated?.();
+      sendJson(res, 200, data);
+    } catch (err) {
+      const payload = { error: err?.message || 'Git 合并失败', code: err?.code };
+      if (Array.isArray(err?.conflicts)) payload.conflicts = err.conflicts;
+      if (typeof err?.aborted === 'boolean') payload.aborted = err.aborted;
+      sendJson(res, Number(err?.status) || 400, payload);
     }
     return true;
   }

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
-import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { renameWithRetry, serializeFileMutation, writeFileAtomic } from './file-store.js';
+import { renameWithRetry } from './file-store.js';
+import { createJsonStore } from './store/json-store.js';
 
 // Durable store for parallel-agent comparison rounds.
 // Envelope: { version: 1, revision, projects: { [key]: { projectPath, records } } }
@@ -214,30 +214,50 @@ async function quarantine(filePath, log, error) {
   });
 }
 
-async function readArchiveFile(filePath, { log } = {}) {
-  let text;
-  try {
-    text = await fsp.readFile(filePath, 'utf8');
-  } catch (error) {
-    if (error?.code === 'ENOENT') return emptyArchive();
-    throw httpError(503, `无法读取对比归档：${error?.message || error}`, 'ARCHIVE_UNREADABLE');
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch (error) {
-    await quarantine(filePath, log, error);
-    return emptyArchive();
-  }
-  if (!validEnvelope(parsed)) {
-    await quarantine(filePath, log, new Error('unexpected archive envelope'));
-    return emptyArchive();
-  }
-  return normalizeArchive(parsed);
+function archiveStore(filePath, { log } = {}) {
+  return createJsonStore({
+    file: filePath,
+    version: COMPARISON_ARCHIVE_VERSION,
+    defaults: emptyArchive,
+    quarantine: false,
+    validate: (raw) => {
+      if (!validEnvelope(raw)) {
+        throw Object.assign(new Error('unexpected archive envelope'), { code: 'STORE_CORRUPT' });
+      }
+      return normalizeArchive(raw);
+    },
+  });
 }
 
-async function writeArchiveFile(filePath, archive) {
-  await writeFileAtomic(filePath, `${JSON.stringify(archive, null, 2)}\n`);
+function isRecoverableCorruption(error) {
+  return error?.code === 'STORE_CORRUPT' || error?.code === 'STORE_VERSION_AHEAD' || error?.code === 'STORE_TOO_LARGE';
+}
+
+async function readArchiveFile(filePath, { log } = {}) {
+  try {
+    return await archiveStore(filePath, { log }).read();
+  } catch (error) {
+    if (isRecoverableCorruption(error)) {
+      await quarantine(filePath, log, error);
+      return emptyArchive();
+    }
+    if (error?.code === 'ENOENT') return emptyArchive();
+    if (Number.isInteger(error?.status) && error.status < 500) throw error;
+    throw httpError(503, `无法读取对比归档：${error?.message || error}`, 'ARCHIVE_UNREADABLE');
+  }
+}
+
+async function mutateArchive(filePath, { log } = {}, task) {
+  const store = archiveStore(filePath, { log });
+  try {
+    return await store.update(task);
+  } catch (error) {
+    if (isRecoverableCorruption(error)) {
+      await quarantine(filePath, log, error);
+      return store.update(task);
+    }
+    throw error;
+  }
 }
 
 function clampLimit(limit) {
@@ -278,8 +298,8 @@ export async function saveComparisonRecords(filePath, projectPath, records, { lo
     throw httpError(400, '对比归档 revision 无效', 'INVALID_REVISION');
   }
   const key = comparisonArchiveKey(cleanPath);
-  return serializeFileMutation(filePath, async () => {
-    const archive = await readArchiveFile(filePath, { log });
+  let outcome;
+  await mutateArchive(filePath, { log }, (archive) => {
     if (hasExpected && archive.revision !== expectedRevision) {
       const error = httpError(
         409,
@@ -295,14 +315,15 @@ export async function saveComparisonRecords(filePath, projectPath, records, { lo
     else delete archive.projects[key];
     enforceTotal(archive);
     archive.revision += 1;
-    await writeArchiveFile(filePath, archive);
-    return {
+    outcome = {
       revision: archive.revision,
       projectPath: cleanPath,
       records: archive.projects[key]?.records || [],
       dropped,
     };
+    return archive;
   });
+  return outcome;
 }
 
 /** Insert or replace one round by id, keeping the newest 8 rounds of the project. */
@@ -312,39 +333,42 @@ export async function upsertComparisonRecord(filePath, projectPath, record, { lo
   if (!clean) throw httpError(400, '对比记录无效', 'INVALID_RECORD');
   clean.updatedAt = now;
   const key = comparisonArchiveKey(cleanPath);
-  return serializeFileMutation(filePath, async () => {
-    const archive = await readArchiveFile(filePath, { log });
+  let outcome;
+  await mutateArchive(filePath, { log }, (archive) => {
     const existing = archive.projects[key]?.records || [];
     const records = sanitizeComparisonRecords([clean, ...existing.filter((item) => item.id !== clean.id)], { now });
     archive.projects[key] = { projectPath: cleanPath, records };
     enforceTotal(archive);
     archive.revision += 1;
-    await writeArchiveFile(filePath, archive);
-    return { revision: archive.revision, projectPath: cleanPath, record: clean, records };
+    outcome = { revision: archive.revision, projectPath: cleanPath, record: clean, records };
+    return archive;
   });
+  return outcome;
 }
 
 /** Remove one project's history. Returns cleared=false without a write when it was already absent. */
 export async function clearComparisonProject(filePath, projectPath, { log } = {}) {
   const cleanPath = requireProjectPath(projectPath);
   const key = comparisonArchiveKey(cleanPath);
-  return serializeFileMutation(filePath, async () => {
-    const archive = await readArchiveFile(filePath, { log });
-    if (!archive.projects[key]) return { revision: archive.revision, cleared: false };
+  let outcome;
+  await mutateArchive(filePath, { log }, (archive) => {
+    if (!archive.projects[key]) {
+      outcome = { revision: archive.revision, cleared: false };
+      return archive;
+    }
     delete archive.projects[key];
     archive.revision += 1;
-    await writeArchiveFile(filePath, archive);
-    return { revision: archive.revision, cleared: true };
+    outcome = { revision: archive.revision, cleared: true };
+    return archive;
   });
+  return outcome;
 }
 
 /** Re-apply global caps and persist. */
 export async function pruneComparisonArchive(filePath, { log } = {}) {
-  return serializeFileMutation(filePath, async () => {
-    const archive = await readArchiveFile(filePath, { log });
+  return mutateArchive(filePath, { log }, (archive) => {
     enforceTotal(archive);
     archive.revision += 1;
-    await writeArchiveFile(filePath, archive);
     return archive;
   });
 }

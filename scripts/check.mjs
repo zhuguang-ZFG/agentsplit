@@ -74,6 +74,16 @@ if (syntaxFailures.size) {
 }
 console.log(`Syntax check passed for ${files.length} files.`);
 
+const archResult = spawnSync(
+  process.execPath,
+  [path.join(root, 'scripts', 'check-arch.mjs')],
+  { cwd: root, stdio: 'inherit' },
+);
+if (archResult.status !== 0) {
+  console.error('\nArchitecture budget check failed.');
+  process.exit(1);
+}
+
 const testsDir = path.join(root, 'tests');
 const testFiles = fs
   .readdirSync(testsDir)

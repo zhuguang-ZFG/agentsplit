@@ -1,7 +1,8 @@
-import fsp from 'node:fs/promises';
-import { serializeFileMutation, writeFileAtomic } from './file-store.js';
+import path from 'node:path';
+import { createJsonStore } from './store/json-store.js';
 import { normalizeWebhookFormat, validateWebhookUrl } from './webhook.js';
 import { normalizeRemoteTarget } from './remote-terminals.js';
+import { storeSecret, resolveSecret, deleteSecret } from './secret-store.js';
 
 export const DEFAULT_SHORTCUTS = Object.freeze({
   commandPalette: 'Ctrl+Shift+P',
@@ -381,28 +382,54 @@ function defaultSettings() {
   };
 }
 
-async function loadSettings(filePath, { tolerateReadErrors = true } = {}) {
-  let text;
+function settingsStore(filePath) {
+  // Unversioned on purpose: settings.json keeps its historical shape (no `version` field).
+  return createJsonStore({
+    file: path.resolve(String(filePath)),
+    defaults: defaultSettings,
+    quarantine: false,
+    validate: (value) => value,
+  });
+}
+
+function settingsCorruptError(filePath) {
+  const err = new Error(`设置文件已损坏，请修复或移走后重试：${filePath}`);
+  err.status = 500;
+  err.code = 'SETTINGS_CORRUPT';
+  return err;
+}
+
+function mapSettingsStoreError(err, filePath) {
+  if (err?.code === 'STORE_CORRUPT' || err?.code === 'STORE_TOO_LARGE') return settingsCorruptError(filePath);
+  return err;
+}
+
+/** Resolve a vault-backed webhook URL before normalisation drops the reference. */
+async function resolveSettingsInput(filePath, parsed, { tolerateReadErrors = true } = {}) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return parsed;
+  if (typeof parsed.webhookUrlRef !== 'string' || !parsed.webhookUrlRef) return parsed;
   try {
-    text = await fsp.readFile(filePath, 'utf8');
+    const resolved = await resolveSecret(path.dirname(path.resolve(filePath)), parsed.webhookUrlRef);
+    return { ...parsed, webhookUrl: resolved };
   } catch (err) {
-    if (err?.code === 'ENOENT' || tolerateReadErrors) return defaultSettings();
-    throw err;
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
     if (!tolerateReadErrors) {
-      const err = new Error(`设置文件已损坏，请修复或移走后重试：${filePath}`);
-      err.status = 500;
-      err.code = 'SETTINGS_CORRUPT';
+      err.status = Number(err.status) || 500;
       throw err;
     }
-    // Read-only paths may fall back to defaults so the UI remains usable.
-    return defaultSettings();
+    return { ...parsed, webhookUrl: '' };
   }
-  return normalizeSettings(parsed);
+}
+
+async function loadSettings(filePath, { tolerateReadErrors = true } = {}) {
+  let parsed;
+  try {
+    parsed = await settingsStore(filePath).read();
+  } catch (err) {
+    // Read-only paths may fall back to defaults so the UI remains usable.
+    if (tolerateReadErrors) return defaultSettings();
+    throw mapSettingsStoreError(err, filePath);
+  }
+  return normalizeSettings(await resolveSettingsInput(filePath, parsed, { tolerateReadErrors }));
 }
 
 export async function readSettings(filePath) {
@@ -414,27 +441,64 @@ export async function readSettingsStrict(filePath) {
   return loadSettings(filePath, { tolerateReadErrors: false });
 }
 
-export function writeSettings(filePath, patch = {}) {
-  return serializeFileMutation(filePath, async () => {
-    // A transient read failure must not turn a patch into defaults + patch
-    // and clobber the existing settings file. Only ENOENT means "start fresh".
-    const current = await loadSettings(filePath, { tolerateReadErrors: false });
-    const cleanPatch = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
-    const mergedShortcuts =
-      cleanPatch.shortcuts && typeof cleanPatch.shortcuts === 'object' && !Array.isArray(cleanPatch.shortcuts)
-        ? { ...(current.shortcuts || DEFAULT_SHORTCUTS), ...cleanPatch.shortcuts }
-        : current.shortcuts;
-    const mergedEmbitDefault =
-      cleanPatch.embitDefault && typeof cleanPatch.embitDefault === 'object' && !Array.isArray(cleanPatch.embitDefault)
-        ? { ...(current.embitDefault || DEFAULT_EMBIT_DEFAULT), ...cleanPatch.embitDefault }
-        : current.embitDefault;
-    const next = normalizeSettings({
-      ...current,
-      ...cleanPatch,
-      shortcuts: mergedShortcuts,
-      embitDefault: mergedEmbitDefault,
+export async function writeSettings(filePath, patch = {}) {
+  const store = settingsStore(filePath);
+  let next;
+  try {
+    await store.update(async (parsed) => {
+      // A transient read failure must not turn a patch into defaults + patch
+      // and clobber the existing settings file. Only ENOENT means "start fresh".
+      const current = normalizeSettings(await resolveSettingsInput(filePath, parsed, { tolerateReadErrors: false }));
+      const cleanPatch = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
+      const mergedShortcuts =
+        cleanPatch.shortcuts && typeof cleanPatch.shortcuts === 'object' && !Array.isArray(cleanPatch.shortcuts)
+          ? { ...(current.shortcuts || DEFAULT_SHORTCUTS), ...cleanPatch.shortcuts }
+          : current.shortcuts;
+      const mergedEmbitDefault =
+        cleanPatch.embitDefault && typeof cleanPatch.embitDefault === 'object' && !Array.isArray(cleanPatch.embitDefault)
+          ? { ...(current.embitDefault || DEFAULT_EMBIT_DEFAULT), ...cleanPatch.embitDefault }
+          : current.embitDefault;
+      next = normalizeSettings({
+        ...current,
+        ...cleanPatch,
+        shortcuts: mergedShortcuts,
+        embitDefault: mergedEmbitDefault,
+      });
+      const configDir = path.dirname(path.resolve(filePath));
+      let diskValue = next;
+      if (next.webhookUrl) {
+        const ref = await storeSecret(configDir, 'settings.webhookUrl', next.webhookUrl);
+        diskValue = { ...next, webhookUrl: '', webhookUrlRef: ref };
+      } else {
+        await deleteSecret(configDir, 'settings.webhookUrl').catch(() => {});
+      }
+      return diskValue;
     });
-    await writeFileAtomic(filePath, `${JSON.stringify(next, null, 2)}\n`);
-    return next;
-  });
+  } catch (err) {
+    throw mapSettingsStoreError(err, filePath);
+  }
+  return next;
+}
+
+/** Migrate legacy plaintext settings secrets into the protected vault on startup. */
+export async function migrateSettingsSecrets(filePath) {
+  const store = settingsStore(filePath);
+  const configDir = path.dirname(path.resolve(filePath));
+  try {
+    const raw = await store.read();
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { migrated: false };
+    if (!(typeof raw.webhookUrl === 'string' && raw.webhookUrl.trim() && !raw.webhookUrlRef)) return { migrated: false };
+    let migrated = false;
+    await store.update(async (current) => {
+      if (!current || typeof current !== 'object' || Array.isArray(current)) return current;
+      if (!(typeof current.webhookUrl === 'string' && current.webhookUrl.trim() && !current.webhookUrlRef)) return current;
+      const ref = await storeSecret(configDir, 'settings.webhookUrl', current.webhookUrl);
+      migrated = true;
+      return { ...current, webhookUrl: '', webhookUrlRef: ref };
+    });
+    return migrated ? { migrated: true, fields: ['settings.webhookUrl'] } : { migrated: false };
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  return { migrated: false };
 }

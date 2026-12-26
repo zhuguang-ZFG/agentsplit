@@ -1,5 +1,4 @@
-import fsp from 'node:fs/promises';
-import { serializeFileMutation, writeFileAtomic } from './file-store.js';
+import { createJsonStore } from './store/json-store.js';
 
 export const MAX_RECENT_PROJECTS = 8;
 const MAX_PATH_CHARS = 1024;
@@ -26,10 +25,24 @@ export function normalizeClientPrefs(raw, { platform = process.platform } = {}) 
   return { projectPath: cleanPath(input.projectPath), recentCwds };
 }
 
+function clientPrefsStore(filePath, options) {
+  return createJsonStore({
+    file: filePath,
+    version: 1,
+    defaults: () => ({}),
+    // Reads are tolerant: a corrupt file is left untouched (never quarantined)
+    // so the next write cannot silently replace data the user may want to fix.
+    quarantine: false,
+    validate: (value) => ({
+      version: Number.isInteger(value?.version) ? value.version : 1,
+      ...normalizeClientPrefs(value, options),
+    }),
+  });
+}
+
 export async function readClientPrefs(filePath, options = {}) {
   try {
-    const parsed = JSON.parse(await fsp.readFile(filePath, 'utf8'));
-    return normalizeClientPrefs(parsed, options);
+    return normalizeClientPrefs(await clientPrefsStore(filePath, options).read(), options);
   } catch {
     return normalizeClientPrefs(null, options);
   }
@@ -37,8 +50,6 @@ export async function readClientPrefs(filePath, options = {}) {
 
 export async function writeClientPrefs(filePath, input, options = {}) {
   const prefs = normalizeClientPrefs(input, options);
-  return serializeFileMutation(filePath, async () => {
-    await writeFileAtomic(filePath, `${JSON.stringify({ version: 1, ...prefs }, null, 2)}\n`);
-    return prefs;
-  });
+  await clientPrefsStore(filePath, options).write(prefs);
+  return prefs;
 }

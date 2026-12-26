@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('agentsplitDesktop', {
   moveWindowToNextDisplay: () => ipcRenderer.invoke('window:moveToNextDisplay'),
   resetWindowPosition: () => ipcRenderer.invoke('window:resetPosition'),
   setGlobalShortcuts: (enabled) => ipcRenderer.invoke('window:setGlobalShortcuts', enabled),
+  openNewWindow: () => ipcRenderer.invoke('window:openNew'),
   onWindowStateChanged: (callback) => {
     ipcRenderer.on('window:state-changed', (_event, state) => {
       try {

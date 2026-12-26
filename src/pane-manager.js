@@ -4,12 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import {
-  buildRemoteSpawnSpec,
-  defaultRemoteTitle,
-  describeRemoteTarget,
-  normalizeRemoteTarget,
-} from './remote-terminals.js';
+import { buildRemoteSpawnSpec, defaultRemoteTitle, describeRemoteTarget, normalizeRemoteTarget } from './remote-terminals.js';
 import { OscScanner, TERMINAL_COLOR_REPLIES } from './osc.js';
 import { PROGRAM_STATUS_QUERY_REPLY, PROGRAM_STATUS_CHILD_ID_RE } from './program-status.js';
 import { executableKey } from './catalog.js';
@@ -36,16 +31,27 @@ import { discoverProjectSessions, isPathInsideProject } from './sessions.js';
 import {
   findExternalSessionResume,
   findOpenCodeSessionResume,
-  readClaudeSessions,
   readCodexSessionsAsync,
 } from './agent-sessions.js';
 import { embitNeedsInit, embitMagpieRuntimeEnv, readEmbitSessions, readEmbitSessionsAsync } from './embit.js';
 import { KittyGraphicsBridge } from './kitty.js';
 import { HerdrChannel } from './herdr-channel.js';
 import { ensureAgentSplitExtension, hasAgentSplitExtension } from './omp-pi.js';
-import { prepareAgentMcpConfig, CODEX_MCP_PROFILE, describeOpenCodeInjection } from './agent-mcp-config.js';
+import { prepareAgentMcpConfig, resolveAgentConfigDir, describeOpenCodeInjection } from './agent-mcp-config.js';
+import {
+  cleanResumeId,
+  embitResumeId,
+  prepareAgentSession,
+  buildResumeArgs,
+  maybeTrackClaudeForkSession,
+  maybeTrackOpenCodeSession,
+} from './agents/session-refs.js';
+import { launchArgsFor, mcpLaunchArgs, mcpInjectionWarning } from './agents/registry.js';
+import { applyMcpInjection, restoreMcpInjection } from './agents/mcp-injection.js';
+import { modelLaunchArgs, routeRoleModel, routeRoleModelSync } from './capabilities/router.js';
 import { serializeTerminalSnapshotWithInfo } from './terminal-snapshot.js';
 import { renameSyncWithRetry, sleepSync } from './file-store.js';
+import { createAsciinemaRecorder } from './asciinema.js';
 import {
   MAX_PANES,
   MAX_PANES_LIMIT,
@@ -123,19 +129,6 @@ function processAlive(pid) {
   }
 }
 
-function cleanResumeId(resume) {
-  return resume && typeof resume.id === 'string' && SESSION_ID_RE.test(resume.id) ? resume.id : '';
-}
-
-function embitResumeId(resume) {
-  if (!resume || typeof resume !== 'object') return '';
-  if (typeof resume.id === 'string' && SESSION_ID_RE.test(resume.id)) return resume.id;
-  if (typeof resume.path === 'string' && resume.path) {
-    const base = path.basename(resume.path.replace(/[\\/]+$/, ''));
-    if (/^session_[A-Za-z0-9-]+$/i.test(base)) return base;
-  }
-  return '';
-}
 
 function samePaneDirectory(platform, left, right) {
   const normalize = (value) => {
@@ -240,6 +233,14 @@ export class PaneManager extends EventEmitter {
     this.replayChunkLimit = Number.isFinite(rawReplayChunkLimit)
       ? Math.max(64, Math.min(100000, Math.round(rawReplayChunkLimit)))
       : 2048;
+    const rawCastMaxBytes = Number(options.castMaxBytes ?? this.env.AGENTSPLIT_CAST_MAX_BYTES ?? 4 * 1024 * 1024);
+    this.castMaxBytes = Number.isFinite(rawCastMaxBytes)
+      ? Math.max(64 * 1024, Math.min(64 * 1024 * 1024, Math.round(rawCastMaxBytes)))
+      : 4 * 1024 * 1024;
+    const rawCastMaxFrames = Number(options.castMaxFrames ?? this.env.AGENTSPLIT_CAST_MAX_FRAMES ?? 200000);
+    this.castMaxFrames = Number.isFinite(rawCastMaxFrames)
+      ? Math.max(1000, Math.min(2_000_000, Math.round(rawCastMaxFrames)))
+      : 200000;
     this.panes = new Map();
     this.seq = 0;
     this.shellSeq = 0;
@@ -1116,6 +1117,31 @@ export class PaneManager extends EventEmitter {
       requested === 'shell'
         ? this.resolveShellProfile(input.shellProfileId)
         : findShellProfile(this.shellProfiles, 'default') || this.shellProfiles[0] || null;
+    const role = typeof input.role === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(input.role) ? input.role : null;
+    let modelHint = null;
+    if (input.modelHint && typeof input.modelHint === 'object' && !Array.isArray(input.modelHint)) {
+      modelHint = {
+        role: typeof input.modelHint.role === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(input.modelHint.role)
+          ? input.modelHint.role
+          : role,
+        model: typeof input.modelHint.model === 'string' && input.modelHint.model.trim()
+          ? input.modelHint.model.trim().slice(0, 200)
+          : null,
+        source: typeof input.modelHint.source === 'string' ? input.modelHint.source.slice(0, 40) : 'request',
+      };
+    } else if (typeof input.model === 'string' && input.model.trim()) {
+      modelHint = { role, model: input.model.trim().slice(0, 200), source: 'request' };
+    } else if (role || adapter) {
+      const effectiveRole = role || 'executor';
+      const executorModel = effectiveRole === 'reviewer'
+        ? ([...this.panes.values()].find((candidate) => candidate?.role === 'executor' && candidate.modelHint?.model)?.modelHint.model || '')
+        : '';
+      const routed = adapter ? routeRoleModelSync({ configDir: this.runtime?.configDir, env: this.env, role: effectiveRole, adapterId: requested, executorModel }) : null;
+      modelHint = routed?.model
+        ? { role: effectiveRole, model: routed.model, source: routed.source || 'role-policy' }
+        : { role: effectiveRole, model: null, source: 'role' };
+    }
+
     const pane = this._newPaneRecord({
       id,
       title,
@@ -1131,9 +1157,14 @@ export class PaneManager extends EventEmitter {
       remote,
     });
     this.panes.set(id, pane);
+    pane.role = role;
+    pane.modelHint = modelHint;
+    pane.mcpInjection = this._applyMcpInjectionFor(pane, adapter);
+    this._initAsciinemaRecorder(pane, { reset: true });
     try {
       this._startPaneProcess(pane, adapter);
     } catch (err) {
+      this._restoreMcpInjection(pane);
       pane.deleted = true;
       this.panes.delete(id);
       pane.term?.dispose();
@@ -1413,6 +1444,7 @@ export class PaneManager extends EventEmitter {
       pendingCommandMark: null,
       activeCommandMark: null,
       lastCommandMark: null,
+      asciinema: null,
       lastMetaJson: '',
     };
   }
@@ -1467,51 +1499,92 @@ export class PaneManager extends EventEmitter {
 
   /** Warning shown on pane metadata when MCP tools could not be injected into an agent launch. */
   _mcpWarningFor(adapterId) {
-    if (!['claude', 'codex', 'omp', 'opencode'].includes(adapterId)) return null;
-    const config = this._agentMcp();
-    if (!config) return `AgentSplit MCP 配置生成失败${this.agentMcpError ? `：${this.agentMcpError}` : ''}，此窗格未注入 MCP 工具`;
-    if (adapterId === 'codex' && !config.codexProfile) return '未找到 CODEX_HOME 目录，Codex 窗格未注入 AgentSplit MCP 配置';
-    return null;
+    return mcpInjectionWarning(adapterId, this._agentMcp(), this.agentMcpError);
   }
 
   /** CLI flags that expose AgentSplit tools to supported agents for this run only. */
-  _agentMcpLaunchArgs(adapterId) {
-    if (!['claude', 'codex', 'omp', 'opencode'].includes(adapterId)) return '';
-    const config = this._agentMcp();
-    if (!config) return '';
-    if (adapterId === 'claude') return `--mcp-config ${this._quoteArg(config.claudeFile)}`;
-    if (adapterId === 'codex') return config.codexProfile ? `-p ${CODEX_MCP_PROFILE}` : '';
-    if (adapterId === 'omp') return `--append-system-prompt ${this._quoteArg(config.hintFile)}`;
-    // OpenCode's default CLI connects to a shared background service that
-    // does not inherit the pane's OPENCODE_CONFIG_CONTENT env, so injected
-    // MCP servers would be invisible. A private standalone server reads the
-    // pane environment and connects the AgentSplit MCP server.
-    if (adapterId === 'opencode') return '--standalone';
-    return '';
+  _agentMcpLaunchArgs(adapterId, cwd = '') {
+    return mcpLaunchArgs(adapterId, this._agentMcp(), (value) => this._quoteArg(value), { projectPath: cwd });
   }
 
-  _expandLaunch(adapter) {
+  _applyMcpInjectionFor(pane, adapter) {
+    if (!adapter || !['pi', 'embit'].includes(adapter.id)) return null;
+    const config = this._agentMcp();
+    if (!config?.spec) return null;
+    try {
+      const configDir = this.runtime?.configDir || resolveAgentConfigDir({ env: this.env });
+      const result = applyMcpInjection({
+        agentId: adapter.id,
+        adapter,
+        cwd: pane.cwd,
+        projectPath: pane.projectPath || '',
+        env: this.env,
+        configDir,
+        server: { command: config.spec.command, args: config.spec.args, env: config.spec.env },
+      });
+      if (result?.skipped) config.mergeErrors = { ...(config.mergeErrors || {}), [adapter.id]: result.reason };
+      else if (result?.active) config.merge = { ...(config.merge || {}), [adapter.id]: result };
+      return result?.active ? result : null;
+    } catch (err) {
+      const message = err?.message || String(err);
+      pane.mcpWarning = `${adapter.id} MCP 注入失败：${message}`;
+      config.mergeErrors = { ...(config.mergeErrors || {}), [adapter.id]: message };
+      return null;
+    }
+  }
+
+  _restoreMcpInjection(pane) {
+    const injection = pane?.mcpInjection;
+    if (!injection?.recordFile) return;
+    pane.mcpInjection = null;
+    try {
+      const result = restoreMcpInjection({ recordFile: injection.recordFile });
+      if (result.conflicts?.length) {
+        this.logger?.warn?.(`[agentsplit] MCP 配置在运行期间被修改，未还原：${injection.recordFile}`);
+      }
+    } catch (err) {
+      this.logger?.warn?.(`[agentsplit] 还原 MCP 配置失败：${err?.message || err}`);
+    }
+  }
+
+  async roleModel(role, { adapterId = null, executorModel = '' } = {}) {
+    const configDir = this.runtime?.configDir || resolveAgentConfigDir({ env: this.env });
+    return routeRoleModel({ configDir, env: this.env, role, adapterId, executorModel });
+  }
+
+  _expandLaunch(adapter, cwd = this.defaultCwd, pane = null) {
     if (!adapter) return null;
     const executable = adapter.executablePath;
+    let base = null;
     if (executable && adapter.launchTemplate) {
-      return adapter.launchTemplate.replaceAll('{executable}', this._quoteExecutable(executable));
+      base = adapter.launchTemplate.replaceAll('{executable}', this._quoteExecutable(executable));
+    } else {
+      const command = String(adapter.command || '').trim();
+      const raw = String(adapter.launch || command || '').trim();
+      if (!raw) return null;
+      // When the launcher was not given extra arguments, execute the resolved
+      // path with proper quoting instead of the raw (possibly spaced) command.
+      base = executable && command && raw === command ? this._quoteExecutable(executable) : raw;
     }
-    const command = String(adapter.command || '').trim();
-    const base = String(adapter.launch || command || '').trim();
-    if (!base) return null;
-    // When the launcher was not given extra arguments, execute the resolved
-    // path with proper quoting instead of the raw (possibly spaced) command.
-    if (executable && command && base === command) return this._quoteExecutable(executable);
-    return base;
+    const extra = launchArgsFor(adapter, {
+      cwd,
+      projectPath: pane?.projectPath || cwd,
+      sessionId: pane?.agentSession?.id || '',
+      model: pane?.modelHint?.model || '',
+    });
+    if (!extra.length) return base;
+    return `${base} ${extra.map((arg) => this._quoteArg(arg)).join(' ')}`;
   }
 
   _launchCommandFor(adapter, cwd = this.defaultCwd, pane = null) {
     if (!adapter) return null;
-    let launch = this._expandLaunch(adapter);
+    let launch = this._expandLaunch(adapter, cwd, pane);
     if (!launch) return null;
     // Codex needs its profile flag before a `resume <id>` subcommand; Claude
     // and OMP flags go at the end so variadic options cannot swallow them.
     if (adapter.id === 'codex') {
+      const codexModel = modelLaunchArgs('codex', pane?.modelHint?.model || '');
+      if (codexModel.length) launch = `${launch} ${codexModel.map((arg) => this._quoteArg(arg)).join(' ')}`;
       const codexArgs = this._agentMcpLaunchArgs('codex');
       if (codexArgs) launch = `${launch} ${codexArgs}`;
     }
@@ -1535,31 +1608,11 @@ export class PaneManager extends EventEmitter {
     // references (Pi/OMP extensions, Embit index, Claude session-id, Codex rollout).
     const resume = pane?.resumeSession;
     if (resume) {
-      const resumeAgent = resume.agent || pane?.identity?.agentId || null;
       const pathExists = Boolean(
         typeof resume.path === 'string' && path.isAbsolute(resume.path) && fs.existsSync(resume.path),
       );
-      const resumeId = cleanResumeId(resume);
-      if (adapter.id === 'pi' && resumeAgent === 'pi') {
-        if (pathExists) launch = `${launch} --session ${this._quoteArg(resume.path)}`;
-        else if (resumeId) launch = `${launch} --session-id ${this._quoteArg(resumeId)}`;
-      } else if (adapter.id === 'omp' && resumeAgent === 'omp') {
-        if (pathExists) launch = `${launch} --resume=${this._quoteArg(resume.path)}`;
-        else if (resumeId) launch = `${launch} --session-id=${this._quoteArg(resumeId)}`;
-      } else if (adapter.id === 'embit' && (resumeAgent === 'embit' || pane?.requestedAdapterId === 'embit')) {
-        const sessionId = embitResumeId(resume);
-        if (sessionId) launch = `${launch} --session ${this._quoteArg(sessionId)}`;
-      } else if (adapter.id === 'claude' && resumeAgent === 'claude') {
-        const sessionId = cleanResumeId(resume);
-        if (sessionId) launch = `${launch} --resume ${this._quoteArg(sessionId)}${resume.fork ? ' --fork-session' : ''}`;
-        else if (pane?.claudeSessionId) launch = `${launch} --session-id ${this._quoteArg(pane.claudeSessionId)}`;
-      } else if (adapter.id === 'codex' && resumeAgent === 'codex') {
-        const sessionId = cleanResumeId(resume);
-        if (sessionId) launch = `${launch} resume ${this._quoteArg(sessionId)}`;
-      } else if (adapter.id === 'opencode' && resumeAgent === 'opencode') {
-        const sessionId = cleanResumeId(resume);
-        if (sessionId) launch = `${launch} --session ${this._quoteArg(sessionId)}`;
-      }
+      const resumeArgs = buildResumeArgs(adapter, resume, pane, { pathExists });
+      if (resumeArgs.length) launch = `${launch} ${this._formatResumeArgs(resumeArgs)}`;
     } else if (adapter.id === 'claude' && pane?.claudeSessionId) {
       launch = `${launch} --session-id ${this._quoteArg(pane.claudeSessionId)}`;
     }
@@ -1575,10 +1628,20 @@ export class PaneManager extends EventEmitter {
       if (extensionFile) launch = `${launch} --extension ${this._quoteArg(extensionFile)}`;
     }
     if (adapter.id !== 'codex') {
-      const mcpArgs = this._agentMcpLaunchArgs(adapter.id);
+      const modelArgs = modelLaunchArgs(adapter.id, pane?.modelHint?.model || '');
+      if (modelArgs.length) launch = `${launch} ${modelArgs.map((arg) => this._quoteArg(arg)).join(' ')}`;
+      const mcpArgs = this._agentMcpLaunchArgs(adapter.id, cwd);
       if (mcpArgs) launch = `${launch} ${mcpArgs}`;
     }
     return launch;
+  }
+
+  _formatResumeArgs(args) {
+    if (args.length === 1 && typeof args[0] === 'string' && args[0].includes('=')) {
+      const eq = args[0].indexOf('=');
+      return `${args[0].slice(0, eq + 1)}${this._quoteArg(args[0].slice(eq + 1))}`;
+    }
+    return args.map((arg, index) => index === 0 || (typeof arg === 'string' && (arg.startsWith('-') || arg === 'resume')) ? String(arg) : this._quoteArg(arg)).join(' ');
   }
 
   _captureEmbitSessionIds(adapter, cwd) {
@@ -1592,174 +1655,15 @@ export class PaneManager extends EventEmitter {
   }
 
   _prepareAgentSession(pane, adapter) {
-    if (adapter?.id === 'claude') {
-      const resume = pane.resumeSession?.agent === 'claude' ? pane.resumeSession : null;
-      const resumeId = cleanResumeId(resume);
-      if (resumeId && resume.fork) {
-        // --fork-session makes Claude create a brand-new session file. Do not
-        // adopt the old ID; claim the new .jsonl via _maybeTrackClaudeForkSession.
-        pane.forkClaudeBaseId = resumeId;
-        pane.claudeSessionId = '';
-        pane.agentSession = { agent: 'claude', id: null, path: null, source: 'claude:fork-pending', updatedAt: Date.now() };
-        pane.lastClaudeForkCheck = 0;
-        pane.claudeForkAttempts = 0;
-        return;
-      }
-      pane.forkClaudeBaseId = '';
-      const sessionId = resumeId || crypto.randomUUID();
-      pane.claudeSessionId = sessionId;
-      pane.agentSession = {
-        agent: 'claude',
-        id: sessionId,
-        path: resumeId ? resume.path || null : null,
-        source: resumeId ? resume.source || 'claude:resume' : 'claude:session-id',
-        updatedAt: Date.now(),
-      };
-    } else if (adapter?.id === 'codex') {
-      const resume = pane.resumeSession?.agent === 'codex' ? pane.resumeSession : null;
-      const resumeId = cleanResumeId(resume);
-      if (resumeId) {
-        pane.agentSession = {
-          agent: 'codex',
-          id: resumeId,
-          path: resume.path || null,
-          source: resume.source || 'codex:resume',
-          updatedAt: Date.now(),
-        };
-      }
-      pane.lastCodexSessionCheck = 0;
-      pane.codexSessionAttempts = 0;
-      pane.codexSessionCheckInFlight = false;
-    } else if (adapter?.id === 'opencode') {
-      const resume = pane.resumeSession?.agent === 'opencode' ? pane.resumeSession : null;
-      const resumeId = cleanResumeId(resume);
-      if (resumeId) {
-        pane.agentSession = {
-          agent: 'opencode',
-          id: resumeId,
-          path: null,
-          source: resume.source || 'opencode:resume',
-          updatedAt: Date.now(),
-        };
-      }
-      pane.lastOpenCodeSessionCheck = 0;
-      pane.openCodeSessionAttempts = 0;
-      pane.openCodeLastStatus = null;
-      pane.openCodeSessionCheckInFlight = false;
-    }
+    prepareAgentSession(pane, adapter);
   }
 
   _maybeTrackOpenCodeSession(pane) {
-    if (!pane || pane.deleted || !pane.running) return;
-    if (pane.requestedAdapterId !== 'opencode') return;
-    if (pane.agentSession?.agent === 'opencode' && cleanResumeId(pane.agentSession)) return;
-    if (pane.openCodeSessionCheckInFlight) return;
-    const startedAt = Number(pane.startedAt) || 0;
-    if (!startedAt) return;
-    const now = Date.now();
-    if (pane.status !== pane.openCodeLastStatus) {
-      pane.openCodeLastStatus = pane.status;
-      if (pane.status === 'working' || pane.status === 'blocked') {
-        pane.lastOpenCodeSessionCheck = 0;
-        pane.openCodeSessionAttempts = 0;
-      }
-    }
-    const activeStatus = pane.status === 'working' || pane.status === 'blocked';
-    const interval = activeStatus ? 1500 : 3000;
-    if (now - (Number(pane.lastOpenCodeSessionCheck) || 0) < interval) return;
-    const attempts = Number(pane.openCodeSessionAttempts) || 0;
-    if (attempts >= 80) return;
-    pane.lastOpenCodeSessionCheck = now;
-    pane.openCodeSessionAttempts = attempts + 1;
-    pane.openCodeSessionCheckInFlight = true;
-    const adapter = this.runtime.catalog?.byId?.get?.('opencode');
-    const executable = this.env.AGENTSPLIT_OPENCODE || adapter?.executablePath || adapter?.command || 'opencode';
-    findOpenCodeSessionResume({
-      cwd: pane.cwd,
-      startedAt,
-      env: this.env,
-      claimedSessionIds: this.claimedSessionIds(),
-      executable,
-      timeout: 8000,
-      run: this.opencodeRun,
-    })
-      .then((found) => {
-        if (this.closed || pane.deleted || !pane.running) return;
-        if (Number(pane.startedAt) !== startedAt) return;
-        if (pane.agentSession?.agent === 'opencode' && cleanResumeId(pane.agentSession)) return;
-        const id = cleanResumeId(found?.resumeSession);
-        if (!id || this.claimedSessionIds().has(id)) return;
-        pane.agentSession = {
-          agent: 'opencode',
-          id,
-          path: null,
-          source: 'opencode:session-list',
-          updatedAt: Date.now(),
-        };
-        pane.resumeSession = null;
-        this._schedulePersist();
-        this._emitPane(pane);
-      })
-      .catch(() => {})
-      .finally(() => {
-        pane.openCodeSessionCheckInFlight = false;
-      });
+    maybeTrackOpenCodeSession(this, pane);
   }
 
   _maybeTrackClaudeForkSession(pane) {
-    if (!pane || pane.deleted || !pane.running) return;
-    if (pane.requestedAdapterId !== 'claude' && pane.identity?.agentId !== 'claude') return;
-    const baseId = String(pane.forkClaudeBaseId || '');
-    if (!baseId || cleanResumeId(pane.agentSession)) return;
-    const startedAt = Number(pane.startedAt) || 0;
-    if (!startedAt) return;
-    const now = Date.now();
-    const attempts = Number(pane.claudeForkAttempts) || 0;
-    if (attempts >= SESSION_TRACK_MAX_ATTEMPTS) return;
-    if (now - (Number(pane.lastClaudeForkCheck) || 0) < sessionTrackDelay(attempts)) return;
-    pane.lastClaudeForkCheck = now;
-    pane.claudeForkAttempts = attempts + 1;
-    try {
-      const claimed = new Set();
-      for (const other of this.panes.values()) {
-        if (other === pane || other.deleted) continue;
-        const id = cleanResumeId(other.agentSession);
-        if (id) claimed.add(id);
-      }
-      const sessions = readClaudeSessions(pane.cwd, this.env, { limit: 30, sinceMs: startedAt - 15000 })
-        .filter((session) => session.sessionId !== baseId && !claimed.has(session.sessionId))
-        .filter((session) => Number(session.createdAt) >= startedAt - 15000);
-      if (!sessions.length) return;
-      sessions.sort(
-        (a, b) =>
-          Math.abs((Number(a.createdAt) || Number(a.updatedAt) || 0) - startedAt) -
-          Math.abs((Number(b.createdAt) || Number(b.updatedAt) || 0) - startedAt),
-      );
-      const candidate = sessions[0];
-      const id = cleanResumeId({ id: candidate.sessionId });
-      if (!id) return;
-      pane.claudeSessionId = id;
-      pane.agentSession = {
-        agent: 'claude',
-        id,
-        path: candidate.path || null,
-        source: 'claude:fork',
-        updatedAt: now,
-      };
-      pane.resumeSession = {
-        agent: 'claude',
-        id,
-        path: candidate.path || null,
-        source: 'claude:fork',
-        fork: false,
-        updatedAt: now,
-      };
-      pane.forkClaudeBaseId = '';
-      this._schedulePersist();
-      this._emitPane(pane);
-    } catch {
-      // Retry on a later evaluation tick.
-    }
+    maybeTrackClaudeForkSession(this, pane, { maxAttempts: SESSION_TRACK_MAX_ATTEMPTS, delay: sessionTrackDelay });
   }
 
   _maybeTrackCodexSession(pane) {
@@ -1914,6 +1818,14 @@ export class PaneManager extends EventEmitter {
     if (!launchCommand && !adapter && pane.initialCommand) launchCommand = pane.initialCommand;
     if (!adapter && pane.remote) launchCommand = describeRemoteTarget(pane.remote);
     pane.launchCommand = launchCommand || null;
+    this._initAsciinemaRecorder(pane);
+    if (pane.asciinema) {
+      try {
+        pane.asciinema.setMeta({ command: pane.launchCommand || '', title: pane.terminalTitle || pane.title || '' });
+      } catch {
+        // ignore
+      }
+    }
     const spec = this._spawnSpecForPane(pane, adapter, launchCommand);
     const term = this._createHeadlessTerminal(pane.cols, pane.rows);
     let proc = null;
@@ -2103,6 +2015,72 @@ export class PaneManager extends EventEmitter {
     return this.shellIntegrationInfo;
   }
 
+  _initAsciinemaRecorder(pane, { reset = false } = {}) {
+    if (!pane || pane.deleted) return null;
+    if (pane.asciinema && !reset) return pane.asciinema;
+    if (pane.asciinema && typeof pane.asciinema.close === 'function') {
+      try {
+        pane.asciinema.close();
+      } catch {
+        // ignore recorder close errors
+      }
+    }
+    pane.asciinema = createAsciinemaRecorder({
+      cols: pane.cols || DEFAULT_COLS,
+      rows: pane.rows || DEFAULT_ROWS,
+      startedAtMs: Date.now(),
+      command: pane.launchCommand || '',
+      title: pane.terminalTitle || pane.title || '',
+      maxBytes: this.castMaxBytes,
+      maxFrames: this.castMaxFrames,
+    });
+    return pane.asciinema;
+  }
+
+  _recordAsciinemaOutput(pane, data) {
+    if (!pane || pane.deleted || typeof data !== 'string' || !data) return;
+    const recorder = this._initAsciinemaRecorder(pane);
+    if (!recorder) return;
+    try {
+      recorder.setMeta({
+        command: pane.launchCommand || '',
+        title: pane.terminalTitle || pane.title || '',
+      });
+      recorder.recordOutput(data, Date.now());
+    } catch {
+      // Recording must never break PTY output flow.
+    }
+  }
+
+  exportAsciicast(paneId) {
+    const pane = this.panes.get(paneId);
+    if (!pane) return null;
+    const recorder = pane.asciinema || this._initAsciinemaRecorder(pane);
+    if (recorder) {
+      try {
+        recorder.setMeta({
+          command: pane.launchCommand || '',
+          title: pane.terminalTitle || pane.title || '',
+        });
+        recorder.resize(pane.cols || DEFAULT_COLS, pane.rows || DEFAULT_ROWS);
+      } catch {
+        // ignore metadata sync errors
+      }
+    }
+    const snapshot = recorder && typeof recorder.snapshot === 'function'
+      ? recorder.snapshot()
+      : { frames: [], width: pane.cols || DEFAULT_COLS, height: pane.rows || DEFAULT_ROWS, startedAtMs: Date.now() };
+    return {
+      pane: this._buildMeta(pane),
+      recording: {
+        ...snapshot,
+        width: snapshot.width || pane.cols || DEFAULT_COLS,
+        height: snapshot.height || pane.rows || DEFAULT_ROWS,
+        command: snapshot.command || pane.launchCommand || '',
+        title: snapshot.title || pane.terminalTitle || pane.title || '',
+      },
+    };
+  }
   _spawnSpecForPane(pane, adapter, launchCommand) {
     if (pane.remote && !adapter) {
       return buildRemoteSpawnSpec(pane.remote, { env: this.env });
@@ -2281,6 +2259,7 @@ export class PaneManager extends EventEmitter {
     } else {
       this._enqueueHeadlessOps(pane, pane.commandScanner.push(displayData));
     }
+    this._recordAsciinemaOutput(pane, displayData);
     this.emit('output', { paneId: pane.id, data: displayData, seq });
     this._scheduleEval(pane, this.evalDebounceMs);
   }
@@ -2526,6 +2505,11 @@ export class PaneManager extends EventEmitter {
     } catch {
       // ignore
     }
+    try {
+      pane.asciinema?.resize?.(nextCols, nextRows);
+    } catch {
+      // ignore
+    }
     this._emitPane(pane);
     this._scheduleEval(pane, 30);
     return this._buildMeta(pane);
@@ -2575,6 +2559,11 @@ export class PaneManager extends EventEmitter {
     this._resetHeadless(pane);
     this._resetCommandMarks(pane);
     this._rememberPaneProcessTree(pane);
+    try {
+      pane.asciinema?.close?.();
+    } catch {
+      // ignore
+    }
     const oldProc = pane.proc;
     pane.proc = null;
     pane.running = false;
@@ -2598,6 +2587,7 @@ export class PaneManager extends EventEmitter {
     pane.restartSeq = Number.isFinite(pane.seq) ? pane.seq : 0;
     pane.replay = [];
     pane.replayChars = 0;
+    this._initAsciinemaRecorder(pane, { reset: true });
     pane.screen = '';
     pane.terminalTitle = '';
     pane.progress = '';
@@ -2656,6 +2646,11 @@ export class PaneManager extends EventEmitter {
     pane.deleted = true;
     if (!keepHistory) this._removePaneHistory(pane.id);
     this._rememberPaneProcessTree(pane);
+    try {
+      pane.asciinema?.close?.();
+    } catch {
+      // ignore
+    }
     this._clearTimers(pane);
     this._resetHeadless(pane);
     this._resetCommandMarks(pane);
@@ -3556,6 +3551,7 @@ export class PaneManager extends EventEmitter {
 
   _onExit(pane, event, proc) {
     this._rememberPaneProcessTree(pane);
+    this._restoreMcpInjection(pane);
     pane.proc = null;
     this._releaseExitedPty(proc);
     pane.running = false;
@@ -3648,6 +3644,8 @@ export class PaneManager extends EventEmitter {
           }
         : null,
       manualAgentId: pane.agentOverride || null,
+      role: pane.role || null,
+      modelHint: pane.modelHint || null,
       status: pane.status,
       statusSource: pane.statusSource,
       statusRule: pane.statusRule,

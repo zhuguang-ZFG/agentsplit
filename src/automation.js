@@ -1,0 +1,998 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { normalizeNotificationPayload } from './notification.js';
+import { resolveProjectScript } from './project-scripts.js';
+import { assertSafeVerifyCommand } from './capabilities/verify.js';
+import { budgetExceededMessage } from './project-budgets.js';
+import {
+  ACTION_TYPES,
+  automationError,
+  createAutomationStore,
+  eventKey,
+  eventMatchesRule,
+  nextCronOccurrence,
+  normalizeEvent,
+  normalizeRuleInput,
+  requireAbsolutePath,
+} from './automation-store.js';
+
+export const AUTOMATION_DEFAULT_TICK_MS = 15000;
+export const AUTOMATION_DEFAULT_TASK_POLL_MS = 2000;
+export const AUTOMATION_DEFAULT_PR_POLL_MS = 60000;
+export const AUTOMATION_DEFAULT_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
+export const AUTOMATION_DEFAULT_FILE_DEBOUNCE_MS = 250;
+
+const IGNORED_SEGMENTS = new Set([
+  'node_modules', '.git', 'dist', 'release', 'build', '.cache', '.next',
+  'coverage', 'target', 'venv', '.venv', '__pycache__', '.workbuddy-ai', '.workbuddy', 'tmp',
+]);
+const CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const FORBIDDEN_SCRIPT_PATTERNS = [
+  /(?:^|[\s;&|])rm\s+(?:-[a-zA-Z]+\s+)*\/(?:\s|$|[;&|])/,
+  /\bgit\s+(?:push|reset\s+--hard|clean\s+-[a-z]*[fd])/i,
+  /\b(?:mkfs|diskpart|bcdedit|shutdown|reboot|poweroff|halt)\b/i,
+  /\bformat\s+[A-Za-z]:/i,
+  /\bdd\s+if=/i,
+  /curl\b[^|]*\|\s*(?:sh|bash|zsh|powershell|pwsh)/i,
+  /:\(\)\s*\{/,
+  /\b(?:del|erase)\s+\/[a-z]*[fsq]/i,
+  /\brd\s+\/[a-z]*s/i,
+  /\bRemove-Item\b[^\n]*-(?:Recurse|Force)/i,
+];
+
+function positiveInt(value, fallback, min, max) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(number)));
+}
+
+function comparablePath(value) {
+  const resolved = path.resolve(String(value)).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function insideRoot(root, target) {
+  const base = comparablePath(root);
+  const value = comparablePath(target);
+  return value === base || value.startsWith(`${base}${path.sep}`);
+}
+
+function summarizeResult(result) {
+  if (result === undefined || result === null) return null;
+  if (typeof result !== 'object') return { value: String(result).slice(0, 200) };
+  const summary = {};
+  for (const key of ['id', 'taskId', 'ok', 'exitCode', 'timedOut', 'durationMs', 'status', 'sent', 'deliveries', 'warning']) {
+    const value = result[key];
+    if (value === undefined) continue;
+    if (typeof value === 'string') summary[key] = value.slice(0, 500);
+    else if (Array.isArray(value)) summary[key] = value.slice(0, 10).map((item) => (typeof item === 'string' ? item.slice(0, 100) : item));
+    else summary[key] = value;
+  }
+  return Object.keys(summary).length ? summary : { ok: true };
+}
+
+export function describeEventSources({ taskWatch = false, fileWatch = false, prWatch = false } = {}) {
+  return [
+    {
+      type: 'task.completed',
+      label: '任务完成',
+      automatic: taskWatch,
+      mode: taskWatch ? 'watch' : 'explicit',
+      reason: taskWatch
+        ? '内置轮询 task-board.json，检测任务状态迁移到 done'
+        : '未启用任务看板轮询；仅接受显式 ingestEvent',
+    },
+    {
+      type: 'project.file.changed',
+      label: '工程文件变更',
+      automatic: fileWatch,
+      mode: fileWatch ? 'watch' : 'explicit',
+      reason: fileWatch
+        ? '内置 fs.watch 监听规则引用的工程目录，忽略 node_modules/.git 等噪声目录'
+        : '未启用文件监听；仅接受显式 ingestEvent',
+    },
+    {
+      type: 'pr.updated',
+      label: 'PR 更新',
+      automatic: prWatch,
+      mode: prWatch ? 'poll' : 'explicit',
+      reason: prWatch
+        ? '内置轮询注入的 listPullRequests 回调'
+        : '未提供 listPullRequests 回调；仅接受显式 ingestEvent',
+    },
+  ];
+}
+
+/**
+ * Create and (by default) start the local automation service.
+ *
+ * Rules are user-authored. The scheduler, task-board watcher and file watcher
+ * start automatically with safe defaults; no environment toggle is required.
+ * Event sources the host cannot observe are reported as explicit-only.
+ */
+export async function createAutomationService(options = {}) {
+  const {
+    configDir,
+    allowedProjectRoots = [],
+    callbacks = {},
+    env = process.env,
+    log = console,
+    now: clock,
+    autoStart = true,
+    tickMs = AUTOMATION_DEFAULT_TICK_MS,
+    taskPollMs = AUTOMATION_DEFAULT_TASK_POLL_MS,
+    prPollMs = AUTOMATION_DEFAULT_PR_POLL_MS,
+    fileWatch = true,
+    taskWatch = true,
+    prWatch = true,
+    fileWatchDebounceMs = AUTOMATION_DEFAULT_FILE_DEBOUNCE_MS,
+    claimTimeoutMs = AUTOMATION_DEFAULT_CLAIM_TIMEOUT_MS,
+    ruleLimit,
+    runLimit,
+    deliveryLimit,
+    setIntervalFn = setInterval,
+    clearIntervalFn = clearInterval,
+  } = options;
+
+  if (!configDir || typeof configDir !== 'string') {
+    throw automationError(500, 'createAutomationService 需要 configDir', 'AUTOMATION_CONFIG');
+  }
+  if (typeof setIntervalFn !== 'function' || typeof clearIntervalFn !== 'function') {
+    throw automationError(500, '定时器实现无效', 'AUTOMATION_CONFIG');
+  }
+  const now = typeof clock === 'function' ? clock : () => new Date();
+  const cbs = callbacks && typeof callbacks === 'object' ? callbacks : {};
+  const roots = [];
+  const rootKeys = new Set();
+  for (const item of Array.isArray(allowedProjectRoots) ? allowedProjectRoots : []) {
+    const root = path.resolve(requireAbsolutePath(item, 'allowedProjectRoots'));
+    const key = process.platform === 'win32' ? root.toLowerCase() : root;
+    if (rootKeys.has(key)) continue;
+    rootKeys.add(key);
+    roots.push(root);
+  }
+
+  const intervalMs = positiveInt(tickMs, AUTOMATION_DEFAULT_TICK_MS, 1000, 3600000);
+  const taskIntervalMs = positiveInt(taskPollMs, AUTOMATION_DEFAULT_TASK_POLL_MS, 500, 600000);
+  const prIntervalMs = positiveInt(prPollMs, AUTOMATION_DEFAULT_PR_POLL_MS, 5000, 3600000);
+  const debounceMs = positiveInt(fileWatchDebounceMs, AUTOMATION_DEFAULT_FILE_DEBOUNCE_MS, 50, 5000);
+  const staleMs = positiveInt(claimTimeoutMs, AUTOMATION_DEFAULT_CLAIM_TIMEOUT_MS, 1000, 86400000);
+
+  const store = createAutomationStore({ configDir, ruleLimit, runLimit, deliveryLimit });
+
+  let running = false;
+  let startedAt = '';
+  let lastTickAt = '';
+  let schedulerTimer = null;
+  let taskTimer = null;
+  let prTimer = null;
+  let taskPrimed = false;
+  let prPrimed = false;
+  let taskPriming = null;
+  let prPriming = null;
+  let taskBaseline = new Map();
+  let prBaseline = new Map();
+  let cachedRules = [];
+  const activeRules = new Map();
+  const fileWatchers = new Map();
+
+  function resolveNow(value) {
+    if (value === undefined || value === null) return now();
+    const date = value instanceof Date ? new Date(value.getTime()) : new Date(value);
+    if (Number.isNaN(date.getTime())) throw automationError(400, 'now 不是有效时间', 'AUTOMATION_INVALID_TIME');
+    return date;
+  }
+
+  function warn(message, error) {
+    const detail = error?.message || error || '';
+    try {
+      log?.warn?.(`[agentsplit] 自动化：${message}${detail ? `：${detail}` : ''}`);
+    } catch {
+      // logging must never break automation
+    }
+  }
+
+  function requireCallback(name, action) {
+    const fn = cbs[name];
+    if (typeof fn !== 'function') {
+      throw automationError(503, `未配置 ${name} 回调，动作 ${action} 已拒绝`, 'AUTOMATION_ACTION_UNAVAILABLE', { callback: name, action });
+    }
+    return fn;
+  }
+
+  function assertDeclaredScope(projectPath, label) {
+    const target = requireAbsolutePath(projectPath, label);
+    if (roots.length && !roots.some((root) => insideRoot(root, target))) {
+      throw automationError(403, `${label} 超出允许的工程根目录`, 'AUTOMATION_PATH_OUT_OF_SCOPE', { projectPath: target, roots });
+    }
+    return target;
+  }
+
+  async function assertRuntimeScope(projectPath, label) {
+    const declared = requireAbsolutePath(projectPath, label);
+    if (!roots.length) {
+      throw automationError(403, '未配置 allowedProjectRoots，派发/脚本动作已拒绝', 'AUTOMATION_SCOPE_REQUIRED');
+    }
+    let real;
+    try {
+      real = await fsp.realpath(declared);
+    } catch {
+      throw automationError(400, `工程目录不存在：${declared}`, 'AUTOMATION_PROJECT_NOT_FOUND', { projectPath: declared });
+    }
+    const stat = await fsp.stat(real).catch(() => null);
+    if (!stat?.isDirectory()) {
+      throw automationError(400, `不是目录：${declared}`, 'AUTOMATION_PROJECT_NOT_FOUND', { projectPath: declared });
+    }
+    for (const root of roots) {
+      let realRoot;
+      try {
+        realRoot = await fsp.realpath(root);
+      } catch {
+        continue;
+      }
+      if (insideRoot(realRoot, real)) return real;
+    }
+    throw automationError(403, `工程路径超出允许范围：${declared}`, 'AUTOMATION_PATH_OUT_OF_SCOPE', { projectPath: declared, roots });
+  }
+
+  function assertAutomationCommand(command, label) {
+    const value = String(command || '').trim();
+    if (!value) return;
+    if (value.length > 4000 || CONTROL_RE.test(value)) {
+      throw automationError(403, `${label} 包含非法控制字符或长度超限`, 'AUTOMATION_COMMAND_FORBIDDEN', { command: value.slice(0, 200) });
+    }
+    for (const pattern of FORBIDDEN_SCRIPT_PATTERNS) {
+      if (pattern.test(value)) {
+        throw automationError(403, `${label} 包含不允许的破坏性操作`, 'AUTOMATION_COMMAND_FORBIDDEN', { command: value.slice(0, 200) });
+      }
+    }
+  }
+
+  async function executeNotify(action, context) {
+    const notify = requireCallback('notify', action.type);
+    const payload = normalizeNotificationPayload({
+      title: action.title || context.rule.name,
+      body: action.body,
+      silent: action.silent,
+    });
+    return notify({
+      ...payload,
+      ruleId: context.ruleId,
+      ruleName: context.rule.name,
+      event: context.event,
+    });
+  }
+
+  async function executeCreateTask(action, context) {
+    const createTask = requireCallback('createTask', action.type);
+    const projectPath = action.projectPath ? assertDeclaredScope(action.projectPath, 'actions.projectPath') : '';
+    return createTask({
+      title: action.title,
+      description: action.description,
+      priority: action.priority,
+      projectPath,
+      source: 'automation',
+      ruleId: context.ruleId,
+      ruleName: context.rule.name,
+      event: context.event,
+    });
+  }
+
+  async function executeDispatchTask(action, context) {
+    const getTask = requireCallback('getTask', action.type);
+    const dispatchTask = requireCallback('dispatchTask', action.type);
+    const checkBudget = requireCallback('checkBudget', action.type);
+    const task = await getTask({ taskId: action.taskId });
+    if (!task || typeof task !== 'object') {
+      throw automationError(404, `任务不存在：${action.taskId}`, 'AUTOMATION_TASK_NOT_FOUND', { taskId: action.taskId });
+    }
+    if (task.status !== 'todo') {
+      throw automationError(409, `任务未处于待开工状态（${task.status || '未知'}）`, 'AUTOMATION_TASK_NOT_APPROVED', { taskId: action.taskId, status: task.status || '' });
+    }
+    if (task.dependenciesMet === false) {
+      throw automationError(409, `任务依赖尚未完成：${action.taskId}`, 'AUTOMATION_TASK_NOT_APPROVED', { taskId: action.taskId });
+    }
+    if (!task.projectPath) {
+      throw automationError(400, `任务缺少工程目录：${action.taskId}`, 'AUTOMATION_TASK_NOT_APPROVED', { taskId: action.taskId });
+    }
+    const projectPath = await assertRuntimeScope(task.projectPath, 'task.projectPath');
+    const budget = await checkBudget({ projectPath, env });
+    if (budget?.exceeded) {
+      throw automationError(409, budgetExceededMessage(budget), 'AUTOMATION_BUDGET_EXCEEDED', { budget });
+    }
+    return dispatchTask({
+      taskId: action.taskId,
+      prompt: action.prompt,
+      projectPath,
+      ruleId: context.ruleId,
+      ruleName: context.rule.name,
+      event: context.event,
+    });
+  }
+
+  async function executeRunScript(action, context) {
+    const runScript = requireCallback('runScript', action.type);
+    const projectPath = await assertRuntimeScope(action.projectPath, 'actions.projectPath');
+    let resolved;
+    try {
+      resolved = typeof cbs.resolveScript === 'function'
+        ? await cbs.resolveScript({ projectPath, script: action.script })
+        : await resolveProjectScript(projectPath, action.script);
+    } catch (error) {
+      if (error?.status || error?.code) throw error;
+      throw automationError(400, `脚本解析失败：${error?.message || error}`, 'AUTOMATION_SCRIPT_NOT_FOUND', { script: action.script });
+    }
+    const command = typeof resolved?.command === 'string' ? resolved.command.trim() : '';
+    if (!command) {
+      throw automationError(400, `脚本没有可执行命令：${action.script}`, 'AUTOMATION_SCRIPT_NOT_FOUND', { script: action.script });
+    }
+    try {
+      assertSafeVerifyCommand(command);
+    } catch (error) {
+      throw automationError(403, `脚本命令被拒绝：${error?.message || error}`, 'AUTOMATION_COMMAND_FORBIDDEN', { command: command.slice(0, 200) });
+    }
+    const body = typeof resolved?.script?.command === 'string' ? resolved.script.command : '';
+    assertAutomationCommand(body, '脚本内容');
+    return runScript({
+      projectPath,
+      script: action.script,
+      command,
+      body,
+      timeoutMs: action.timeoutMs,
+      ruleId: context.ruleId,
+      ruleName: context.rule.name,
+      event: context.event,
+    });
+  }
+
+  async function executeAction(action, context) {
+    if (action.type === 'notify') return executeNotify(action, context);
+    if (action.type === 'create_task') return executeCreateTask(action, context);
+    if (action.type === 'dispatch_task') return executeDispatchTask(action, context);
+    return executeRunScript(action, context);
+  }
+
+  async function audit(entry) {
+    const fn = cbs.audit;
+    if (typeof fn !== 'function') return;
+    try {
+      await fn(entry);
+    } catch (error) {
+      warn('审计写入失败', error);
+    }
+  }
+
+  function ruleInputFrom(record) {
+    return {
+      name: record.name,
+      description: record.description,
+      enabled: record.enabled,
+      trigger: record.trigger,
+      actions: record.actions,
+    };
+  }
+
+  async function runRuleInternal(ruleId, { trigger = 'manual', event, now: at } = {}) {
+    if (activeRules.has(ruleId)) {
+      return { ok: false, status: 'skipped', reason: 'already-running', run: null };
+    }
+    const atDate = resolveNow(at);
+    const atMs = atDate.getTime();
+    const task = (async () => {
+      const record = await store.getRule(ruleId);
+      if (!record) throw automationError(404, `自动化规则不存在：${ruleId}`, 'AUTOMATION_RULE_NOT_FOUND');
+      if (trigger !== 'manual' && record.enabled !== true) {
+        return { ok: false, status: 'skipped', reason: 'disabled', run: null };
+      }
+      let rule;
+      try {
+        rule = normalizeRuleInput(ruleInputFrom(record), { now: atMs });
+      } catch (error) {
+        await store.setRuleState(ruleId, {
+          enabled: false,
+          lastStatus: 'invalid',
+          lastError: error?.message || String(error),
+        }).catch((stateError) => warn(`禁用无效规则失败：${ruleId}`, stateError));
+        return { ok: false, status: 'invalid-rule', error: error?.message || String(error), run: null };
+      }
+      if (trigger === 'schedule' && rule.trigger.type !== 'schedule') {
+        return { ok: false, status: 'skipped', reason: 'trigger-mismatch', run: null };
+      }
+      if (trigger === 'event' && rule.trigger.type !== 'event') {
+        return { ok: false, status: 'skipped', reason: 'trigger-mismatch', run: null };
+      }
+      const run = {
+        id: `run_${crypto.randomUUID()}`,
+        ruleId,
+        ruleName: rule.name,
+        trigger,
+        eventType: event?.type || '',
+        eventKey: event ? eventKey(event) : '',
+        startedAt: atDate.toISOString(),
+        finishedAt: '',
+        durationMs: 0,
+        status: 'running',
+        error: '',
+        actions: [],
+      };
+      const actionResults = [];
+      let failure = null;
+      for (let index = 0; index < rule.actions.length; index += 1) {
+        const action = rule.actions[index];
+        try {
+          const result = await executeAction(action, { rule, ruleId, event });
+          actionResults.push({ type: action.type, status: 'ok', result: summarizeResult(result) });
+        } catch (error) {
+          const status = error?.code === 'AUTOMATION_BUDGET_EXCEEDED' ? 'skipped' : 'failed';
+          actionResults.push({
+            type: action.type,
+            status,
+            error: String(error?.message || error).slice(0, 1000),
+            code: error?.code || 'AUTOMATION_ACTION_FAILED',
+          });
+          failure = { error, status };
+          for (let rest = index + 1; rest < rule.actions.length; rest += 1) {
+            actionResults.push({ type: rule.actions[rest].type, status: 'skipped', error: '前序动作未成功' });
+          }
+          break;
+        }
+      }
+      const finishedAt = resolveNow();
+      run.finishedAt = finishedAt.toISOString();
+      run.durationMs = Math.max(0, finishedAt.getTime() - atMs);
+      run.actions = actionResults;
+      run.status = failure ? failure.status : 'ok';
+      run.error = failure?.error?.message ? String(failure.error.message).slice(0, 1000) : '';
+      let nextRunAt;
+      if (trigger === 'schedule' && rule.trigger.type === 'schedule') {
+        const next = nextCronOccurrence(rule.trigger.cron, atDate);
+        nextRunAt = next ? next.toISOString() : null;
+      }
+      try {
+        await store.recordRun(run, { nextRunAt });
+      } catch (error) {
+        warn(`运行记录写入失败：${ruleId}`, error);
+        run.warning = `运行已完成，但记录写入失败：${error?.message || error}`;
+      }
+      const projectPath = rule.trigger.filters?.projectPath
+        || rule.actions.find((action) => action.projectPath)?.projectPath
+        || '';
+      await audit({
+        actor: 'system',
+        method: 'AUTOMATION',
+        route: `automation:${trigger}`,
+        status: run.status === 'ok' ? 200 : run.status === 'skipped' ? 409 : 500,
+        result: run.status === 'ok' ? 'ok' : run.status === 'skipped' ? 'denied' : 'error',
+        project: projectPath || undefined,
+        target: `${rule.name} (${ruleId})`,
+        summary: `${rule.name} · ${run.status} · ${actionResults.map((item) => `${item.type}:${item.status}`).join(', ')}`,
+      });
+      return { ok: run.status === 'ok', status: run.status, run };
+    })();
+    activeRules.set(ruleId, task);
+    try {
+      return await task;
+    } finally {
+      activeRules.delete(ruleId);
+    }
+  }
+
+  async function tick(at) {
+    const atDate = resolveNow(at);
+    const atMs = atDate.getTime();
+    lastTickAt = atDate.toISOString();
+    const summary = { at: lastTickAt, ran: [], skipped: [], invalid: [], rescheduled: [] };
+    const rules = await store.listRules();
+    const due = [];
+    for (const record of rules) {
+      if (record.enabled !== true) continue;
+      let rule;
+      try {
+        rule = normalizeRuleInput(ruleInputFrom(record), { now: atMs });
+      } catch (error) {
+        await store.setRuleState(record.id, {
+          enabled: false,
+          lastStatus: 'invalid',
+          lastError: error?.message || String(error),
+        }).catch((stateError) => warn(`禁用无效规则失败：${record.id}`, stateError));
+        summary.invalid.push({ id: record.id, error: error?.message || String(error) });
+        continue;
+      }
+      if (rule.trigger.type !== 'schedule') continue;
+      const nextMs = Date.parse(record.nextRunAt || '');
+      if (!Number.isFinite(nextMs)) {
+        const next = nextCronOccurrence(rule.trigger.cron, atDate);
+        const nextRunAt = next ? next.toISOString() : null;
+        await store.setRuleState(record.id, { nextRunAt }).catch((stateError) => warn(`重排规则失败：${record.id}`, stateError));
+        summary.rescheduled.push({ id: record.id, nextRunAt });
+        continue;
+      }
+      if (nextMs <= atMs) due.push({ id: record.id, at: nextMs });
+    }
+    due.sort((left, right) => left.at - right.at || left.id.localeCompare(right.id));
+    for (const item of due) {
+      let outcome;
+      try {
+        outcome = await runRuleInternal(item.id, { trigger: 'schedule', now: atDate });
+      } catch (error) {
+        summary.skipped.push({ id: item.id, reason: error?.message || String(error) });
+        continue;
+      }
+      if (outcome.run) summary.ran.push(outcome.run);
+      else summary.skipped.push({ id: item.id, reason: outcome.reason || outcome.error || outcome.status });
+    }
+    return summary;
+  }
+
+  async function ingestEvent(rawEvent, { now: at } = {}) {
+    const event = normalizeEvent(rawEvent);
+    const atDate = resolveNow(at);
+    const atMs = atDate.getTime();
+    const key = eventKey(event);
+    const rules = await store.listRules();
+    const matched = rules.filter((rule) => rule.enabled === true && eventMatchesRule(rule, event));
+    const results = [];
+    for (const rule of matched) {
+      const deliveryKey = `${rule.id}|${event.type}|${key}`;
+      let claim;
+      try {
+        claim = await store.claimDelivery(deliveryKey, {
+          ruleId: rule.id,
+          eventType: event.type,
+          eventKey: key,
+          now: atMs,
+          claimTimeoutMs: staleMs,
+        });
+      } catch (error) {
+        results.push({ ruleId: rule.id, ruleName: rule.name, ok: false, status: 'failed', error: error?.message || String(error) });
+        continue;
+      }
+      if (!claim.claimed) {
+        results.push({ ruleId: rule.id, ruleName: rule.name, duplicate: true, reason: claim.reason, entry: claim.entry });
+        continue;
+      }
+      let outcome;
+      try {
+        outcome = await runRuleInternal(rule.id, { trigger: 'event', event, now: atDate });
+      } catch (error) {
+        await store.finishDelivery(deliveryKey, {
+          status: 'failed',
+          now: atMs,
+          error: error?.message || String(error),
+        }).catch((finishError) => warn('投递状态写入失败', finishError));
+        results.push({ ruleId: rule.id, ruleName: rule.name, ok: false, status: 'failed', error: error?.message || String(error) });
+        continue;
+      }
+      const status = outcome.run?.status === 'ok' ? 'done' : outcome.status === 'skipped' ? 'skipped' : 'failed';
+      const error = outcome.run?.error || outcome.error || outcome.reason || '';
+      await store.finishDelivery(deliveryKey, { status, now: atMs, error }).catch((finishError) => warn('投递状态写入失败', finishError));
+      results.push({ ruleId: rule.id, ruleName: rule.name, duplicate: false, ...outcome });
+    }
+    return {
+      event: {
+        type: event.type,
+        key,
+        taskId: event.taskId,
+        prNumber: event.prNumber,
+        path: event.path,
+        projectPath: event.projectPath,
+      },
+      matched: matched.length,
+      results,
+    };
+  }
+
+  function hasEventRule(type, rules = cachedRules) {
+    return rules.some((rule) => rule.enabled === true && rule.trigger?.type === 'event' && rule.trigger.event === type);
+  }
+
+  async function refreshRules() {
+    cachedRules = await store.listRules();
+    if (!running) return;
+    syncFileWatchers();
+    syncTaskWatcher();
+    syncPrWatcher();
+  }
+
+  async function createRule(input, { now: at } = {}) {
+    const rule = await store.createRule(input, { now: resolveNow(at).getTime() });
+    await refreshRules();
+    return rule;
+  }
+
+  async function updateRule(id, patch, { now: at } = {}) {
+    const rule = await store.updateRule(id, patch, { now: resolveNow(at).getTime() });
+    await refreshRules();
+    return rule;
+  }
+
+  async function deleteRule(id) {
+    const rule = await store.deleteRule(id);
+    await refreshRules();
+    return rule;
+  }
+
+  async function runRule(id, { now: at } = {}) {
+    return runRuleInternal(id, { trigger: 'manual', now: resolveNow(at) });
+  }
+
+  async function whenIdle() {
+    const pending = [...activeRules.values()];
+    if (!pending.length) return;
+    await Promise.allSettled(pending);
+  }
+
+  function stopTaskWatcher() {
+    if (taskTimer) {
+      clearIntervalFn(taskTimer);
+      taskTimer = null;
+    }
+    taskPrimed = false;
+    taskBaseline = new Map();
+  }
+
+  function stopPrWatcher() {
+    if (prTimer) {
+      clearIntervalFn(prTimer);
+      prTimer = null;
+    }
+    prPrimed = false;
+    prBaseline = new Map();
+  }
+
+  function stopFileWatchers() {
+    for (const [, entry] of fileWatchers) {
+      try {
+        entry.watcher.close();
+      } catch {
+        // watcher already closed
+      }
+      for (const timer of entry.pending.values()) clearTimeout(timer);
+    }
+    fileWatchers.clear();
+  }
+
+  function scheduleFileEvent(root, filename) {
+    const entry = fileWatchers.get(root);
+    if (!entry) return;
+    const relative = String(filename).replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!relative || relative.includes('\u0000')) return;
+    if (relative.split('/').some((segment) => IGNORED_SEGMENTS.has(segment))) return;
+    const existing = entry.pending.get(relative);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      entry.pending.delete(relative);
+      void emitFileEvent(root, relative);
+    }, debounceMs);
+    timer.unref?.();
+    entry.pending.set(relative, timer);
+  }
+
+  async function emitFileEvent(root, relative) {
+    if (!running || !hasEventRule('project.file.changed')) return;
+    const absolute = path.resolve(root, relative);
+    if (!insideRoot(root, absolute)) return;
+    let stat = null;
+    try {
+      stat = await fsp.stat(absolute);
+    } catch {
+      stat = null;
+    }
+    if (stat?.isDirectory()) return;
+    const event = {
+      type: 'project.file.changed',
+      projectPath: root,
+      path: relative,
+      changeType: stat ? 'change' : 'deleted',
+    };
+    if (stat) {
+      event.mtimeMs = stat.mtimeMs;
+      event.size = stat.size;
+    }
+    await ingestEvent(event).catch((error) => warn('文件变更事件处理失败', error));
+  }
+
+  function startFileWatcher(root) {
+    try {
+      const entry = { root, watcher: null, pending: new Map() };
+      entry.watcher = fs.watch(root, { recursive: true }, (_eventType, filename) => {
+        if (filename) scheduleFileEvent(root, String(filename));
+      });
+      entry.watcher.on('error', (error) => {
+        warn(`文件监听失败：${root}`, error);
+        try {
+          entry.watcher.close();
+        } catch {
+          // watcher already closed
+        }
+        fileWatchers.delete(root);
+      });
+      fileWatchers.set(root, entry);
+    } catch (error) {
+      warn(`无法监听工程目录：${root}`, error);
+    }
+  }
+
+  function syncFileWatchers() {
+    if (!running || !fileWatch) {
+      stopFileWatchers();
+      return;
+    }
+    const roots = new Set();
+    for (const rule of cachedRules) {
+      if (!rule || rule.enabled !== true) continue;
+      if (rule.trigger?.type !== 'event' || rule.trigger.event !== 'project.file.changed') continue;
+      if (rule.trigger.filters?.projectPath) roots.add(rule.trigger.filters.projectPath);
+      for (const action of Array.isArray(rule.actions) ? rule.actions : []) {
+        if (action?.projectPath) roots.add(action.projectPath);
+      }
+    }
+    for (const [root, entry] of fileWatchers) {
+      if (roots.has(root)) continue;
+      try {
+        entry.watcher.close();
+      } catch {
+        // watcher already closed
+      }
+      for (const timer of entry.pending.values()) clearTimeout(timer);
+      fileWatchers.delete(root);
+    }
+    for (const root of roots) {
+      if (!fileWatchers.has(root)) startFileWatcher(root);
+    }
+  }
+
+  async function pollTaskBoard() {
+    if (!running) return;
+    const file = path.join(configDir, 'task-board.json');
+    let text;
+    try {
+      text = await fsp.readFile(file, 'utf8');
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        taskBaseline = new Map();
+        taskPrimed = true;
+        return;
+      }
+      throw error;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return;
+    }
+    const tasks = Array.isArray(parsed?.tasks) ? parsed.tasks : [];
+    const next = new Map();
+    const completed = [];
+    for (const task of tasks) {
+      if (!task || typeof task.id !== 'string') continue;
+      next.set(task.id, task.status);
+      if (task.status === 'done' && taskBaseline.get(task.id) && taskBaseline.get(task.id) !== 'done') {
+        completed.push(task);
+      }
+    }
+    const wasPrimed = taskPrimed;
+    taskBaseline = next;
+    taskPrimed = true;
+    if (!wasPrimed) return;
+    for (const task of completed) {
+      const event = {
+        type: 'task.completed',
+        taskId: task.id,
+        payload: {
+          taskId: task.id,
+          title: typeof task.title === 'string' ? task.title.slice(0, 200) : '',
+          status: 'done',
+        },
+      };
+      if (typeof task.finishedAt === 'string' && task.finishedAt) event.finishedAt = task.finishedAt;
+      if (typeof task.projectPath === 'string' && task.projectPath) event.projectPath = task.projectPath;
+      await ingestEvent(event).catch((error) => warn(`任务完成事件处理失败：${task.id}`, error));
+    }
+  }
+
+  function primeTaskBoard() {
+    if (taskPriming) return taskPriming;
+    taskPriming = pollTaskBoard().finally(() => {
+      taskPriming = null;
+    });
+    return taskPriming;
+  }
+
+  function syncTaskWatcher() {
+    if (!running || !taskWatch || !hasEventRule('task.completed')) {
+      stopTaskWatcher();
+      return;
+    }
+    if (!taskPrimed && !taskPriming) void primeTaskBoard();
+    if (taskTimer) return;
+    taskTimer = setIntervalFn(() => {
+      pollTaskBoard().catch((error) => warn('任务看板轮询失败', error));
+    }, taskIntervalMs);
+    taskTimer.unref?.();
+  }
+
+  async function pollPullRequests() {
+    if (!running) return;
+    const listPullRequests = cbs.listPullRequests;
+    if (typeof listPullRequests !== 'function') return;
+    let result;
+    try {
+      result = await listPullRequests({ env, configDir });
+    } catch (error) {
+      warn('PR 轮询失败', error);
+      return;
+    }
+    const items = Array.isArray(result) ? result : Array.isArray(result?.prs) ? result.prs : [];
+    const next = new Map();
+    for (const item of items) {
+      const number = Number(item?.number);
+      if (!Number.isInteger(number) || number <= 0) continue;
+      const repo = String(item.repo || item.repository || '').slice(0, 200);
+      const projectPath = typeof item.projectPath === 'string' ? item.projectPath : '';
+      if (!repo && !projectPath) continue;
+      const key = `${projectPath || repo}:${number}`;
+      const headSha = String(item.headSha || '').slice(0, 100);
+      const updatedAt = String(item.updatedAt || item.updated_at || '').slice(0, 100);
+      const stamp = headSha || updatedAt || String(item.state || '').slice(0, 100);
+      next.set(key, { number, repo, projectPath, headSha, updatedAt, stamp });
+    }
+    const previous = prBaseline;
+    const wasPrimed = prPrimed;
+    const changes = [];
+    if (wasPrimed) {
+      for (const [key, entry] of next) {
+        const old = previous.get(key);
+        if (!old || old.stamp !== entry.stamp) changes.push(entry);
+      }
+    }
+    prBaseline = next;
+    prPrimed = true;
+    if (!wasPrimed) return;
+    for (const entry of changes) {
+      const event = { type: 'pr.updated', prNumber: entry.number };
+      if (entry.projectPath) event.projectPath = entry.projectPath;
+      if (entry.repo) event.repo = entry.repo;
+      if (entry.headSha) event.headSha = entry.headSha;
+      if (entry.updatedAt) event.updatedAt = entry.updatedAt;
+      await ingestEvent(event).catch((error) => warn(`PR 更新事件处理失败：#${entry.number}`, error));
+    }
+  }
+
+  function primePullRequests() {
+    if (prPriming) return prPriming;
+    prPriming = pollPullRequests().finally(() => {
+      prPriming = null;
+    });
+    return prPriming;
+  }
+
+  function syncPrWatcher() {
+    const enabled = running && prWatch && typeof cbs.listPullRequests === 'function' && hasEventRule('pr.updated');
+    if (!enabled) {
+      stopPrWatcher();
+      return;
+    }
+    if (!prPrimed && !prPriming) void primePullRequests();
+    if (prTimer) return;
+    prTimer = setIntervalFn(() => {
+      pollPullRequests().catch((error) => warn('PR 轮询失败', error));
+    }, prIntervalMs);
+    prTimer.unref?.();
+  }
+
+  async function start({ now: at, catchUp = true } = {}) {
+    if (running) return status();
+    const started = resolveNow(at);
+    running = true;
+    startedAt = started.toISOString();
+    try {
+      await store.recoverInflight({ now: started.getTime(), staleMs });
+    } catch (error) {
+      warn('恢复中断投递失败', error);
+    }
+    await refreshRules();
+    if (taskWatch && hasEventRule('task.completed')) await primeTaskBoard();
+    if (prWatch && typeof cbs.listPullRequests === 'function' && hasEventRule('pr.updated')) await primePullRequests();
+    syncFileWatchers();
+    syncTaskWatcher();
+    syncPrWatcher();
+    if (catchUp) {
+      try {
+        await tick(started);
+      } catch (error) {
+        warn('启动补跑失败', error);
+      }
+    }
+    schedulerTimer = setIntervalFn(() => {
+      tick().catch((error) => warn('定时调度失败', error));
+    }, intervalMs);
+    schedulerTimer.unref?.();
+    return status();
+  }
+
+  async function stop() {
+    running = false;
+    if (schedulerTimer) {
+      clearIntervalFn(schedulerTimer);
+      schedulerTimer = null;
+    }
+    stopTaskWatcher();
+    stopPrWatcher();
+    stopFileWatchers();
+    await Promise.allSettled([taskPriming, prPriming].filter(Boolean));
+    await whenIdle();
+    return status();
+  }
+
+  function listEventSources() {
+    return describeEventSources({
+      taskWatch: running && taskWatch && hasEventRule('task.completed'),
+      fileWatch: running && fileWatch && hasEventRule('project.file.changed'),
+      prWatch: running && prWatch && typeof cbs.listPullRequests === 'function' && hasEventRule('pr.updated'),
+    });
+  }
+
+  async function status() {
+    const data = await store.read();
+    const scheduleRules = data.rules.filter((rule) => rule.enabled === true && rule.trigger?.type === 'schedule' && rule.nextRunAt);
+    const nextRunAt = scheduleRules.map((rule) => rule.nextRunAt).sort()[0] || null;
+    const lastRunAt = data.rules.map((rule) => rule.lastRunAt).filter(Boolean).sort().at(-1) || null;
+    return {
+      running,
+      startedAt,
+      tickMs: intervalMs,
+      file: store.file,
+      configDir,
+      rules: data.rules.length,
+      enabled: data.rules.filter((rule) => rule.enabled === true).length,
+      activeRules: [...activeRules.keys()],
+      nextRunAt,
+      lastRunAt,
+      lastTickAt,
+      actionTypes: [...ACTION_TYPES],
+      eventSources: describeEventSources({
+        taskWatch: running && taskWatch && hasEventRule('task.completed', data.rules),
+        fileWatch: running && fileWatch && hasEventRule('project.file.changed', data.rules),
+        prWatch: running && prWatch && typeof cbs.listPullRequests === 'function' && hasEventRule('pr.updated', data.rules),
+      }),
+      watchers: {
+        scheduler: Boolean(schedulerTimer),
+        taskBoard: Boolean(taskTimer),
+        files: [...fileWatchers.keys()],
+        pullRequests: Boolean(prTimer),
+      },
+    };
+  }
+
+  const service = {
+    configDir,
+    file: store.file,
+    store,
+    start,
+    stop,
+    dispose: stop,
+    whenIdle,
+    tick,
+    runDue: tick,
+    listRules: (options) => store.listRules(options),
+    getRule: (id) => store.getRule(id),
+    createRule,
+    updateRule,
+    deleteRule,
+    runRule,
+    ingestEvent,
+    listRuns: (options) => store.listRuns(options),
+    listEventSources,
+    status,
+    get running() {
+      return running;
+    },
+  };
+
+  if (autoStart) await start();
+  return service;
+}

@@ -11,6 +11,72 @@ import { openWorktreeRisks } from './worktree-risks.js';
 import { openMergePreflight } from './merge-preflight.js';
 import { openAgentEffectiveness } from './agent-effectiveness.js';
 import { openCollaborationTemplates } from './collaboration-templates.js';
+import { getToken } from './api.js';
+import { commands as adapterCommands } from './features/adapters.js';
+import { commands as scheduleCommands } from './features/schedules.js';
+import { commands as inboxCommands } from './features/inbox-rules.js';
+import { commands as rootGroupCommands } from './features/root-groups.js';
+import { commands as mergeDeskCommands } from './features/merge-desk.js';
+import { commands as remoteFileCommands } from './features/remote-files.js';
+import { commands as teamSyncCommands } from './features/team-sync.js';
+import { commands as localeCommands } from './features/locale.js';
+import { commands as sessionRecallCommands } from './features/session-recall.js';
+import { commands as secretCommands } from './features/secrets.js';
+
+async function exportPaneCast(ctx) {
+  const c = typeof ctx === 'function' ? ctx() : ctx;
+  const paneId = c?.focusedPaneId || c?.getProjectPanes?.()?.[0]?.id || '';
+  if (!paneId) {
+    c?.showToast?.({ tone: 'warning', title: '没有可导出的窗格', text: '请先聚焦一个终端窗格。' });
+    return;
+  }
+  const pane = c?.getPanes?.()?.find((item) => item?.id === paneId) || null;
+  const headers = { Accept: 'application/x-asciicast,application/json;q=0.9' };
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  let response;
+  try {
+    response = await fetch(`/api/panes/${encodeURIComponent(paneId)}/export-cast`, {
+      method: 'GET',
+      headers,
+      cache: 'no-store',
+    });
+  } catch (err) {
+    c?.showToast?.({ tone: 'error', title: '导出 asciinema 失败', text: err?.message || '无法连接到本地服务' });
+    return;
+  }
+  if (!response.ok) {
+    let message = `请求失败 (${response.status})`;
+    try {
+      const data = await response.json();
+      if (data?.error) message = data.error;
+    } catch {
+      // ignore
+    }
+    c?.showToast?.({ tone: 'error', title: '导出 asciinema 失败', text: message });
+    return;
+  }
+  const blob = await response.blob();
+  const disposition = String(response.headers.get('content-disposition') || '');
+  const match = disposition.match(/filename\*=UTF-8''([^;]+)|filename="([^"]+)"/i);
+  const filename = decodeURIComponent(match?.[1] || match?.[2] || `${pane?.title || paneId}.cast`);
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  const truncated = response.headers.get('x-agentsplit-cast-truncated') === '1';
+  const frames = Number(response.headers.get('x-agentsplit-cast-frames') || 0);
+  c?.showToast?.({
+    tone: truncated ? 'warning' : 'success',
+    title: truncated ? '已导出 asciinema 录制（已截断旧帧）' : '已导出 asciinema 录制',
+    text: `${filename} · ${frames} 帧${truncated ? ' · 超出上限时已丢弃最早帧' : ''}`,
+    timeout: 4200,
+  });
+}
 
 // Shared by the workbench hub and the command palette. Group metadata keeps
 // the launcher categories and its single source of tools in sync.
@@ -20,6 +86,10 @@ export function workbenchCommands(context, attention) {
     {
       id: 'tasks', group: 'tasks', title: '任务看板…', keywords: 'task board kanban 任务 分工 依赖 验收',
       hint: '分配任务、关联窗格并跟踪验收', run: () => openTaskBoard(context()),
+    },
+    {
+      id: 'autonomy-goals', group: 'tasks', title: '自主目标与决策收件箱…', keywords: 'goal plan orchestrator autonomy decision 目标 自主 规划 决策 收件箱 无人值守',
+      hint: 'AI 无头规划目标、审批 DAG 计划并处理运行中的人工升级', run: () => window.AgentSplitAutonomy?.open(),
     },
     {
       id: 'collaboration-templates', group: 'tasks', title: '工程协作模板…', keywords: 'workflow template 工程级协作模板 分工 依赖 批量任务',
@@ -72,6 +142,37 @@ export function workbenchCommands(context, attention) {
     {
       id: 'merge-preflight', group: 'git', title: 'Worktree 合并预检…', keywords: 'git worktree merge preflight 分支 合并预检 冲突',
       hint: '选择来源与目标工作区，预演已提交变更的合并结果', run: () => openMergePreflight(context()),
+    },
+    {
+      id: 'export-cast', group: 'insight', title: '导出当前窗格 asciinema 录制 (.cast)…', keywords: 'asciinema cast 录制 导出 v2 terminal replay 终端',
+      hint: '导出当前窗格的标准 asciinema v2 录制，可用 asciinema play/上传回放', run: () => exportPaneCast(context),
+    },
+    ...adapterCommands(context),
+    ...scheduleCommands(context),
+    ...inboxCommands(context),
+    ...rootGroupCommands(context),
+    ...mergeDeskCommands(context),
+    ...remoteFileCommands(context),
+    ...teamSyncCommands(context),
+    ...localeCommands(context),
+    ...sessionRecallCommands(context),
+    ...secretCommands(context),
+    {
+      id: 'new-window',
+      group: 'insight',
+      title: '新建窗口',
+      keywords: 'window new multi desktop 窗口 新窗口 多窗口',
+      hint: '在桌面应用中打开一个共享同一本地服务的独立窗口',
+      run: async () => {
+        const ctx = context();
+        const open = window.agentsplitDesktop?.openNewWindow;
+        if (typeof open !== 'function') {
+          ctx.showToast?.({ tone: 'warning', title: '当前环境不支持多窗口', text: '请在 AgentSplit 桌面应用中使用窗口菜单或 Ctrl/Cmd+Shift+N' });
+          return;
+        }
+        try { await open(); }
+        catch (err) { ctx.showToast?.({ tone: 'error', title: '新建窗口失败', text: err?.message || '未知错误' }); }
+      },
     },
   ];
 }

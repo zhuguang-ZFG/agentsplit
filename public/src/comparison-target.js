@@ -2,7 +2,8 @@
 // terminal text alone must never turn a shell into an automatic Enter target.
 export function isAvailableAgent(pane) {
   const programIdle = pane?.programStatus?.state === 'idle' || pane?.programStatus?.state === 'done';
-  return Boolean(pane?.running && !pane.remote && !pane.inputLocked && !pane.delegatePending && pane.agent?.id &&
+  const remoteTrusted = !pane?.remote || (pane?.agent?.source === 'program-status' && programIdle);
+  return Boolean(pane?.running && remoteTrusted && !pane.inputLocked && !pane.delegatePending && pane.agent?.id &&
     pane.status === 'idle' && (pane.agent.source === 'process' || pane.agent.source === 'extension' ||
       (pane.agent.source === 'program-status' && programIdle)));
 }

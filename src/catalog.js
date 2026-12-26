@@ -425,6 +425,48 @@ function normalizeUpdateMeta(raw) {
   return null;
 }
 
+const STATUS_SOURCE_VALUES = new Set(['manifest', 'extension', 'program-status', 'none']);
+const MCP_INJECTION_VALUES = new Set(['mcp', 'cli-hint', 'merge', 'none']);
+const BUILTIN_MCP_MODE = Object.freeze({
+  claude: 'mcp',
+  codex: 'mcp',
+  opencode: 'mcp',
+  omp: 'cli-hint',
+  pi: 'merge',
+  embit: 'merge',
+});
+const BUILTIN_STATUS_SOURCE = Object.freeze({ pi: 'extension', omp: 'extension' });
+
+function cleanFlagToken(value, max = 120) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text || text.length > max || /[\r\n]/.test(text)) return '';
+  return /^-{0,2}[A-Za-z0-9]/.test(text) ? text : '';
+}
+
+/** agents.json `resume: { subcommand, idFlag, pathFlag, forkFlag }`. */
+function normalizeResumeSpec(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const spec = {
+    subcommand: cleanFlagToken(raw.subcommand),
+    idFlag: cleanFlagToken(raw.idFlag ?? raw.id_flag),
+    pathFlag: cleanFlagToken(raw.pathFlag ?? raw.path_flag),
+    forkFlag: cleanFlagToken(raw.forkFlag ?? raw.fork_flag),
+  };
+  return spec.subcommand || spec.idFlag || spec.pathFlag ? spec : null;
+}
+
+function normalizeLaunchSpec(raw, command) {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return {
+      launch: String(raw.command || command || '').trim(),
+      launchArgs: toStringArray(raw.args ?? raw.arguments)
+        .filter((arg) => arg.length <= 200 && !/[\r\n]/.test(arg))
+        .slice(0, 20),
+    };
+  }
+  return { launch: String(raw || command || '').trim(), launchArgs: [] };
+}
+
 export const SHELL_ADAPTER = Object.freeze({
   id: SHELL_ID,
   name: 'Shell',
@@ -449,9 +491,20 @@ function normalizeAdapter(raw, { builtin = false } = {}) {
   const packageHints = toStringArray(raw.packageHints);
   const titlePatterns = toStringArray(raw.titlePatterns);
   const outputPatterns = toStringArray(raw.outputPatterns);
-  const launch = String(raw.launch || command || '').trim();
+  const { launch, launchArgs } = normalizeLaunchSpec(raw.launch, command);
+  const declaredArgs = toStringArray(raw.launchArgs ?? raw.launch_args)
+    .filter((arg) => arg.length <= 200 && !/[\r\n]/.test(arg))
+    .slice(0, 20);
   const commandEnv = raw.commandEnv || raw.command_env ? String(raw.commandEnv || raw.command_env).trim() : null;
   const searchPaths = toStringArray(raw.searchPaths ?? raw.search_paths);
+  const manifest = raw.manifest ? String(raw.manifest) : null;
+  const resume = normalizeResumeSpec(raw.resume);
+  const rawStatus = raw.statusSource ?? raw.status_source;
+  const statusSource = STATUS_SOURCE_VALUES.has(rawStatus)
+    ? rawStatus
+    : BUILTIN_STATUS_SOURCE[id] || (manifest ? 'manifest' : 'program-status');
+  const rawInjection = raw.mcpInjection ?? raw.mcp_injection;
+  const mcpInjection = MCP_INJECTION_VALUES.has(rawInjection) ? rawInjection : BUILTIN_MCP_MODE[id] || 'none';
   const updateSource = raw.update ?? (builtin ? BUILTIN_UPDATE_META[id] : null);
   const update = normalizeUpdateMeta(updateSource);
   return {
@@ -460,9 +513,13 @@ function normalizeAdapter(raw, { builtin = false } = {}) {
     command,
     aliases,
     packageHints,
-    manifest: raw.manifest ? String(raw.manifest) : null,
+    manifest,
     manifestDef: null,
     launch,
+    launchArgs: launchArgs.length ? launchArgs : declaredArgs,
+    resume,
+    statusSource,
+    mcpInjection,
     glyph: String(raw.glyph || name.slice(0, 1) || '?').slice(0, 4),
     color: /^#[0-9a-fA-F]{3,8}$/.test(String(raw.color || '')) ? String(raw.color) : '#60a5fa',
     tagline: String(raw.tagline || raw.description || ''),
@@ -577,6 +634,10 @@ export function publicAdapter(adapter, extra = {}) {
     name: adapter.name,
     command: adapter.command,
     launch: adapter.launch,
+    launchArgs: Array.isArray(adapter.launchArgs) ? adapter.launchArgs : [],
+    resume: adapter.resume || null,
+    statusSource: adapter.statusSource || null,
+    mcpInjection: adapter.mcpInjection || null,
     aliases: adapter.aliases,
     manifest: adapter.manifest,
     glyph: adapter.glyph,

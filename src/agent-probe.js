@@ -6,6 +6,7 @@ import { readEmbitConfig } from './embit.js';
 import { readOpenCodeSessionModel } from './opencode-usage.js';
 import { hasAgentSplitExtension } from './omp-pi.js';
 import { isAvailableAgent } from '../public/src/comparison-target.js';
+import { adapterMcpInjection, adapterStatusSource, resumeSpecFor } from './agents/registry.js';
 
 // Mirrors of the launch/session sets in pane-manager.js and the MCP tools.
 // Kept explicit so a probe result explains exactly what each layer supports.
@@ -263,7 +264,10 @@ export function adapterCapabilities(adapter, { mcpConfig = null, extensionEnable
     detail = 'OPENCODE_CONFIG_CONTENT (mcp.servers.agentsplit) + --standalone';
   } else if (id === 'omp' && mcpConfig) {
     mode = 'cli-hint';
-    detail = '--append-system-prompt tools-hint.md (agentsplit-mcp CLI wrapper)';
+    detail = '--append-system-prompt tools-hint-<project>.md (agentsplit-mcp CLI wrapper)';
+  } else if ((id === 'pi' || id === 'embit') && mcpConfig?.merge?.[id]?.active) {
+    mode = 'merge';
+    detail = `临时合并 ${mcpConfig.merge[id].file || 'mcp.json'}`;
   }
 
   const delegatable = manifest || extension;
@@ -273,7 +277,11 @@ export function adapterCapabilities(adapter, { mcpConfig = null, extensionEnable
   return {
     installed,
     executable: adapter?.executablePath || null,
-    toolInjection: { mode, mcp: mode === 'mcp', cliHint: mode === 'cli-hint', detail },
+    toolInjection: { mode, mcp: mode === 'mcp', cliHint: mode === 'cli-hint', merge: mode === 'merge', detail },
+    mcpInjection: adapterMcpInjection(adapter, { mcpConfig }),
+    statusSource: adapterStatusSource(adapter),
+    launchArgs: Array.isArray(adapter?.launchArgs) ? adapter.launchArgs : [],
+    resume: resumeSpecFor(adapter),
     canSelfReport: mode !== 'none',
     statusDetection: { manifest, extension, programStatus: true },
     delegatable,
@@ -292,12 +300,14 @@ export function adapterCapabilities(adapter, { mcpConfig = null, extensionEnable
 export function describePaneDelegation(pane, capabilities = null) {
   if (!pane) return { ready: false, reason: 'missing' };
   if (!pane.running) return { ready: false, reason: 'not-running' };
-  if (pane.remote) return { ready: false, reason: 'remote' };
   if (pane.inputLocked) return { ready: false, reason: 'input-locked' };
   if (pane.delegatePending) return { ready: false, reason: 'delegate-pending' };
   if (!pane.agent?.id) return { ready: false, reason: 'not-an-agent' };
   const source = pane.agent.source || 'none';
   const programIdle = pane.programStatus?.state === 'idle' || pane.programStatus?.state === 'done';
+  // Remote panes are only trusted when the remote agent explicitly reports
+  // through the OSC 7501 pass-through protocol; title/process guesses stay blocked.
+  if (pane.remote && !(source === 'program-status' && programIdle)) return { ready: false, reason: 'remote' };
   const trusted = source === 'process' || source === 'extension' || (source === 'program-status' && programIdle);
   if (!trusted) {
     return {
