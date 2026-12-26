@@ -369,14 +369,48 @@
   }
 
   .row-glyph {
+    display: grid;
+    place-items: center;
     width: 26px;
     height: 26px;
     border: 1px solid color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 32%, transparent);
     border-radius: 8px;
-    background: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 16%, var(--surface));
-    color: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 82%, var(--text));
+    background: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 15%, var(--surface));
+    color: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 68%, var(--text));
     font-weight: 700;
     box-shadow: 0 4px 10px -6px color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 70%, transparent);
+  }
+
+  .row-glyph .agent-icon-svg,
+  .pane-glyph .agent-icon-svg,
+  .tool-card-glyph .agent-icon-svg,
+  .tool-glyph .agent-icon-svg,
+  .agent-badge-glyph .agent-icon-svg {
+    display: block;
+    flex: none;
+    width: 62%;
+    height: 62%;
+  }
+
+  .detail-agent-icon {
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    margin-right: 5px;
+    vertical-align: -5px;
+    border: 1px solid color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 30%, transparent);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 14%, var(--surface));
+    color: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 68%, var(--text));
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .detail-agent-icon .agent-icon-svg {
+    width: 62%;
+    height: 62%;
+    display: block;
   }
 
   .row-top {
@@ -833,12 +867,14 @@
   }
 
   .pane:not([data-terminal-theme-tone='light']) .pane-glyph {
+    display: grid;
+    place-items: center;
     width: 22px;
     height: 22px;
     border: 1px solid color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 34%, transparent);
     border-radius: 7px;
-    background: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 18%, var(--surface));
-    color: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 82%, var(--text));
+    background: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 16%, var(--surface));
+    color: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 68%, var(--text));
     font-weight: 700;
     box-shadow: 0 4px 10px -6px color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 70%, transparent);
   }
@@ -906,6 +942,25 @@
     border-color: color-mix(in srgb, var(--exited) 28%, transparent);
     background: color-mix(in srgb, var(--exited) 10%, var(--surface));
     color: var(--exited);
+  }
+
+  /* Light-tone panes keep their fixed paper chrome even in dark UI; make sure
+     the working status uses the dark-ink light-tone token (>= 4.5:1). */
+  .pane[data-terminal-theme-tone='light'] .status-pill.st-working {
+    color: var(--tone-light-working);
+  }
+
+  .pane[data-terminal-theme-tone='light'] .status-pill.st-blocked {
+    color: var(--tone-light-blocked);
+  }
+
+  .pane[data-terminal-theme-tone='light'] .status-pill.st-exited {
+    color: var(--tone-light-exited);
+  }
+
+  .pane-glyph .agent-icon-svg {
+    width: 66%;
+    height: 66%;
   }
 
   .pane:not([data-terminal-theme-tone='light']) .status-pill .status-dot {
@@ -1218,13 +1273,19 @@
     opacity: 0.55;
   }
 
+  .tool-glyph {
+    color: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 68%, var(--text));
+  }
+
   .tool-card-glyph {
+    display: grid;
+    place-items: center;
     width: 34px;
     height: 34px;
     border: 1px solid color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 34%, transparent);
     border-radius: 10px;
-    background: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 16%, var(--surface));
-    color: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 84%, var(--text));
+    background: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 15%, var(--surface));
+    color: color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 68%, var(--text));
     font-size: 14px;
     font-weight: 700;
     box-shadow: 0 6px 14px -8px color-mix(in srgb, var(--agent-color, var(--c-slate-400)) 70%, transparent);
@@ -1410,6 +1471,23 @@
     color: var(--text);
   }
 
+  .modal:has(> .settings-nav) .form-label {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 2px 10px;
+  }
+
+  .modal:has(> .settings-nav) .form-label > span:first-child {
+    white-space: nowrap;
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .modal:has(> .settings-nav) .form-label .hint {
+    flex: 1 1 220px;
+    text-align: left;
+  }
+
   .settings-check input {
     width: 16px;
     height: 16px;
@@ -1500,6 +1578,13 @@
     border: 1px solid color-mix(in srgb, var(--accent) 10%, var(--border));
     border-radius: var(--radius-md);
     background: color-mix(in srgb, var(--surface) 82%, var(--surface-2));
+  }
+
+  .agent-settings-row .tool-glyph .agent-icon-svg,
+  .agent-version-row .tool-glyph .agent-icon-svg,
+  .agent-manage-row .tool-glyph .agent-icon-svg {
+    width: 68%;
+    height: 68%;
   }
 
   /* ------------------------------------------------------------ palette & menus */
@@ -1655,6 +1740,27 @@
       var(--shadow-float),
       0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent),
       0 30px 80px -30px rgba(0, 0, 0, 0.85);
+  }
+}
+
+/* Compact pane headers: at 381-460px the full badge + 5 action buttons leave
+   almost no room for the pane title, so drop the redundant manual suffix. */
+@container (max-width: 460px) {
+  .pane-heading {
+    gap: 5px;
+  }
+
+  .pane .agent-badge {
+    max-width: 112px;
+    padding: 0 6px;
+  }
+
+  .pane .agent-badge.is-manual::after {
+    content: none;
+  }
+
+  .pane .pane-title {
+    flex: 1 1 auto;
   }
 }
 

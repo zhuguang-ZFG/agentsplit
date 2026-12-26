@@ -24,6 +24,7 @@ import {
   getToken,
 } from '/src/api.js';
 import { installErrorBoundary } from '/src/error-boundary.js';
+import { agentIconSvg } from '/src/agent-icons.js';
 import {
   joinDroppedPaths,
   findWrappedFileLinks,
@@ -698,11 +699,17 @@ function statusInfo(meta) {
   return { label: STATUS_TEXT[status], cls: `st-${status}`, hint };
 }
 
+function agentGlyphHtml(agent) {
+  const icon = agentIconSvg(agent);
+  return icon || esc(agent?.glyph || '•');
+}
+
 function paneVisual(meta) {
   if (meta.agent) {
-    return { glyph: meta.agent.glyph, color: meta.agent.color, name: meta.agent.name };
+    return { id: meta.agent.id || meta.agent.name, glyph: meta.agent.glyph, color: meta.agent.color, name: meta.agent.name };
   }
   return {
+    id: 'shell',
     glyph: state.shellAdapter?.glyph || '❯',
     color: state.shellAdapter?.color || '#94a3b8',
     name: state.shell?.label || 'Shell',
@@ -1697,7 +1704,7 @@ function renderProjectSessions() {
         const locCls = isPane ? (session.status === 'blocked' ? 'is-blocked' : '') : '';
         return `
           <button class="session-row ${isPane ? `st-${session.status}` : 'is-external'}" type="button" data-session-key="${esc(sessionKey(session))}" title="${esc(title)}">
-            <span class="row-glyph" style="--agent-color:${esc(agent.color || '#94a3b8')}">${esc(agent.glyph || '•')}</span>
+            <span class="row-glyph" style="--agent-color:${esc(agent.color || '#94a3b8')}">${agentGlyphHtml(agent)}</span>
             <span class="row-main">
               <span class="row-top">
                 <span class="row-name">${esc(agent.name || 'Agent')}</span>
@@ -1894,7 +1901,7 @@ function openExternalSessionModal(session) {
       <div class="manual-note">${esc(note)}</div>
       ${canResume ? '<div class="external-resume" id="external-resume-box" hidden></div>' : ''}
       <div class="detail-list">
-        <div class="detail-key">智能体</div><div class="detail-val">${esc(session.agent.glyph)} ${esc(session.agent.name)}</div>
+        <div class="detail-key">智能体</div><div class="detail-val"><span class="detail-agent-icon" style="--agent-color:${esc(session.agent.color || '#94a3b8')}">${agentGlyphHtml(session.agent)}</span> ${esc(session.agent.name)}</div>
         <div class="detail-key">位置</div><div class="detail-val">外部 · PID ${esc(session.pid)}${session.ppid ? `（PPID ${esc(session.ppid)}）` : ''}</div>
         <div class="detail-key">工作目录</div><div class="detail-val">${esc(session.cwd)}</div>
         <div class="detail-key">所在终端</div><div class="detail-val">${esc(session.terminalHint || '外部终端（未识别具体终端类型）')}</div>
@@ -2070,7 +2077,7 @@ function openSessionsDiagnosticsModal() {
                   .join(' · ');
                 return `
                   <button class="diag-session-row" type="button" data-diag-session="${esc(sessionKey(session))}">
-                    <span class="row-glyph" style="--agent-color:${esc(session.agent?.color || '#94a3b8')}">${esc(session.agent?.glyph || '•')}</span>
+                    <span class="row-glyph" style="--agent-color:${esc(session.agent?.color || '#94a3b8')}">${agentGlyphHtml(session.agent)}</span>
                     <span class="diag-session-main">
                       <strong>${esc(session.agent?.name || 'Agent')} · ${esc(location)}</strong>
                       <span>${esc(metaLine)}</span>
@@ -5561,7 +5568,7 @@ function updatePaneUI(paneId) {
   if (view.lastHeaderKey !== headerKey) {
     view.lastHeaderKey = headerKey;
     const badge = meta.agent
-      ? `<button class="agent-badge ${meta.agent.source === 'manual' ? 'is-manual' : ''}" type="button" data-pane-action="override" style="--badge-color:${esc(meta.agent.color)}" title="识别来源：${esc(sourceHint)}。点击可手动指定智能体"><span class="agent-badge-glyph" aria-hidden="true">${esc(meta.agent.glyph)}</span><span class="agent-badge-name">${esc(meta.agent.name)}</span></button>`
+      ? `<button class="agent-badge ${meta.agent.source === 'manual' ? 'is-manual' : ''}" type="button" data-pane-action="override" style="--badge-color:${esc(meta.agent.color)}" title="识别来源：${esc(sourceHint)}。点击可手动指定智能体"><span class="agent-badge-glyph" aria-hidden="true">${agentGlyphHtml(meta.agent)}</span><span class="agent-badge-name">${esc(meta.agent.name)}</span></button>`
       : `<button class="agent-badge is-shell" type="button" data-pane-action="override" title="当前未识别到 agent，点击可手动指定">${esc(meta.shell?.label || 'Shell')}</button>`;
     const commandGlyph = commandMark
       ? commandMark.running
@@ -5579,7 +5586,7 @@ function updatePaneUI(paneId) {
     view.headerEl.innerHTML = `
       <div class="pane-heading">
         <span class="pane-drag-handle" draggable="true" role="img" data-role="drag-handle" title="拖动到其他窗格交换位置" aria-label="拖动交换窗格位置"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="9" cy="6" r="1.7"></circle><circle cx="15" cy="6" r="1.7"></circle><circle cx="9" cy="12" r="1.7"></circle><circle cx="15" cy="12" r="1.7"></circle><circle cx="9" cy="18" r="1.7"></circle><circle cx="15" cy="18" r="1.7"></circle></svg></span>
-        <span class="pane-glyph" style="--agent-color:${esc(meta.agent ? visual.color : '#94a3b8')}">${esc(visual.glyph)}</span>
+        <span class="pane-glyph" style="--agent-color:${esc(meta.agent ? visual.color : '#94a3b8')}">${agentGlyphHtml(visual)}</span>
         <span class="pane-title" data-role="title" title="双击重命名 · ${esc(meta.cwd)}">${esc(meta.title)}</span>
         ${badge}
       </div>
@@ -5821,7 +5828,7 @@ function renderSidebar() {
         return `
           <div class="agent-row ${meta.agent ? `st-${meta.status}` : ''} ${active ? 'is-active' : ''} ${isMax ? 'is-maximized' : ''}" data-pane-id="${esc(meta.id)}">
             <button class="row-select" type="button" title="${esc(rowTitle)}"${active ? ' aria-current="true"' : ''}>
-              <span class="row-glyph" style="--agent-color:${esc(visual.color)}">${esc(visual.glyph)}</span>
+              <span class="row-glyph" style="--agent-color:${esc(visual.color)}">${agentGlyphHtml(visual)}</span>
               <span class="row-main">
                 <span class="row-top">
                   <span class="row-name">${esc(meta.agent ? meta.agent.name : 'Shell')}</span>
@@ -5868,7 +5875,7 @@ function renderSidebar() {
           .join('\n');
         return `
         <button class="tool-row" type="button" data-tool-id="${esc(tool.id)}" ${full ? 'disabled' : ''} title="${esc(tooltip)}">
-          <span class="tool-glyph" style="--agent-color:${esc(tool.color)}">${esc(tool.glyph)}</span>
+          <span class="tool-glyph" style="--agent-color:${esc(tool.color)}">${agentGlyphHtml(tool)}</span>
           <span class="tool-name">${esc(tool.name)}</span>
           <span class="tool-cmd ${updateAvailable ? 'has-update' : ''}">${esc(versionLabel || '—')}${updateAvailable ? ' ↑' : ''}</span>
           <span class="tool-plus">＋</span>
@@ -6127,7 +6134,7 @@ function openBroadcastModal() {
       return `
         <label class="broadcast-pane-row">
           <input type="checkbox" data-broadcast-pane="${esc(meta.id)}" ${selected.has(meta.id) ? 'checked' : ''} />
-          <span class="row-glyph" style="--agent-color:${esc(visual.color)}">${esc(visual.glyph)}</span>
+          <span class="row-glyph" style="--agent-color:${esc(visual.color)}">${agentGlyphHtml(visual)}</span>
           <span class="broadcast-pane-main">
             <span class="broadcast-pane-name">${esc(meta.title)} <span class="broadcast-pane-agent">· ${esc(name)}</span></span>
             <span class="broadcast-pane-cwd">${esc(meta.cwd || '')}</span>
@@ -8824,14 +8831,14 @@ function openOverrideModal(paneId) {
     : '当前未识别到 agent';
   const items = [
     `<button class="choose-item ${selected === null ? 'is-selected' : ''}" type="button" data-agent-id="">
-      <span class="row-glyph" style="--agent-color:#38bdf8">自</span>
+      <span class="row-glyph" style="--agent-color:#38bdf8">${agentGlyphHtml({ id: 'auto' })}</span>
       <span class="choose-item-main"><span class="choose-item-name">自动识别</span><span class="choose-item-sub">${esc(autoSub)}</span></span>
       <span class="choose-check">✓</span>
     </button>`,
     ...state.adapters.map(
       (adapter) => `
       <button class="choose-item ${selected === adapter.id ? 'is-selected' : ''}" type="button" data-agent-id="${esc(adapter.id)}">
-        <span class="row-glyph" style="--agent-color:${esc(adapter.color)}">${esc(adapter.glyph)}</span>
+        <span class="row-glyph" style="--agent-color:${esc(adapter.color)}">${agentGlyphHtml(adapter)}</span>
         <span class="choose-item-main"><span class="choose-item-name">${esc(adapter.name)} <span class="tool-card-cmd">${esc(adapter.command || '')}</span></span><span class="choose-item-sub">${esc(adapter.tagline || '')} · ${adapter.hasManifest ? '有状态规则' : '仅识别身份'}</span></span>
         <span class="choose-check">✓</span>
       </button>`,
@@ -14121,7 +14128,7 @@ function renderAgentVersionListHtml(data) {
       const checked = agent.versionCheckedAt ? formatLocalTimestamp(agent.versionCheckedAt) : '—';
       const pkg = update.package ? ` · ${update.package}` : '';
       return `<div class="agent-version-row ${update.updateAvailable ? 'has-update' : ''}">
-        <span class="tool-glyph" style="--agent-color:${esc(agent.color || '#94a3b8')}">${esc(agent.glyph || '•')}</span>
+        <span class="tool-glyph" style="--agent-color:${esc(agent.color || '#94a3b8')}">${agentGlyphHtml(agent)}</span>
         <div class="agent-version-main">
           <div class="agent-version-head">
             <strong>${esc(agent.name || agent.id)}</strong>
@@ -14182,7 +14189,7 @@ function renderManagedAgentRows(agents, busy) {
       const resourcesMeta = resources ? `<span>资源：${esc(resources)}</span>` : '';
       return `
         <div class="agent-manage-row">
-          <span class="tool-glyph" style="--agent-color:${esc(agent.color || '#94a3b8')}">${esc(agent.glyph || '•')}</span>
+          <span class="tool-glyph" style="--agent-color:${esc(agent.color || '#94a3b8')}">${agentGlyphHtml(agent)}</span>
           <div class="agent-manage-main">
             <div class="agent-manage-head">
               <strong>${esc(agent.name || agent.id)}</strong>
@@ -16585,7 +16592,7 @@ function openSettingsModal(options = {}) {
               .filter(Boolean)
               .join('\n');
             return `<div class="agent-settings-row" title="${esc(title)}">
-              <span class="tool-glyph" style="--agent-color:${esc(agent.color || '#94a3b8')}">${esc(agent.glyph || '•')}</span>
+              <span class="tool-glyph" style="--agent-color:${esc(agent.color || '#94a3b8')}">${agentGlyphHtml(agent)}</span>
               <span class="agent-settings-name">${esc(agent.name || agent.id)}</span>
               <span class="agent-settings-version">${esc(agent.version ? formatAgentVersion(agent.version) : '未知')}</span>
               <span class="agent-settings-source">${esc(agentSourceLabel(agent.source))}</span>
@@ -19846,7 +19853,7 @@ function openLaunchModal(preselectId, options = {}) {
     return `
       <div class="tool-card-wrap">
         <button class="tool-card ${tool.id === selectedTool ? 'is-selected' : ''}" type="button" data-tool-id="${esc(tool.id)}" style="--agent-color:${esc(tool.color)}" ${disabled ? 'disabled' : ''} title="${esc(tooltip)}">
-          <span class="tool-card-glyph">${esc(tool.glyph)}</span>
+          <span class="tool-card-glyph">${agentGlyphHtml(tool)}</span>
           <span class="tool-card-main">
             <span class="tool-card-title"><span>${esc(tool.name)}</span>${disabled ? '<span class="tool-card-tag is-missing">未安装</span>' : ''}</span>
             <span class="tool-card-cmd">${esc(cmd)}${versionLabel ? ` · ${esc(versionLabel)}` : ''}${status ? ` · ${esc(agentSourceLabel(status.source))}` : ''}</span>
