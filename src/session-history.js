@@ -83,19 +83,56 @@ async function readPiOmp(cwd, env, preview) {
     // A custom PI_CODING_AGENT_DIR can point both tools at the same files.
     if (roots.has(realRoot)) continue;
     roots.add(realRoot);
-    const files = [];
-    for (const entry of entries.slice(0, 80)) {
-      if (entry.isFile() && entry.name.endsWith('.jsonl')) files.push(path.join(realRoot, entry.name));
-      else if (entry.isDirectory()) {
-        try { const nested = await fs.readdir(path.join(realRoot, entry.name), { withFileTypes: true }); for (const child of nested.slice(0, 80)) if (child.isFile() && child.name.endsWith('.jsonl')) files.push(path.join(realRoot, entry.name, child.name)); } catch {}
+    const candidates = [];
+    for (const entry of entries.slice(0, 400)) {
+      const full = path.join(realRoot, entry.name);
+      if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+        candidates.push(full);
+      } else if (entry.isDirectory()) {
+        // OMP/Pi stores sessions in <sessions>/<project-dir>/<session>.jsonl.
+        // The sibling <session-id>/ sidecar directory holds subagent logs and
+        // must not be treated as a top-level session.
+        try {
+          const nested = await fs.readdir(full, { withFileTypes: true });
+          for (const child of nested) {
+            if (child.isFile() && child.name.endsWith('.jsonl')) candidates.push(path.join(full, child.name));
+          }
+        } catch {
+          // Unreadable project directory: skip it.
+        }
       }
-      if (files.length >= 80) break;
     }
-    for (const file of files.slice(0, 80)) {
-      let realFile, stat, content;
-      try { realFile = await fs.realpath(file); if (!sameOrChild(realRoot, realFile)) continue; stat = await fs.stat(realFile); if (!stat.isFile()) continue; const handle = await fs.open(realFile, 'r'); try { const b = Buffer.alloc(Math.min(stat.size, 256 * 1024)); const { bytesRead } = await handle.read(b, 0, b.length, 0); content = b.subarray(0, bytesRead).toString('utf8'); } finally { await handle.close(); } } catch { continue; }
+    const files = [];
+    for (const file of candidates.slice(0, 2000)) {
+      try {
+        const stat = await fs.stat(file);
+        if (stat.isFile()) files.push({ file, stat });
+      } catch {
+        // Session may disappear while scanning.
+      }
+    }
+    files.sort((a, b) => (Number(b.stat.mtimeMs) || 0) - (Number(a.stat.mtimeMs) || 0));
+    for (const { file, stat } of files.slice(0, 80)) {
+      let realFile, content;
+      try {
+        realFile = await fs.realpath(file);
+        if (!sameOrChild(realRoot, realFile)) continue;
+        const handle = await fs.open(realFile, 'r');
+        try {
+          const b = Buffer.alloc(Math.min(stat.size, 256 * 1024));
+          const { bytesRead } = await handle.read(b, 0, b.length, 0);
+          content = b.subarray(0, bytesRead).toString('utf8');
+        } finally {
+          await handle.close();
+        }
+      } catch {
+        continue;
+      }
       let rowCwd = '';
-      for (const line of content.split(/\r?\n/)) { try { const r = JSON.parse(line); rowCwd = r.cwd || r.payload?.cwd || r.session?.cwd || ''; } catch {} if (rowCwd) break; }
+      for (const line of content.split(/\r?\n/)) {
+        try { const r = JSON.parse(line); rowCwd = r.cwd || r.payload?.cwd || r.session?.cwd || ''; } catch {}
+        if (rowCwd) break;
+      }
       if (typeof rowCwd !== 'string' || !path.isAbsolute(rowCwd) || path.relative(cwd, rowCwd) !== '') continue;
       sessions.push({
         sessionId: path.basename(file, '.jsonl'), tool, path: realFile, cwd,

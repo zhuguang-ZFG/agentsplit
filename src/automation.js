@@ -24,6 +24,13 @@ export const AUTOMATION_DEFAULT_PR_POLL_MS = 60000;
 export const AUTOMATION_DEFAULT_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
 export const AUTOMATION_DEFAULT_FILE_DEBOUNCE_MS = 250;
 
+// A rule that is already running cannot start a second run. Event deliveries
+// that arrive meanwhile are held (the claim stays `running`, so duplicates keep
+// deduping) and retried with exponential backoff until the rule becomes idle.
+const EVENT_RETRY_BASE_MS = 1000;
+const EVENT_RETRY_MAX_MS = 30000;
+const EVENT_RETRY_ATTEMPTS = 10;
+
 const IGNORED_SEGMENTS = new Set([
   'node_modules', '.git', 'dist', 'release', 'build', '.cache', '.next',
   'coverage', 'target', 'venv', '.venv', '__pycache__', '.workbuddy-ai', '.workbuddy', 'tmp',
@@ -177,6 +184,8 @@ export async function createAutomationService(options = {}) {
   let cachedRules = [];
   const activeRules = new Map();
   const fileWatchers = new Map();
+  // deliveryKey -> { deliveryKey, ruleId, event, attempt, inflight, timer }
+  const pendingEventRetries = new Map();
 
   function resolveNow(value) {
     if (value === undefined || value === null) return now();
@@ -476,6 +485,108 @@ export async function createAutomationService(options = {}) {
       return await task;
     } finally {
       activeRules.delete(ruleId);
+      // Deliveries parked behind this rule can run now that it is idle.
+      releaseEventRetries(ruleId);
+    }
+  }
+
+  async function writeDeliveryStatus(deliveryKey, status, atMs, error = '') {
+    await store.finishDelivery(deliveryKey, { status, now: atMs, error })
+      .catch((finishError) => warn('投递状态写入失败', finishError));
+  }
+
+  async function settleEventDelivery(deliveryKey, outcome, atMs) {
+    const status = outcome.run?.status === 'ok' ? 'done' : outcome.status === 'skipped' ? 'skipped' : 'failed';
+    const error = outcome.run?.error || outcome.error || outcome.reason || '';
+    await writeDeliveryStatus(deliveryKey, status, atMs, error);
+    return status;
+  }
+
+  function eventRetryDelay(attempt) {
+    return Math.min(EVENT_RETRY_MAX_MS, EVENT_RETRY_BASE_MS * 2 ** Math.min(attempt, 5));
+  }
+
+  function queueEventRetry(deliveryKey, ruleId, event, attempt) {
+    const delayMs = eventRetryDelay(attempt);
+    const entry = { deliveryKey, ruleId, event, attempt, inflight: false, timer: null };
+    entry.timer = setTimeout(() => {
+      entry.timer = null;
+      void retryEventDelivery(deliveryKey);
+    }, delayMs);
+    entry.timer.unref?.();
+    pendingEventRetries.set(deliveryKey, entry);
+    return { attempt, delayMs, retryAt: new Date(resolveNow().getTime() + delayMs).toISOString() };
+  }
+
+  async function retryEventDelivery(deliveryKey) {
+    const entry = pendingEventRetries.get(deliveryKey);
+    if (!entry || entry.inflight) return;
+    entry.inflight = true;
+    try {
+      const atDate = resolveNow();
+      let outcome;
+      try {
+        outcome = await runRuleInternal(entry.ruleId, { trigger: 'event', event: entry.event, now: atDate });
+      } catch (error) {
+        pendingEventRetries.delete(deliveryKey);
+        await writeDeliveryStatus(deliveryKey, 'failed', atDate.getTime(), error?.message || String(error));
+        return;
+      }
+      if (outcome.reason === 'already-running') {
+        if (entry.cancelled) {
+          pendingEventRetries.delete(deliveryKey);
+          await writeDeliveryStatus(deliveryKey, 'interrupted', atDate.getTime(), entry.cancelReason);
+          return;
+        }
+        const attempt = entry.attempt + 1;
+        if (attempt >= EVENT_RETRY_ATTEMPTS) {
+          pendingEventRetries.delete(deliveryKey);
+          await writeDeliveryStatus(
+            deliveryKey,
+            'failed',
+            atDate.getTime(),
+            `规则持续运行中，事件在 ${attempt} 次重试后放弃`,
+          );
+          return;
+        }
+        queueEventRetry(deliveryKey, entry.ruleId, entry.event, attempt);
+        return;
+      }
+      pendingEventRetries.delete(deliveryKey);
+      await settleEventDelivery(deliveryKey, outcome, atDate.getTime());
+    } finally {
+      const current = pendingEventRetries.get(deliveryKey);
+      if (current) current.inflight = false;
+    }
+  }
+
+  function releaseEventRetries(ruleId) {
+    if (!pendingEventRetries.size) return;
+    for (const [key, entry] of pendingEventRetries) {
+      if (entry.ruleId !== ruleId || entry.inflight) continue;
+      if (entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+      }
+      void retryEventDelivery(key);
+    }
+  }
+
+  async function cancelEventRetries(reason) {
+    if (!pendingEventRetries.size) return;
+    const entries = [...pendingEventRetries];
+    pendingEventRetries.clear();
+    for (const [, entry] of entries) {
+      entry.cancelled = true;
+      entry.cancelReason = reason;
+      if (!entry.timer) continue;
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    for (const [key, entry] of entries) {
+      // An in-flight attempt settles its own delivery record.
+      if (entry.inflight) continue;
+      await writeDeliveryStatus(key, 'interrupted', resolveNow().getTime(), reason);
     }
   }
 
@@ -557,17 +668,28 @@ export async function createAutomationService(options = {}) {
       try {
         outcome = await runRuleInternal(rule.id, { trigger: 'event', event, now: atDate });
       } catch (error) {
-        await store.finishDelivery(deliveryKey, {
-          status: 'failed',
-          now: atMs,
-          error: error?.message || String(error),
-        }).catch((finishError) => warn('投递状态写入失败', finishError));
+        await writeDeliveryStatus(deliveryKey, 'failed', atMs, error?.message || String(error));
         results.push({ ruleId: rule.id, ruleName: rule.name, ok: false, status: 'failed', error: error?.message || String(error) });
         continue;
       }
-      const status = outcome.run?.status === 'ok' ? 'done' : outcome.status === 'skipped' ? 'skipped' : 'failed';
-      const error = outcome.run?.error || outcome.error || outcome.reason || '';
-      await store.finishDelivery(deliveryKey, { status, now: atMs, error }).catch((finishError) => warn('投递状态写入失败', finishError));
+      if (outcome.reason === 'already-running') {
+        // The rule is busy: keep the claim (dedupe) and retry until it is idle.
+        const queued = queueEventRetry(deliveryKey, rule.id, event, 0);
+        results.push({
+          ruleId: rule.id,
+          ruleName: rule.name,
+          duplicate: false,
+          ok: false,
+          status: 'queued',
+          reason: 'already-running',
+          queued: true,
+          attempt: queued.attempt,
+          retryAt: queued.retryAt,
+          run: null,
+        });
+        continue;
+      }
+      await settleEventDelivery(deliveryKey, outcome, atMs);
       results.push({ ruleId: rule.id, ruleName: rule.name, duplicate: false, ...outcome });
     }
     return {
@@ -923,6 +1045,7 @@ export async function createAutomationService(options = {}) {
     stopTaskWatcher();
     stopPrWatcher();
     stopFileWatchers();
+    await cancelEventRetries('自动化服务已停止，排队中的事件未执行');
     await Promise.allSettled([taskPriming, prPriming].filter(Boolean));
     await whenIdle();
     return status();
@@ -953,6 +1076,7 @@ export async function createAutomationService(options = {}) {
       nextRunAt,
       lastRunAt,
       lastTickAt,
+      pendingEvents: pendingEventRetries.size,
       actionTypes: [...ACTION_TYPES],
       eventSources: describeEventSources({
         taskWatch: running && taskWatch && hasEventRule('task.completed', data.rules),

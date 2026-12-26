@@ -7,6 +7,66 @@ const MAX_READ_BYTES = 512 * 1024;
 const MAX_WRITE_BYTES = 2 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 
+// Exit codes of the remote containment script. ssh forwards the remote shell
+// status, so these stay distinct from ssh's own 255 (connection failure) and
+// let the server answer with a precise error without echoing remote output.
+const REMOTE_EXIT = { root: 10, target: 11, outside: 12, type: 13, mkdir: 14, write: 15 };
+
+// Remote-side helpers. Every file operation canonicalizes the workspace root
+// and the requested path on the host, proves containment, and only then runs
+// on the canonical path, so a symlink inside the workspace cannot redirect a
+// request outside of it. `realpath -m` (GNU) resolves symlinks even when the
+// tail does not exist yet; BSD/macOS `realpath` only handles existing paths;
+// `readlink -f` is the next best. The last resort peels components down to an
+// existing ancestor and runs `pwd -P` there: symlinked directories resolve,
+// while a symlinked or dangling final file is rejected instead of followed.
+const REMOTE_CANON = `ag_canon() {
+  _p=$1
+  if command -v realpath >/dev/null 2>&1; then
+    _c=$(realpath -m -- "$_p" 2>/dev/null) && [ -n "$_c" ] && { printf '%s\\n' "$_c"; return 0; }
+    _c=$(realpath -- "$_p" 2>/dev/null) && [ -n "$_c" ] && { printf '%s\\n' "$_c"; return 0; }
+  fi
+  if command -v readlink >/dev/null 2>&1; then
+    _c=$(readlink -f -- "$_p" 2>/dev/null) && [ -n "$_c" ] && { printf '%s\\n' "$_c"; return 0; }
+  fi
+  _rest=
+  _hops=0
+  while :; do
+    if [ -e "$_p" ] || [ -L "$_p" ]; then
+      _c=$(cd -- "$_p" 2>/dev/null && pwd -P)
+      if [ -n "$_c" ]; then printf '%s%s\\n' "$_c" "$_rest"; return 0; fi
+      _hops=$((_hops + 1))
+      [ "$_hops" -le 32 ] || return 1
+      _d=\${_p%/*}
+      [ -n "$_d" ] || _d=/
+      if [ -L "$_p" ]; then
+        _t=$(readlink -- "$_p" 2>/dev/null) || return 1
+        case "$_t" in
+          /*) _p=$_t ;;
+          *) _p=$_d/$_t ;;
+        esac
+        continue
+      fi
+      _b=\${_p##*/}
+      _c=$(ag_canon "$_d") || return 1
+      [ "$_c" = / ] && _c=
+      printf '%s/%s%s\\n' "$_c" "$_b" "$_rest"
+      return 0
+    fi
+    _b=\${_p##*/}
+    _p=\${_p%/*}
+    [ -n "$_p" ] || _p=/
+    [ "$_b" = "$_p" ] && return 1
+    _rest="/$_b$_rest"
+  done
+}
+ag_inside() {
+  [ "$2" = "$1" ] && return 0
+  if [ "$1" = / ]; then case "$2" in /*) return 0 ;; *) return 1 ;; esac; fi
+  case "$2" in "$1"/*) return 0 ;; esac
+  return 1
+}`;
+
 function shellQuote(value) {
   return `'${String(value).replace(/'/g, "'\\''")}'`;
 }
@@ -24,6 +84,48 @@ function cleanRemotePath(value, { required = false, base = '' } = {}) {
   return path.posix.normalize(text);
 }
 
+/** The saved SSH workspace directory is the only root remote files may touch. */
+function workspaceRoot(workspace) {
+  const cwd = typeof workspace.remote?.cwd === 'string' ? workspace.remote.cwd.trim() : '';
+  if (!cwd) {
+    throw createProtocolError('REMOTE_WORKSPACE_ROOT_REQUIRED', '远程工作区缺少远端目录（remote.cwd），无法进行远端文件操作', 400);
+  }
+  return cleanRemotePath(cwd, { required: true });
+}
+
+/** Normalize a request path and prove lexically that it stays inside the root. */
+function workspacePath(value, root, { required = false, allowRoot = true, label = '远端路径' } = {}) {
+  const target = cleanRemotePath(value, { required, base: root });
+  const relative = path.posix.relative(root, target);
+  if (relative === '..' || relative.startsWith('../') || path.posix.isAbsolute(relative)) {
+    throw createProtocolError('REMOTE_PATH_OUTSIDE_WORKSPACE', `${label}必须位于工作区根目录内：${root}`, 403);
+  }
+  if (!relative && !allowRoot) {
+    throw createProtocolError('REMOTE_PATH_INVALID', `${label}不能是工作区根目录`, 400);
+  }
+  return target;
+}
+
+/**
+ * Build a remote script that canonicalizes `root` and `target`, refuses a
+ * target outside the root, and then runs `body` with `$AG_T` set to the
+ * validated canonical target (and `$AG_R` to the canonical root).
+ */
+function containedRemoteScript(root, target, { allowRoot = false, body }) {
+  const lines = [
+    REMOTE_CANON,
+    `AG_R=${shellQuote(root)}`,
+    `AG_T=${shellQuote(target)}`,
+    `AG_R=$(ag_canon "$AG_R") || exit ${REMOTE_EXIT.root}`,
+    `AG_T=$(ag_canon "$AG_T") || exit ${REMOTE_EXIT.target}`,
+    `[ -d "$AG_R" ] || exit ${REMOTE_EXIT.root}`,
+  ];
+  if (!allowRoot) lines.push(`[ "$AG_T" = "$AG_R" ] && exit ${REMOTE_EXIT.type}`);
+  lines.push(`ag_inside "$AG_R" "$AG_T" || exit ${REMOTE_EXIT.outside}`);
+  lines.push(body);
+  return lines.join('\n');
+}
+
 async function workspaceFor(configDir, id) {
   const file = path.join(configDir, 'remote-workspaces.json');
   const data = await listRemoteWorkspaces(file).catch(() => ({ workspaces: [] }));
@@ -32,7 +134,7 @@ async function workspaceFor(configDir, id) {
   if (workspace.remote?.kind !== 'ssh') {
     throw createProtocolError('REMOTE_TYPE_UNSUPPORTED', '远程文件管理当前需要 SSH 工作区', 400);
   }
-  return workspace;
+  return { workspace, root: workspaceRoot(workspace) };
 }
 
 function sshInvocation(remote, env) {
@@ -74,21 +176,48 @@ function remoteError(result, label) {
   return createProtocolError('REMOTE_COMMAND_FAILED', `${label}失败：${detail || 'SSH 未成功返回'}`, 502);
 }
 
+function remotePathError(result, label) {
+  if (result.code === REMOTE_EXIT.root) {
+    return createProtocolError('REMOTE_WORKSPACE_ROOT_UNAVAILABLE', `${label}失败：远端工作区根目录不可用`, 502);
+  }
+  if (result.code === REMOTE_EXIT.target) {
+    return createProtocolError('REMOTE_PATH_NOT_FOUND', `${label}失败：远端路径不存在`, 404);
+  }
+  if (result.code === REMOTE_EXIT.outside) {
+    return createProtocolError('REMOTE_PATH_OUTSIDE_WORKSPACE', `${label}失败：远端路径超出工作区根目录`, 403);
+  }
+  if (result.code === REMOTE_EXIT.type) {
+    return createProtocolError('REMOTE_PATH_INVALID', `${label}失败：远端路径类型不符合要求（需要目录或普通文件）`, 400);
+  }
+  return remoteError(result, label);
+}
+
 function parseEntries(stdout) {
   return String(stdout || '').split('\0').filter(Boolean).map((entry) => entry.replace(/^\.\//, '')).filter(Boolean);
+}
+
+function findScript(root, base, predicate) {
+  return containedRemoteScript(root, base, {
+    allowRoot: true,
+    body: [
+      `[ -e "$AG_T" ] || exit ${REMOTE_EXIT.target}`,
+      `[ -d "$AG_T" ] || exit ${REMOTE_EXIT.type}`,
+      `cd -- "$AG_T" || exit ${REMOTE_EXIT.type}`,
+      `find . -maxdepth 1 -mindepth 1 ${predicate} -print0`,
+    ].join('\n'),
+  });
 }
 
 export const routes = [
   {
     method: 'GET', path: '/api/remote-files/list',
     handler: async ({ query, configDir, env }) => {
-      const workspace = await workspaceFor(configDir, query.get('workspaceId') || '');
-      const base = cleanRemotePath(query.get('path'), { base: workspace.remote.cwd || '/' });
-      const cwdPart = `cd -- ${shellQuote(base)} 2>/dev/null || exit 3; `;
-      const dirs = await runRemote(workspace.remote, `${cwdPart}find . -maxdepth 1 -mindepth 1 -type d -print0`, { env });
-      if (!dirs.ok) throw remoteError(dirs, '列出远端目录');
-      const files = await runRemote(workspace.remote, `${cwdPart}find . -maxdepth 1 -mindepth 1 ! -type d -print0`, { env });
-      if (!files.ok) throw remoteError(files, '列出远端文件');
+      const { workspace, root } = await workspaceFor(configDir, query.get('workspaceId') || '');
+      const base = workspacePath(query.get('path'), root, { label: '远端目录' });
+      const dirs = await runRemote(workspace.remote, findScript(root, base, '-type d'), { env });
+      if (!dirs.ok) throw remotePathError(dirs, '列出远端目录');
+      const files = await runRemote(workspace.remote, findScript(root, base, '! -type d'), { env });
+      if (!files.ok) throw remotePathError(files, '列出远端文件');
       const dirEntries = parseEntries(dirs.stdout).slice(0, 500).map((name) => ({ name, type: 'directory', path: path.posix.join(base, name) }));
       const fileEntries = parseEntries(files.stdout).slice(0, 1000).map((name) => ({ name, type: 'file', path: path.posix.join(base, name) }));
       return { ok: true, workspaceId: workspace.id, path: base, entries: [...dirEntries, ...fileEntries], truncated: dirEntries.length >= 500 || fileEntries.length >= 1000 };
@@ -97,10 +226,17 @@ export const routes = [
   {
     method: 'GET', path: '/api/remote-files/read',
     handler: async ({ query, configDir, env }) => {
-      const workspace = await workspaceFor(configDir, query.get('workspaceId') || '');
-      const file = cleanRemotePath(query.get('file'), { required: true });
-      const result = await runRemote(workspace.remote, `head -c ${MAX_READ_BYTES + 1} -- ${shellQuote(file)}`, { env });
-      if (!result.ok) throw remoteError(result, '读取远端文件');
+      const { workspace, root } = await workspaceFor(configDir, query.get('workspaceId') || '');
+      const file = workspacePath(query.get('file'), root, { required: true, allowRoot: false, label: '远端文件' });
+      const script = containedRemoteScript(root, file, {
+        body: [
+          `[ -e "$AG_T" ] || exit ${REMOTE_EXIT.target}`,
+          `[ -f "$AG_T" ] || exit ${REMOTE_EXIT.type}`,
+          `head -c ${MAX_READ_BYTES + 1} -- "$AG_T"`,
+        ].join('\n'),
+      });
+      const result = await runRemote(workspace.remote, script, { env });
+      if (!result.ok) throw remotePathError(result, '读取远端文件');
       const buffer = Buffer.from(result.stdout, 'utf8');
       const binary = buffer.includes(0);
       const truncated = buffer.length > MAX_READ_BYTES;
@@ -113,28 +249,50 @@ export const routes = [
   {
     method: 'POST', path: '/api/remote-files/write',
     handler: async ({ body, configDir, env }) => {
-      const workspace = await workspaceFor(configDir, body?.workspaceId || '');
-      const file = cleanRemotePath(body?.file, { required: true });
+      const { workspace, root } = await workspaceFor(configDir, body?.workspaceId || '');
+      const file = workspacePath(body?.file, root, { required: true, allowRoot: false, label: '远端文件' });
       if (typeof body?.content !== 'string') throw createProtocolError('INVALID_ARGUMENTS', '缺少文件内容', 400);
       if (Buffer.byteLength(body.content, 'utf8') > MAX_WRITE_BYTES) throw createProtocolError('INVALID_ARGUMENTS', '远端写入超过 2 MB 上限', 413);
       if (body.content.includes('\0')) throw createProtocolError('INVALID_ARGUMENTS', '远端文本写入不接受二进制内容', 400);
-      const dir = path.posix.dirname(file);
-      const script = `umask 077; mkdir -p -- ${shellQuote(dir)} && tmp=${shellQuote(dir)}/.agentsplit-$$.tmp && cat > "$tmp" && mv -f -- "$tmp" -- ${shellQuote(file)}`;
+      // The nearest existing ancestor of a new file is what decides where the
+      // write lands, so the parent is canonicalized and re-verified after
+      // `mkdir -p` before the temporary file is created next to the target.
+      const script = containedRemoteScript(root, file, {
+        body: [
+          'AG_D=${AG_T%/*}',
+          '[ -n "$AG_D" ] || AG_D=/',
+          'umask 077',
+          `mkdir -p -- "$AG_D" || exit ${REMOTE_EXIT.mkdir}`,
+          `AG_D=$(ag_canon "$AG_D") || exit ${REMOTE_EXIT.target}`,
+          `ag_inside "$AG_R" "$AG_D" || exit ${REMOTE_EXIT.outside}`,
+          'AG_T="$AG_D/${AG_T##*/}"',
+          'AG_F="$AG_D/.agentsplit-$$.tmp"',
+          `cat > "$AG_F" && mv -f -- "$AG_F" "$AG_T" || { rm -f -- "$AG_F"; exit ${REMOTE_EXIT.write}; }`,
+        ].join('\n'),
+      });
       const result = await runRemote(workspace.remote, script, { env, input: body.content });
-      if (!result.ok) throw remoteError(result, '写入远端文件');
+      if (!result.ok) throw remotePathError(result, '写入远端文件');
       return { ok: true, workspaceId: workspace.id, file, bytes: Buffer.byteLength(body.content, 'utf8') };
     },
   },
   {
     method: 'GET', path: '/api/remote-files/search',
     handler: async ({ query, configDir, env }) => {
-      const workspace = await workspaceFor(configDir, query.get('workspaceId') || '');
-      const base = cleanRemotePath(query.get('path'), { base: workspace.remote.cwd || '/' });
+      const { workspace, root } = await workspaceFor(configDir, query.get('workspaceId') || '');
+      const base = workspacePath(query.get('path'), root, { label: '远端目录' });
       const q = String(query.get('q') || '').trim();
       if (!q || q.length > 200 || /[\u0000-\u001f\u007f]/.test(q)) throw createProtocolError('INVALID_ARGUMENTS', '搜索关键词不合法', 400);
-      const script = `cd -- ${shellQuote(base)} 2>/dev/null || exit 3; grep -RInF --binary-files=without-match --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=build --exclude-dir=release -- ${shellQuote(q)} . 2>/dev/null | head -n 120`;
+      const script = containedRemoteScript(root, base, {
+        allowRoot: true,
+        body: [
+          `[ -e "$AG_T" ] || exit ${REMOTE_EXIT.target}`,
+          `[ -d "$AG_T" ] || exit ${REMOTE_EXIT.type}`,
+          `cd -- "$AG_T" || exit ${REMOTE_EXIT.type}`,
+          `grep -RInF --binary-files=without-match --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=build --exclude-dir=release -- ${shellQuote(q)} . 2>/dev/null | head -n 120`,
+        ].join('\n'),
+      });
       const result = await runRemote(workspace.remote, script, { env, timeout: 25000 });
-      if (!result.ok && result.code !== 1) throw remoteError(result, '搜索远端文件');
+      if (!result.ok && result.code !== 1) throw remotePathError(result, '搜索远端文件');
       const results = [];
       for (const line of String(result.stdout || '').split(/\r?\n/).slice(0, 120)) {
         const match = /^(.*?):(\d+):(.*)$/.exec(line);

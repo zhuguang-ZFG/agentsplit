@@ -12,6 +12,10 @@ function requireStr(value, name, max = 4000) {
   return text;
 }
 
+function toolError(message, status, code = 'INVALID_ARGUMENTS') {
+  return Object.assign(new Error(message), { status, code });
+}
+
 const pathProp = { type: 'string', description: 'Project/worktree directory path. Defaults to the server default cwd.' };
 
 export const EXTRA_MCP_TOOLS = [
@@ -133,13 +137,14 @@ export const EXTRA_MCP_TOOLS = [
         base: { type: 'string', description: 'Base commit/branch for git diff (for example main).' },
         head: { type: 'string', description: 'Head commit/branch (default HEAD).' },
         executor: { type: 'string', description: 'Executing agent id/model; used to keep the reviewer independent.' },
+        paneId: { type: 'string', description: 'Executing pane id; server resolves the actual agent/model instead of trusting executor.' },
         provider: { type: 'string', enum: ['workbuddy', 'zcode'], description: 'Optional reviewer provider override.' },
         timeoutMs: { type: 'integer', minimum: 5000, maximum: 600000, description: 'Reviewer timeout in ms.' },
       },
       additionalProperties: false,
     },
     handler: async (args, { api }) => api('POST', '/api/review-diff', {
-      body: { path: args.path, diff: args.diff, base: args.base, head: args.head, executor: args.executor, provider: args.provider, timeoutMs: args.timeoutMs },
+      body: { path: args.path, diff: args.diff, base: args.base, head: args.head, executor: args.executor, paneId: args.paneId, provider: args.provider, timeoutMs: args.timeoutMs },
       timeoutMs: Math.min(600000, Math.max(10000, Number(args.timeoutMs || 180000) + 15000)),
     }),
   },
@@ -160,23 +165,26 @@ export const EXTRA_MCP_TOOLS = [
   },
   {
     name: 'replan_run',
-    description: 'Ask the headless planner to re-plan the remaining steps of a blocked or running autonomous run. mode="propose" (default) creates a plan_replan decision for human approval; mode="auto" applies the new plan immediately.',
+    description: 'Ask the headless planner to re-plan the remaining steps of a blocked or running autonomous run. mode="propose" (default) creates a plan_replan decision for human approval; MCP callers cannot use mode="auto".',
     inputSchema: {
       type: 'object',
       properties: {
         runId: { type: 'string' },
         reason: { type: 'string', maxLength: 500, description: 'Why re-planning is needed (failure root cause or changed requirements).' },
-        mode: { type: 'string', enum: ['propose', 'auto'], description: 'propose = decision inbox approval; auto = apply immediately.' },
+        mode: { type: 'string', enum: ['propose', 'auto'], description: 'propose = decision inbox approval; auto = UI-only, rejected for MCP callers.' },
         provider: { type: 'string', enum: ['workbuddy', 'zcode'] },
         model: { type: 'string', maxLength: 100 },
       },
       required: ['runId'],
       additionalProperties: false,
     },
-    handler: async (args, { api }) => api('POST', `/api/runs/${encodeURIComponent(requireStr(args.runId, 'runId'))}/replan`, {
-      body: { reason: args.reason, mode: args.mode, provider: args.provider, model: args.model },
-      timeoutMs: 300000,
-    }),
+    handler: async (args, { api }) => {
+      if (args.mode === 'auto') throw toolError('MCP 客户端不能直接应用自动重规划，请使用 propose 模式等待人工批准', 403, 'INSUFFICIENT_SCOPE');
+      return api('POST', `/api/runs/${encodeURIComponent(requireStr(args.runId, 'runId'))}/replan`, {
+        body: { reason: args.reason, mode: args.mode, provider: args.provider, model: args.model },
+        timeoutMs: 300000,
+      });
+    },
   },
   {
     name: 'create_goal',

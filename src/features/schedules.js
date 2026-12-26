@@ -9,6 +9,16 @@ import { listProjectGithubItems } from '../github.js';
 
 const services = new Map();
 
+function isMcpRequest(req) {
+  return String(req?.headers?.['x-agentsplit-client'] || '').trim().toLowerCase() === 'mcp';
+}
+
+function requireUiAutomation(req, action) {
+  if (isMcpRequest(req)) {
+    throw createProtocolError('INSUFFICIENT_SCOPE', `MCP 客户端不能${action}自动化规则`, 403);
+  }
+}
+
 function serviceFor(configDir) {
   const service = services.get(configDir);
   if (!service) throw createProtocolError('AUTOMATION_NOT_READY', '自动化服务尚未启动', 503);
@@ -26,19 +36,31 @@ export const routes = [
   },
   {
     method: 'POST', path: '/api/automation/rules',
-    handler: async ({ configDir, body }) => ({ status: 201, data: { rule: await serviceFor(configDir).createRule(body) } }),
+    handler: async ({ configDir, body, req }) => {
+      requireUiAutomation(req, '创建');
+      return { status: 201, data: { rule: await serviceFor(configDir).createRule(body) } };
+    },
   },
   {
     method: 'PATCH', path: '/api/automation/rules/:id',
-    handler: async ({ configDir, params, body }) => ({ rule: await serviceFor(configDir).updateRule(params.id, body) }),
+    handler: async ({ configDir, params, body, req }) => {
+      requireUiAutomation(req, '修改');
+      return { rule: await serviceFor(configDir).updateRule(params.id, body) };
+    },
   },
   {
     method: 'DELETE', path: '/api/automation/rules/:id',
-    handler: async ({ configDir, params }) => ({ ok: true, rule: await serviceFor(configDir).deleteRule(params.id) }),
+    handler: async ({ configDir, params, req }) => {
+      requireUiAutomation(req, '删除');
+      return { ok: true, rule: await serviceFor(configDir).deleteRule(params.id) };
+    },
   },
   {
     method: 'POST', path: '/api/automation/rules/:id/run',
-    handler: async ({ configDir, params, body }) => serviceFor(configDir).runRule(params.id, { now: body?.now }),
+    handler: async ({ configDir, params, body, req }) => {
+      requireUiAutomation(req, '立即执行');
+      return serviceFor(configDir).runRule(params.id, { now: body?.now });
+    },
   },
   {
     method: 'GET', path: '/api/automation/runs',
@@ -58,11 +80,17 @@ export const routes = [
   },
   {
     method: 'POST', path: '/api/automation/events',
-    handler: async ({ configDir, body }) => serviceFor(configDir).ingestEvent(body),
+    handler: async ({ configDir, body, req }) => {
+      requireUiAutomation(req, '注入事件到');
+      return serviceFor(configDir).ingestEvent(body);
+    },
   },
   {
     method: 'POST', path: '/api/automation/tick',
-    handler: async ({ configDir, body }) => serviceFor(configDir).tick(body?.now),
+    handler: async ({ configDir, body, req }) => {
+      requireUiAutomation(req, '触发');
+      return serviceFor(configDir).tick(body?.now);
+    },
   },
 ];
 

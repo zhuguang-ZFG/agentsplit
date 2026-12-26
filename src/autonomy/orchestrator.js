@@ -9,6 +9,8 @@ import { validatePlan } from './plan-validator.js';
 import { buildTemplatePlan } from './planner.js';
 import { createTaskBoardBridge } from './task-board-bridge.js';
 import { runReplan, mergeReplanIntoRun } from './replanner.js';
+import { buildStepPrompt as buildPrompt } from './prompt.js';
+import { resolveFailedStepId, resetTaskToTodo, markTaskDone, prepareReplanTasks, buildReplanEffect } from './replan-tasks.js';
 import { buildPlannerRepoContext } from '../capabilities/repo-map.js';
 import { runVerification, suggestVerifyCommands } from '../capabilities/verify.js';
 import { integrateRun } from './integration.js';
@@ -322,34 +324,6 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     return { goal: updated, taskIds };
   }
 
-  function buildPrompt(goal, step, runId, runRecord = null) {
-    const scope = step.scope?.paths?.length ? step.scope.paths.join(', ') : '当前工程目录';
-    const acceptance = step.acceptance || { commands: [] };
-    const checks = acceptance.commands?.length ? acceptance.commands.join(' && ') : (acceptance.manualGate ? '人工验收' : '项目测试');
-    const humanNote = runRecord?.steps?.[step.id]?.humanNote || '';
-    const forbidden = Array.isArray(goal.constraints?.forbiddenPaths) ? goal.constraints.forbiddenPaths.filter(Boolean) : [];
-    const protectedBranches = Array.isArray(goal.constraints?.protectedBranches) ? goal.constraints.protectedBranches.filter(Boolean) : [];
-    const completed = Object.values(runRecord?.steps || {})
-      .filter((state) => state && state.status === 'done' && state.id !== step.id)
-      .slice(-4)
-      .map((state) => `${state.title || state.id}${state.summary ? `（${compactText(state.summary, 120)}）` : ''}`);
-    const notes = (runRecord?.context || [])
-      .slice(-5)
-      .map((note) => compactText(note?.text || '', 160))
-      .filter(Boolean);
-    const handoff = [
-      `目标：${goal.title}。当前步骤：${step.title}。要求：${step.spec}。修改范围：${scope}。验收标准：${checks}。`,
-      goal.brief ? `目标说明：${compactText(goal.brief, 300)}。` : '',
-      forbidden.length ? `禁止修改：${forbidden.join('、')}。` : '',
-      protectedBranches.length ? `保护分支（禁止直接修改）：${protectedBranches.join('、')}。` : '',
-      completed.length ? `已完成步骤：${completed.join('；')}。` : '',
-      notes.length ? `运行上下文（已确认事实/决定）：${notes.join('；')}。` : '',
-      humanNote ? `人工决策/补充要求（务必遵守）：${humanNote}。` : '',
-      `完成后请调用 MCP 工具 report_step_result 汇报结果（runId=${runId}，stepId=${step.id}，status=done 或 blocked），或确保测试通过后结束本步骤。`,
-    ].filter(Boolean).join(' ');
-    return compactText(handoff, 5500);
-  }
-
   async function startRunUnlocked(goalId, options = {}) {
     let data = await store.read();
     let goal = findGoal(data, goalId);
@@ -399,34 +373,6 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     return serializeGoalStart(goalId, () => startRunUnlocked(goalId, options));
   }
 
-  async function resetTaskToTodo(taskId) {
-    const board = await bridge('GET', '/api/tasks');
-    const task = board.tasks.find((item) => item.id === taskId);
-    if (!task) throw createProtocolError('TASK_NOT_FOUND', `任务不存在：${taskId}`, 409);
-    if (task.status === 'todo') return board.revision;
-    const result = await bridge('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, { status: 'todo', revision: board.revision });
-    return result.revision ?? board.revision + 1;
-  }
-
-  async function markTaskDone(taskId) {
-    if (!taskId) return;
-    const board = await bridge('GET', '/api/tasks');
-    const task = board.tasks.find((item) => item.id === taskId);
-    if (!task) throw createProtocolError('TASK_NOT_FOUND', `任务不存在：${taskId}`, 409);
-    if (task.status === 'done') return;
-    await bridge('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, { status: 'done', revision: board.revision });
-  }
-
-  function resolveFailedStepId(runRecord) {
-    const entries = Object.values(runRecord.steps || {});
-    const escalated = entries.find((step) => step.status === 'escalated');
-    if (escalated) return escalated.id;
-    const reported = entries.find((step) => step.lastReport && ['failed', 'blocked'].includes(step.lastReport.status));
-    if (reported) return reported.id;
-    const running = entries.find((step) => step.status === 'running');
-    return running ? running.id : '';
-  }
-
   async function computeReplan(runId, { failedStepId = '', reason = '', provider, model, timeoutMs, maxRetries, signal } = {}) {
     const data = await store.read();
     const runRecord = findRun(data, runId);
@@ -443,57 +389,6 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     }
     const merged = mergeReplanIntoRun({ runRecord, currentPlanSteps: plan.steps, proposedSteps: result.steps });
     return { result, merged, plan, goal, runRecord };
-  }
-
-  async function prepareReplanTasks(goal, runRecord, merged) {
-    const stepsState = structuredClone(merged.nextStepsState);
-    const taskIds = {};
-    const board = await bridge('GET', '/api/tasks');
-    const existingTaskIds = new Set(board.tasks.map((task) => task.id));
-    for (const stepDef of merged.nextPlanSteps) {
-      const state = stepsState[stepDef.id];
-      if (!state) continue;
-      if (['done', 'running'].includes(state.status)) {
-        if (state.taskId) taskIds[stepDef.id] = state.taskId;
-        continue;
-      }
-      let taskId = state.taskId && existingTaskIds.has(state.taskId) ? state.taskId : '';
-      if (taskId) {
-        await resetTaskToTodo(taskId).catch(() => {});
-      } else {
-        const body = {
-          title: stepDef.title.slice(0, 300),
-          description: String(stepDef.prompt || stepDef.spec || stepDef.title).slice(0, 4000),
-          projectPath: goal.projectPath,
-          priority: stepDef.risk === 'high' ? 'high' : 'normal',
-          acceptance: (stepDef.acceptance?.commands?.join(' && ') || (stepDef.acceptance?.manualGate ? '人工确认' : '')).slice(0, 3900),
-          dependencies: (stepDef.deps || []).map((dep) => taskIds[dep] || stepsState[dep]?.taskId).filter(Boolean),
-        };
-        if (stepDef.isolation === 'worktree') body.branch = stepDef.branch || `agentsplit/${goal.id}/${stepDef.id}`;
-        const created = await bridge('POST', '/api/tasks', body);
-        taskId = created.task.id;
-        existingTaskIds.add(taskId);
-      }
-      await ensureTaskWorktree(goal, stepDef, taskId);
-      state.taskId = taskId;
-      taskIds[stepDef.id] = taskId;
-    }
-    return { stepsState, taskIds };
-  }
-
-  function buildReplanEffect({ merged, prepared, meta }) {
-    return {
-      kind: 'replan',
-      steps: prepared.stepsState,
-      planSteps: merged.nextPlanSteps,
-      taskIds: prepared.taskIds,
-      summary: compactText(meta.summary || '重规划已应用', 300),
-      failedStepId: meta.failedStepId || '',
-      reason: compactText(meta.reason || '', 300),
-      provider: meta.provider || '',
-      mode: meta.mode || 'propose',
-      humanNote: compactText(meta.humanNote || '', 300),
-    };
   }
 
   function applyEffects(runId, effects) {
@@ -528,7 +423,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
           runRecord.steps = effect.steps;
           runRecord.replans = (runRecord.replans || 0) + 1;
           runRecord.status = 'running';
-          if (goal) goal.taskIds = { ...(goal.taskIds || {}), ...(effect.taskIds || {}) };
+          if (goal) goal.taskIds = { ...(effect.taskIds || {}) };
           if (effect.humanNote) {
             for (const step of Object.values(runRecord.steps)) {
               if (step.status === 'pending' && !step.humanNote) step.humanNote = effect.humanNote;
@@ -570,7 +465,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     const effects = [{ kind: 'event', type: 'step-failed', text: `步骤「${stepState.title}」未通过：${compactText(reason, 200)}` }];
     if (stepState.attempts < runRecord.policy.maxAttempts && stepState.taskId) {
       try {
-        await resetTaskToTodo(stepState.taskId);
+        await resetTaskToTodo(bridge, stepState.taskId);
         effects.push({ kind: 'step', stepId: stepState.id, patch: { status: 'pending' } });
         return { retrying: true, effects };
       } catch (err) {
@@ -587,9 +482,11 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
         });
         const meta = { summary: computed.result.summary, failedStepId: stepState.id, reason: compactText(reason, 300), provider: computed.result.provider || '', mode: policy.autoReplan };
         if (policy.autoReplan === 'auto') {
-          const prepared = await prepareReplanTasks(computed.goal, computed.runRecord, computed.merged);
-          effects.push({ kind: 'decision-close' }, buildReplanEffect({ merged: computed.merged, prepared, meta }));
-          return { retrying: false, replanned: true, effects };
+          return {
+            retrying: false,
+            effects: [{ kind: 'decision-close' }],
+            autoReplan: { proposedSteps: computed.result.steps, meta },
+          };
         }
         const decision = makeDecision({
           runId: runRecord.id, stepId: stepState.id, kind: 'plan_replan',
@@ -625,153 +522,290 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     return { retrying: false, effects };
   }
 
-  async function reconcileRun(runId) {
+  const reconcilingRuns = new Map();
+  const integrationInFlight = new Set();
+
+  async function applyAutoReplan(runId, autoReplan) {
     return serializeRun(runId, async () => {
-      let data = await store.read();
-      let runRecord = findRun(data, runId);
-      let goal = findGoal(data, runRecord.goalId);
-      if (runRecord.status !== 'running') return getRun(runId);
+      const data = await store.read();
+      const fresh = findRun(data, runId);
+      if (['completed', 'cancelled'].includes(fresh.status)) return false;
+      const goal = findGoal(data, fresh.goalId);
+      const plan = (goal.plans || []).find((item) => item.revision === fresh.planRevision) || currentPlan(goal);
+      if (!plan) return false;
+      const merged = mergeReplanIntoRun({ runRecord: fresh, currentPlanSteps: plan.steps, proposedSteps: autoReplan.proposedSteps });
+      const prepared = await prepareReplanTasks({ bridge, goal, runRecord: fresh, merged, ensureTaskWorktree });
+      await applyEffects(runId, [
+        { kind: 'decision-close' },
+        buildReplanEffect({ merged, prepared, meta: autoReplan.meta }),
+      ]);
+      return true;
+    });
+  }
 
-      const board = await bridge('GET', '/api/tasks');
-      let boardRevision = board.revision;
-      const tasksById = new Map(board.tasks.map((task) => [task.id, task]));
+  async function collectStepWork(runId) {
+    return serializeRun(runId, async () => {
+      const data = await store.read();
+      const runRecord = findRun(data, runId);
+      if (runRecord.status !== 'running') return { stopped: true, jobs: [] };
+      const goal = findGoal(data, runRecord.goalId);
       const plan = (goal.plans || []).find((item) => item.revision === runRecord.planRevision) || currentPlan(goal);
-      let planSteps = new Map((plan?.steps || []).map((step) => [step.id, step]));
-
-      const verifyEffects = [];
+      const planSteps = new Map((plan?.steps || []).map((step) => [step.id, step]));
+      const board = await bridge('GET', '/api/tasks');
+      const tasksById = new Map(board.tasks.map((task) => [task.id, task]));
+      const jobs = [];
       for (const stepState of Object.values(runRecord.steps)) {
         if (stepState.status !== 'running') continue;
         const task = stepState.taskId ? tasksById.get(stepState.taskId) : null;
-        if (task && task.status === 'done') {
-          const stepDef = planSteps.get(stepState.id);
-          const verification = await verifyStep(runRecord, goal, stepDef, stepState);
-          if (verification.passed) {
-            verifyEffects.push({ kind: 'step', stepId: stepState.id, patch: { status: 'done', verification: verification.result || { ok: true }, summary: verification.result ? `验证通过（${verification.result.checks.length} 项命令）` : '人工/无命令验收' } }, { kind: 'event', type: 'step-done', text: `步骤「${stepState.title}」验收通过` });
-          } else if (verification.effects) {
-            verifyEffects.push(...verification.effects);
-          } else {
-            const reason = verification.result?.checks?.map((c) => `${c.command}(exit=${c.exitCode})`).join('; ') || '验证失败';
-            const failure = await handleStepFailure(runRecord, stepDef, stepState, reason);
-            verifyEffects.push(...failure.effects);
-          }
-        } else if (!task) {
-          const failure = await handleStepFailure(runRecord, planSteps.get(stepState.id), stepState, '关联任务已被删除');
-          verifyEffects.push(...failure.effects);
-        }
+        if (task && task.status !== 'done') continue;
+        jobs.push({
+          kind: task ? 'verify' : 'missing',
+          stepId: stepState.id,
+          planRevision: runRecord.planRevision,
+          runSnapshot: structuredClone(runRecord),
+          goalSnapshot: structuredClone(goal),
+          stepDef: planSteps.get(stepState.id) ? structuredClone(planSteps.get(stepState.id)) : null,
+          stepState: structuredClone(stepState),
+        });
       }
-      if (verifyEffects.length) await applyEffects(runId, verifyEffects);
+      return { stopped: false, jobs };
+    });
+  }
 
-      data = await store.read();
-      runRecord = findRun(data, runId);
-      goal = findGoal(data, runRecord.goalId);
+  async function runStepWork(job) {
+    if (job.kind === 'missing') {
+      const failure = await handleStepFailure(job.runSnapshot, job.stepDef, job.stepState, '关联任务已被删除');
+      return { kind: 'failure', failure };
+    }
+    const verification = await verifyStep(job.runSnapshot, job.goalSnapshot, job.stepDef, job.stepState);
+    if (verification.passed) return { kind: 'passed', verification };
+    if (verification.effects) return { kind: 'effects', effects: verification.effects };
+    const reason = verification.result?.checks?.map((c) => `${c.command}(exit=${c.exitCode})`).join('; ') || '验证失败';
+    const failure = await handleStepFailure(job.runSnapshot, job.stepDef, job.stepState, reason);
+    return { kind: 'failure', failure };
+  }
+
+  async function applyStepOutcome(runId, job, outcome) {
+    return serializeRun(runId, async () => {
+      const data = await store.read();
+      const runRecord = findRun(data, runId);
+      if (runRecord.status !== 'running' || runRecord.planRevision !== job.planRevision) return { applied: false, replanned: false };
+      const step = runRecord.steps[job.stepId];
+      if (!step || step.status !== 'running') return { applied: false, replanned: false };
+      if (outcome.kind === 'passed') {
+        await applyEffects(runId, [
+          {
+            kind: 'step', stepId: job.stepId,
+            patch: {
+              status: 'done', verification: outcome.verification.result || { ok: true },
+              summary: outcome.verification.result ? `验证通过（${outcome.verification.result.checks.length} 项命令）` : '人工/无命令验收',
+            },
+          },
+          { kind: 'event', type: 'step-done', text: `步骤「${job.stepState.title}」验收通过` },
+        ]);
+        return { applied: true, replanned: false };
+      }
+      if (outcome.kind === 'effects') {
+        await applyEffects(runId, outcome.effects);
+        return { applied: true, replanned: false };
+      }
+      await applyEffects(runId, outcome.failure.effects || []);
+      if (outcome.failure.autoReplan) {
+        const replanned = await applyAutoReplan(runId, outcome.failure.autoReplan);
+        return { applied: true, replanned };
+      }
+      return { applied: true, replanned: false };
+    });
+  }
+
+  async function reconcileDispatch(runId) {
+    await serializeRun(runId, async () => {
+      const data = await store.read();
+      const runRecord = findRun(data, runId);
+      if (runRecord.status !== 'running') return;
+      const goal = findGoal(data, runRecord.goalId);
       const freshPlan = (goal.plans || []).find((item) => item.revision === runRecord.planRevision) || currentPlan(goal);
-      planSteps = new Map((freshPlan?.steps || []).map((step) => [step.id, step]));
-      if (runRecord.status === 'running') {
-        const runningCount = Object.values(runRecord.steps).filter((s) => s.status === 'running').length;
-        const capacity = Math.max(0, Math.min(6, Number(runRecord.policy.maxParallel) || 2) - runningCount);
-        const ready = Object.values(runRecord.steps)
-          .filter((s) => s.status === 'pending' && s.deps.every((dep) => runRecord.steps[dep]?.status === 'done'))
-          .slice(0, Math.min(capacity, 6));
-        if (ready.length) {
-          try {
-            const freshBoard = await bridge('GET', '/api/tasks');
-            boardRevision = freshBoard.revision;
-            const items = ready.map((s) => {
-              const stepDef = planSteps.get(s.id);
-              return { id: s.taskId, prompt: buildPrompt(goal, stepDef || { title: s.title, spec: '', scope: {}, acceptance: { commands: [] } }, runId, runRecord) };
-            }).filter((item) => item.id);
-            if (items.length) {
-              const preview = await bridge('POST', '/api/tasks/dispatch', { action: 'preview', revision: boardRevision, items });
-              boardRevision = preview.revision;
-              const planById = new Map(preview.plan.map((p) => [p.id, p]));
-              const sendItems = items.filter((item) => planById.has(item.id)).map((item) => ({ ...planById.get(item.id), prompt: item.prompt }));
-              if (sendItems.length) {
-                const result = await bridge('POST', '/api/tasks/dispatch', { action: 'send', revision: preview.revision, items: sendItems });
-                boardRevision = result.revision || boardRevision;
-                const dispatched = new Set(Array.isArray(result.sent)
-                  ? result.sent
-                  : result.deliveries && typeof result.deliveries === 'object'
-                    ? Object.entries(result.deliveries).filter(([, delivery]) => delivery === 'written').map(([id]) => id)
-                    : sendItems.map((item) => item.id));
-                const effects = [];
-                for (const s of ready) {
-                  if (!dispatched.has(s.taskId)) continue;
-                  effects.push({ kind: 'step', stepId: s.id, patch: { status: 'running', attempts: s.attempts + 1, dispatchedAt: iso(now) } });
-                }
-                if (effects.length) {
-                  effects.push({ kind: 'event', type: 'dispatch', text: `已派发 ${effects.length} 个步骤` });
-                }
-                const failed = sendItems.filter((item) => !dispatched.has(item.id));
-                if (failed.length) effects.push({ kind: 'event', type: 'dispatch-deferred', text: `${failed.length} 个任务未确认写入，保留为待办并等待重派` });
-                if (effects.length) await applyEffects(runId, effects);
-              }
-            }
-          } catch (err) {
-            const effects = [{ kind: 'event', type: 'dispatch-deferred', text: `暂不派发：${compactText(err.message, 200)}` }];
-            if (err.code === 'BUDGET_EXCEEDED') {
-              const decision = makeDecision({
-                runId, kind: 'budget_override',
-                title: '工程预算已达上限，运行暂停',
-                detail: err.message,
-                options: [{ id: 'cancel', label: '终止运行（请调整预算后新建）', effect: 'cancel' }, { id: 'retry', label: '我已调整预算，继续尝试', effect: 'retry' }],
-              });
-              effects.push({ kind: 'decision', decision }, { kind: 'run', patch: { status: 'blocked' } });
-            }
-            await applyEffects(runId, effects);
-          }
+      const planSteps = new Map((freshPlan?.steps || []).map((step) => [step.id, step]));
+      const runningCount = Object.values(runRecord.steps).filter((s) => s.status === 'running').length;
+      const capacity = Math.max(0, Math.min(6, Number(runRecord.policy.maxParallel) || 2) - runningCount);
+      const ready = Object.values(runRecord.steps)
+        .filter((s) => s.status === 'pending' && s.deps.every((dep) => runRecord.steps[dep]?.status === 'done'))
+        .slice(0, Math.min(capacity, 6));
+      if (!ready.length) return;
+      try {
+        const freshBoard = await bridge('GET', '/api/tasks');
+        let boardRevision = freshBoard.revision;
+        const items = ready.map((s) => {
+          const stepDef = planSteps.get(s.id);
+          return { id: s.taskId, prompt: buildPrompt(goal, stepDef || { title: s.title, spec: '', scope: {}, acceptance: { commands: [] } }, runId, runRecord) };
+        }).filter((item) => item.id);
+        if (!items.length) return;
+        const preview = await bridge('POST', '/api/tasks/dispatch', { action: 'preview', revision: boardRevision, items });
+        boardRevision = preview.revision;
+        const planById = new Map(preview.plan.map((p) => [p.id, p]));
+        const sendItems = items.filter((item) => planById.has(item.id)).map((item) => ({ ...planById.get(item.id), prompt: item.prompt }));
+        if (!sendItems.length) return;
+        const result = await bridge('POST', '/api/tasks/dispatch', { action: 'send', revision: preview.revision, items: sendItems });
+        boardRevision = result.revision || boardRevision;
+        const dispatched = new Set(Array.isArray(result.sent)
+          ? result.sent
+          : result.deliveries && typeof result.deliveries === 'object'
+            ? Object.entries(result.deliveries).filter(([, delivery]) => delivery === 'written').map(([id]) => id)
+            : sendItems.map((item) => item.id));
+        const effects = [];
+        for (const s of ready) {
+          if (!dispatched.has(s.taskId)) continue;
+          effects.push({ kind: 'step', stepId: s.id, patch: { status: 'running', attempts: s.attempts + 1, dispatchedAt: iso(now) } });
         }
+        if (effects.length) effects.push({ kind: 'event', type: 'dispatch', text: `已派发 ${effects.length} 个步骤` });
+        const failed = sendItems.filter((item) => !dispatched.has(item.id));
+        if (failed.length) effects.push({ kind: 'event', type: 'dispatch-deferred', text: `${failed.length} 个任务未确认写入，保留为待办并等待重派` });
+        if (effects.length) await applyEffects(runId, effects);
+      } catch (err) {
+        const effects = [{ kind: 'event', type: 'dispatch-deferred', text: `暂不派发：${compactText(err.message, 200)}` }];
+        if (err.code === 'BUDGET_EXCEEDED') {
+          const decision = makeDecision({
+            runId, kind: 'budget_override',
+            title: '工程预算已达上限，运行暂停',
+            detail: err.message,
+            options: [{ id: 'cancel', label: '终止运行（请调整预算后新建）', effect: 'cancel' }, { id: 'retry', label: '我已调整预算，继续尝试', effect: 'retry' }],
+          });
+          effects.push({ kind: 'decision', decision }, { kind: 'run', patch: { status: 'blocked' } });
+        }
+        await applyEffects(runId, effects);
       }
+    });
+  }
 
-      data = await store.read();
-      runRecord = findRun(data, runId);
-      if (runRecord.status === 'running' || runRecord.status === 'blocked') {
-        const statuses = Object.values(runRecord.steps).map((s) => s.status);
-        if (statuses.every((status) => status === 'done')) {
-          if (!runRecord.integration && runRecord.policy?.riskTier === 'L3' && runRecord.policy?.integration?.branch) {
-            try {
-              const freshBoard = await bridge('GET', '/api/tasks');
-              const integrated = await integrateRun({
-                goal, runRecord, plan: freshPlan, tasks: freshBoard.tasks,
-                env, configDir, run, githubRun, verify, title: goal.title,
-              });
-              await applyEffects(runId, [
-                { kind: 'run', patch: { integration: integrated, integrationError: null } },
-                { kind: 'event', type: 'integrated', text: `L3 已集成到 ${integrated.branch}（${String(integrated.head || '').slice(0, 8)}）` },
-              ]);
-              runRecord = findRun(await store.read(), runId);
-            } catch (error) {
-              const decision = makeDecision({
-                runId, kind: 'integration',
-                title: 'L3 自动集成需要人工处理',
-                detail: error?.message || '集成失败',
-                options: [
-                  { id: 'retry', label: '重试集成', effect: 'retry' },
-                  { id: 'cancel', label: '终止并保留手工处理', effect: 'cancel' },
-                ],
-              });
-              await applyEffects(runId, [
-                { kind: 'decision', decision },
-                { kind: 'run', patch: { status: 'blocked', integrationError: { code: error?.code || 'INTEGRATION_FAILED', message: error?.message || String(error), details: error?.details || null } } },
-                { kind: 'event', type: 'integration-failed', text: `L3 集成未完成：${compactText(error?.message || error, 240)}` },
-              ]);
-              return getRun(runId);
-            }
-          }
-          await applyEffects(runId, [
-            { kind: 'run', patch: { status: 'completed', endedAt: iso(now) } },
-            { kind: 'goal', goalId: runRecord.goalId, patch: { status: 'completed', activeRunId: '', endedAt: iso(now) } },
-            { kind: 'event', type: 'run-completed', text: '全部步骤已完成' },
-          ]);
-        } else if (statuses.some((status) => status === 'escalated') && runRecord.status === 'running') {
+  async function reconcileCompletion(runId) {
+    let integrationInput = null;
+    await serializeRun(runId, async () => {
+      const data = await store.read();
+      const runRecord = findRun(data, runId);
+      if (!['running', 'blocked'].includes(runRecord.status)) return;
+      const statuses = Object.values(runRecord.steps).map((s) => s.status);
+      if (!statuses.every((status) => status === 'done')) {
+        if (statuses.some((status) => status === 'escalated') && runRecord.status === 'running') {
           await applyEffects(runId, [{ kind: 'run', patch: { status: 'blocked' } }]);
         }
+        return;
       }
-      return getRun(runId);
+      if (!runRecord.integration && runRecord.policy?.riskTier === 'L3' && runRecord.policy?.integration?.branch && !integrationInFlight.has(runId)) {
+        const goal = findGoal(data, runRecord.goalId);
+        const plan = (goal.plans || []).find((item) => item.revision === runRecord.planRevision) || currentPlan(goal);
+        const freshBoard = await bridge('GET', '/api/tasks');
+        integrationInFlight.add(runId);
+        integrationInput = {
+          goal: structuredClone(goal), runRecord: structuredClone(runRecord),
+          plan: structuredClone(plan), tasks: structuredClone(freshBoard.tasks), title: goal.title,
+        };
+        return;
+      }
+      await applyEffects(runId, [
+        { kind: 'run', patch: { status: 'completed', endedAt: iso(now) } },
+        { kind: 'goal', goalId: runRecord.goalId, patch: { status: 'completed', activeRunId: '', endedAt: iso(now) } },
+        { kind: 'event', type: 'run-completed', text: '全部步骤已完成' },
+      ]);
     });
+    if (!integrationInput) return;
+    let integrated = null;
+    let integrationError = null;
+    try {
+      integrated = await integrateRun({ ...integrationInput, env, configDir, run, githubRun, verify });
+    } catch (error) {
+      integrationError = error;
+    }
+    try {
+      await serializeRun(runId, async () => {
+        const data = await store.read();
+        const runRecord = findRun(data, runId);
+        if (integrated) {
+          await applyEffects(runId, [
+            { kind: 'run', patch: { integration: integrated, integrationError: null } },
+            { kind: 'event', type: 'integrated', text: `L3 已集成到 ${integrated.branch}（${String(integrated.head || '').slice(0, 8)}）` },
+          ]);
+          if (runRecord.status !== 'cancelled' && !runRecord.endedAt) {
+            await applyEffects(runId, [
+              { kind: 'run', patch: { status: 'completed', endedAt: iso(now) } },
+              { kind: 'goal', goalId: runRecord.goalId, patch: { status: 'completed', activeRunId: '', endedAt: iso(now) } },
+              { kind: 'event', type: 'run-completed', text: '全部步骤已完成' },
+            ]);
+          }
+          return;
+        }
+        const error = integrationError || new Error('L3 集成失败');
+        if (runRecord.status === 'cancelled') {
+          await applyEffects(runId, [{ kind: 'event', type: 'integration-failed', text: `L3 集成未完成：${compactText(error?.message || error, 240)}` }]);
+          return;
+        }
+        const decision = makeDecision({
+          runId, kind: 'integration',
+          title: 'L3 自动集成需要人工处理',
+          detail: error?.message || '集成失败',
+          options: [
+            { id: 'retry', label: '重试集成', effect: 'retry' },
+            { id: 'cancel', label: '终止并保留手工处理', effect: 'cancel' },
+          ],
+        });
+        await applyEffects(runId, [
+          { kind: 'decision', decision },
+          { kind: 'run', patch: { status: 'blocked', integrationError: { code: error?.code || 'INTEGRATION_FAILED', message: error?.message || String(error), details: error?.details || null } } },
+          { kind: 'event', type: 'integration-failed', text: `L3 集成未完成：${compactText(error?.message || error, 240)}` },
+        ]);
+      });
+    } finally {
+      integrationInFlight.delete(runId);
+    }
+  }
+
+  async function reconcileRunPass(runId) {
+    const snapshot = await collectStepWork(runId);
+    if (snapshot.stopped) return;
+    for (const job of snapshot.jobs) {
+      const outcome = await runStepWork(job);
+      const applied = await applyStepOutcome(runId, job, outcome);
+      if (applied.replanned) break;
+      if (!applied.applied) break;
+    }
+    await reconcileDispatch(runId);
+    await reconcileCompletion(runId);
+  }
+
+  function reconcileRun(runId) {
+    const active = reconcilingRuns.get(runId);
+    if (active) {
+      active.rerun = true;
+      return runContext.getStore()?.has(runId) ? getRun(runId) : active.promise;
+    }
+    const entry = { rerun: false, promise: null };
+    reconcilingRuns.set(runId, entry);
+    entry.promise = (async () => {
+      try {
+        do {
+          entry.rerun = false;
+          await reconcileRunPass(runId);
+        } while (entry.rerun);
+        return await getRun(runId);
+      } finally {
+        if (reconcilingRuns.get(runId) === entry) reconcilingRuns.delete(runId);
+      }
+    })();
+    return entry.promise;
   }
 
   async function reportStepResult(runId, body = {}) {
     return serializeRun(runId, () => reportStepResultUnlocked(runId, body));
+  }
+
+  async function applyFailureOutcome(runId, effects, failure) {
+    await applyEffects(runId, [...effects, ...(failure.effects || [])]);
+    if (failure.autoReplan) {
+      const applied = await applyAutoReplan(runId, failure.autoReplan);
+      if (applied) return reconcileRun(runId);
+    }
+    if (failure.retrying || failure.replanned) return reconcileRun(runId);
+    await applyEffects(runId, [{ kind: 'run', patch: { status: 'blocked' } }]);
+    return getRun(runId);
   }
 
   async function reportStepResultUnlocked(runId, body = {}) {
@@ -808,7 +842,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
       const verification = await verifyStep(runRecord, goal, stepDef, { ...step, status: 'done' });
       if (verification.passed) {
         effects.push({ kind: 'step', stepId: step.id, patch: { status: 'done', verification: verification.result || { ok: true } } }, { kind: 'event', type: 'step-done', text: `步骤「${step.title}」验收通过` });
-        await markTaskDone(step.taskId);
+        await markTaskDone(bridge, step.taskId);
         await applyEffects(runId, effects);
         return reconcileRun(runId);
       }
@@ -817,17 +851,11 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
         return getRun(runId);
       }
       const failure = await handleStepFailure(runRecord, stepDef, step, summary || '验收命令未通过');
-      await applyEffects(runId, [...effects, ...failure.effects]);
-      if (failure.retrying || failure.replanned) return reconcileRun(runId);
-      await applyEffects(runId, [{ kind: 'run', patch: { status: 'blocked' } }]);
-      return getRun(runId);
+      return applyFailureOutcome(runId, effects, failure);
     }
 
     const failure = await handleStepFailure(runRecord, stepDef, step, summary || 'Agent 报告失败');
-    await applyEffects(runId, [...effects, ...failure.effects]);
-    if (failure.retrying || failure.replanned) return reconcileRun(runId);
-    await applyEffects(runId, [{ kind: 'run', patch: { status: 'blocked' } }]);
-    return getRun(runId);
+    return applyFailureOutcome(runId, effects, failure);
   }
 
   async function escalateRun(runId, body = {}) {
@@ -879,7 +907,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     const effectType = option.effect || 'retry';
     if (effectType === 'apply_replan') return answerReplanDecision(decision, option, optionId, body);
     if (effectType === 'skip' && decision.stepId) {
-      await markTaskDone(findRun(data, decision.runId).steps[decision.stepId]?.taskId);
+      await markTaskDone(bridge, findRun(data, decision.runId).steps[decision.stepId]?.taskId);
     }
 
     await applyToStore((current) => {
@@ -924,7 +952,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     if (effectType === 'retry' && decision.stepId) {
       const runRecord = updatedRun;
       if (runRecord.steps[decision.stepId]?.taskId) {
-        await resetTaskToTodo(runRecord.steps[decision.stepId].taskId).catch(() => {});
+        await resetTaskToTodo(bridge, runRecord.steps[decision.stepId].taskId).catch(() => {});
       }
     }
     if (effectType !== 'cancel') {
@@ -948,7 +976,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     const plan = (goal.plans || []).find((item) => item.revision === runRecord.planRevision) || currentPlan(goal);
     if (!plan) throw createProtocolError('PLAN_NOT_APPROVED', '运行缺少对应计划，无法应用重规划');
     const merged = mergeReplanIntoRun({ runRecord, currentPlanSteps: plan.steps, proposedSteps: payload.steps });
-    const prepared = await prepareReplanTasks(goal, runRecord, merged);
+    const prepared = await prepareReplanTasks({ bridge, goal, runRecord, merged, ensureTaskWorktree });
     const noteText = compactText(body.text || '', 300);
     const humanNote = `人工批准重规划${noteText ? `：${noteText}` : ''}`;
     await applyToStore((current) => {
@@ -980,19 +1008,24 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     const mode = body.mode === 'auto' ? 'auto' : 'propose';
     const reason = compactText(body.reason || '', 500) || '人工请求重新规划剩余步骤';
     const failedStepId = String(body.failedStepId || '') || resolveFailedStepId(runRecord);
-    const replanIndex = (runRecord.replans || 0) + 1;
     const computed = await computeReplan(runId, {
       failedStepId, reason, provider: body.provider, model: body.model, timeoutMs: body.timeoutMs, maxRetries: body.maxRetries,
     });
-    const meta = { summary: computed.result.summary, failedStepId, reason, provider: computed.result.provider || '', mode };
     return serializeRun(runId, async () => {
-      const fresh = findRun(await store.read(), runId);
+      const data = await store.read();
+      const fresh = findRun(data, runId);
       if (['completed', 'cancelled'].includes(fresh.status)) {
         throw createProtocolError('RUN_CONFLICT', `运行已${fresh.status === 'completed' ? '完成' : '终止'}，无法重规划`, 409);
       }
+      const goal = findGoal(data, fresh.goalId);
+      const plan = (goal.plans || []).find((item) => item.revision === fresh.planRevision) || currentPlan(goal);
+      if (!plan) throw createProtocolError('PLAN_NOT_APPROVED', '运行缺少对应计划，无法重规划');
+      const merged = mergeReplanIntoRun({ runRecord: fresh, currentPlanSteps: plan.steps, proposedSteps: computed.result.steps });
+      const replanIndex = (fresh.replans || 0) + 1;
+      const meta = { summary: computed.result.summary, failedStepId, reason, provider: computed.result.provider || '', mode };
       if (mode === 'auto') {
-        const prepared = await prepareReplanTasks(computed.goal, computed.runRecord, computed.merged);
-        await applyEffects(runId, [{ kind: 'decision-close' }, buildReplanEffect({ merged: computed.merged, prepared, meta })]);
+        const prepared = await prepareReplanTasks({ bridge, goal, runRecord: fresh, merged, ensureTaskWorktree });
+        await applyEffects(runId, [{ kind: 'decision-close' }, buildReplanEffect({ merged, prepared, meta })]);
         await reconcileRun(runId);
         return getRun(runId);
       }
@@ -1119,14 +1152,26 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     getRunContext, appendRunContext,
     startDriver({ intervalMs = 5000 } = {}) {
       if (timer) return;
+      let tickRunning = false;
       const tick = async () => {
+        if (tickRunning) return;
+        tickRunning = true;
         try {
           const data = await store.read();
-          for (const item of data.runs.filter((r) => r.status === 'running')) {
-            await reconcileRun(item.id);
-          }
+          const queue = data.runs.filter((r) => r.status === 'running').map((r) => r.id);
+          const worker = async () => {
+            while (queue.length) {
+              const id = queue.shift();
+              try { await reconcileRun(id); } catch (err) {
+                logger.warn?.(`[autonomy] reconcile ${id} failed: ${err?.message || err}`);
+              }
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(4, queue.length) }, () => worker()));
         } catch (err) {
           logger.warn?.(`[autonomy] reconcile failed: ${err?.message || err}`);
+        } finally {
+          tickRunning = false;
         }
       };
       timer = setInterval(tick, Math.max(1000, intervalMs));

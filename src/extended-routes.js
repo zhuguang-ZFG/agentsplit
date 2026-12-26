@@ -10,6 +10,10 @@ import { describeExternalAgents } from './external-agents.js';
 import { LLM_PLANNER_PROVIDERS } from './autonomy/llm-planner.js';
 import { createProtocolError } from './protocol.js';
 
+function isMcpRequest(req) {
+  return String(req?.headers?.['x-agentsplit-client'] || '').trim().toLowerCase() === 'mcp';
+}
+
 export function buildExtendedRoutes() {
   return [
     { method: 'GET', path: '/api/planner/status', handler: ({ env, configDir }) => {
@@ -34,14 +38,23 @@ export function buildExtendedRoutes() {
       }
       return result;
     } },
-    { method: 'POST', path: '/api/review-diff', handler: async ({ body, defaultCwd, env, configDir }) => {
+    { method: 'POST', path: '/api/review-diff', handler: async ({ body, defaultCwd, env, configDir, manager }) => {
       const cwd = resolveWorkingDirectory(body.path || body.cwd, defaultCwd);
+      let executor = typeof body.executor === 'string' ? body.executor : '';
+      if (typeof body.paneId === 'string' && body.paneId.trim()) {
+        const meta = manager?.getMeta?.(body.paneId.trim());
+        if (!meta) throw createProtocolError('PANE_NOT_FOUND', `窗格不存在：${body.paneId}`, 404);
+        const agentId = meta.agent?.id || '';
+        const model = meta.modelHint?.model || meta.agent?.model || '';
+        // A supplied paneId is authoritative: never fall back to a caller-claimed executor.
+        executor = agentId ? `${agentId}${model ? `:${model}` : ''}` : '';
+      }
       return reviewDiff({
         cwd, projectPath: cwd,
         diff: typeof body.diff === 'string' ? body.diff : undefined,
         base: typeof body.base === 'string' ? body.base : '',
         head: typeof body.head === 'string' && body.head.trim() ? body.head.trim() : 'HEAD',
-        executor: typeof body.executor === 'string' ? body.executor : '',
+        executor,
         provider: typeof body.provider === 'string' ? body.provider : '',
         timeoutMs: Number(body.timeoutMs) || 180000,
         env, configDir,
@@ -119,12 +132,17 @@ export function buildExtendedRoutes() {
     { method: 'POST', path: '/api/runs/:id/context', handler: ({ params, body, getOrchestrator }) => getOrchestrator().appendRunContext(params.id, body.text) },
     { method: 'POST', path: '/api/runs/:id/report', handler: ({ params, body, getOrchestrator }) => getOrchestrator().reportStepResult(params.id, body) },
     { method: 'POST', path: '/api/runs/:id/escalate', handler: ({ params, body, getOrchestrator }) => getOrchestrator().escalateRun(params.id, body) },
-    { method: 'POST', path: '/api/runs/:id/:action', handler: ({ params, body, getOrchestrator }) => getOrchestrator().runAction(params.id, params.action, body) },
+    { method: 'POST', path: '/api/runs/:id/:action', handler: ({ params, body, req, getOrchestrator }) => {
+      if (params.action === 'replan' && isMcpRequest(req) && body?.mode === 'auto') {
+        throw createProtocolError('INSUFFICIENT_SCOPE', 'MCP 客户端不能直接应用自动重规划，请使用 propose 模式等待人工批准', 403);
+      }
+      return getOrchestrator().runAction(params.id, params.action, body);
+    } },
 
     { method: 'GET', path: '/api/decisions', handler: async ({ query, getOrchestrator }) => ({ decisions: await getOrchestrator().listDecisions({ status: query.get('status') || '' }) }) },
     { method: 'POST', path: '/api/decisions/:id/answer', handler: ({ params, body, req, getOrchestrator }) => {
       // Agents must not approve their own escalations.
-      if (String(req?.headers?.['x-agentsplit-client'] || '').toLowerCase() === 'mcp') {
+      if (isMcpRequest(req)) {
         throw createProtocolError('INSUFFICIENT_SCOPE', 'MCP 客户端不能替人工处理升级决策', 403);
       }
       return getOrchestrator().answerDecision(params.id, { ...body, actor: body.actor || 'user' });
