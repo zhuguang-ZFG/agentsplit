@@ -13,7 +13,7 @@ import {
   usageIndexFile,
 } from '../src/usage-index.js';
 
-const RESPONSE_KEYS = ['limited', 'rows', 'scanned', 'today', 'truncated', 'unreadable'];
+const RESPONSE_KEYS = ['coverage', 'limited', 'rows', 'scanned', 'today', 'truncated', 'unreadable'];
 const FILE_LIMIT = 2 * 1024 * 1024;
 
 function setup(t) {

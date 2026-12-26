@@ -203,3 +203,54 @@ test('task review rejects malformed findings without persisting a partial review
     fs.rmSync(configDir, { recursive: true, force: true });
   }
 });
+
+test('fix tasks can only be created after the source task is done', async () => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-task-review-fix-'));
+  try {
+    const request = makeTaskBoard(configDir);
+    let response = await request('/api/tasks', 'POST', {
+      title: 'In-progress source task', projectPath: process.cwd(), status: 'in_progress', acceptance: 'Verify the fix',
+    });
+    assert.equal(response.status, 201);
+    const sourceId = response.data.task.id;
+    let revision = response.data.revision;
+    response = await request(`/api/tasks/${sourceId}`, 'PATCH', {
+      revision,
+      reviewAction: {
+        action: 'record',
+        reviewer: 'Reviewer',
+        summary: 'Found one issue before completion.',
+        verdict: 'changes_requested',
+        findings: [{ severity: 'P2', text: 'Needs a follow-up fix.' }],
+      },
+    });
+    assert.equal(response.status, 200);
+    const review = response.data.task.reviews.at(-1);
+    const findingId = review.findings[0].id;
+    revision = response.data.revision;
+
+    const early = await request(`/api/tasks/${sourceId}`, 'PATCH', {
+      revision,
+      reviewAction: { action: 'createFix', reviewId: review.id, findingId },
+    });
+    assert.equal(early.status, 409);
+    assert.equal(early.data.code, 'SOURCE_NOT_DONE');
+    const boardBefore = await request('/api/tasks');
+    assert.equal(boardBefore.data.revision, revision, 'rejected fix creation must not bump the revision');
+    assert.equal(boardBefore.data.tasks.some((task) => task.reviewSource?.taskId === sourceId), false);
+
+    response = await request(`/api/tasks/${sourceId}`, 'PATCH', { revision, status: 'done' });
+    assert.equal(response.status, 200);
+    revision = response.data.revision;
+    response = await request(`/api/tasks/${sourceId}`, 'PATCH', {
+      revision,
+      reviewAction: { action: 'createFix', reviewId: review.id, findingId },
+    });
+    assert.equal(response.status, 200);
+    const fix = response.data.tasks.find((task) => task.reviewSource?.findingId === findingId);
+    assert.ok(fix);
+    assert.deepEqual(fix.dependencies, [sourceId]);
+  } finally {
+    fs.rmSync(configDir, { recursive: true, force: true });
+  }
+});

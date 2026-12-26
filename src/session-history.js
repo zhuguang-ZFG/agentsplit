@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { readClaudeSessions, readCodexHistory, claudeConfigDir, codexHomeDir } from './agent-sessions.js';
 import { parseSessionUsage } from './session-usage.js';
+import { collectOpenCodeUsage, usageCoverage } from './opencode-usage.js';
 import {
   createUsageIndex,
   createUsageSeenProbe,
@@ -204,7 +205,11 @@ async function projectUsage(sessions, env, res, configDir) {
 export async function collectProjectUsage(projectPath, env = process.env, { configDir, res = { destroyed: false } } = {}) {
   const cwd = path.resolve(projectPath);
   const indexed = await projectSessions(cwd, env);
-  return projectUsage(indexed, env, res, configDir);
+  const usage = await projectUsage(indexed, env, res, configDir);
+  const openCode = res.destroyed ? { rows: [], available: false, reason: 'aborted' } : await collectOpenCodeUsage(cwd, env);
+  if (openCode.rows.length) usage.rows.push(...openCode.rows);
+  usage.coverage = usageCoverage(openCode);
+  return usage;
 }
 
 function parseConversation(text) {

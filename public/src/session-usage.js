@@ -34,7 +34,12 @@ function budgetTotals(data, day, monthMode = false) {
 }
 function budgetPeriods(budget) { return [['day', budget.day, '今日'], ['month', budget.month, '本月']].filter(([, limit]) => limit); }
 function coverageHint(data) {
-  return ['已读取 ' + data.scanned + ' 个会话', data.truncated && data.truncated + ' 个只读了尾部', data.unreadable && data.unreadable + ' 个无法读取', data.limited && '达到采样上限'].filter(Boolean).join(' · ');
+  const coverage = data?.coverage || {};
+  const excluded = [
+    ...(Array.isArray(coverage.excluded) ? coverage.excluded : []),
+    ...(coverage.openCode && coverage.openCode !== 'ok' ? ['OpenCode'] : []),
+  ];
+  return ['已读取 ' + data.scanned + ' 个会话', data.truncated && data.truncated + ' 个只读了尾部', data.unreadable && data.unreadable + ' 个无法读取', data.limited && '达到采样上限', excluded.length && `未计入 ${excluded.join('/')}`].filter(Boolean).join(' · ');
 }
 function budgetLine(label, limit, totals) {
   const percent = Math.round((totals.total / limit) * 100);
@@ -48,7 +53,7 @@ function updateBudgetStatus(element, data, budget) {
   if (!data) { element.textContent = '已设置预算，等待读取用量。'; return; }
   element.textContent = periods.map(([period, limit, label]) =>
     budgetLine(label, limit, budgetTotals(data, data.today, period === 'month'))).join(' · ') +
-    '。按上报与估算费用合计，达到 80% 和 100% 时提醒；任务调度、并行对比和委派在 100% 时默认阻止，仅用户明确授权 overrideBudget 可例外。';
+    '。按上报与估算费用合计，达到 80% 和 100% 时提醒；任务调度、并行对比和委派在 100% 时阻止，需由用户在界面/API 调整预算，或操作者设置 AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1 才允许 overrideBudget 例外。';
 }
 function evaluateBudget(ctx, data, budget, key) {
   const day = data.today;
@@ -142,7 +147,7 @@ export function openSessionUsage(ctx) {
             <option value="month">本月</option><option value="30">近 30 天</option><option value="all">全部采样（含未知日期）</option>
           </select>
           <select class="text-input" id="su-tool" aria-label="按工具筛选">
-            <option value="">全部工具</option><option>Claude</option><option>Codex</option><option>Pi</option><option>OMP</option>
+            <option value="">全部工具</option><option>Claude</option><option>Codex</option><option>Pi</option><option>OMP</option><option>OpenCode</option>
           </select>
           <select class="text-input" id="su-group" aria-label="汇总方式">
             ${Object.entries(labels).map(([id, name]) => `<option value="${id}">按${name}汇总</option>`).join('')}
@@ -214,7 +219,7 @@ export function openSessionUsage(ctx) {
         </div>
         <p class="window-hint">${coverage}。最多 80 个会话，每个取末尾 2 MiB，合计最多 32 MiB。${priced < sums.events ? `<b>另有 ${sums.events - priced} 条费用未知。</b>` : ''}</p>`;
         if (!sorted.length) {
-          breakdown.innerHTML = `<div class="sh-empty">${data.rows.length ? '所选范围内无用量记录，可切换到「全部采样」查看。' : '未读取到用量。支持当前工程下带用量字段的 Claude、Codex、Pi 和 OMP 会话。'}</div>`;
+          breakdown.innerHTML = `<div class="sh-empty">${data.rows.length ? '所选范围内无用量记录，可切换到「全部采样」查看。' : '未读取到用量。支持当前工程下带用量字段的 Claude、Codex、Pi、OMP 与 OpenCode 会话；Embit 暂未计入。'}</div>`;
           return;
         }
         breakdown.innerHTML = `<div class="su-scroll" tabindex="0" role="region" aria-label="用量明细"><table>

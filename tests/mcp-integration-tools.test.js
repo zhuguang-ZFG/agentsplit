@@ -120,25 +120,21 @@ test('spawn_pane forwards remote targets and remote_workspaces maps save/remove/
   });
 });
 
-test('project_budget MCP tool maps get, check, set and clear actions', async () => {
+test('project_budget MCP tool is read-only and rejects set/clear actions', async () => {
   const { calls, api } = recorder();
   const tool = tools.get('project_budget');
   assert.ok(tool);
   await tool.handler({ path: '/repo' }, { api });
   await tool.handler({ path: '/repo', action: 'check' }, { api });
-  await tool.handler({ path: '/repo', action: 'set', dayLimitUsd: 5, monthLimitUsd: 20 }, { api });
-  await tool.handler({ path: '/repo', action: 'set', dayLimitUsd: 0 }, { api });
-  await tool.handler({ path: '/repo', action: 'clear' }, { api });
-  await assert.rejects(tool.handler({ path: '/repo', action: 'set', dayLimitUsd: -1 }, { api }), /dayLimitUsd/);
+  await assert.rejects(tool.handler({ path: '/repo', action: 'set', dayLimitUsd: 5 }, { api }), /get 或 check/);
+  await assert.rejects(tool.handler({ path: '/repo', action: 'clear' }, { api }), /get 或 check/);
   assert.deepEqual(calls.map((call) => `${call.method} ${call.pathname}`), [
     'GET /api/project-budgets',
     'GET /api/project-budgets/check',
-    'PUT /api/project-budgets',
-    'PUT /api/project-budgets',
-    'DELETE /api/project-budgets',
   ]);
-  assert.deepEqual(calls[2].body, { projectPath: '/repo', dayLimitUsd: 5, monthLimitUsd: 20 });
-  assert.deepEqual(calls[3].body, { projectPath: '/repo', dayLimitUsd: 0, monthLimitUsd: null });
+  assert.deepEqual(tool.inputSchema.properties.action.enum, ['get', 'check']);
+  assert.equal(tool.inputSchema.properties.dayLimitUsd, undefined);
+  assert.equal(tool.inputSchema.properties.monthLimitUsd, undefined);
 });
 
 test('list_panes exposes OSC 7501 child records from pane state', async () => {

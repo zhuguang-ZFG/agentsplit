@@ -27,8 +27,8 @@ const SERVER_INSTRUCTIONS = [
   '2. Write a self-contained single-line task: goal, files/scope, constraints, acceptance criteria and required evidence. Prefer delegate_prompt({paneId, prompt}), which sends the prompt, waits for the agent to leave idle and settle, and returns its final output (outcome idle/attention/stopped/closed/unchanged/timeout). For 2-6 independent targets call delegate_batch({tasks:[{paneId, prompt}], ...}) to run them concurrently and get per-target outcomes/errors. For stepwise control use send_input + wait_for_pane(requireChange: true) + read_pane.',
   '3. If outcome is attention/blocked, read_pane and resolve or report the blocker. Never treat timeout, unchanged, blocked or stopped as success. Report each worker outcome, evidence and open blockers to the user; avoid several agents editing the same files concurrently (use separate worktrees).',
   '',
-  'Other tools: list_tasks/create_task/update_task, preview_dispatch/dispatch_tasks/task_monitor and record_task_review/create_task_fix/recheck_task_findings/list_task_findings for the task board; agent_comparison/comparison_archive to race 2-6 idle agents and read or clear persisted comparison rounds; delegation_history to read or clear automatically archived delegate_prompt results; remote_workspaces to list/save/open/remove saved SSH or Docker development workspaces (spawn_pane also accepts a remote target); project_budget to read/set/clear/check server-persisted project USD budgets (task dispatch, comparison and delegate_prompt block at 100% unless the user explicitly authorizes overrideBudget=true); worktree_risks/merge_preflight/worktree_prune and list_checkpoints/create_checkpoint/checkpoint_diff/restore_checkpoint for parallel workspaces; agent_catalog/agent_resources to inspect installed agents and their skills/MCP/plugins; webhook_outbox to inspect or retry durable webhook deliveries; search_project/list_project_files/read_file/write_file/list_scripts/run_script/list_ports and git_status/git_diff/git_log/git_branches for project work; session_history/session_detail/session_usage; run_workbuddy/run_zcode headless.',
-  'Safety: send_input, spawn_pane(remote), remote_workspaces(open/remove/save), delegate_prompt, delegate_batch, dispatch_tasks(send=true), record_task_review, create_task_fix, recheck_task_findings, comparison_archive(clear), project_budget(set/clear), worktree_prune, webhook_outbox(retry/drain), run_script, restore_checkpoint, run_workbuddy and run_zcode write to real terminals, files or the task board, retry network deliveries, or start external agents; verify targets first. Budget overrides require explicit user authorization. Input-locked panes return 409 INPUT_LOCKED.',
+  'Other tools: list_tasks/create_task/update_task, preview_dispatch/dispatch_tasks/task_monitor and record_task_review/create_task_fix/recheck_task_findings/list_task_findings for the task board (fix tasks can only be created after the source task is done); agent_comparison/comparison_archive to race 2-6 idle agents and read or clear persisted comparison rounds; delegation_history to read or clear automatically archived delegate_prompt results; remote_workspaces to list/save/open/remove saved SSH or Docker development workspaces (spawn_pane also accepts a remote target); project_budget to read/check server-persisted project USD budgets (budgets are changed by the user; task dispatch, comparison and delegation block at 100%, and overrideBudget is rejected unless the operator sets AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1); worktree_risks/merge_preflight/worktree_prune and list_checkpoints/create_checkpoint/checkpoint_diff/restore_checkpoint for parallel workspaces; agent_catalog/agent_resources to inspect installed agents and their skills/MCP/plugins; webhook_outbox to inspect or retry durable webhook deliveries; search_project/list_project_files/read_file/write_file/list_scripts/run_script/list_ports and git_status/git_diff/git_log/git_branches for project work; session_history/session_detail/session_usage; run_workbuddy/run_zcode headless.',
+  'Safety: send_input, spawn_pane(remote), remote_workspaces(open/remove/save), delegate_prompt, delegate_batch, dispatch_tasks(send=true), record_task_review, create_task_fix, recheck_task_findings, comparison_archive(clear), worktree_prune, webhook_outbox(retry/drain), run_script, restore_checkpoint, run_workbuddy and run_zcode write to real terminals, files or the task board, retry network deliveries, or start external agents; verify targets first. project_budget is read-only for agents; budget overrides require the operator to set AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1. Input-locked panes return 409 INPUT_LOCKED.',
 ].join('\n');
 
 function toolError(message, status, code = 'INVALID_ARGUMENTS') {
@@ -40,10 +40,22 @@ function budgetExceededError(status) {
     .filter((item) => item.exceeded)
     .map((item) => `${item.label}已用 $${Number(item.spent).toFixed(6)} / 预算 $${Number(item.limit).toFixed(6)}`);
   return toolError(
-    `工程预算已达上限：${parts.join('；') || '已超出预算'}。请调整预算，或由用户明确授权后使用 overrideBudget=true。`,
+    `工程预算已达上限：${parts.join('；') || '已超出预算'}。请由用户调整或清除预算；仅在操作者设置 AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1 后才允许 overrideBudget=true。`,
     409,
     'BUDGET_EXCEEDED',
   );
+}
+
+function budgetOverrideForbiddenError() {
+  return toolError(
+    '工程预算已达上限：overrideBudget 仅允许在操作者设置 AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1 后使用；请由用户调整或清除预算',
+    409,
+    'BUDGET_OVERRIDE_FORBIDDEN',
+  );
+}
+
+function budgetOverrideEnabled(env) {
+  return Boolean(env && env.AGENTSPLIT_ALLOW_BUDGET_OVERRIDE === '1');
 }
 
 function optionalString(args, key, max = 4000) {
@@ -576,12 +588,12 @@ export const MCP_TOOLS = [
         startTimeoutMs: { type: 'integer', minimum: 1000, maximum: 120000, description: 'How long to wait for the pane to leave idle before returning unchanged (default 15000).' },
         pollMs: { type: 'integer', minimum: 100, maximum: 5000, description: 'Fallback /api/state polling interval on older servers (default 500).' },
         lines: { type: 'integer', minimum: 1, maximum: 2000, description: 'Terminal lines to return as output (default 200).' },
-        overrideBudget: { type: 'boolean', description: 'Only with explicit user authorization: allow sending when the project budget is at/over 100%.' },
+        overrideBudget: { type: 'boolean', description: 'Only when the operator has set AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1; otherwise rejected with BUDGET_OVERRIDE_FORBIDDEN.' },
       },
       required: ['paneId', 'prompt'],
       additionalProperties: false,
     },
-    handler: async (args, { api, signal, server, fetchImpl }) => {
+    handler: async (args, { api, signal, server, fetchImpl, env }) => {
       const paneId = requireString(args, 'paneId', 200);
       const prompt = requireString(args, 'prompt', 6000);
       if (!prompt.trim()) throw toolError('prompt 必须是非空字符串');
@@ -604,7 +616,10 @@ export const MCP_TOOLS = [
       const budgetPath = pane.projectPath || pane.cwd || '';
       if (budgetPath) {
         const budget = await api('GET', '/api/project-budgets/check', { query: { path: budgetPath } });
-        if (budget?.exceeded && args?.overrideBudget !== true) throw budgetExceededError(budget);
+        if (budget?.exceeded) {
+          if (args?.overrideBudget !== true) throw budgetExceededError(budget);
+          if (!budgetOverrideEnabled(env)) throw budgetOverrideForbiddenError();
+        }
       }
       const initial = {
         status: pane.status,
@@ -771,12 +786,12 @@ export const MCP_TOOLS = [
         startTimeoutMs: { type: 'integer', minimum: 1000, maximum: 120000, description: 'How long each target may stay unchanged before returning unchanged (default 15000).' },
         pollMs: { type: 'integer', minimum: 100, maximum: 5000, description: 'Fallback polling interval when the server lacks the wait endpoint (default 500).' },
         lines: { type: 'integer', minimum: 1, maximum: 2000, description: 'Terminal lines to return per target (default 200).' },
-        overrideBudget: { type: 'boolean', description: 'Only with explicit user authorization: allow sending when a project budget is at/over 100%.' },
+        overrideBudget: { type: 'boolean', description: 'Only when the operator has set AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1; otherwise each over-budget target fails with BUDGET_OVERRIDE_FORBIDDEN.' },
       },
       required: ['tasks'],
       additionalProperties: false,
     },
-    handler: async (args, { api, signal, server, fetchImpl }) => {
+    handler: async (args, { api, signal, server, fetchImpl, env }) => {
       if (!Array.isArray(args?.tasks) || args.tasks.length < 1 || args.tasks.length > 6) {
         throw toolError('tasks 必须是 1–6 项的数组');
       }
@@ -811,7 +826,7 @@ export const MCP_TOOLS = [
       // target stays isolated and results keep the input order.
       const results = await Promise.all(tasks.map(async (task) => {
         try {
-          const result = await delegate.handler({ ...shared, ...task }, { api, signal, server, fetchImpl });
+          const result = await delegate.handler({ ...shared, ...task }, { api, signal, server, fetchImpl, env });
           return {
             paneId: task.paneId,
             ok: result.ok,
@@ -907,7 +922,7 @@ export const MCP_TOOLS = [
         projectPath: { type: 'string', description: 'Absolute project directory; all target panes must belong to it.' },
         prompt: { type: 'string', minLength: 1, maxLength: 6000, description: 'Single-line prompt (no control characters or line breaks).' },
         paneIds: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 6, description: 'Pane ids of idle local agents from list_panes.' },
-        overrideBudget: { type: 'boolean', description: 'Only with explicit user authorization: allow sending when the project budget is at/over 100%.' },
+        overrideBudget: { type: 'boolean', description: 'Only when the operator has set AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1; otherwise rejected with BUDGET_OVERRIDE_FORBIDDEN.' },
       },
       required: ['projectPath', 'prompt', 'paneIds'],
       additionalProperties: false,
@@ -1040,14 +1055,12 @@ export const MCP_TOOLS = [
   },
   {
     name: 'project_budget',
-    description: 'Read, set, clear or check server-persisted per-project USD budgets. action get (default) reads limits; check evaluates current local session usage; set writes dayLimitUsd/monthLimitUsd (omit or 0 to disable a period); clear removes the budget. At 100%, task dispatch, agent comparison and delegate_prompt return 409 BUDGET_EXCEEDED unless overrideBudget=true is explicitly authorized by the user.',
+    description: 'Read server-persisted per-project USD budgets (read-only): action get (default) reads limits, check evaluates current local session usage. Budgets are changed by the user in the UI/API, not by agents. At 100%, task dispatch, agent comparison and delegation return 409 BUDGET_EXCEEDED; overrideBudget is accepted only when the operator has set AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['get', 'check', 'set', 'clear'], description: 'Default get.' },
+        action: { type: 'string', enum: ['get', 'check'], description: 'Default get.' },
         path: { type: 'string', description: 'Absolute project directory.' },
-        dayLimitUsd: { type: 'number', minimum: 0, description: 'Daily budget in USD (set action).' },
-        monthLimitUsd: { type: 'number', minimum: 0, description: 'Monthly budget in USD (set action).' },
       },
       required: ['path'],
       additionalProperties: false,
@@ -1055,21 +1068,9 @@ export const MCP_TOOLS = [
     handler: async (args, { api }) => {
       const projectPath = requireString(args, 'path', 2048);
       const action = optionalString(args, 'action', 20) ?? 'get';
-      if (!['get', 'check', 'set', 'clear'].includes(action)) throw toolError('action 必须是 get / check / set / clear');
       if (action === 'get') return api('GET', '/api/project-budgets', { query: { path: projectPath } });
       if (action === 'check') return api('GET', '/api/project-budgets/check', { query: { path: projectPath } });
-      if (action === 'clear') return api('DELETE', '/api/project-budgets', { query: { path: projectPath } });
-      const day = args?.dayLimitUsd;
-      const month = args?.monthLimitUsd;
-      if (day !== undefined && (typeof day !== 'number' || !Number.isFinite(day) || day < 0)) throw toolError('dayLimitUsd 必须是非负数字');
-      if (month !== undefined && (typeof month !== 'number' || !Number.isFinite(month) || month < 0)) throw toolError('monthLimitUsd 必须是非负数字');
-      return api('PUT', '/api/project-budgets', {
-        body: {
-          projectPath,
-          dayLimitUsd: day === undefined ? null : day,
-          monthLimitUsd: month === undefined ? null : month,
-        },
-      });
+      throw toolError('action 必须是 get 或 check；预算只能由用户在界面或 API 中修改');
     },
   },
   {
@@ -1248,7 +1249,7 @@ export const MCP_TOOLS = [
         items: { type: 'array', items: { type: 'object' }, minItems: 1, maxItems: 6, description: 'Plan items from preview_dispatch (id, target, root, branch, head).' },
         send: { type: 'boolean', description: 'Also write prompts to the panes. Requires prompts for every item.' },
         prompts: { type: 'object', additionalProperties: { type: 'string' }, description: 'Map of task id to single-line prompt (1–6000 chars).' },
-        overrideBudget: { type: 'boolean', description: 'Only with explicit user authorization: allow dispatch when a selected task project is at/over budget.' },
+        overrideBudget: { type: 'boolean', description: 'Only when the operator has set AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1; otherwise rejected with BUDGET_OVERRIDE_FORBIDDEN.' },
       },
       required: ['revision', 'items'],
       additionalProperties: false,
@@ -1297,7 +1298,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'record_task_review',
-    description: 'Record one review round on a task (reviewer, summary, verdict, findings, optional recheck decisions) and, by default, create a linked fix task for every new finding. Fetches the current board revision when omitted. Verdict must match the server expectation (changes_requested while any finding stays open). A failed fix-task write stops the loop and returns errors plus the last revision.',
+    description: 'Record one review round on a task (reviewer, summary, verdict, findings, optional recheck decisions) and, by default, create a linked fix task for every new finding. Fix tasks can only be created after the source task is marked done (otherwise the fix-task write fails with 409 SOURCE_NOT_DONE and the recorded findings stay). Fetches the current board revision when omitted. Verdict must match the server expectation (changes_requested while any finding stays open). A failed fix-task write stops the loop and returns errors plus the last revision.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1361,7 +1362,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'create_task_fix',
-    description: 'Create a linked fix task for one recorded finding. Requires the current board revision; duplicate or already-resolved findings return 409.',
+    description: 'Create a linked fix task for one recorded finding. Requires the current board revision and a done source task (otherwise 409 SOURCE_NOT_DONE); duplicate or already-resolved findings return 409.',
     inputSchema: {
       type: 'object',
       properties: {

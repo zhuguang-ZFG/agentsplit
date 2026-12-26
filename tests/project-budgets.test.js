@@ -222,7 +222,16 @@ test('task dispatch preview reports budget and assign blocks unless overrideBudg
     assert.equal(stillTodo.data.revision, revision);
     assert.equal(stillTodo.data.tasks[0].status, 'todo');
 
-    const overridden = await request('/api/tasks/dispatch', 'POST', {
+    const forbidden = await request('/api/tasks/dispatch', 'POST', {
+      action: 'assign', revision, items: [preview.data.plan[0]], overrideBudget: true,
+    });
+    assert.equal(forbidden.status, 409);
+    assert.equal(forbidden.data.code, 'BUDGET_OVERRIDE_FORBIDDEN');
+    assert.equal((await request('/api/tasks')).data.tasks[0].status, 'todo');
+
+    const overrideEnv = { ...env, AGENTSPLIT_ALLOW_BUDGET_OVERRIDE: '1' };
+    const overrideRequest = taskRequest(configDir, manager, overrideEnv);
+    const overridden = await overrideRequest('/api/tasks/dispatch', 'POST', {
       action: 'assign', revision, items: [preview.data.plan[0]], overrideBudget: true,
     });
     assert.equal(overridden.status, 200);
@@ -246,11 +255,11 @@ test('parallel comparison blocks over-budget projects and honors explicit overri
       getMeta: (id) => panes.get(id) || null,
       write: () => { writes += 1; return true; },
     };
-    async function request(body) {
+    async function request(body, requestEnv = env) {
       const url = new URL('http://localhost/api/agent-comparison');
       let response;
       const handled = await handleAgentComparison({
-        pathname: '/api/agent-comparison', method: 'POST', url, req: {}, res: {}, configDir, env, manager,
+        pathname: '/api/agent-comparison', method: 'POST', url, req: {}, res: {}, configDir, env: requestEnv, manager,
         readJsonBody: async () => body,
         sendJson: (_res, status, data) => { response = { status, data }; },
         log: { warn() {} },
@@ -274,7 +283,12 @@ test('parallel comparison blocks over-budget projects and honors explicit overri
     assert.equal(blocked.data.code, 'BUDGET_EXCEEDED');
     assert.equal(writes, 0);
 
-    const allowed = await request({ ...payload, overrideBudget: true });
+    const forbidden = await request({ ...payload, overrideBudget: true });
+    assert.equal(forbidden.status, 409);
+    assert.equal(forbidden.data.code, 'BUDGET_OVERRIDE_FORBIDDEN');
+    assert.equal(writes, 0);
+
+    const allowed = await request({ ...payload, overrideBudget: true }, { ...env, AGENTSPLIT_ALLOW_BUDGET_OVERRIDE: '1' });
     assert.equal(allowed.status, 200);
     assert.deepEqual(allowed.data.sent, ['p1', 'p2']);
     assert.equal(allowed.data.budget.exceeded, true);

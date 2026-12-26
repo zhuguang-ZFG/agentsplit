@@ -8,7 +8,13 @@ import { collectProjectUsage } from './session-history.js';
 
 export const PROJECT_BUDGETS_VERSION = 1;
 export const MAX_BUDGET_USD = 1_000_000;
+export const BUDGET_OVERRIDE_ENV = 'AGENTSPLIT_ALLOW_BUDGET_OVERRIDE';
 const CONTROL_RE = /[\x00-\x1f\x7f]/;
+
+/** Only the operator (environment variable) may permit agents to override a full budget. */
+export function budgetOverrideAllowed(env = process.env) {
+  return Boolean(env && env[BUDGET_OVERRIDE_ENV] === '1');
+}
 
 function httpError(status, message, code) {
   const err = new Error(message);
@@ -167,6 +173,7 @@ export function evaluateBudgetStatus(budget, usage) {
           truncated: usage.truncated || 0,
           unreadable: usage.unreadable || 0,
           limited: usage.limited === true,
+          coverage: usage.coverage || null,
         }
       : null,
   };
@@ -251,7 +258,7 @@ export function budgetExceededMessage(status) {
   const parts = (status?.periods || [])
     .filter((item) => item.exceeded)
     .map((item) => `${item.label}已用 $${item.spent.toFixed(6)} / 预算 $${item.limit.toFixed(6)}（${Math.round(item.ratio * 100)}%）`);
-  return `工程预算已达上限：${parts.join('；') || '已超出预算'}。请调整预算，或由用户明确授权后以 overrideBudget=true 重试。`;
+  return `工程预算已达上限：${parts.join('；') || '已超出预算'}。请由用户调整或清除预算；仅在操作者设置 ${BUDGET_OVERRIDE_ENV}=1 后才允许 overrideBudget=true。`;
 }
 
 /** Throw 409 BUDGET_EXCEEDED when any configured budget period is at/over 100%. */

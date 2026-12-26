@@ -7,7 +7,7 @@ import { isPathInsideProject } from './sessions.js';
 import { comparisonTarget, isAvailableAgent, matchesTarget } from '../public/src/comparison-target.js';
 import { recommendInWorkspace, workspacesOverlap } from '../public/src/task-recommendation.js';
 import { deliveryLabel, taskPane, taskSignal } from '../public/src/task-execution.js';
-import { budgetExceededMessage, checkProjectBudget } from './project-budgets.js';
+import { budgetExceededMessage, budgetOverrideAllowed, checkProjectBudget } from './project-budgets.js';
 
 const MAX_TASKS = 5000;
 const MAX_ACTIVITY = 100;
@@ -286,6 +286,9 @@ function applyReview(source, command, tasks, byId, now) {
   if (finding.resolvedAt) throw fail('该问题已复审通过', 409);
   if (command.action === 'createFix') {
     if (finding.fixTaskId) throw fail('该问题已有修复任务', 409);
+    if (source.status !== 'done') {
+      throw Object.assign(fail('来源任务尚未完成，请先将其标记为完成后再创建修复任务', 409), { code: 'SOURCE_NOT_DONE' });
+    }
     const fix = newTask({
       title: `修复 [${finding.severity}] ${finding.text}`,
       description: `来源任务：${source.title}\n审阅人：${review.reviewer}\n问题：${finding.text}\n审阅结论：${review.summary}`,
@@ -474,6 +477,12 @@ async function dispatchTasks(data, body, manager, git, file, configDir) {
   };
   if (action === 'preview') return { revision: data.revision, plan, budget };
   const exceeded = budgetChecks.find((item) => item.exceeded);
+  if (exceeded && body.overrideBudget === true && !budgetOverrideAllowed(git.env)) {
+    const error = fail('工程预算已达上限：overrideBudget 仅允许在操作者设置 AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1 时使用；请由用户调整或清除预算', 409);
+    error.code = 'BUDGET_OVERRIDE_FORBIDDEN';
+    error.details = { budget };
+    throw error;
+  }
   if (exceeded && body.overrideBudget !== true) {
     const error = fail(budgetExceededMessage(exceeded), 409);
     error.code = 'BUDGET_EXCEEDED';

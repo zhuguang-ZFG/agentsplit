@@ -179,11 +179,11 @@ npm run release -- --build --publish            # 本地直接创建正式 Relea
 
 - **待处理中心**：点击侧栏状态汇总可查看所有工程中等待输入、需要审批或登录的窗格，以及明确上报的执行错误、非零退出和带命令标记的 Shell 失败。可按失败优先或等待时长排序、搜索、稍后提醒、忽略或标为已处理。`Ctrl+Shift+Y` 跳转到下一个待处理窗格，可在设置里改键。状态解除后自动移出；记录与提醒仅在本窗口生效，最多保留 80 条记录。标记已处理不会发送任何输入，也不代表任务成功。
 - **终端错误诊断**：从待处理中心的失败项点「诊断」，或直接选择当前工程的窗格。应用在本机从最近 16000 字符中提取报错和相邻行，提示文件位置、权限、网络或构建等排查方向。可编辑摘要后创建任务或预览交接。常见密钥会尝试隐藏，分享前仍请检查；刷新会重新生成摘要，不会执行命令或标记已处理。
-- **工程用量统计**：查看当前工程本机 Claude、Codex、Pi 和 OMP 会话的输入、输出、缓存读写和费用。按时间和工具筛选，按模型、工具、日期或会话汇总；点击会话 ID 可打开原会话。日期按服务所在机器的本地时间统计，无日期的记录只计入「全部采样」。从最近索引到的会话中最多取 80 个，每份取末尾 2 MiB，合计最多 32 MiB；未变化文件复用 `<AGENTSPLIT_HOME>/session-usage-index.json` 增量缓存（按工具+路径哈希、size/mtime/读取窗口校验，损坏隔离）。费用只展示记录中提供的上报值和估算值，不按模型名推算；缺失用「—」标出，统计不能替代账单。
-- **工程预算**：在用量统计中按工程设置每日、每月美元预算，留空关闭；预算通过 `GET/PUT/DELETE /api/project-budgets`、`GET /api/project-budgets/check` 或 MCP `project_budget` 保存在服务端 `<AGENTSPLIT_HOME>/project-budgets.json`（首次打开会迁移浏览器中的旧预算）。达到 80% 提醒；达到 100% 时任务调度、并行对比与 `delegate_prompt` 默认返回 `409 BUDGET_EXCEEDED`，只有用户明确授权 `overrideBudget=true` 才可继续。
+- **工程用量统计**：查看当前工程本机 Claude、Codex、Pi、OMP 与 OpenCode 会话的输入、输出、缓存读写和费用（OpenCode 用量读取本机 SQLite 数据库 `opencode.db`，依赖 `node:sqlite`，不可用或结构不符时在覆盖信息中标注；Embit 暂未计入并在结果中列明，`/api/session-history/usage` 返回 `coverage` 字段）。按时间和工具筛选，按模型、工具、日期或会话汇总；点击会话 ID 可打开原会话。日期按服务所在机器的本地时间统计，无日期的记录只计入「全部采样」。从最近索引到的会话中最多取 80 个，每份取末尾 2 MiB，合计最多 32 MiB；未变化文件复用 `<AGENTSPLIT_HOME>/session-usage-index.json` 增量缓存（按工具+路径哈希、size/mtime/读取窗口校验，损坏隔离）。费用只展示记录中提供的上报值和估算值，不按模型名推算；缺失用「—」标出，统计不能替代账单。
+- **工程预算**：在用量统计中按工程设置每日、每月美元预算，留空关闭；预算通过 `GET/PUT/DELETE /api/project-budgets`、`GET /api/project-budgets/check` 保存在服务端 `<AGENTSPLIT_HOME>/project-budgets.json`（首次打开会迁移浏览器中的旧预算）；MCP `project_budget` 只读（`get` / `check`），预算由用户在界面或 API 修改。达到 80% 提醒；达到 100% 时任务调度、并行对比与委派返回 `409 BUDGET_EXCEEDED`，仅操作者设置 `AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1` 时才接受 `overrideBudget=true`（否则返回 `409 BUDGET_OVERRIDE_FORBIDDEN`）。
 - **会话历史与交接**：选择当前工程的会话，整理目标、进展、失败原因和下一步。可收藏、标记、导出 Markdown、创建任务，也可从正在运行的窗格提取最近输出。交接前核对文本与目标 Agent，特别是路径、密钥和私人信息。预览不会执行命令；目标锁定或正在向多个窗格广播时，请先解除锁定或关闭广播。
 - **任务看板**：为任务填写目标、依赖、优先级和验收标准，关联分支、Issue、会话或窗格。可跳到执行窗格、查看关联检查点，或预览任务后发送给 Agent。默认不附带原始日志；需要时，先在详情核对最近输出，再点「附上以上输出预览」。任务状态由用户管理，终端空闲不等于验收通过。
-- **审阅闭环**：在任务变更审阅中回写摘要与 P0–P3 问题清单，按问题创建修复任务。修复完成后逐项选择「通过复审」或「退回修复」，可分别填写验证证据或退回意见，留空使用本轮摘要。退回会重新打开对应的修复任务，通过才关闭问题。刷新或创建另一项修复任务时保留未变更的复审草稿；修复任务有变动则需重新核对。任务详情可翻查全部轮次、筛选未关闭问题并展开每次复审记录。交接预览优先列出跨轮次未关闭的问题，超长内容仍受预览长度限制。结果只写入本地任务记录，不自动修改文件。Agent 可通过 MCP `record_task_review`（默认自动创建修复任务）、`create_task_fix`、`recheck_task_findings`、`list_task_findings` 自洽完成审阅闭环。
+- **审阅闭环**：在任务变更审阅中回写摘要与 P0–P3 问题清单，按问题创建修复任务（来源任务必须先标记为「完成」，否则创建返回 `409 SOURCE_NOT_DONE`；未完成任务上的待处理问题会提示完成后再创建）。修复完成后逐项选择「通过复审」或「退回修复」，可分别填写验证证据或退回意见，留空使用本轮摘要。退回会重新打开对应的修复任务，通过才关闭问题。刷新或创建另一项修复任务时保留未变更的复审草稿；修复任务有变动则需重新核对。任务详情可翻查全部轮次、筛选未关闭问题并展开每次复审记录。交接预览优先列出跨轮次未关闭的问题，超长内容仍受预览长度限制。结果只写入本地任务记录，不自动修改文件。Agent 可通过 MCP `record_task_review`（默认自动创建修复任务）、`create_task_fix`、`recheck_task_findings`、`list_task_findings` 自洽完成审阅闭环。
 - **依赖追踪**：在任务看板筛选「等待前置（按优先级）」，查看尚有前置任务未完成的待办，与手动标记的「受阻」分开。点击详情中的前置或后续任务，可沿依赖关系跨工程查看，不改变看板筛选。「完成本项即可开工」表示该后续待办只差当前任务。前置任务全部完成后提醒，不自动开工。
 - **多 Agent 任务调度中心**：从看板「任务调度」或命令面板打开，按当前工程或全部工程选择 1–6 项可开工待办，每个工作区一项。预览会核对占用、分支、指定会话及空闲 Agent，确认时再查一次；看板或目标变化时需重新预览。默认只关联窗格并改为进行中。勾选发送后，请逐项核对单行提示（每项最多 6,000 字符）和目标窗格，确认后才写入并按回车。整批分配先保存，终端写入不能回滚；若某项未写入，请先检查对应窗格，避免重复发送。
 - **调度执行监控**：按工程或批次查看窗格状态与每项任务的调度回执。只关联、已写入、跳过、写入失败和结果未确认分开显示。关闭窗口后可在看板或监控中再查；早期批次没有回执。用「写入异常 / 未确认」筛选需核对的窗格。已写入不代表 Agent 已执行，空闲不代表验收通过；结果不明时请先核对，系统不会自动重发。
@@ -578,7 +578,7 @@ flowchart LR
 | `GET` | `/api/embit/status?path=` | Embit 专项就绪检查：解析 shim 后的安装根、版本/引擎与运行时布局（`runtime/embit` / `runtime/kimi-code`）、工程配置/初始化、模型完整性与 `launchReady`、凭据来源（环境变量/Windows DPAPI/本地明文）、ESP-IDF/CMake 工程名与目标芯片、MCP 桥、网关摘要、`EMBIT_MODEL`/`EMBIT_BASE_URL` 配对与配置目录 |
 | `GET` | `/api/omp/status?path=` / `/api/pi/status?path=` | Oh My Pi / Pi 就绪检查：版本、配置目录/Profile、工程配置、模型角色/默认思考等级/主题、Provider、扩展/MCP/LSP/技能/Agents/hooks、状态通道模式、Herdr/AgentSplit 扩展、凭据数量（Pi）、是否主目录 |
 | `GET` / `POST` / `DELETE` | `/api/remote-workspaces` | 远程开发工作区：`GET` 列表；`POST` `{ name?, remote: { kind: "ssh", host, user?, port?, identityFile?, cwd? } | { kind: "docker", container, shell?, user?, workdir? } }` 保存/更新；`DELETE ?id=` 或 `/api/remote-workspaces/:id` 删除；保存在 `<AGENTSPLIT_HOME>/remote-workspaces.json` |
-| `GET` / `PUT` / `DELETE` | `/api/project-budgets`，`GET /api/project-budgets/check?path=` | 工程每日/每月 USD 预算：`GET` 读取，`PUT` `{ projectPath, dayLimitUsd, monthLimitUsd }` 保存（0 或空关闭），`DELETE ?path=` 清除，`check` 返回当前用量是否达到 80% / 100% 或超出；调度、对比、委派在 100% 时返回 `409 BUDGET_EXCEEDED`，仅显式 `overrideBudget: true` 例外 |
+| `GET` / `PUT` / `DELETE` | `/api/project-budgets`，`GET /api/project-budgets/check?path=` | 工程每日/每月 USD 预算：`GET` 读取，`PUT` `{ projectPath, dayLimitUsd, monthLimitUsd }` 保存（0 或空关闭），`DELETE ?path=` 清除，`check` 返回当前用量是否达到 80% / 100% 或超出；调度、对比、委派在 100% 时返回 `409 BUDGET_EXCEEDED`，仅操作者设置 `AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1` 时 `overrideBudget: true` 才被接受（否则 `409 BUDGET_OVERRIDE_FORBIDDEN`） |
 | `GET` / `PUT` / `DELETE` | `/api/agent-comparison/archive?projectPath=` | 并行 Agent 对比轮次持久化（每工程最近 8 轮，单条 ≤128 KiB，输出上限 20k，损坏文件自动隔离） |
 | `GET` / `POST` / `DELETE` | `/api/delegation-archive?projectPath=` | `delegate_prompt` 结果自动归档（每工程 ≤100 条、全局 ≤500 条，输出上限 20k，损坏隔离） |
 | `GET` / `POST` | `/api/webhook/outbox` | Webhook 持久化重试队列：`GET` 查看；`POST { action: "drain" | "retry" | "purge-dead", id? }` 立即重试、复活单条或清理 dead-letter；队列不保存 URL/令牌 |
@@ -641,6 +641,7 @@ flowchart LR
 | `AGENTSPLIT_PROCESS_SCAN=0` | 禁用进程树识别，仅标题/屏幕 |
 | `AGENTSPLIT_PROCESS_INTERVAL_MS` | 进程采样间隔（默认 2500ms Windows / 1500ms POSIX） |
 | `AGENTSPLIT_IDLE_SETTLE_MS` | `working/blocked → idle` 稳定确认时间（默认 600ms） |
+| `AGENTSPLIT_ALLOW_BUDGET_OVERRIDE=1` | 允许 Agent 在工程预算达到 100% 时通过 `overrideBudget=true` 继续调度 / 对比 / 委派（默认关闭，仅操作者设置） |
 | `AGENTSPLIT_OUTPUT_BATCH_MS` | WebSocket 终端输出合批间隔（毫秒，默认 16；`0` 关闭合批） |
 | 设置中心「外观」 | 界面浅色 / 深色 / 跟随系统（立即生效并持久化；命令面板同步提供「界面外观」命令）；保存在 `<AGENTSPLIT_HOME>/settings.json` |
 | 设置中心「终端」 | 字号、字体族、行高（1.00–2.00）、配色主题（5 套内置 + 自定义 JSON）、终端配色默认跟随界面外观（可关闭并单独选择）、光标样式/闪烁、回滚行数（1000–50000）、选中即复制、多行粘贴确认；保存在 `<AGENTSPLIT_HOME>/settings.json` |

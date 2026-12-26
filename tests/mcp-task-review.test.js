@@ -102,7 +102,7 @@ test('record_task_review fetches the revision and records the review round', asy
 
 test('record_task_review creates a linked fix task for each new finding by default', async () => {
   await withBoard(async (board) => {
-    const { task } = await createTask(board);
+    const { task } = await createTask(board, { status: 'done' });
     const result = await board.call('record_task_review', {
       taskId: task.id,
       reviewer: 'Reviewer',
@@ -156,7 +156,7 @@ test('record_task_review reports fix-task failures without swallowing them', asy
 
 test('create_task_fix links the fix task and rejects duplicates', async () => {
   await withBoard(async (board) => {
-    const { task } = await createTask(board);
+    const { task } = await createTask(board, { status: 'done' });
     const recorded = await board.call('record_task_review', {
       taskId: task.id,
       reviewer: 'Reviewer',
@@ -245,7 +245,7 @@ test('recheck_task_findings computes verdicts, returns open findings and reopens
 
 test('list_task_findings filters open, resolved and all findings', async () => {
   await withBoard(async (board) => {
-    const source = await createTask(board, { title: 'Source', projectPath: 'C:/repo/a' });
+    const source = await createTask(board, { title: 'Source', projectPath: 'C:/repo/a', status: 'done' });
     const recorded = await board.call('record_task_review', {
       taskId: source.task.id,
       reviewer: 'Reviewer',
@@ -296,6 +296,27 @@ test('list_task_findings filters open, resolved and all findings', async () => {
     const byTask = await board.call('list_task_findings', { taskId: other.task.id });
     assert.equal(byTask.findings.length, 1);
     assert.equal(byTask.findings[0].taskId, other.task.id);
+  });
+});
+
+test('record_task_review defers fix tasks until the source task is done', async () => {
+  await withBoard(async (board) => {
+    const { task } = await createTask(board, { status: 'in_progress' });
+    const recorded = await board.call('record_task_review', {
+      taskId: task.id,
+      reviewer: 'Reviewer',
+      summary: 'Found early.',
+      verdict: 'changes_requested',
+      findings: [{ severity: 'P2', text: 'Fix later' }],
+    });
+    assert.equal(recorded.review.findings.length, 1);
+    assert.equal(recorded.review.findings[0].fixTaskId, '');
+    assert.equal(recorded.fixTasks.length, 1);
+    assert.equal(recorded.errors.length, 1);
+    assert.equal(recorded.errors[0].code, 'SOURCE_NOT_DONE');
+    assert.equal(recorded.errors[0].status, 409);
+    const state = await board.api('GET', '/api/tasks');
+    assert.equal(state.tasks.length, 1);
   });
 });
 

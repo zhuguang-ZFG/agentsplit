@@ -342,10 +342,17 @@ test('delegate_prompt blocks over-budget projects unless overrideBudget is expli
   );
   assert.equal(blocked.calls.some((call) => call.path.endsWith('/input')), false);
 
+  const forbidden = wrap([fakeAgentPane()]);
+  await assert.rejects(
+    callTool('delegate_prompt', { paneId: 'p1', prompt: 'x', pollMs: 100, overrideBudget: true }, { env: FAKE_MCP_ENV, fetchImpl: forbidden.fetchImpl }),
+    (error) => error.status === 409 && error.code === 'BUDGET_OVERRIDE_FORBIDDEN',
+  );
+  assert.equal(forbidden.calls.some((call) => call.path.endsWith('/input')), false);
+
   const allowed = wrap([fakeAgentPane(), fakeAgentPane(), fakeAgentPane({ status: 'idle', stateChangedAt: 30 })]);
   const result = await callTool('delegate_prompt', {
     paneId: 'p1', prompt: 'x', pollMs: 100, overrideBudget: true,
-  }, { env: FAKE_MCP_ENV, fetchImpl: allowed.fetchImpl });
+  }, { env: { ...FAKE_MCP_ENV, AGENTSPLIT_ALLOW_BUDGET_OVERRIDE: '1' }, fetchImpl: allowed.fetchImpl });
   assert.equal(result.ok, true);
   assert.equal(result.outcome, 'idle');
 });

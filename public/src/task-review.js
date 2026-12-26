@@ -243,12 +243,19 @@ export function openTaskReview(ctx, task = null) {
           rechecks.set(finding.id, { box, note, fix, finding });
         }
         if (!finding.fixTaskId) {
-          const create = document.createElement('button');
-          create.type = 'button';
-          create.className = 'link-btn';
-          create.textContent = '创建修复任务';
-          create.addEventListener('click', () => submitReview({ action: 'createFix', reviewId: finding.reviewId, findingId: finding.id }));
-          row.append(create);
+          if (taskData?.status === 'done') {
+            const create = document.createElement('button');
+            create.type = 'button';
+            create.className = 'link-btn';
+            create.textContent = '创建修复任务';
+            create.addEventListener('click', () => submitReview({ action: 'createFix', reviewId: finding.reviewId, findingId: finding.id }));
+            row.append(create);
+          } else {
+            const hint = document.createElement('span');
+            hint.className = 'window-hint';
+            hint.textContent = '来源任务完成后可创建修复任务';
+            row.append(hint);
+          }
         } else if (fix) {
           const link = document.createElement('button');
           link.type = 'button';
