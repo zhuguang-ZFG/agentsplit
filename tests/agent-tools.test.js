@@ -381,6 +381,85 @@ test('spawn_pane uses projectPath as the default working directory', async () =>
   assert.equal(explicit.find((call) => call.path === '/api/panes').body.cwd, 'C:/other');
 });
 
+test('delegate_batch runs targets concurrently, keeps order and isolates per-target errors', async () => {
+  const panes = {
+    p1: fakeAgentPane({ id: 'p1', title: 'Agent 1' }),
+    p2: fakeAgentPane({ id: 'p2', title: 'Agent 2' }),
+  };
+  const versions = { p1: 1, p2: 1 };
+  const calls = [];
+  const withStatus = (id, patch) => {
+    panes[id] = { ...panes[id], ...patch };
+    versions[id] += 1;
+    return panes[id];
+  };
+  const api = async (method, pathname, { query, body } = {}) => {
+    calls.push({ method, pathname, query, body });
+    if (method === 'GET' && pathname === '/api/state') return { panes: [panes.p1, panes.p2] };
+    if (method === 'GET' && pathname === '/api/project-budgets/check') return { exceeded: false };
+    const inputMatch = /^\/api\/panes\/(p\d+)\/input$/.exec(pathname);
+    if (method === 'POST' && inputMatch) return { ok: true, bytes: 5 };
+    const waitMatch = /^\/api\/panes\/(p\d+)\/wait$/.exec(pathname);
+    if (method === 'GET' && waitMatch) {
+      const id = waitMatch[1];
+      if (!panes[id]) return { paneId: id, exists: false, version: 0, pane: null, changed: false, timedOut: false };
+      if (query?.timeoutMs === 0 || query?.since !== versions[id]) {
+        return { paneId: id, exists: true, version: versions[id], pane: panes[id], changed: query?.since !== versions[id], timedOut: false };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const next = withStatus(id, { status: 'idle', stateChangedAt: 30 + versions[id] });
+      return { paneId: id, exists: true, version: versions[id], pane: next, changed: true, timedOut: false };
+    }
+    const screenMatch = /^\/api\/panes\/(p\d+)\/screen$/.exec(pathname);
+    if (method === 'GET' && screenMatch) {
+      const id = screenMatch[1];
+      return { paneId: id, text: `output ${id}`, totalLines: 1, truncated: false, pane: panes[id] };
+    }
+    if (method === 'POST' && pathname === '/api/delegation-archive') {
+      return { record: { id: `arch-${body.record.pane.id}` } };
+    }
+    throw Object.assign(new Error(`unexpected ${method} ${pathname}`), { status: 404 });
+  };
+  const batchTool = MCP_TOOLS.find((tool) => tool.name === 'delegate_batch');
+
+  const before = calls.length;
+  await assert.rejects(batchTool.handler({ tasks: [] }, { api }), (error) => error.code === 'INVALID_ARGUMENTS');
+  await assert.rejects(batchTool.handler({ tasks: [{ paneId: 'p1', prompt: 'a' }, { paneId: 'p1', prompt: 'b' }] }, { api }), /重复窗格/);
+  await assert.rejects(batchTool.handler({ tasks: [{ paneId: 'p1', prompt: 'line1\nline2' }] }, { api }), /单行/);
+  assert.equal(calls.length, before, 'invalid batches must be rejected before any API call');
+
+  const started = Date.now();
+  const batch = await batchTool.handler({
+    tasks: [{ paneId: 'p1', prompt: 'task A' }, { paneId: 'p2', prompt: 'task B' }],
+    startTimeoutMs: 1000, timeoutMs: 5000,
+  }, { api });
+  const elapsed = Date.now() - started;
+  assert.equal(batch.count, 2);
+  assert.equal(batch.succeeded, 2);
+  assert.deepEqual(batch.results.map((item) => item.paneId), ['p1', 'p2']);
+  assert.deepEqual(batch.results.map((item) => item.outcome), ['idle', 'idle']);
+  assert.deepEqual(batch.results.map((item) => item.output), ['output p1', 'output p2']);
+  assert.deepEqual(batch.results.map((item) => item.archiveId), ['arch-p1', 'arch-p2']);
+  assert.ok(elapsed >= 190 && elapsed < 320, `expected concurrent waits (~200ms), got ${elapsed}ms`);
+  const inputs = calls.filter((call) => call.method === 'POST' && call.pathname.endsWith('/input'));
+  assert.equal(inputs.length, 2, 'both prompts must be written');
+
+  // A target that is not an idle agent reports its own error without failing the batch.
+  panes.p2 = { ...panes.p2, status: 'working', stateChangedAt: 99 };
+  const partial = await batchTool.handler({
+    tasks: [{ paneId: 'p1', prompt: 'task A again' }, { paneId: 'p2', prompt: 'busy target' }, { paneId: 'p9', prompt: 'missing' }],
+    startTimeoutMs: 1000, timeoutMs: 5000,
+  }, { api });
+  assert.equal(partial.succeeded, 1);
+  assert.equal(partial.results[0].ok, true);
+  assert.equal(partial.results[0].outcome, 'idle');
+  assert.equal(partial.results[1].outcome, 'error');
+  assert.equal(partial.results[1].code, 'PANE_BUSY');
+  assert.equal(partial.results[1].status, 409);
+  assert.equal(partial.results[2].outcome, 'error');
+  assert.equal(partial.results[2].code, 'PANE_NOT_FOUND');
+});
+
 test('wait_for_pane idle rejects OSC 7501 error panes and list_panes accepts done panes', async () => {
   const programPane = (state, updatedAt) => fakeAgentPane({
     status: 'idle',
@@ -696,7 +775,7 @@ test('pane screen/input endpoints, MCP stdio tools and CLI share the running ser
     assert.equal(listed.result.cacheScope, 'private');
     const names = listed.result.tools.map((tool) => tool.name);
     for (const expected of [
-      'list_panes', 'read_pane', 'send_input', 'spawn_pane', 'wait_for_pane', 'delegate_prompt', 'list_attention', 'agent_comparison',
+      'list_panes', 'read_pane', 'send_input', 'spawn_pane', 'wait_for_pane', 'delegate_prompt', 'delegate_batch', 'list_attention', 'agent_comparison',
       'list_tasks', 'create_task', 'update_task', 'preview_dispatch', 'dispatch_tasks',
       'session_history', 'session_usage', 'worktree_risks', 'merge_preflight',
       'list_checkpoints', 'create_checkpoint', 'restore_checkpoint',

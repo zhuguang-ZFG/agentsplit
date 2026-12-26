@@ -51,6 +51,7 @@ import { handleCheckpoints } from './checkpoints.js';
 import { handleTaskBoard } from './task-board.js';
 import { handleAgentComparison } from './agent-comparison.js';
 import { isAvailableAgent } from '../public/src/comparison-target.js';
+import { attentionEvent } from '../public/src/attention-event.js';
 import { handleDelegationArchive } from './delegation-archive.js';
 import { handleRemoteWorkspaces } from './remote-workspaces.js';
 import { handleProjectBudgets } from './project-budgets.js';
@@ -839,6 +840,96 @@ export async function startServer(options = {}) {
     issues: runtime.errors,
   });
 
+  // Per-pane meta version + long-poll waiters for /api/panes/:id/wait so
+  // agents can wait on state changes without polling /api/state.
+  const paneVersions = new Map();
+  const paneWaiters = new Map();
+  const paneStatusSignatures = new Map();
+  const paneAttentionSignatures = new Map();
+  let attentionVersion = 0;
+  // Only status-relevant meta fields bump the pane version so noisy title /
+  // progress updates never wake long-poll waiters.
+  const paneStatusSignature = (pane) => JSON.stringify([
+    pane.running,
+    pane.exitCode,
+    pane.status,
+    pane.statusSource,
+    pane.statusRule,
+    pane.statusMessage,
+    pane.stateChangedAt,
+    pane.programStatus ? [pane.programStatus.state, pane.programStatus.kind, pane.programStatus.message, pane.programStatus.updatedAt] : null,
+    pane.commandFailure ? [pane.commandFailure.exitCode, pane.commandFailure.endedAt] : null,
+  ]);
+  const updatePaneStatusSignature = (paneId, signature) => {
+    if (paneStatusSignatures.get(paneId) === signature) return;
+    paneStatusSignatures.set(paneId, signature);
+    bumpPaneVersion(paneId);
+  };
+  const updateAttentionSignature = (paneId, meta) => {
+    const next = meta ? JSON.stringify(attentionEvent(meta)) : 'null';
+    const previous = paneAttentionSignatures.get(paneId) || 'null';
+    if (previous === next) return;
+    if (next === 'null') paneAttentionSignatures.delete(paneId);
+    else paneAttentionSignatures.set(paneId, next);
+    attentionVersion += 1;
+    notifyPaneWaiters('attention');
+  };
+  const notifyPaneWaiters = (key) => {
+    const waiters = paneWaiters.get(key);
+    if (!waiters) return;
+    paneWaiters.delete(key);
+    for (const wake of Array.from(waiters)) {
+      try {
+        wake();
+      } catch {
+        // A waiter cleans up after itself; one failure must not delay others.
+      }
+    }
+  };
+  const bumpPaneVersion = (paneId, { removed = false } = {}) => {
+    if (removed) paneVersions.delete(paneId);
+    else paneVersions.set(paneId, (paneVersions.get(paneId) || 0) + 1);
+    paneVersions.set('*', (paneVersions.get('*') || 0) + 1);
+    notifyPaneWaiters(paneId);
+    notifyPaneWaiters('*');
+  };
+  const registerVersionWaiter = (key, timeoutMs, res, onWake) => {
+    let settled = false;
+    let timer = null;
+    const cleanup = () => {
+      clearTimeout(timer);
+      timer = null;
+      const waiters = paneWaiters.get(key);
+      if (waiters) {
+        waiters.delete(wake);
+        if (!waiters.size) paneWaiters.delete(key);
+      }
+      res.off?.('close', onClose);
+    };
+    const finish = (timedOut) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (res.writableEnded || res.destroyed) return;
+      onWake(timedOut);
+    };
+    const wake = () => finish(false);
+    const onClose = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+    };
+    let waiters = paneWaiters.get(key);
+    if (!waiters) {
+      waiters = new Set();
+      paneWaiters.set(key, waiters);
+    }
+    waiters.add(wake);
+    timer = setTimeout(() => finish(true), timeoutMs);
+    timer.unref?.();
+    res.on?.('close', onClose);
+  };
+
   const handler = async (req, res) => {
     let url;
     let pathname;
@@ -872,6 +963,25 @@ export async function startServer(options = {}) {
         }
         if (pathname === '/api/state' && method === 'GET') {
           sendJson(res, 200, statePayload());
+          return;
+        }
+        if (pathname === '/api/state/wait' && method === 'GET') {
+          const sinceRaw = url.searchParams.get('since');
+          const since = sinceRaw !== null && /^\d+$/.test(sinceRaw) ? Number(sinceRaw) : null;
+          const timeoutRaw = Number.parseInt(url.searchParams.get('timeoutMs') || '', 10);
+          const timeoutMs = Number.isFinite(timeoutRaw) ? Math.min(600000, Math.max(0, timeoutRaw)) : 0;
+          const attention = url.searchParams.get('attention') === '1';
+          const key = attention ? 'attention' : '*';
+          const currentVersion = () => (attention ? attentionVersion : (paneVersions.get('*') || 0));
+          const respond = (timedOut) => {
+            const version = currentVersion();
+            sendJson(res, 200, { version, changed: since !== null && version !== since, timedOut });
+          };
+          if (since === null || currentVersion() !== since || timeoutMs === 0) {
+            respond(false);
+            return;
+          }
+          registerVersionWaiter(key, timeoutMs, res, respond);
           return;
         }
         if (pathname === '/api/agents/status') {
@@ -2824,13 +2934,57 @@ export async function startServer(options = {}) {
           sendJson(res, 201, { pane });
           return;
         }
-        const paneMatch = /^\/api\/panes\/([^/]+)(?:\/(restart|input-lock|screen|input))?$/.exec(pathname);
+        const paneMatch = /^\/api\/panes\/([^/]+)(?:\/(restart|input-lock|screen|input|wait))?$/.exec(pathname);
         if (paneMatch) {
           const paneId = paneMatch[1];
           const isRestart = paneMatch[2] === 'restart';
           const isInputLock = paneMatch[2] === 'input-lock';
           const isScreen = paneMatch[2] === 'screen';
           const isInput = paneMatch[2] === 'input';
+          const isWait = paneMatch[2] === 'wait';
+          if (isWait) {
+            if (method !== 'GET') {
+              sendJson(res, 405, { error: '不支持的请求方法' });
+              return;
+            }
+            const sinceRaw = url.searchParams.get('since');
+            const since = sinceRaw !== null && /^\d+$/.test(sinceRaw) ? Number(sinceRaw) : null;
+            const timeoutRaw = Number.parseInt(url.searchParams.get('timeoutMs') || '', 10);
+            const timeoutMs = Number.isFinite(timeoutRaw) ? Math.min(600000, Math.max(0, timeoutRaw)) : 0;
+            const snapshot = () => {
+              const meta = manager.getMeta(paneId);
+              return {
+                paneId,
+                exists: Boolean(meta),
+                version: meta ? (paneVersions.get(paneId) || 0) : 0,
+                pane: meta || null,
+              };
+            };
+            const initial = snapshot();
+            // Without `since` the endpoint returns the current snapshot and
+            // version so callers can then long-poll from that exact version.
+            if (since === null) {
+              sendJson(res, 200, { ...initial, changed: false, timedOut: false });
+              return;
+            }
+            if (!initial.exists || initial.version !== since || timeoutMs === 0) {
+              sendJson(res, 200, {
+                ...initial,
+                changed: initial.exists && initial.version !== since,
+                timedOut: false,
+              });
+              return;
+            }
+            registerVersionWaiter(paneId, timeoutMs, res, (timedOut) => {
+              const current = snapshot();
+              sendJson(res, 200, {
+                ...current,
+                changed: !current.exists || current.version !== since,
+                timedOut,
+              });
+            });
+            return;
+          }
           if (isScreen) {
             if (method !== 'GET') {
               sendJson(res, 405, { error: '不支持的请求方法' });
@@ -3182,6 +3336,8 @@ export async function startServer(options = {}) {
 
   manager.on('pane', (pane) => {
     flushPendingOutput();
+    updatePaneStatusSignature(pane.id, paneStatusSignature(pane));
+    updateAttentionSignature(pane.id, pane);
     broadcast({ type: 'pane', pane });
     try {
       notifyPaneWebhook(pane);
@@ -3191,11 +3347,15 @@ export async function startServer(options = {}) {
   });
   manager.on('removed', ({ paneId }) => {
     flushPendingOutput();
+    paneStatusSignatures.delete(paneId);
+    updateAttentionSignature(paneId, null);
+    bumpPaneVersion(paneId, { removed: true });
     broadcast({ type: 'pane-removed', paneId });
     paneWebhookState.delete(paneId);
   });
   manager.on('reset', ({ paneId }) => {
     flushPendingOutput();
+    bumpPaneVersion(paneId);
     broadcast({ type: 'pane-reset', paneId });
   });
   manager.on('output', (event) => queueOutput(event));

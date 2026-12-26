@@ -24,11 +24,11 @@ const SERVER_INSTRUCTIONS = [
   '',
   'How to delegate:',
   '1. Call list_panes (optionally with projectPath) and pick an idle local agent pane (idleAgent: true). If none is idle, spawn_pane with adapterId claude/codex/opencode/pi/omp and wait_for_pane(until: "idle"). Use list_attention or wait_for_pane(until: "idle", requireChange: true) when waiting on a busy pane.',
-  '2. Write a self-contained single-line task: goal, files/scope, constraints, acceptance criteria and required evidence. Prefer delegate_prompt({paneId, prompt}), which sends the prompt, waits for the agent to leave idle and settle, and returns its final output (outcome idle/attention/stopped/closed/unchanged/timeout). For stepwise control use send_input + wait_for_pane(requireChange: true) + read_pane.',
+  '2. Write a self-contained single-line task: goal, files/scope, constraints, acceptance criteria and required evidence. Prefer delegate_prompt({paneId, prompt}), which sends the prompt, waits for the agent to leave idle and settle, and returns its final output (outcome idle/attention/stopped/closed/unchanged/timeout). For 2-6 independent targets call delegate_batch({tasks:[{paneId, prompt}], ...}) to run them concurrently and get per-target outcomes/errors. For stepwise control use send_input + wait_for_pane(requireChange: true) + read_pane.',
   '3. If outcome is attention/blocked, read_pane and resolve or report the blocker. Never treat timeout, unchanged, blocked or stopped as success. Report each worker outcome, evidence and open blockers to the user; avoid several agents editing the same files concurrently (use separate worktrees).',
   '',
   'Other tools: list_tasks/create_task/update_task, preview_dispatch/dispatch_tasks/task_monitor and record_task_review/create_task_fix/recheck_task_findings/list_task_findings for the task board; agent_comparison/comparison_archive to race 2-6 idle agents and read or clear persisted comparison rounds; delegation_history to read or clear automatically archived delegate_prompt results; remote_workspaces to list/save/open/remove saved SSH or Docker development workspaces (spawn_pane also accepts a remote target); project_budget to read/set/clear/check server-persisted project USD budgets (task dispatch, comparison and delegate_prompt block at 100% unless the user explicitly authorizes overrideBudget=true); worktree_risks/merge_preflight/worktree_prune and list_checkpoints/create_checkpoint/checkpoint_diff/restore_checkpoint for parallel workspaces; agent_catalog/agent_resources to inspect installed agents and their skills/MCP/plugins; webhook_outbox to inspect or retry durable webhook deliveries; search_project/list_project_files/read_file/write_file/list_scripts/run_script/list_ports and git_status/git_diff/git_log/git_branches for project work; session_history/session_detail/session_usage; run_workbuddy/run_zcode headless.',
-  'Safety: send_input, spawn_pane(remote), remote_workspaces(open/remove/save), delegate_prompt, dispatch_tasks(send=true), record_task_review, create_task_fix, recheck_task_findings, comparison_archive(clear), project_budget(set/clear), worktree_prune, webhook_outbox(retry/drain), run_script, restore_checkpoint, run_workbuddy and run_zcode write to real terminals, files or the task board, retry network deliveries, or start external agents; verify targets first. Budget overrides require explicit user authorization. Input-locked panes return 409 INPUT_LOCKED.',
+  'Safety: send_input, spawn_pane(remote), remote_workspaces(open/remove/save), delegate_prompt, delegate_batch, dispatch_tasks(send=true), record_task_review, create_task_fix, recheck_task_findings, comparison_archive(clear), project_budget(set/clear), worktree_prune, webhook_outbox(retry/drain), run_script, restore_checkpoint, run_workbuddy and run_zcode write to real terminals, files or the task board, retry network deliveries, or start external agents; verify targets first. Budget overrides require explicit user authorization. Input-locked panes return 409 INPUT_LOCKED.',
 ].join('\n');
 
 function toolError(message, status, code = 'INVALID_ARGUMENTS') {
@@ -278,6 +278,45 @@ function paneMatches(pane, until) {
   }
 }
 
+// Event-driven pane watcher backed by GET /api/panes/:id/wait, which holds
+// the request until the pane's meta version changes (or the timeout elapses).
+// Falls back transparently to /api/state polling against servers that do not
+// implement the long-poll endpoint.
+function createPaneWatcher(api, paneId, { pollMs = 500 } = {}) {
+  let legacy = false;
+  let version = null;
+  const path = `/api/panes/${encodeURIComponent(paneId)}/wait`;
+  const findPane = (state) => (state.panes || []).find((item) => item.id === paneId) || null;
+  return {
+    async initial() {
+      if (!legacy) {
+        try {
+          const data = await api('GET', path, { query: { timeoutMs: 0 } });
+          version = Number.isInteger(data?.version) ? data.version : 0;
+          return data?.pane || null;
+        } catch (error) {
+          if (error?.status !== 404) throw error;
+          legacy = true;
+        }
+      }
+      return findPane(await api('GET', '/api/state'));
+    },
+    async next(waitMs, signal) {
+      if (legacy) {
+        await delay(Math.max(50, Math.min(pollMs, waitMs)), signal);
+        return { pane: findPane(await api('GET', '/api/state')), changed: true };
+      }
+      const holdMs = Math.max(1, Math.min(600000, Math.ceil(waitMs)));
+      const data = await api('GET', path, {
+        query: { since: version, timeoutMs: holdMs },
+        timeoutMs: holdMs + 15000,
+      });
+      version = Number.isInteger(data?.version) ? data.version : version;
+      return { pane: data?.pane || null, changed: data?.changed === true, timedOut: data?.timedOut === true };
+    },
+  };
+}
+
 function createApi(server, fetchImpl = fetch, signal = null) {
   return async function api(method, pathname, { query, body, timeoutMs = 30000 } = {}) {
     const url = new URL(pathname, `${server.baseUrl}/`);
@@ -470,7 +509,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'wait_for_pane',
-    description: 'Wait until a pane reaches a state: working, blocked (asks for input/approval), idle, stopped (exited), or attention (blocked/error/failed command/non-zero exit). Polls /api/state until matched or timeoutMs elapses. With requireChange=true the pane must first leave its current status/stateChangedAt before until can match, which avoids returning immediately after send_input while the status debounce is still pending.',
+    description: 'Wait until a pane reaches a state: working, blocked (asks for input/approval), idle, stopped (exited), or attention (blocked/error/failed command/non-zero exit). Uses the event-driven /api/panes/:id/wait long-poll (falling back to /api/state polling on older servers) and returns as soon as the pane changes or timeoutMs elapses. With requireChange=true the pane must first leave its current status/stateChangedAt before until can match, which avoids returning immediately after send_input while the status debounce is still pending.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -493,19 +532,20 @@ export const MCP_TOOLS = [
       const pollMs = optionalInteger(args, 'pollMs', { min: 100, max: 5000 }) ?? 500;
       const requireChange = args?.requireChange === true;
       const started = Date.now();
-      let initial = null;
+      const watcher = createPaneWatcher(api, paneId, { pollMs });
+      let pane = await watcher.initial();
+      if (!pane) throw toolError(`窗格不存在：${paneId}`, 404, 'PANE_NOT_FOUND');
+      const initial = { status: pane.status, stateChangedAt: pane.stateChangedAt, running: pane.running };
       for (;;) {
-        const state = await api('GET', '/api/state');
-        const pane = (state.panes || []).find((item) => item.id === paneId);
-        if (!pane) throw toolError(`窗格不存在：${paneId}`, 404, 'PANE_NOT_FOUND');
-        if (!initial) initial = { status: pane.status, stateChangedAt: pane.stateChangedAt, running: pane.running };
         const changed = pane.status !== initial.status || pane.stateChangedAt !== initial.stateChangedAt || pane.running !== initial.running;
         const matched = paneMatches(pane, until) && (!requireChange || changed);
         const elapsedMs = Date.now() - started;
         if (matched || elapsedMs >= timeoutMs) {
           return { matched, until, changed, elapsedMs, pane: paneSummary(pane), attention: attentionEvent(pane) };
         }
-        await delay(Math.min(pollMs, Math.max(50, timeoutMs - elapsedMs)), signal);
+        const step = await watcher.next(timeoutMs - elapsedMs, signal);
+        if (!step.pane) throw toolError(`窗格不存在：${paneId}`, 404, 'PANE_NOT_FOUND');
+        pane = step.pane;
       }
     },
   },
@@ -564,11 +604,11 @@ export const MCP_TOOLS = [
         body: { data: prompt, submit: true, requireIdleAgent: true, claimTtlMs: startTimeoutMs + 5000 },
       });
       const started = Date.now();
+      const watcher = createPaneWatcher(api, paneId, { pollMs });
       let outcome = 'timeout';
       let final = null;
+      let next = await watcher.initial();
       for (;;) {
-        const current = await api('GET', '/api/state');
-        const next = (current.panes || []).find((item) => item.id === paneId);
         if (!next) {
           outcome = 'closed';
           final = null;
@@ -611,7 +651,8 @@ export const MCP_TOOLS = [
           break;
         }
         const limit = changed ? timeoutMs : Math.min(timeoutMs, startTimeoutMs);
-        await delay(Math.max(50, Math.min(pollMs, limit - elapsedMs)), signal);
+        const step = await watcher.next(Math.max(50, limit - elapsedMs), signal);
+        next = step.pane;
       }
       const finishedAt = Date.now();
       const elapsedMs = finishedAt - started;
@@ -670,8 +711,105 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'delegate_batch',
+    description: 'Delegate single-line prompts to 1–6 distinct idle local agent panes concurrently. Each task uses the same validation, atomic idle-pane claim, event-driven wait and archive behavior as delegate_prompt; results are returned in input order with per-target outcome/output or an isolated error (status/code) so one busy or invalid target does not cancel the others.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tasks: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 6,
+          description: 'Targets to delegate concurrently: { paneId, prompt } with distinct pane ids.',
+          items: {
+            type: 'object',
+            properties: {
+              paneId: paneIdSchema,
+              prompt: { type: 'string', minLength: 1, maxLength: 6000, description: 'Single-line prompt (no line breaks or control characters).' },
+            },
+            required: ['paneId', 'prompt'],
+            additionalProperties: false,
+          },
+        },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'Maximum wait per target after sending (default 120000).' },
+        startTimeoutMs: { type: 'integer', minimum: 1000, maximum: 120000, description: 'How long each target may stay unchanged before returning unchanged (default 15000).' },
+        pollMs: { type: 'integer', minimum: 100, maximum: 5000, description: 'Fallback polling interval when the server lacks the wait endpoint (default 500).' },
+        lines: { type: 'integer', minimum: 1, maximum: 2000, description: 'Terminal lines to return per target (default 200).' },
+        overrideBudget: { type: 'boolean', description: 'Only with explicit user authorization: allow sending when a project budget is at/over 100%.' },
+      },
+      required: ['tasks'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api, signal }) => {
+      if (!Array.isArray(args?.tasks) || args.tasks.length < 1 || args.tasks.length > 6) {
+        throw toolError('tasks 必须是 1–6 项的数组');
+      }
+      const seen = new Set();
+      const tasks = args.tasks.map((task, index) => {
+        if (!task || typeof task !== 'object' || Array.isArray(task)) throw toolError(`tasks[${index}] 必须是对象`);
+        const paneId = requireString(task, 'paneId', 200);
+        if (seen.has(paneId)) throw toolError(`tasks 包含重复窗格：${paneId}`);
+        seen.add(paneId);
+        const prompt = requireString(task, 'prompt', 6000);
+        if (!prompt.trim()) throw toolError(`tasks[${index}].prompt 必须是非空字符串`);
+        if (SINGLE_LINE_CONTROL.test(prompt)) throw toolError(`tasks[${index}].prompt 必须是单行文本，不能包含换行或控制字符`);
+        return { paneId, prompt };
+      });
+      const shared = {};
+      for (const [key, range] of [
+        ['timeoutMs', { min: 1000, max: 600000 }],
+        ['startTimeoutMs', { min: 1000, max: 120000 }],
+        ['pollMs', { min: 100, max: 5000 }],
+        ['lines', { min: 1, max: 2000 }],
+      ]) {
+        const value = optionalInteger(args, key, range);
+        if (value !== undefined) shared[key] = value;
+      }
+      if (args?.overrideBudget !== undefined) {
+        if (typeof args.overrideBudget !== 'boolean') throw toolError('overrideBudget 必须是布尔值');
+        shared.overrideBudget = args.overrideBudget;
+      }
+      const delegate = TOOL_BY_NAME.get('delegate_prompt');
+      // Every target is validated and written independently in parallel; each
+      // uses the same atomic claim as delegate_prompt, so one busy or invalid
+      // target stays isolated and results keep the input order.
+      const results = await Promise.all(tasks.map(async (task) => {
+        try {
+          const result = await delegate.handler({ ...shared, ...task }, { api, signal });
+          return {
+            paneId: task.paneId,
+            ok: result.ok,
+            outcome: result.outcome,
+            elapsedMs: result.elapsedMs,
+            pane: result.pane,
+            attention: result.attention,
+            output: result.output,
+            totalLines: result.totalLines,
+            truncated: result.truncated,
+            archiveId: result.archiveId,
+            archiveError: result.archiveError,
+          };
+        } catch (error) {
+          return {
+            paneId: task.paneId,
+            ok: false,
+            outcome: 'error',
+            error: error?.message || String(error),
+            ...(error?.status !== undefined ? { status: error.status } : {}),
+            ...(error?.code !== undefined ? { code: error.code } : {}),
+          };
+        }
+      }));
+      return {
+        count: results.length,
+        succeeded: results.filter((item) => item.ok === true).length,
+        results,
+      };
+    },
+  },
+  {
     name: 'list_attention',
-    description: 'List panes that currently need attention (blocked prompts, errors, failed shell commands, non-zero exits). With timeoutMs > 0, waits until at least one item appears.',
+    description: 'List panes that currently need attention (blocked prompts, errors, failed shell commands, non-zero exits). With timeoutMs > 0, waits via the attention long-poll (falling back to polling on older servers) until at least one item appears.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -686,7 +824,20 @@ export const MCP_TOOLS = [
       const timeoutMs = optionalInteger(args, 'timeoutMs', { min: 0, max: 600000 }) ?? 0;
       const pollMs = optionalInteger(args, 'pollMs', { min: 100, max: 5000 }) ?? 500;
       const started = Date.now();
+      let legacy = false;
+      let version = null;
       for (;;) {
+        if (!legacy && version === null) {
+          // Snapshot the attention version before reading state so a change
+          // landing during the read still wakes the long-poll immediately.
+          try {
+            const snapshot = await api('GET', '/api/state/wait', { query: { attention: 1, timeoutMs: 0 } });
+            version = Number.isInteger(snapshot?.version) ? snapshot.version : 0;
+          } catch (error) {
+            if (error?.status !== 404) throw error;
+            legacy = true;
+          }
+        }
         const state = await api('GET', '/api/state');
         const items = [];
         for (const pane of state.panes || []) {
@@ -700,7 +851,17 @@ export const MCP_TOOLS = [
         if (items.length || elapsedMs >= timeoutMs) {
           return { items, elapsedMs, timedOut: timeoutMs > 0 && !items.length && elapsedMs >= timeoutMs };
         }
-        await delay(Math.min(pollMs, Math.max(50, timeoutMs - elapsedMs)), signal);
+        const remain = Math.max(1, timeoutMs - elapsedMs);
+        if (legacy) {
+          await delay(Math.min(pollMs, remain), signal);
+          continue;
+        }
+        const holdMs = Math.min(600000, Math.ceil(remain));
+        const step = await api('GET', '/api/state/wait', {
+          query: { attention: 1, since: version, timeoutMs: holdMs },
+          timeoutMs: holdMs + 15000,
+        });
+        version = Number.isInteger(step?.version) ? step.version : version;
       }
     },
   },
