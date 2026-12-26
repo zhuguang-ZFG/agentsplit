@@ -224,12 +224,16 @@ async function openRemoteFiles(context) {
           loaded = null;
           syncEditor('draft');
         }
+        const saveSeq = readSeq;
         const body = { workspaceId: ws.id, file, content: contentEl.value };
         if (loaded?.sha256) body.expectedHash = loaded.sha256;
         setError('');
         try {
           const result = await apiFetch('/api/remote-files/write', { method: 'POST', body });
-          if (loaded && loaded.workspaceId === ws.id && loaded.file === file && result.sha256) loaded.sha256 = result.sha256;
+          if (saveSeq === readSeq && workspace()?.id === ws.id && $('#rf-file').value.trim() === file && result.sha256) {
+            loaded = { workspaceId: ws.id, file: result.file || file, sha256: result.sha256 };
+            syncEditor('loaded');
+          }
           showToast?.({ tone: 'success', title: '已写入远端文件', text: `${result.file} · ${result.bytes} bytes` });
         } catch (err) { setError(err?.message || '写入远端文件失败'); }
       };
@@ -248,9 +252,23 @@ async function openRemoteFiles(context) {
         const file = event.target.files?.[0];
         if (!file) return;
         if (file.size > 2 * 1024 * 1024) { setError('本地文件超过 2 MB 上限'); event.target.value = ''; return; }
-        readSeq += 1;
+        const ws = workspace();
+        const uploadSeq = ++readSeq;
         loaded = null;
-        const text = await file.text();
+        syncEditor('loading');
+        contentEl.value = '读取本地文件…';
+        let text;
+        try {
+          text = await file.text();
+        } catch (err) {
+          if (uploadSeq === readSeq) {
+            contentEl.value = '';
+            syncEditor('draft');
+            setError(err?.message || '读取本地文件失败');
+          }
+          return;
+        }
+        if (uploadSeq !== readSeq || workspace()?.id !== ws?.id) return;
         syncEditor('upload');
         contentEl.value = text;
         $('#rf-file-label').textContent = `上传内容：${file.name}（保存到目标路径）`;
