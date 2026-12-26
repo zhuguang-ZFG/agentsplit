@@ -264,12 +264,13 @@ async function headOf(directory, { env, run }) {
   return head;
 }
 
-async function findExistingPullRequest(cwd, branch, { env = process.env, run = defaultRun } = {}) {
+async function findExistingPullRequest(cwd, branch, base, { env = process.env, run = defaultRun } = {}) {
   try {
     const gh = String(env?.AGENTSPLIT_GH || 'gh');
-    const result = await run(gh, ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'url', '--jq', '.[0].url // ""'], {
-      env, cwd, timeout: 30000,
-    });
+    const result = await run(gh, [
+      'pr', 'list', '--head', branch, '--base', base, '--state', 'open',
+      '--json', 'url', '--jq', '.[0].url // ""',
+    ], { env, cwd, timeout: 30000 });
     const url = String(result?.stdout ?? result ?? '').trim().split(/\r?\n/)[0] || '';
     return /^https:\/\/github\.com\/\S+\/pull\/\d+$/.test(url) ? url : '';
   } catch {
@@ -473,7 +474,7 @@ export async function integrateRun({
     }
     let pr = null;
     if (openPr) {
-      const existingUrl = await findExistingPullRequest(destinationPath, branch, { env, run: ghRun });
+      const existingUrl = await findExistingPullRequest(destinationPath, branch, base, { env, run: ghRun });
       if (existingUrl) published = true;
       const pushed = await pushChanges(destinationPath, { env, run: gitRun });
       published = true;
@@ -488,7 +489,7 @@ export async function integrateRun({
             base,
           }, { env, run: ghRun });
         } catch (error) {
-          const recovered = await findExistingPullRequest(destinationPath, branch, { env, run: ghRun });
+          const recovered = await findExistingPullRequest(destinationPath, branch, base, { env, run: ghRun });
           if (recovered) {
             created = { ok: true, url: recovered, branch, recovered: true };
           } else {

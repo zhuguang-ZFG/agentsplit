@@ -74,15 +74,49 @@ function sameOrChild(root, candidate) {
   const rel = path.relative(root, candidate);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
+function sessionCwdFromText(text) {
+  for (const line of String(text || '').split(/\r?\n/)) {
+    try {
+      const row = JSON.parse(line);
+      const cwd = row.cwd || row.payload?.cwd || row.session?.cwd || '';
+      if (cwd) return cwd;
+    } catch {
+      // Ignore non-JSON lines.
+    }
+  }
+  return '';
+}
+async function readSessionText(file, size, limit) {
+  const handle = await fs.open(file, 'r');
+  try {
+    const buffer = Buffer.alloc(Math.min(size, limit));
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return buffer.subarray(0, bytesRead).toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+function projectSessionDirNames(cwd) {
+  const names = new Set();
+  for (const value of [String(cwd || ''), path.resolve(String(cwd || ''))]) {
+    if (!value) continue;
+    for (const slug of [value.replace(/[:\\/]/g, '-'), value.replace(/[:\\/]+/g, '-')]) {
+      names.add(`--${slug}--`.toLowerCase());
+    }
+  }
+  return names;
+}
 async function readPiOmp(cwd, env, preview) {
   const sessions = [];
   const roots = new Set();
+  const projectDirs = projectSessionDirNames(cwd);
   for (const { tool, root } of historyRoots(env)) {
     let realRoot, entries;
     try { realRoot = await fs.realpath(root); entries = await fs.readdir(realRoot, { withFileTypes: true }); } catch { continue; }
     // A custom PI_CODING_AGENT_DIR can point both tools at the same files.
     if (roots.has(realRoot)) continue;
     roots.add(realRoot);
+    entries.sort((a, b) => Number(projectDirs.has(String(b.name).toLowerCase())) - Number(projectDirs.has(String(a.name).toLowerCase())));
     const candidates = [];
     for (const entry of entries.slice(0, 400)) {
       const full = path.join(realRoot, entry.name);
@@ -105,37 +139,39 @@ async function readPiOmp(cwd, env, preview) {
     const files = [];
     for (const file of candidates.slice(0, 2000)) {
       try {
-        const stat = await fs.stat(file);
-        if (stat.isFile()) files.push({ file, stat });
+        const realFile = await fs.realpath(file);
+        if (!sameOrChild(realRoot, realFile)) continue;
+        const stat = await fs.stat(realFile);
+        if (stat.isFile()) files.push({ file: realFile, stat });
       } catch {
         // Session may disappear while scanning.
       }
     }
     files.sort((a, b) => (Number(b.stat.mtimeMs) || 0) - (Number(a.stat.mtimeMs) || 0));
-    for (const { file, stat } of files.slice(0, 80)) {
-      let realFile, content;
+    let matched = 0;
+    for (const { file, stat } of files) {
+      if (matched >= 80) break;
+      // Read only the session header to determine ownership before applying the
+      // per-project limit, so newer sessions from other projects cannot hide it.
+      let head;
       try {
-        realFile = await fs.realpath(file);
-        if (!sameOrChild(realRoot, realFile)) continue;
-        const handle = await fs.open(realFile, 'r');
-        try {
-          const b = Buffer.alloc(Math.min(stat.size, 256 * 1024));
-          const { bytesRead } = await handle.read(b, 0, b.length, 0);
-          content = b.subarray(0, bytesRead).toString('utf8');
-        } finally {
-          await handle.close();
-        }
+        head = await readSessionText(file, stat.size, 16 * 1024);
       } catch {
         continue;
       }
-      let rowCwd = '';
-      for (const line of content.split(/\r?\n/)) {
-        try { const r = JSON.parse(line); rowCwd = r.cwd || r.payload?.cwd || r.session?.cwd || ''; } catch {}
-        if (rowCwd) break;
-      }
+      const rowCwd = sessionCwdFromText(head);
       if (typeof rowCwd !== 'string' || !path.isAbsolute(rowCwd) || path.relative(cwd, rowCwd) !== '') continue;
+      matched += 1;
+      let content = head;
+      if (preview && stat.size > Buffer.byteLength(head, 'utf8')) {
+        try {
+          content = await readSessionText(file, stat.size, 256 * 1024);
+        } catch {
+          // Keep the header-only preview if the file disappears mid-scan.
+        }
+      }
       sessions.push({
-        sessionId: path.basename(file, '.jsonl'), tool, path: realFile, cwd,
+        sessionId: path.basename(file, '.jsonl'), tool, path: file, cwd,
         createdAt: stat.birthtimeMs || stat.mtimeMs, updatedAt: stat.mtimeMs,
         preview: preview ? parseConversation(content).slice(-2).map((r) => r.text).join(' ').slice(0, 240) : undefined,
       });

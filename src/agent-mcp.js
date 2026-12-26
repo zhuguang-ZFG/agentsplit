@@ -12,6 +12,7 @@ import { describeExternalAgents, runExternalAgent, WORKBUDDY_PERMISSION_MODES, Z
 import { attentionEvent } from '../public/src/attention-event.js';
 import { comparisonTarget, isAvailableAgent } from '../public/src/comparison-target.js';
 import { activeTaskHandoffPrefix } from './agents/delegation-handoff.js';
+import { waitForSpawnedAgentReady } from './agent-pane-readiness.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const VERSION = JSON.parse(fs.readFileSync(path.resolve(MODULE_DIR, '../package.json'), 'utf8')).version;
@@ -953,21 +954,8 @@ const BASE_MCP_TOOLS = [
           spawned = true;
           const waitLimit = startTimeoutMsArg ?? 30000;
           const watcher = createPaneWatcher(api, paneId, { pollMs });
-          const started = Date.now();
-          let current = await watcher.initial();
-          let ready = false;
-          let waitOutcome = 'timeout';
-          for (;;) {
-            if (!current) { waitOutcome = 'closed'; break; }
-            if (!current.running) { waitOutcome = 'stopped'; break; }
-            if (current.status === 'blocked') { waitOutcome = 'attention'; break; }
-            if (current.statusSource === 'program-status' && current.programStatus?.state === 'error') { waitOutcome = 'attention'; break; }
-            if (isAvailableAgent(current)) { ready = true; break; }
-            const elapsed = Date.now() - started;
-            if (elapsed >= waitLimit) { waitOutcome = 'timeout'; break; }
-            const step = await watcher.next(waitLimit - elapsed, signal);
-            current = step.pane;
-          }
+          const readyState = await waitForSpawnedAgentReady({ api, paneId, watcher, waitLimit, pollMs, signal });
+          const { ready, waitOutcome, current, elapsedMs } = readyState;
           if (!ready) {
             const note = waitOutcome === 'attention'
               ? '新窗格需要处理（登录/审批/错误），已保留窗格供检查'
@@ -979,7 +967,7 @@ const BASE_MCP_TOOLS = [
               outcome: waitOutcome,
               reason: note,
               agentId,
-              elapsedMs: Date.now() - started,
+              elapsedMs,
               spawned: true,
               closed: false,
               paneKept: true,

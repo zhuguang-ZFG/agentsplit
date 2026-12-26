@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { runCommandCapture } from '../command-launch.js';
 import { createProtocolError } from '../protocol.js';
@@ -10,7 +11,7 @@ const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 // Exit codes of the remote containment script. ssh forwards the remote shell
 // status, so these stay distinct from ssh's own 255 (connection failure) and
 // let the server answer with a precise error without echoing remote output.
-const REMOTE_EXIT = { root: 10, target: 11, outside: 12, type: 13, mkdir: 14, write: 15 };
+const REMOTE_EXIT = { root: 10, target: 11, outside: 12, type: 13, mkdir: 14, write: 15, conflict: 16 };
 
 // Remote-side helpers. Every file operation canonicalizes the workspace root
 // and the requested path on the host, proves containment, and only then runs
@@ -189,6 +190,9 @@ function remotePathError(result, label) {
   if (result.code === REMOTE_EXIT.type) {
     return createProtocolError('REMOTE_PATH_INVALID', `${label}失败：远端路径类型不符合要求（需要目录或普通文件）`, 400);
   }
+  if (result.code === REMOTE_EXIT.conflict) {
+    return createProtocolError('REMOTE_CONTENT_CONFLICT', `${label}失败：远端文件已变化或无法校验，请重新读取后再保存`, 409);
+  }
   return remoteError(result, label);
 }
 
@@ -240,9 +244,11 @@ export const routes = [
       const buffer = Buffer.from(result.stdout, 'utf8');
       const binary = buffer.includes(0);
       const truncated = buffer.length > MAX_READ_BYTES;
+      const content = binary ? '' : buffer.subarray(0, MAX_READ_BYTES).toString('utf8');
       return {
         ok: true, workspaceId: workspace.id, file, binary,
-        truncated, content: binary ? '' : buffer.subarray(0, MAX_READ_BYTES).toString('utf8'),
+        truncated, content,
+        sha256: binary || truncated ? null : crypto.createHash('sha256').update(Buffer.from(content, 'utf8')).digest('hex'),
       };
     },
   },
@@ -254,11 +260,22 @@ export const routes = [
       if (typeof body?.content !== 'string') throw createProtocolError('INVALID_ARGUMENTS', '缺少文件内容', 400);
       if (Buffer.byteLength(body.content, 'utf8') > MAX_WRITE_BYTES) throw createProtocolError('INVALID_ARGUMENTS', '远端写入超过 2 MB 上限', 413);
       if (body.content.includes('\0')) throw createProtocolError('INVALID_ARGUMENTS', '远端文本写入不接受二进制内容', 400);
+      const expectedHash = typeof body?.expectedHash === 'string' ? body.expectedHash.trim().toLowerCase() : '';
+      if (expectedHash && !/^[0-9a-f]{64}$/.test(expectedHash)) {
+        throw createProtocolError('INVALID_ARGUMENTS', 'expectedHash 必须是 64 位 SHA-256 十六进制字符串', 400);
+      }
+      const hashCheck = expectedHash ? [
+        `[ -f "$AG_T" ] || exit ${REMOTE_EXIT.conflict}`,
+        'AG_H=$(sha256sum -- "$AG_T" 2>/dev/null | awk \'{print $1}\') || AG_H=',
+        'if [ -z "$AG_H" ]; then AG_H=$(shasum -a 256 -- "$AG_T" 2>/dev/null | awk \'{print $1}\') || AG_H=; fi',
+        `[ "$AG_H" = ${shellQuote(expectedHash)} ] || exit ${REMOTE_EXIT.conflict}`,
+      ] : [];
       // The nearest existing ancestor of a new file is what decides where the
       // write lands, so the parent is canonicalized and re-verified after
       // `mkdir -p` before the temporary file is created next to the target.
       const script = containedRemoteScript(root, file, {
         body: [
+          ...hashCheck,
           'AG_D=${AG_T%/*}',
           '[ -n "$AG_D" ] || AG_D=/',
           'umask 077',
@@ -267,12 +284,23 @@ export const routes = [
           `ag_inside "$AG_R" "$AG_D" || exit ${REMOTE_EXIT.outside}`,
           'AG_T="$AG_D/${AG_T##*/}"',
           'AG_F="$AG_D/.agentsplit-$$.tmp"',
-          `cat > "$AG_F" && mv -f -- "$AG_F" "$AG_T" || { rm -f -- "$AG_F"; exit ${REMOTE_EXIT.write}; }`,
+          `cat > "$AG_F" || { rm -f -- "$AG_F"; exit ${REMOTE_EXIT.write}; }`,
+          'if [ -f "$AG_T" ]; then',
+          '  chmod --reference="$AG_T" "$AG_F" 2>/dev/null || {',
+          '    AG_M=$(stat -c %a -- "$AG_T" 2>/dev/null || stat -f %Lp -- "$AG_T" 2>/dev/null || true)',
+          '    [ -z "$AG_M" ] || chmod "$AG_M" "$AG_F" 2>/dev/null || true',
+          '  }',
+          'fi',
+          `mv -f -- "$AG_F" "$AG_T" || { rm -f -- "$AG_F"; exit ${REMOTE_EXIT.write}; }`,
         ].join('\n'),
       });
       const result = await runRemote(workspace.remote, script, { env, input: body.content });
       if (!result.ok) throw remotePathError(result, '写入远端文件');
-      return { ok: true, workspaceId: workspace.id, file, bytes: Buffer.byteLength(body.content, 'utf8') };
+      return {
+        ok: true, workspaceId: workspace.id, file,
+        bytes: Buffer.byteLength(body.content, 'utf8'),
+        sha256: crypto.createHash('sha256').update(Buffer.from(body.content, 'utf8')).digest('hex'),
+      };
     },
   },
   {

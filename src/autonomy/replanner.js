@@ -22,16 +22,20 @@ function minimalStepDefinition(id, runtimeEntry, planDef) {
   };
 }
 
-export function mergeReplanIntoRun({ runRecord, currentPlanSteps = [], proposedSteps = [] } = {}) {
+export function mergeReplanIntoRun({ runRecord, currentPlanSteps = [], proposedSteps = [], failedStepId = '' } = {}) {
   const oldState = runRecord?.steps && typeof runRecord.steps === 'object' ? runRecord.steps : {};
   const oldById = new Map(Object.entries(oldState).map(([key, entry]) => [entry?.id || key, entry || {}]));
   const planById = new Map((Array.isArray(currentPlanSteps) ? currentPlanSteps : []).map((step) => [step.id, step]));
   const preservedIds = new Set();
   const preservedDoneIds = [];
   const preservedRunningIds = [];
+  const failedId = String(failedStepId || '');
 
   for (const [id, entry] of oldById) {
     if (entry.status !== 'done' && entry.status !== 'running') continue;
+    // The step whose failure triggered re-planning must not stay "running" and
+    // block completion or consume a parallel slot; replace it like any pending step.
+    if (entry.status === 'running' && failedId && String(id) === failedId) continue;
     if (preservedIds.has(id)) continue;
     preservedIds.add(id);
     if (entry.status === 'done') preservedDoneIds.push(id);
@@ -225,6 +229,7 @@ export async function runReplan({
           const added = step.deps.filter((dep) => !base.includes(dep));
           return { ...step, deps: [...base, ...added] };
         }),
+        failedStepId,
       });
       const preservedCount = merged.preservedDoneIds.length + merged.preservedRunningIds.length;
       if (merged.nextPlanSteps.length <= preservedCount) {
@@ -263,6 +268,7 @@ export async function runReplan({
     runRecord,
     currentPlanSteps,
     proposedSteps: result.plan.steps,
+    failedStepId,
   });
   const mergedPreserved = new Set([...merged.preservedDoneIds, ...merged.preservedRunningIds]);
   const resultIds = new Set(result.plan.steps.map((step) => step.id));

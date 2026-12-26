@@ -10,10 +10,11 @@ import { buildTemplatePlan } from './planner.js';
 import { createTaskBoardBridge } from './task-board-bridge.js';
 import { runReplan, mergeReplanIntoRun } from './replanner.js';
 import { buildStepPrompt as buildPrompt } from './prompt.js';
-import { resolveFailedStepId, resetTaskToTodo, markTaskDone, prepareReplanTasks, buildReplanEffect } from './replan-tasks.js';
+import { resolveFailedStepId, resetTaskToTodo, markTaskDone, prepareReplanTasks, selectDispatchSteps, buildReplanEffect } from './replan-tasks.js';
 import { buildPlannerRepoContext } from '../capabilities/repo-map.js';
 import { runVerification, suggestVerifyCommands } from '../capabilities/verify.js';
 import { integrateRun } from './integration.js';
+import { verifyRunStep } from './run-verification.js';
 
 const DEFAULT_POLICY = {
   maxParallel: 2,
@@ -261,10 +262,19 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     const board = await bridge('GET', '/api/tasks');
     const task = board.tasks.find((item) => item.id === taskId);
     if (!task) throw createProtocolError('TASK_NOT_FOUND', `工作区任务不存在：${taskId}`, 409);
-    if (task.worktreePath) return;
+    const branch = step.branch || task.branch || `agentsplit/${goal.id}/${step.id}`;
+    if (task.worktreePath) {
+      if (!path.isAbsolute(String(task.worktreePath))) {
+        throw createProtocolError('WORKTREE_INVALID', `任务工作区路径无效：${task.worktreePath}`, 409);
+      }
+      if (task.branch && task.branch !== branch) {
+        throw createProtocolError('WORKTREE_BRANCH_MISMATCH', `任务工作区分支已变化：${task.branch}`, 409);
+      }
+      return;
+    }
     await bridge('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, {
       revision: board.revision,
-      allocateWorktree: { branch: step.branch || task.branch || `agentsplit/${goal.id}/${step.id}`, base: 'HEAD' },
+      allocateWorktree: { branch, base: 'HEAD' },
     });
   }
 
@@ -272,20 +282,18 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     const order = topologicalOrder(plan.steps);
     const taskIds = { ...(goal.taskIds || {}) };
     for (const stepId of order) {
-      if (taskIds[stepId]) continue;
       const step = plan.steps.find((item) => item.id === stepId);
-      const priority = step.risk === 'high' ? 'high' : 'normal';
-      const body = {
-        title: step.title.slice(0, 300),
-        description: step.prompt.slice(0, 4000),
-        projectPath: goal.projectPath,
-        priority,
-        acceptance: (step.acceptance.commands.join(' && ') || (step.acceptance.manualGate ? '人工确认' : '')).slice(0, 3900),
-        dependencies: step.deps.map((dep) => taskIds[dep]).filter(Boolean),
-      };
-      if (step.isolation === 'worktree') body.branch = step.branch || `agentsplit/${goal.id}/${step.id}`;
       let taskId = taskIds[stepId];
       if (!taskId) {
+        const body = {
+          title: step.title.slice(0, 300),
+          description: step.prompt.slice(0, 4000),
+          projectPath: goal.projectPath,
+          priority: step.risk === 'high' ? 'high' : 'normal',
+          acceptance: (step.acceptance.commands.join(' && ') || (step.acceptance.manualGate ? '人工确认' : '')).slice(0, 3900),
+          dependencies: step.deps.map((dep) => taskIds[dep]).filter(Boolean),
+        };
+        if (step.isolation === 'worktree') body.branch = step.branch || `agentsplit/${goal.id}/${step.id}`;
         const result = await bridge('POST', '/api/tasks', body);
         taskId = result.task.id;
         taskIds[stepId] = taskId;
@@ -387,7 +395,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     if (!result || !Array.isArray(result.steps) || !result.steps.length) {
       throw createProtocolError('LLM_PLAN_FAILED', '重规划未返回任何剩余执行步骤', 502);
     }
-    const merged = mergeReplanIntoRun({ runRecord, currentPlanSteps: plan.steps, proposedSteps: result.steps });
+    const merged = mergeReplanIntoRun({ runRecord, currentPlanSteps: plan.steps, proposedSteps: result.steps, failedStepId });
     return { result, merged, plan, goal, runRecord };
   }
 
@@ -430,36 +438,15 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
             }
           }
           runRecord.context = [...(runRecord.context || []), { text: `重规划 #${runRecord.replans}：${effect.summary}`.slice(0, 600), at: iso(now) }].slice(-40);
-          pushEvent(runRecord, 'replanned', `重规划 #${runRecord.replans}（${effect.mode === 'auto' ? '自动应用' : '人工批准'}）：${effect.summary}`);
+          pushEvent(runRecord, 'replanned', `重规划 #${runRecord.replans}（${effect.mode === 'auto' ? '自动应用' : '人工批准'}）：${effect.summary}${effect.warnings?.length ? `；${effect.warnings.join('；')}` : ''}`);
         }
       }
     });
   }
 
-  async function verifyStep(runRecord, goal, stepDef, stepState) {
-    const commands = stepDef?.acceptance.commands || [];
-    if (!commands.length) {
-      if (stepDef?.acceptance.manualGate) {
-        const decision = makeDecision({
-          runId: runRecord.id, stepId: stepState.id, kind: 'escalation',
-          title: `步骤「${stepState.title}」需要人工验收`,
-          detail: '该步骤未配置机器验收命令，请确认结果或选择跳过。',
-          options: [{ id: 'skip', label: '验收通过', effect: 'skip' }, { id: 'retry', label: '退回重做', effect: 'retry' }, { id: 'cancel', label: '终止运行', effect: 'cancel' }],
-        });
-        return {
-          passed: false,
-          effects: [
-            { kind: 'decision', decision },
-            { kind: 'step', stepId: stepState.id, patch: { status: 'escalated' } },
-          ],
-        };
-      }
-      return { passed: true, effects: [{ kind: 'step', stepId: stepState.id, patch: { status: 'done', verification: { ok: true, mode: 'no-commands', at: iso(now) } } }] };
-    }
-    const cwd = goal.projectPath;
-    const result = await verify({ cwd, commands, timeoutMs: stepDef.verifyTimeoutMs || 120000, env });
-    return { passed: result.ok, result };
-  }
+  const verifyStep = (runRecord, goal, stepDef, stepState) => verifyRunStep({
+    runRecord, goal, stepDef, stepState, bridge, verify, env, makeDecision, iso: () => iso(now),
+  });
 
   async function handleStepFailure(runRecord, stepDef, stepState, reason) {
     const effects = [{ kind: 'event', type: 'step-failed', text: `步骤「${stepState.title}」未通过：${compactText(reason, 200)}` }];
@@ -533,7 +520,10 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
       const goal = findGoal(data, fresh.goalId);
       const plan = (goal.plans || []).find((item) => item.revision === fresh.planRevision) || currentPlan(goal);
       if (!plan) return false;
-      const merged = mergeReplanIntoRun({ runRecord: fresh, currentPlanSteps: plan.steps, proposedSteps: autoReplan.proposedSteps });
+      const merged = mergeReplanIntoRun({
+        runRecord: fresh, currentPlanSteps: plan.steps,
+        proposedSteps: autoReplan.proposedSteps, failedStepId: autoReplan.meta?.failedStepId || '',
+      });
       const prepared = await prepareReplanTasks({ bridge, goal, runRecord: fresh, merged, ensureTaskWorktree });
       await applyEffects(runId, [
         { kind: 'decision-close' },
@@ -628,13 +618,14 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
       const planSteps = new Map((freshPlan?.steps || []).map((step) => [step.id, step]));
       const runningCount = Object.values(runRecord.steps).filter((s) => s.status === 'running').length;
       const capacity = Math.max(0, Math.min(6, Number(runRecord.policy.maxParallel) || 2) - runningCount);
-      const ready = Object.values(runRecord.steps)
-        .filter((s) => s.status === 'pending' && s.deps.every((dep) => runRecord.steps[dep]?.status === 'done'))
-        .slice(0, Math.min(capacity, 6));
-      if (!ready.length) return;
+      const candidates = Object.values(runRecord.steps)
+        .filter((s) => s.status === 'pending' && s.deps.every((dep) => runRecord.steps[dep]?.status === 'done'));
+      if (!candidates.length || capacity <= 0) return;
       try {
         const freshBoard = await bridge('GET', '/api/tasks');
         let boardRevision = freshBoard.revision;
+        const ready = selectDispatchSteps(candidates, freshBoard.tasks, goal, capacity);
+        if (!ready.length) return;
         const items = ready.map((s) => {
           const stepDef = planSteps.get(s.id);
           return { id: s.taskId, prompt: buildPrompt(goal, stepDef || { title: s.title, spec: '', scope: {}, acceptance: { commands: [] } }, runId, runRecord) };
@@ -975,7 +966,10 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     const goal = findGoal(data, runRecord.goalId);
     const plan = (goal.plans || []).find((item) => item.revision === runRecord.planRevision) || currentPlan(goal);
     if (!plan) throw createProtocolError('PLAN_NOT_APPROVED', '运行缺少对应计划，无法应用重规划');
-    const merged = mergeReplanIntoRun({ runRecord, currentPlanSteps: plan.steps, proposedSteps: payload.steps });
+    const merged = mergeReplanIntoRun({
+      runRecord, currentPlanSteps: plan.steps,
+      proposedSteps: payload.steps, failedStepId: payload.failedStepId || decision.stepId || '',
+    });
     const prepared = await prepareReplanTasks({ bridge, goal, runRecord, merged, ensureTaskWorktree });
     const noteText = compactText(body.text || '', 300);
     const humanNote = `人工批准重规划${noteText ? `：${noteText}` : ''}`;
@@ -1020,7 +1014,10 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
       const goal = findGoal(data, fresh.goalId);
       const plan = (goal.plans || []).find((item) => item.revision === fresh.planRevision) || currentPlan(goal);
       if (!plan) throw createProtocolError('PLAN_NOT_APPROVED', '运行缺少对应计划，无法重规划');
-      const merged = mergeReplanIntoRun({ runRecord: fresh, currentPlanSteps: plan.steps, proposedSteps: computed.result.steps });
+      const merged = mergeReplanIntoRun({
+        runRecord: fresh, currentPlanSteps: plan.steps,
+        proposedSteps: computed.result.steps, failedStepId,
+      });
       const replanIndex = (fresh.replans || 0) + 1;
       const meta = { summary: computed.result.summary, failedStepId, reason, provider: computed.result.provider || '', mode };
       if (mode === 'auto') {

@@ -88,6 +88,16 @@ async function openRemoteFiles(context) {
       const setError = (msg = '') => { error.textContent = msg; error.hidden = !msg; };
       let workspaces = [];
       let currentPath = '';
+      let readSeq = 0;
+      let editorMode = 'draft';
+      let loaded = null;
+      const contentEl = $('#rf-content');
+      const writeBtn = $('#rf-write');
+      const syncEditor = (mode) => {
+        editorMode = mode;
+        contentEl.readOnly = mode === 'loading' || mode === 'blocked';
+        writeBtn.disabled = mode === 'loading' || mode === 'blocked';
+      };
       const workspace = () => workspaces.find((item) => item.id === $('#rf-workspace').value) || null;
       const loadWorkspaces = async (keepId = '') => {
         try {
@@ -135,20 +145,64 @@ async function openRemoteFiles(context) {
         const ws = workspace();
         const file = $('#rf-file').value.trim();
         if (!ws || !file) return setError('请选择工作区并填写远端文件路径');
+        const seq = ++readSeq;
+        loaded = null;
+        syncEditor('loading');
         setError('');
+        $('#rf-file-label').textContent = file;
         $('#rf-content').value = '读取中…';
         try {
           const data = await apiFetch(`/api/remote-files/read?workspaceId=${encodeURIComponent(ws.id)}&file=${encodeURIComponent(file)}`);
-          $('#rf-file-label').textContent = `${data.file}${data.truncated ? '（已截断到 512 KB）' : ''}`;
-          if (data.binary) { $('#rf-content').value = ''; setError('这是二进制文件，当前编辑器不支持显示'); }
-          else $('#rf-content').value = data.content;
-        } catch (err) { $('#rf-content').value = ''; setError(err?.message || '读取远端文件失败'); }
+          if (seq !== readSeq || workspace()?.id !== ws.id || $('#rf-file').value.trim() !== file) return;
+          if (data.binary) {
+            $('#rf-content').value = '';
+            $('#rf-file-label').textContent = `${data.file}（二进制，只读）`;
+            syncEditor('blocked');
+            setError('这是二进制文件，当前编辑器不支持显示或保存');
+            return;
+          }
+          if (data.truncated) {
+            $('#rf-content').value = data.content;
+            $('#rf-file-label').textContent = `${data.file}（已截断到 512 KB，只读）`;
+            syncEditor('blocked');
+            setError('文件超过 512 KB，已截断为只读；为避免覆盖丢失后半部分，请勿在此直接保存');
+            return;
+          }
+          $('#rf-file-label').textContent = data.file;
+          $('#rf-content').value = data.content;
+          loaded = { workspaceId: ws.id, file: data.file || file, sha256: data.sha256 || null };
+          syncEditor('loaded');
+        } catch (err) {
+          if (seq !== readSeq) return;
+          $('#rf-content').value = '';
+          $('#rf-file-label').textContent = `${file}（读取失败，禁止保存）`;
+          syncEditor('blocked');
+          setError(err?.message || '读取远端文件失败');
+        }
       };
+      $('#rf-file').addEventListener('input', () => {
+        readSeq += 1;
+        const file = $('#rf-file').value.trim();
+        const sameLoaded = loaded && loaded.file === file;
+        if (!sameLoaded) loaded = null;
+        if (editorMode === 'loading' || editorMode === 'blocked') {
+          $('#rf-content').value = '';
+          $('#rf-file-label').textContent = '';
+          syncEditor('draft');
+        } else if (editorMode === 'loaded' && !sameLoaded) {
+          $('#rf-file-label').textContent = '';
+          syncEditor('draft');
+        }
+      });
       $('#rf-workspace').onchange = async () => {
         const ws = workspace();
+        readSeq += 1;
+        loaded = null;
         $('#rf-forwards').value = ws ? formatForwards(ws.remote) : '';
         $('#rf-file').value = '';
+        $('#rf-file-label').textContent = '';
         $('#rf-content').value = '';
+        syncEditor('draft');
         if (ws) { currentPath = ws.remote.cwd || '/'; $('#rf-path-input').value = currentPath; await loadList(); }
       };
       $('#rf-refresh').onclick = () => loadWorkspaces(workspace()?.id || '');
@@ -164,13 +218,23 @@ async function openRemoteFiles(context) {
         const ws = workspace();
         const file = $('#rf-file').value.trim();
         if (!ws || !file) return setError('请选择工作区并填写远端文件路径');
+        if (editorMode === 'loading') return setError('正在读取远端文件，请稍候');
+        if (editorMode === 'blocked') return setError('当前文件为只读或读取失败状态，不能直接保存；请重新读取完整文件或使用上传/新建');
+        if (loaded && (loaded.workspaceId !== ws.id || loaded.file !== file)) {
+          loaded = null;
+          syncEditor('draft');
+        }
+        const body = { workspaceId: ws.id, file, content: contentEl.value };
+        if (loaded?.sha256) body.expectedHash = loaded.sha256;
         setError('');
         try {
-          const result = await apiFetch('/api/remote-files/write', { method: 'POST', body: { workspaceId: ws.id, file, content: $('#rf-content').value } });
+          const result = await apiFetch('/api/remote-files/write', { method: 'POST', body });
+          if (loaded && loaded.workspaceId === ws.id && loaded.file === file && result.sha256) loaded.sha256 = result.sha256;
           showToast?.({ tone: 'success', title: '已写入远端文件', text: `${result.file} · ${result.bytes} bytes` });
         } catch (err) { setError(err?.message || '写入远端文件失败'); }
       };
       $('#rf-download').onclick = () => {
+        if (editorMode === 'loading' || editorMode === 'blocked') return setError('当前内容不完整或不可编辑，无法下载');
         const file = $('#rf-file').value.trim();
         if (!file || !$('#rf-content').value) return setError('请先读取远端文件');
         const blob = new Blob([$('#rf-content').value], { type: 'text/plain;charset=utf-8' });
@@ -184,7 +248,12 @@ async function openRemoteFiles(context) {
         const file = event.target.files?.[0];
         if (!file) return;
         if (file.size > 2 * 1024 * 1024) { setError('本地文件超过 2 MB 上限'); event.target.value = ''; return; }
-        $('#rf-content').value = await file.text();
+        readSeq += 1;
+        loaded = null;
+        const text = await file.text();
+        syncEditor('upload');
+        contentEl.value = text;
+        $('#rf-file-label').textContent = `上传内容：${file.name}（保存到目标路径）`;
         if (!$('#rf-file').value.trim() && currentPath) $('#rf-file').value = `${currentPath.replace(/\/$/, '')}/${file.name}`;
       };
       $('#rf-save-forwards').onclick = async () => {
@@ -227,6 +296,7 @@ async function openRemoteFiles(context) {
           await loadWorkspaces(data.workspace?.id || '');
         } catch (err) { setError(err?.message || '保存 SSH 工作区失败'); }
       };
+      syncEditor('draft');
       loadWorkspaces().catch((err) => setError(err?.message || '加载失败'));
     },
   });

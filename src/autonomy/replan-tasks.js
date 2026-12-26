@@ -33,32 +33,44 @@ export async function markTaskDone(bridge, taskId) {
 }
 
 async function retireReplacedTask(bridge, taskId) {
-  if (!taskId) return;
-  try {
-    await bridge('DELETE', `/api/tasks/${encodeURIComponent(taskId)}`);
-  } catch (error) {
-    if (error?.status !== 409) return;
+  if (!taskId) return '';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const board = await bridge('GET', '/api/tasks');
+    const task = board.tasks.find((item) => item.id === taskId);
+    if (!task) return '';
     try {
-      const board = await bridge('GET', '/api/tasks');
-      const task = board.tasks.find((item) => item.id === taskId);
-      if (task && task.status !== 'done') {
-        await bridge('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, { status: 'blocked', revision: board.revision });
+      await bridge('DELETE', `/api/tasks/${encodeURIComponent(taskId)}`, undefined, { revision: board.revision });
+      return '';
+    } catch (error) {
+      if (error?.status === 404) return '';
+      if (error?.status === 409 && error?.code === 'TASK_REVISION' && attempt === 0) continue;
+      if (error?.status === 409) {
+        if (task.status !== 'done') {
+          try {
+            await bridge('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, { status: 'blocked', revision: board.revision });
+          } catch {
+            // The old task could not be archived; the warning below is recorded.
+          }
+        }
+        return '';
       }
-    } catch {
-      // Best-effort archival; the goal.taskIds mapping is already replaced.
+      return `旧任务 ${taskId} 删除失败：${error?.message || error}`;
     }
   }
+  return `旧任务 ${taskId} 清理时版本冲突`;
 }
 
 export async function prepareReplanTasks({ bridge, goal, runRecord, merged, ensureTaskWorktree }) {
   const stepsState = structuredClone(merged.nextStepsState);
   const taskIds = {};
+  const warnings = [];
   const board = await bridge('GET', '/api/tasks');
   const existingTaskIds = new Set(board.tasks.map((task) => task.id));
   for (const stepId of merged.replacedStepIds || []) {
     const oldTaskId = runRecord?.steps?.[stepId]?.taskId;
     if (!oldTaskId || !existingTaskIds.has(oldTaskId)) continue;
-    await retireReplacedTask(bridge, oldTaskId);
+    const warning = await retireReplacedTask(bridge, oldTaskId);
+    if (warning) warnings.push(warning);
     existingTaskIds.delete(oldTaskId);
   }
   for (const stepDef of merged.nextPlanSteps) {
@@ -70,7 +82,11 @@ export async function prepareReplanTasks({ bridge, goal, runRecord, merged, ensu
     }
     let taskId = state.taskId && existingTaskIds.has(state.taskId) ? state.taskId : '';
     if (taskId) {
-      await resetTaskToTodo(bridge, taskId).catch(() => {});
+      try {
+        await resetTaskToTodo(bridge, taskId);
+      } catch (error) {
+        warnings.push(`任务 ${taskId} 重置为待办失败：${error?.message || error}`);
+      }
     } else {
       const body = {
         title: stepDef.title.slice(0, 300),
@@ -89,7 +105,23 @@ export async function prepareReplanTasks({ bridge, goal, runRecord, merged, ensu
     state.taskId = taskId;
     taskIds[stepDef.id] = taskId;
   }
-  return { stepsState, taskIds };
+  return { stepsState, taskIds, warnings };
+}
+
+export function selectDispatchSteps(candidates, tasks, goal, capacity) {
+  const taskById = new Map((tasks || []).map((task) => [task.id, task]));
+  const ready = [];
+  const locked = new Set();
+  for (const step of candidates) {
+    const task = taskById.get(step.taskId);
+    const workspacePath = String(task?.worktreePath || task?.projectPath || goal.projectPath);
+    const key = process.platform === 'win32' ? workspacePath.toLowerCase() : workspacePath;
+    if (locked.has(key)) continue;
+    locked.add(key);
+    ready.push(step);
+    if (ready.length >= Math.min(capacity, 6)) break;
+  }
+  return ready;
 }
 
 export function buildReplanEffect({ merged, prepared, meta }) {
@@ -98,6 +130,7 @@ export function buildReplanEffect({ merged, prepared, meta }) {
     steps: prepared.stepsState,
     planSteps: merged.nextPlanSteps,
     taskIds: prepared.taskIds,
+    warnings: prepared.warnings || [],
     summary: compactText(meta.summary || '重规划已应用', 300),
     failedStepId: meta.failedStepId || '',
     reason: compactText(meta.reason || '', 300),

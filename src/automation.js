@@ -25,11 +25,8 @@ export const AUTOMATION_DEFAULT_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
 export const AUTOMATION_DEFAULT_FILE_DEBOUNCE_MS = 250;
 
 // A rule that is already running cannot start a second run. Event deliveries
-// that arrive meanwhile are held (the claim stays `running`, so duplicates keep
-// deduping) and retried with exponential backoff until the rule becomes idle.
-const EVENT_RETRY_BASE_MS = 1000;
-const EVENT_RETRY_MAX_MS = 30000;
-const EVENT_RETRY_ATTEMPTS = 10;
+// that arrive meanwhile keep their claim (so duplicates keep deduping) and wait
+// in a per-rule FIFO queue until the active run finishes.
 
 const IGNORED_SEGMENTS = new Set([
   'node_modules', '.git', 'dist', 'release', 'build', '.cache', '.next',
@@ -184,8 +181,10 @@ export async function createAutomationService(options = {}) {
   let cachedRules = [];
   const activeRules = new Map();
   const fileWatchers = new Map();
-  // deliveryKey -> { deliveryKey, ruleId, event, attempt, inflight, timer }
-  const pendingEventRetries = new Map();
+  const eventQueues = new Map(); // ruleId -> [{ deliveryKey, ruleId, event }]
+  const queuedDeliveries = new Set();
+  const queueEpochs = new Map();
+  const drainingRules = new Set();
 
   function resolveNow(value) {
     if (value === undefined || value === null) return now();
@@ -486,7 +485,7 @@ export async function createAutomationService(options = {}) {
     } finally {
       activeRules.delete(ruleId);
       // Deliveries parked behind this rule can run now that it is idle.
-      releaseEventRetries(ruleId);
+      void drainEventQueue(ruleId);
     }
   }
 
@@ -502,91 +501,97 @@ export async function createAutomationService(options = {}) {
     return status;
   }
 
-  function eventRetryDelay(attempt) {
-    return Math.min(EVENT_RETRY_MAX_MS, EVENT_RETRY_BASE_MS * 2 ** Math.min(attempt, 5));
+  function pendingEventCount() {
+    let count = 0;
+    for (const queue of eventQueues.values()) count += queue.length;
+    return count;
   }
 
-  function queueEventRetry(deliveryKey, ruleId, event, attempt) {
-    const delayMs = eventRetryDelay(attempt);
-    const entry = { deliveryKey, ruleId, event, attempt, inflight: false, timer: null };
-    entry.timer = setTimeout(() => {
-      entry.timer = null;
-      void retryEventDelivery(deliveryKey);
-    }, delayMs);
-    entry.timer.unref?.();
-    pendingEventRetries.set(deliveryKey, entry);
-    return { attempt, delayMs, retryAt: new Date(resolveNow().getTime() + delayMs).toISOString() };
+  function queueEvent(ruleId, deliveryKey, event) {
+    if (queuedDeliveries.has(deliveryKey)) return false;
+    let queue = eventQueues.get(ruleId);
+    if (!queue) {
+      queue = [];
+      eventQueues.set(ruleId, queue);
+    }
+    queue.push({ deliveryKey, ruleId, event });
+    queuedDeliveries.add(deliveryKey);
+    return true;
   }
 
-  async function retryEventDelivery(deliveryKey) {
-    const entry = pendingEventRetries.get(deliveryKey);
-    if (!entry || entry.inflight) return;
-    entry.inflight = true;
+  function requeueEventFront(item) {
+    let queue = eventQueues.get(item.ruleId);
+    if (!queue) {
+      queue = [];
+      eventQueues.set(item.ruleId, queue);
+    }
+    queue.unshift(item);
+    queuedDeliveries.add(item.deliveryKey);
+  }
+
+  async function drainEventQueue(ruleId) {
+    if (drainingRules.has(ruleId) || activeRules.has(ruleId)) return;
+    drainingRules.add(ruleId);
+    const epoch = queueEpochs.get(ruleId) || 0;
     try {
-      const atDate = resolveNow();
-      let outcome;
-      try {
-        outcome = await runRuleInternal(entry.ruleId, { trigger: 'event', event: entry.event, now: atDate });
-      } catch (error) {
-        pendingEventRetries.delete(deliveryKey);
-        await writeDeliveryStatus(deliveryKey, 'failed', atDate.getTime(), error?.message || String(error));
-        return;
-      }
-      if (outcome.reason === 'already-running') {
-        if (entry.cancelled) {
-          pendingEventRetries.delete(deliveryKey);
-          await writeDeliveryStatus(deliveryKey, 'interrupted', atDate.getTime(), entry.cancelReason);
+      while ((queueEpochs.get(ruleId) || 0) === epoch) {
+        if (activeRules.has(ruleId)) return;
+        const queue = eventQueues.get(ruleId);
+        if (!queue?.length) {
+          eventQueues.delete(ruleId);
           return;
         }
-        const attempt = entry.attempt + 1;
-        if (attempt >= EVENT_RETRY_ATTEMPTS) {
-          pendingEventRetries.delete(deliveryKey);
-          await writeDeliveryStatus(
-            deliveryKey,
-            'failed',
-            atDate.getTime(),
-            `规则持续运行中，事件在 ${attempt} 次重试后放弃`,
-          );
+        const item = queue.shift();
+        if (!queue.length) eventQueues.delete(ruleId);
+        queuedDeliveries.delete(item.deliveryKey);
+        const atDate = resolveNow();
+        let record = null;
+        try {
+          record = await store.getRule(ruleId);
+        } catch {
+          record = null;
+        }
+        if ((queueEpochs.get(ruleId) || 0) !== epoch) {
+          await writeDeliveryStatus(item.deliveryKey, 'interrupted', atDate.getTime(), '排队事件已取消');
           return;
         }
-        queueEventRetry(deliveryKey, entry.ruleId, entry.event, attempt);
-        return;
+        if (!record || record.enabled !== true || !eventMatchesRule(record, item.event)) {
+          await writeDeliveryStatus(item.deliveryKey, 'skipped', atDate.getTime(), '规则已修改、停用或不再匹配该事件');
+          continue;
+        }
+        try {
+          const outcome = await runRuleInternal(ruleId, { trigger: 'event', event: item.event, now: atDate });
+          if (outcome.reason === 'already-running') {
+            requeueEventFront(item);
+            return;
+          }
+          await settleEventDelivery(item.deliveryKey, outcome, atDate.getTime());
+        } catch (error) {
+          await writeDeliveryStatus(item.deliveryKey, 'failed', atDate.getTime(), error?.message || String(error));
+        }
       }
-      pendingEventRetries.delete(deliveryKey);
-      await settleEventDelivery(deliveryKey, outcome, atDate.getTime());
     } finally {
-      const current = pendingEventRetries.get(deliveryKey);
-      if (current) current.inflight = false;
+      drainingRules.delete(ruleId);
     }
   }
 
-  function releaseEventRetries(ruleId) {
-    if (!pendingEventRetries.size) return;
-    for (const [key, entry] of pendingEventRetries) {
-      if (entry.ruleId !== ruleId || entry.inflight) continue;
-      if (entry.timer) {
-        clearTimeout(entry.timer);
-        entry.timer = null;
-      }
-      void retryEventDelivery(key);
+  async function cancelQueuedEvents(ruleId, reason) {
+    const ids = ruleId
+      ? [ruleId]
+      : [...new Set([...eventQueues.keys(), ...drainingRules])];
+    for (const id of ids) queueEpochs.set(id, (queueEpochs.get(id) || 0) + 1);
+    const entries = [];
+    if (ruleId) {
+      for (const item of eventQueues.get(ruleId) || []) entries.push(item);
+      eventQueues.delete(ruleId);
+    } else {
+      for (const queue of eventQueues.values()) entries.push(...queue);
+      eventQueues.clear();
     }
-  }
-
-  async function cancelEventRetries(reason) {
-    if (!pendingEventRetries.size) return;
-    const entries = [...pendingEventRetries];
-    pendingEventRetries.clear();
-    for (const [, entry] of entries) {
-      entry.cancelled = true;
-      entry.cancelReason = reason;
-      if (!entry.timer) continue;
-      clearTimeout(entry.timer);
-      entry.timer = null;
-    }
-    for (const [key, entry] of entries) {
-      // An in-flight attempt settles its own delivery record.
-      if (entry.inflight) continue;
-      await writeDeliveryStatus(key, 'interrupted', resolveNow().getTime(), reason);
+    for (const item of entries) queuedDeliveries.delete(item.deliveryKey);
+    const at = resolveNow().getTime();
+    for (const item of entries) {
+      await writeDeliveryStatus(item.deliveryKey, 'interrupted', at, reason);
     }
   }
 
@@ -673,18 +678,16 @@ export async function createAutomationService(options = {}) {
         continue;
       }
       if (outcome.reason === 'already-running') {
-        // The rule is busy: keep the claim (dedupe) and retry until it is idle.
-        const queued = queueEventRetry(deliveryKey, rule.id, event, 0);
+        // The rule is busy: keep the claim (dedupe) and queue in FIFO order until it is idle.
+        const queued = queueEvent(rule.id, deliveryKey, event);
         results.push({
           ruleId: rule.id,
           ruleName: rule.name,
-          duplicate: false,
+          duplicate: !queued,
           ok: false,
           status: 'queued',
           reason: 'already-running',
-          queued: true,
-          attempt: queued.attempt,
-          retryAt: queued.retryAt,
+          queued,
           run: null,
         });
         continue;
@@ -726,12 +729,14 @@ export async function createAutomationService(options = {}) {
 
   async function updateRule(id, patch, { now: at } = {}) {
     const rule = await store.updateRule(id, patch, { now: resolveNow(at).getTime() });
+    await cancelQueuedEvents(id, '自动化规则已修改，排队事件已取消');
     await refreshRules();
     return rule;
   }
 
   async function deleteRule(id) {
     const rule = await store.deleteRule(id);
+    await cancelQueuedEvents(id, '自动化规则已删除，排队事件已取消');
     await refreshRules();
     return rule;
   }
@@ -1045,7 +1050,7 @@ export async function createAutomationService(options = {}) {
     stopTaskWatcher();
     stopPrWatcher();
     stopFileWatchers();
-    await cancelEventRetries('自动化服务已停止，排队中的事件未执行');
+    await cancelQueuedEvents('', '自动化服务已停止，排队中的事件未执行');
     await Promise.allSettled([taskPriming, prPriming].filter(Boolean));
     await whenIdle();
     return status();
@@ -1076,7 +1081,7 @@ export async function createAutomationService(options = {}) {
       nextRunAt,
       lastRunAt,
       lastTickAt,
-      pendingEvents: pendingEventRetries.size,
+      pendingEvents: pendingEventCount(),
       actionTypes: [...ACTION_TYPES],
       eventSources: describeEventSources({
         taskWatch: running && taskWatch && hasEventRule('task.completed', data.rules),
