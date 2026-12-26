@@ -1,0 +1,44 @@
+/* Interaction precision polish.
+   Loaded last so drag-state cursors and dismissal affordances stay consistent
+   across feature stylesheets. */
+
+/* While dragging a sash or the sidebar, keep the resize cursor everywhere
+   (terminals and inputs otherwise show an I-beam) and suppress text selection. */
+body.is-resizing * {
+  cursor: inherit !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+body.is-resizing-sidebar * { cursor: col-resize !important; }
+body.is-resizing .workspace .pane { pointer-events: none; }
+
+/* Backdrop presses only dismiss after a clean click on the backdrop itself. */
+.modal-backdrop {
+  user-select: none;
+  -webkit-user-select: none;
+  overscroll-behavior: contain;
+}
+
+/* Native controls that do not use .text-input still get a crisp keyboard ring. */
+input:not(.text-input):not([type='checkbox']):not([type='radio']):focus-visible,
+select:not(.text-input):focus-visible,
+textarea:not(.text-input):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Stable digit widths for live counters and status readouts. */
+.pane-counter,
+.summary-chip,
+.status-pill,
+.row-state,
+.pane-status,
+.notice-count { font-variant-numeric: tabular-nums; }
+
+/* Sub-pixel press feedback for menu rows keeps the layout from shifting. */
+.menu-item:active:not(:disabled),
+.picker-tab:active:not(:disabled) { transform: translateY(0.5px); }
+
+/* Crisp drag affordance for sash and sidebar resizer. */
+.sash.is-dragging::after,
+.sidebar-resizer.is-dragging::after { opacity: 1; }

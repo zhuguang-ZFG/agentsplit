@@ -5423,11 +5423,14 @@ function attachSashDrag(sash, container, slotA, slotB, node) {
   };
   const applyRatio = (value) => {
     const ratio = clampRatio(value);
+    if (ratio === node.ratio) return false;
     node.ratio = ratio;
     slotA.style.flex = `${ratio} 1 0`;
     slotB.style.flex = `${1 - ratio} 1 0`;
     sash.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+    sash.setAttribute('aria-valuetext', `${Math.round(ratio * 100)}%`);
     scheduleFitAll();
+    return true;
   };
   sash.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
@@ -5449,10 +5452,25 @@ function attachSashDrag(sash, container, slotA, slotB, node) {
     } catch {
       // ignore
     }
+    let frame = 0;
+    let pending = null;
+    let finished = false;
+    const flush = () => {
+      frame = 0;
+      if (!pending) return;
+      const point = pending;
+      pending = null;
+      applyRatio(ratioAt(point.x, point.y));
+    };
     const onMove = (ev) => {
-      applyRatio(ratioAt(ev.clientX, ev.clientY));
+      pending = { x: ev.clientX, y: ev.clientY };
+      if (!frame) frame = requestAnimationFrame(flush);
     };
     const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (frame) cancelAnimationFrame(frame);
+      flush();
       try {
         sash.releasePointerCapture(event.pointerId);
       } catch {
@@ -5461,6 +5479,7 @@ function attachSashDrag(sash, container, slotA, slotB, node) {
       sash.removeEventListener('pointermove', onMove);
       sash.removeEventListener('pointerup', finish);
       sash.removeEventListener('pointercancel', finish);
+      sash.removeEventListener('lostpointercapture', finish);
       sash.classList.remove('is-dragging');
       document.body.classList.remove('is-resizing');
       document.body.style.cursor = '';
@@ -5470,9 +5489,10 @@ function attachSashDrag(sash, container, slotA, slotB, node) {
     sash.addEventListener('pointermove', onMove);
     sash.addEventListener('pointerup', finish);
     sash.addEventListener('pointercancel', finish);
+    sash.addEventListener('lostpointercapture', finish);
   });
   sash.addEventListener('dblclick', () => {
-    applyRatio(0.5);
+    if (!applyRatio(0.5)) return;
     savePrefsDebounced();
     setTimeout(() => fitAll(), 80);
   });
@@ -5487,7 +5507,9 @@ function attachSashDrag(sash, container, slotA, slotB, node) {
       applyRatio(0.5);
     } else {
       const bounds = ratioBounds();
-      const step = event.shiftKey ? 0.1 : 0.02;
+      // Pixel-based nudge keeps keyboard precision independent of pane size.
+      const pixels = event.shiftKey ? 40 : 8;
+      const step = bounds.usable > 0 ? pixels / bounds.usable : 0.02;
       const next = Number(node.ratio || 0.5) + (event.key === increaseKey ? step : -step);
       applyRatio(Math.max(bounds.min, Math.min(bounds.max, next)));
     }
@@ -7909,8 +7931,6 @@ function focusFirstMenuItem(menu) {
 
 function handleMenuKeydown(event, menu, closeMenu) {
   if (!menu || event.isComposing) return;
-  const items = getEnabledMenuItems(menu);
-  if (!items.length) return;
   if (event.key === 'Escape') {
     event.preventDefault();
     event.stopPropagation();
@@ -7921,12 +7941,25 @@ function handleMenuKeydown(event, menu, closeMenu) {
     closeMenu();
     return;
   }
+  const items = getEnabledMenuItems(menu);
+  if (!items.length) return;
   const current = items.indexOf(document.activeElement);
   let next = null;
   if (event.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % items.length;
   else if (event.key === 'ArrowUp') next = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
   else if (event.key === 'Home') next = 0;
   else if (event.key === 'End') next = items.length - 1;
+  else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    // Type-ahead: jump to the next enabled item whose label starts with the key.
+    const needle = event.key.toLocaleLowerCase();
+    for (let offset = 1; offset <= items.length; offset += 1) {
+      const index = (Math.max(0, current) + offset) % items.length;
+      if ((items[index].textContent || '').trim().toLocaleLowerCase().startsWith(needle)) {
+        next = index;
+        break;
+      }
+    }
+  }
   if (next == null) return;
   event.preventDefault();
   event.stopPropagation();
@@ -8391,22 +8424,23 @@ function openModal({ html, small = false, onMount, onClose, onBeforeClose }) {
   const closeSelf = (options) => (modalState?.modal === modal ? closeModal(options) : false);
   onMount?.(modal, closeSelf);
   modal.querySelector('.modal-body')?.scrollTo(0, 0);
+  const focusable = getModalFocusableElements(modal);
   const target =
-    modal.querySelector('[autofocus]') ||
-    modal.querySelector('.tool-card.is-selected') ||
-    modal.querySelector('.choose-item.is-selected') ||
-    modal.querySelector('input, button.btn-primary, button') ||
+    focusable.find((el) => el.hasAttribute('autofocus')) ||
+    focusable.find((el) => el.matches('.tool-card.is-selected, .choose-item.is-selected')) ||
+    focusable.find((el) => el.matches('input:not([type="checkbox"]):not([type="radio"]), select, textarea')) ||
+    focusable.find((el) => el.matches('button.btn-primary')) ||
+    focusable[0] ||
     modal;
-  if (target) {
-    setTimeout(() => {
-      try {
-        target.focus({ preventScroll: true });
-        target.select?.({ preventScroll: true });
-      } catch {
-        // ignore
-      }
-    }, 0);
-  }
+  setTimeout(() => {
+    if (modalState?.modal !== modal) return;
+    try {
+      target.focus({ preventScroll: true });
+      if (target.matches?.('input, textarea')) target.select?.({ preventScroll: true });
+    } catch {
+      // ignore
+    }
+  }, 0);
 }
 
 function closeModal({ restoreFocus = true, silent = false, force = false, deferOsc52 = false } = {}) {
@@ -20627,22 +20661,39 @@ function bindGlobalListeners() {
       } catch {
         // ignore capture failures
       }
+      resizer.classList.add('is-dragging');
       document.body.classList.add('is-resizing', 'is-resizing-sidebar');
-      const onMove = (moveEvent) => {
-        const next = Math.max(220, Math.min(480, Math.round(startWidth + moveEvent.clientX - startX)));
+      let frame = 0;
+      let pendingX = null;
+      let finished = false;
+      const applyMove = () => {
+        frame = 0;
+        if (pendingX == null) return;
+        const next = Math.max(220, Math.min(480, Math.round(startWidth + pendingX - startX)));
+        pendingX = null;
         state.sidebarWidth = next;
         applySidebarWidth();
         scheduleFitAll();
       };
+      const onMove = (moveEvent) => {
+        pendingX = moveEvent.clientX;
+        if (!frame) frame = requestAnimationFrame(applyMove);
+      };
       const finish = () => {
+        if (finished) return;
+        finished = true;
+        if (frame) cancelAnimationFrame(frame);
+        applyMove();
         resizer.removeEventListener('pointermove', onMove);
         resizer.removeEventListener('pointerup', finish);
         resizer.removeEventListener('pointercancel', finish);
+        resizer.removeEventListener('lostpointercapture', finish);
         try {
           resizer.releasePointerCapture(event.pointerId);
         } catch {
           // ignore
         }
+        resizer.classList.remove('is-dragging');
         document.body.classList.remove('is-resizing', 'is-resizing-sidebar');
         savePrefsDebounced();
         fitAll();
@@ -20650,6 +20701,7 @@ function bindGlobalListeners() {
       resizer.addEventListener('pointermove', onMove);
       resizer.addEventListener('pointerup', finish);
       resizer.addEventListener('pointercancel', finish);
+      resizer.addEventListener('lostpointercapture', finish);
     });
     const setSidebarWidth = (next) => {
       state.sidebarWidth = Math.max(220, Math.min(480, Math.round(next)));
@@ -20906,10 +20958,20 @@ function bindGlobalListeners() {
     }
   });
 
-  els.modalRoot.addEventListener('mousedown', (event) => {
-    if (event.target.classList.contains('modal-backdrop')) closeModal();
+  // Dismiss only on a clean primary-button click that starts AND ends on the
+  // backdrop, so a drag/selection or stray press inside the modal never closes it.
+  let modalBackdropArmed = false;
+  els.modalRoot.addEventListener('pointerdown', (event) => {
+    modalBackdropArmed = event.button === 0 && event.target.classList.contains('modal-backdrop');
   });
   els.modalRoot.addEventListener('click', (event) => {
+    const onBackdrop = event.target.classList.contains('modal-backdrop');
+    const armed = modalBackdropArmed;
+    modalBackdropArmed = false;
+    if (onBackdrop && armed) {
+      closeModal();
+      return;
+    }
     if (event.target.closest('[data-modal-close]')) {
       closeModal();
       return;

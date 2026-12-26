@@ -75,7 +75,7 @@ export function initAutonomyPanel() {
   launchBtn.type = 'button';
   launchBtn.className = 'btn btn-ghost autonomy-topbar-btn';
   launchBtn.title = '自主目标编排与决策收件箱（审批计划、回答 Agent 升级提问）';
-  launchBtn.setAttribute('aria-label', '打开自主目标与决策收件箱');
+  launchBtn.setAttribute('aria-label', '目标 / 决策：打开自主目标与决策收件箱');
   launchBtn.setAttribute('aria-haspopup', 'dialog');
   launchBtn.innerHTML = '<span>目标 / 决策</span><span class="autonomy-badge" id="autonomy-decision-badge" hidden></span>';
   const anchor = document.getElementById('new-pane-btn');
