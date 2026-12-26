@@ -10,11 +10,12 @@ import { buildTemplatePlan } from './planner.js';
 import { createTaskBoardBridge } from './task-board-bridge.js';
 import { runReplan, mergeReplanIntoRun } from './replanner.js';
 import { buildStepPrompt as buildPrompt } from './prompt.js';
-import { resolveFailedStepId, resetTaskToTodo, markTaskDone, prepareReplanTasks, selectDispatchSteps, buildReplanEffect } from './replan-tasks.js';
+import { resetTaskToTodo, markTaskDone, stageReplanTasks, cleanupReplanTasks, selectDispatchSteps, releaseRunTasks, buildReplanEffect } from './replan-tasks.js';
 import { buildPlannerRepoContext } from '../capabilities/repo-map.js';
 import { runVerification, suggestVerifyCommands } from '../capabilities/verify.js';
 import { integrateRun } from './integration.js';
 import { verifyRunStep } from './run-verification.js';
+import { createReplanFlow } from './replan-flow.js';
 
 const DEFAULT_POLICY = {
   maxParallel: 2,
@@ -264,8 +265,10 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     if (!task) throw createProtocolError('TASK_NOT_FOUND', `工作区任务不存在：${taskId}`, 409);
     const branch = step.branch || task.branch || `agentsplit/${goal.id}/${step.id}`;
     if (task.worktreePath) {
-      if (!path.isAbsolute(String(task.worktreePath))) {
-        throw createProtocolError('WORKTREE_INVALID', `任务工作区路径无效：${task.worktreePath}`, 409);
+      let isDirectory = false;
+      try { isDirectory = fs.statSync(task.worktreePath).isDirectory(); } catch { isDirectory = false; }
+      if (!path.isAbsolute(String(task.worktreePath)) || !isDirectory) {
+        throw createProtocolError('WORKTREE_INVALID', `任务工作区路径无效或不存在：${task.worktreePath}`, 409);
       }
       if (task.branch && task.branch !== branch) {
         throw createProtocolError('WORKTREE_BRANCH_MISMATCH', `任务工作区分支已变化：${task.branch}`, 409);
@@ -399,6 +402,13 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     return { result, merged, plan, goal, runRecord };
   }
 
+  async function releaseCancelledRunTasks(runId, runRecord) {
+    const warnings = await releaseRunTasks({ bridge, runRecord, manager });
+    if (warnings.length) {
+      await applyEffects(runId, warnings.map((text) => ({ kind: 'event', type: 'task-cleanup-warning', text })));
+    }
+  }
+
   function applyEffects(runId, effects) {
     return applyToStore((data) => {
       const runRecord = data.runs.find((item) => item.id === runId);
@@ -467,7 +477,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
           failedStepId: stepState.id,
           reason: `步骤「${stepState.title}」连续失败：${compactText(reason, 300)}`,
         });
-        const meta = { summary: computed.result.summary, failedStepId: stepState.id, reason: compactText(reason, 300), provider: computed.result.provider || '', mode: policy.autoReplan };
+        const meta = { summary: computed.result.summary, failedStepId: stepState.id, reason: compactText(reason, 300), provider: computed.result.provider || '', mode: policy.autoReplan, planRevision: runRecord.planRevision };
         if (policy.autoReplan === 'auto') {
           return {
             retrying: false,
@@ -520,15 +530,34 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
       const goal = findGoal(data, fresh.goalId);
       const plan = (goal.plans || []).find((item) => item.revision === fresh.planRevision) || currentPlan(goal);
       if (!plan) return false;
+      if (autoReplan.meta?.planRevision !== undefined && fresh.planRevision !== autoReplan.meta.planRevision) return false;
+      const failedStepId = autoReplan.meta?.failedStepId || '';
       const merged = mergeReplanIntoRun({
         runRecord: fresh, currentPlanSteps: plan.steps,
-        proposedSteps: autoReplan.proposedSteps, failedStepId: autoReplan.meta?.failedStepId || '',
+        proposedSteps: autoReplan.proposedSteps, failedStepId,
       });
-      const prepared = await prepareReplanTasks({ bridge, goal, runRecord: fresh, merged, ensureTaskWorktree });
-      await applyEffects(runId, [
-        { kind: 'decision-close' },
-        buildReplanEffect({ merged, prepared, meta: autoReplan.meta }),
-      ]);
+      let staged;
+      try {
+        staged = await stageReplanTasks({ bridge, goal, runRecord: fresh, merged, ensureTaskWorktree });
+      } catch (error) {
+        const decision = makeDecision({
+          runId, stepId: failedStepId, kind: 'escalation',
+          title: '自动重规划准备失败',
+          detail: `无法创建或分配重规划任务：${compactText(error?.message || error, 500)}`,
+        });
+        const effects = [
+          { kind: 'decision-close' },
+          { kind: 'decision', decision },
+          { kind: 'event', type: 'replan-failed', text: `自动重规划失败：${compactText(error?.message || error, 240)}` },
+          { kind: 'run', patch: { status: 'blocked' } },
+        ];
+        if (failedStepId && fresh.steps[failedStepId]) effects.push({ kind: 'step', stepId: failedStepId, patch: { status: 'escalated' } });
+        await applyEffects(runId, effects);
+        return true;
+      }
+      await applyEffects(runId, [{ kind: 'decision-close' }, buildReplanEffect({ merged, prepared: staged, meta: autoReplan.meta })]);
+      const warnings = await cleanupReplanTasks({ bridge, staleTaskIds: staged.staleTaskIds });
+      if (warnings.length) await applyEffects(runId, [{ kind: 'event', type: 'task-cleanup-warning', text: warnings.join('；') }]);
       return true;
     });
   }
@@ -940,6 +969,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     });
 
     const updatedRun = findRun(await store.read(), decision.runId);
+    if (effectType === 'cancel') await releaseCancelledRunTasks(decision.runId, updatedRun);
     if (effectType === 'retry' && decision.stepId) {
       const runRecord = updatedRun;
       if (runRecord.steps[decision.stepId]?.taskId) {
@@ -953,103 +983,13 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     return getDecision(decisionId);
   }
 
-  async function answerReplanDecision(decision, option, optionId, body = {}) {
-    const payload = decision.payload || {};
-    if (!Array.isArray(payload.steps) || !payload.steps.length) {
-      throw createProtocolError('INVALID_ARGUMENTS', '该重规划决策缺少新步骤数据', 422);
-    }
-    const data = await store.read();
-    const runRecord = findRun(data, decision.runId);
-    if (['completed', 'cancelled'].includes(runRecord.status)) {
-      throw createProtocolError('RUN_CONFLICT', '运行已结束，无法应用重规划', 409);
-    }
-    const goal = findGoal(data, runRecord.goalId);
-    const plan = (goal.plans || []).find((item) => item.revision === runRecord.planRevision) || currentPlan(goal);
-    if (!plan) throw createProtocolError('PLAN_NOT_APPROVED', '运行缺少对应计划，无法应用重规划');
-    const merged = mergeReplanIntoRun({
-      runRecord, currentPlanSteps: plan.steps,
-      proposedSteps: payload.steps, failedStepId: payload.failedStepId || decision.stepId || '',
-    });
-    const prepared = await prepareReplanTasks({ bridge, goal, runRecord, merged, ensureTaskWorktree });
-    const noteText = compactText(body.text || '', 300);
-    const humanNote = `人工批准重规划${noteText ? `：${noteText}` : ''}`;
-    await applyToStore((current) => {
-      const target = current.decisions.find((item) => item.id === decision.id);
-      target.status = 'answered';
-      target.answer = { optionId, effect: 'apply_replan', text: noteText, actor: body.actor || 'user', at: iso(now) };
-      const run = findRun(current, decision.runId);
-      run.context = [...(run.context || []), { text: `人工决定（${target.title.slice(0, 60)}）：${option.label}${noteText ? ` — ${noteText}` : ''}`.slice(0, 600), at: iso(now) }].slice(-40);
-    });
-    await applyEffects(decision.runId, [
-      { kind: 'decision-close' },
-      buildReplanEffect({
-        merged, prepared,
-        meta: { summary: payload.summary || '人工批准应用重规划', failedStepId: payload.failedStepId || decision.stepId, reason: payload.reason || '', provider: payload.provider || '', mode: 'propose', humanNote },
-      }),
-      { kind: 'run', patch: { status: 'running' } },
-    ]);
-    const openForRun = (await store.read()).decisions.filter((d) => d.runId === decision.runId && d.status === 'open').length;
-    if (!openForRun) await reconcileRun(decision.runId);
-    return getDecision(decision.id);
-  }
-
-  async function replanRun(runId, body = {}) {
-    const data = await store.read();
-    const runRecord = findRun(data, runId);
-    if (['completed', 'cancelled'].includes(runRecord.status)) {
-      throw createProtocolError('RUN_CONFLICT', `运行已${runRecord.status === 'completed' ? '完成' : '终止'}，无法重规划`, 409);
-    }
-    const mode = body.mode === 'auto' ? 'auto' : 'propose';
-    const reason = compactText(body.reason || '', 500) || '人工请求重新规划剩余步骤';
-    const failedStepId = String(body.failedStepId || '') || resolveFailedStepId(runRecord);
-    const computed = await computeReplan(runId, {
-      failedStepId, reason, provider: body.provider, model: body.model, timeoutMs: body.timeoutMs, maxRetries: body.maxRetries,
-    });
-    return serializeRun(runId, async () => {
-      const data = await store.read();
-      const fresh = findRun(data, runId);
-      if (['completed', 'cancelled'].includes(fresh.status)) {
-        throw createProtocolError('RUN_CONFLICT', `运行已${fresh.status === 'completed' ? '完成' : '终止'}，无法重规划`, 409);
-      }
-      const goal = findGoal(data, fresh.goalId);
-      const plan = (goal.plans || []).find((item) => item.revision === fresh.planRevision) || currentPlan(goal);
-      if (!plan) throw createProtocolError('PLAN_NOT_APPROVED', '运行缺少对应计划，无法重规划');
-      const merged = mergeReplanIntoRun({
-        runRecord: fresh, currentPlanSteps: plan.steps,
-        proposedSteps: computed.result.steps, failedStepId,
-      });
-      const replanIndex = (fresh.replans || 0) + 1;
-      const meta = { summary: computed.result.summary, failedStepId, reason, provider: computed.result.provider || '', mode };
-      if (mode === 'auto') {
-        const prepared = await prepareReplanTasks({ bridge, goal, runRecord: fresh, merged, ensureTaskWorktree });
-        await applyEffects(runId, [{ kind: 'decision-close' }, buildReplanEffect({ merged, prepared, meta })]);
-        await reconcileRun(runId);
-        return getRun(runId);
-      }
-      const decision = makeDecision({
-        runId, stepId: failedStepId, kind: 'plan_replan',
-        title: `AI 重规划建议：${computed.result.summary}`,
-        detail: `触发原因：${reason}；${computed.result.summary}`,
-        options: [
-          { id: 'apply_replan', label: '应用新计划并继续', effect: 'apply_replan' },
-          { id: 'retry', label: '不采用，重试原步骤', effect: 'retry' },
-          { id: 'skip', label: '跳过该步骤（视为完成）', effect: 'skip' },
-          { id: 'cancel', label: '终止本次运行', effect: 'cancel' },
-        ],
-        recommended: 'apply_replan',
-        payload: { failedStepId, replanIndex, reason, summary: computed.result.summary, provider: computed.result.provider || '', steps: computed.result.steps },
-      });
-      const effects = [
-        { kind: 'decision-close' },
-        { kind: 'decision', decision },
-        { kind: 'event', type: 'replan-proposed', text: `重规划建议 #${replanIndex}：${computed.result.summary}` },
-      ];
-      if (failedStepId && fresh.steps[failedStepId]) effects.push({ kind: 'step', stepId: failedStepId, patch: { status: 'escalated' } });
-      effects.push({ kind: 'run', patch: { status: 'blocked' } });
-      await applyEffects(runId, effects);
-      return getRun(runId);
-    });
-  }
+  const replanFlow = createReplanFlow({
+    store, findRun, findGoal, currentPlan, computeReplan, mergeReplanIntoRun, makeDecision,
+    applyEffects, applyToStore, reconcileRun, getRun, getDecision, serializeRun, bridge,
+    ensureTaskWorktree, stageReplanTasks, cleanupReplanTasks, iso, now,
+  });
+  const answerReplanDecision = (...args) => replanFlow.answerReplanDecision(...args);
+  const replanRun = (...args) => replanFlow.replanRun(...args);
 
   function getDecision(id) {
     return store.read().then((data) => {
@@ -1066,6 +1006,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     if (action === 'replan') return replanRun(runId, body);
     if (!['pause', 'resume', 'cancel'].includes(action)) throw createProtocolError('NOT_FOUND', `不支持的运行操作：${action}`);
     return serializeRun(runId, async () => {
+      let cancelledRun = null;
       await applyToStore((data) => {
         const runRecord = findRun(data, runId);
         if (action === 'pause' && runRecord.status === 'running') {
@@ -1087,8 +1028,10 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
           goal.status = 'cancelled';
           goal.activeRunId = '';
           pushEvent(runRecord, 'cancelled', '运行已终止');
+          cancelledRun = structuredClone(runRecord);
         }
       });
+      if (cancelledRun) await releaseCancelledRunTasks(runId, cancelledRun);
       if (action === 'resume') await reconcileRun(runId);
       return getRun(runId);
     });

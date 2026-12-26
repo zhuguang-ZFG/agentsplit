@@ -97,11 +97,21 @@ function pickText(input, old) {
 
 function normalize(input, old, tasks) {
   const fields = pickText(input, old);
+  if (input.workspaceReleased !== undefined && typeof input.workspaceReleased !== 'boolean') {
+    throw fail('workspaceReleased 必须是布尔值');
+  }
+  const status = input.status ?? old.status ?? 'todo';
+  const workspaceReleased = input.workspaceReleased !== undefined
+    ? input.workspaceReleased === true
+    : status === 'in_progress' && old?.status !== 'in_progress'
+      ? false
+      : old?.workspaceReleased === true;
   const task = {
     ...old,
     ...fields,
-    status: input.status ?? old.status ?? 'todo',
+    status,
     priority: input.priority ?? old.priority ?? 'normal',
+    workspaceReleased,
   };
   if (!task.title) throw fail('任务标题不能为空');
   if (!STATUSES.has(task.status)) throw fail('任务状态无效');
@@ -504,7 +514,7 @@ async function dispatchTasks(data, body, manager, git, file, configDir) {
     const startedAt = task.startedAt || now;
     const index = data.tasks.indexOf(task);
     data.tasks[index] = withActivity({
-      ...task, status: 'in_progress', startedAt, finishedAt: '', updatedAt: now,
+      ...task, status: 'in_progress', workspaceReleased: false, startedAt, finishedAt: '', updatedAt: now,
       elapsedMs: Math.max(0, Date.parse(now) - Date.parse(startedAt)),
       paneId: target.id, paneCreatedAt: String(target.createdAt), agentId: target.agentId, sessionId: target.sessionId || '',
       dispatch: { batchId, at: now, restarts: target.restarts, pid: target.pid, delivery: sending ? 'unknown' : 'assigned' },

@@ -25,6 +25,7 @@ function makeTaskBoard({ failSendOnce = false, failDone = false } = {}) {
       if (body.allocateWorktree) {
         task.branch = body.allocateWorktree.branch;
         task.worktreePath = path.join(path.dirname(task.projectPath), '.worktrees', task.branch.replaceAll('/', '-'));
+        fs.mkdirSync(task.worktreePath, { recursive: true });
       }
       if (body.status) task.status = body.status;
       state.revision += 1;

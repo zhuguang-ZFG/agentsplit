@@ -43,7 +43,7 @@ export function recommendInWorkspace(task, tasks, panes, ctx, git, root = task.w
 
   const reserved = new Map();
   for (const other of tasks) {
-    if (other.id === task.id || (other.status !== 'in_progress' && other.status !== 'blocked')) continue;
+    if (other.id === task.id || (other.status !== 'in_progress' && other.status !== 'blocked') || other.workspaceReleased === true) continue;
     const occupied = other.worktreePath || other.projectPath;
     if (workspacesOverlap(occupied, root, ctx) || (path !== root && samePath(occupied, path))) {
       if (git.isGit && !task.worktreePath) {

@@ -8,7 +8,7 @@ import { createOrchestrator } from '../src/autonomy/orchestrator.js';
 function makeFakeTaskBoard() {
   let nextId = 1;
   const state = { revision: 1, tasks: [], sent: [] };
-  const api = async (method, pathname, body = {}) => {
+  const api = async (method, pathname, body = {}, query = {}) => {
     if (method === 'GET' && pathname === '/api/tasks') return { revision: state.revision, tasks: structuredClone(state.tasks) };
     if (method === 'POST' && pathname === '/api/tasks') {
       const task = { id: `t${nextId++}`, status: 'todo', dependencies: [], ...body };
@@ -23,6 +23,14 @@ function makeFakeTaskBoard() {
       Object.assign(task, body, { status: body.status || task.status });
       state.revision += 1;
       return { revision: state.revision, task: structuredClone(task) };
+    }
+    if (method === 'DELETE' && patchMatch) {
+      const index = state.tasks.findIndex((item) => item.id === decodeURIComponent(patchMatch[1]));
+      if (index < 0) throw Object.assign(new Error('任务不存在'), { status: 404 });
+      if (query.revision !== state.revision) throw Object.assign(new Error('版本冲突'), { status: 409, code: 'TASK_REVISION' });
+      state.tasks.splice(index, 1);
+      state.revision += 1;
+      return { ok: true };
     }
     if (method === 'POST' && pathname === '/api/tasks/dispatch') {
       if (body.action === 'preview') {

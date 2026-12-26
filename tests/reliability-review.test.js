@@ -37,6 +37,7 @@ function makeBoard({ failAllocateOnce = false, enforceOverlap = false } = {}) {
         }
         task.branch = body.allocateWorktree.branch;
         task.worktreePath = path.join(task.projectPath, '.worktrees', task.branch.replaceAll('/', '-'));
+        fs.mkdirSync(task.worktreePath, { recursive: true });
       }
       if (body.status) task.status = body.status;
       revision += 1;

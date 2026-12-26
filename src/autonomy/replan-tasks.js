@@ -4,14 +4,24 @@ function compactText(value, max = 600) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
+export function captureRunSnapshot(runRecord) {
+  const steps = Object.values(runRecord?.steps || {})
+    .map((step) => [String(step?.id || ''), step?.status || '', Number(step?.attempts) || 0, String(step?.taskId || '')])
+    .sort((a, b) => a[0].localeCompare(b[0]));
+  return JSON.stringify({
+    planRevision: runRecord?.planRevision ?? null,
+    replans: Number(runRecord?.replans) || 0,
+    status: runRecord?.status || '',
+    steps,
+  });
+}
+
 export function resolveFailedStepId(runRecord) {
   const entries = Object.values(runRecord.steps || {});
   const escalated = entries.find((step) => step.status === 'escalated');
   if (escalated) return escalated.id;
   const reported = entries.find((step) => step.lastReport && ['failed', 'blocked'].includes(step.lastReport.status));
-  if (reported) return reported.id;
-  const running = entries.find((step) => step.status === 'running');
-  return running ? running.id : '';
+  return reported ? reported.id : '';
 }
 
 export async function resetTaskToTodo(bridge, taskId) {
@@ -37,7 +47,7 @@ async function retireReplacedTask(bridge, taskId) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const board = await bridge('GET', '/api/tasks');
     const task = board.tasks.find((item) => item.id === taskId);
-    if (!task) return '';
+    if (!task || task.status === 'done') return '';
     try {
       await bridge('DELETE', `/api/tasks/${encodeURIComponent(taskId)}`, undefined, { revision: board.revision });
       return '';
@@ -45,14 +55,12 @@ async function retireReplacedTask(bridge, taskId) {
       if (error?.status === 404) return '';
       if (error?.status === 409 && error?.code === 'TASK_REVISION' && attempt === 0) continue;
       if (error?.status === 409) {
-        if (task.status !== 'done') {
-          try {
-            await bridge('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, { status: 'blocked', revision: board.revision });
-          } catch {
-            // The old task could not be archived; the warning below is recorded.
-          }
+        try {
+          await bridge('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, { status: 'blocked', revision: board.revision });
+          return `旧任务 ${taskId} 无法删除（${error?.message || error}），已标记为受阻，请确认后释放工作区`;
+        } catch (patchError) {
+          return `旧任务 ${taskId} 删除失败且归档失败：${error?.message || error}；${patchError?.message || patchError}`;
         }
-        return '';
       }
       return `旧任务 ${taskId} 删除失败：${error?.message || error}`;
     }
@@ -60,58 +68,99 @@ async function retireReplacedTask(bridge, taskId) {
   return `旧任务 ${taskId} 清理时版本冲突`;
 }
 
-export async function prepareReplanTasks({ bridge, goal, runRecord, merged, ensureTaskWorktree }) {
+function taskCreateBody(goal, stepDef, taskIds) {
+  const acceptance = stepDef.acceptance || {};
+  const body = {
+    title: stepDef.title.slice(0, 300),
+    description: String(stepDef.prompt || stepDef.spec || stepDef.title).slice(0, 4000),
+    projectPath: goal.projectPath,
+    priority: stepDef.risk === 'high' ? 'high' : 'normal',
+    acceptance: (acceptance.commands?.join(' && ') || (acceptance.manualGate ? '人工确认' : '')).slice(0, 3900),
+    dependencies: (stepDef.deps || []).map((dep) => taskIds[dep]).filter(Boolean),
+  };
+  if (stepDef.isolation === 'worktree') {
+    body.branch = stepDef.branch || `agentsplit/${goal.id}/${stepDef.id}`;
+  }
+  return body;
+}
+
+/**
+ * Create replacement tasks and allocate worktrees before any run state or old
+ * task is touched. A failure rolls the newly-created tasks back so retries do
+ * not duplicate them.
+ */
+export async function stageReplanTasks({ bridge, goal, runRecord, merged, ensureTaskWorktree }) {
   const stepsState = structuredClone(merged.nextStepsState);
   const taskIds = {};
-  const warnings = [];
-  const board = await bridge('GET', '/api/tasks');
-  const existingTaskIds = new Set(board.tasks.map((task) => task.id));
-  for (const stepId of merged.replacedStepIds || []) {
-    const oldTaskId = runRecord?.steps?.[stepId]?.taskId;
-    if (!oldTaskId || !existingTaskIds.has(oldTaskId)) continue;
-    const warning = await retireReplacedTask(bridge, oldTaskId);
-    if (warning) warnings.push(warning);
-    existingTaskIds.delete(oldTaskId);
+  const createdTaskIds = [];
+  const preserved = new Set([...(merged.preservedDoneIds || []), ...(merged.preservedRunningIds || [])]);
+  const staleTaskIds = new Set();
+  for (const [stepId, old] of Object.entries(runRecord?.steps || {})) {
+    if (!preserved.has(stepId) && old?.taskId) staleTaskIds.add(old.taskId);
   }
-  for (const stepDef of merged.nextPlanSteps) {
-    const state = stepsState[stepDef.id];
-    if (!state) continue;
-    if (['done', 'running'].includes(state.status)) {
-      if (state.taskId) taskIds[stepDef.id] = state.taskId;
-      continue;
-    }
-    let taskId = state.taskId && existingTaskIds.has(state.taskId) ? state.taskId : '';
-    if (taskId) {
-      try {
-        await resetTaskToTodo(bridge, taskId);
-      } catch (error) {
-        warnings.push(`任务 ${taskId} 重置为待办失败：${error?.message || error}`);
+  try {
+    for (const stepDef of merged.nextPlanSteps) {
+      const state = stepsState[stepDef.id];
+      if (!state) continue;
+      if (preserved.has(stepDef.id)) {
+        const oldTaskId = runRecord?.steps?.[stepDef.id]?.taskId || state.taskId || '';
+        if (oldTaskId) {
+          taskIds[stepDef.id] = oldTaskId;
+          state.taskId = oldTaskId;
+          staleTaskIds.delete(oldTaskId);
+        }
+        continue;
       }
-    } else {
-      const body = {
-        title: stepDef.title.slice(0, 300),
-        description: String(stepDef.prompt || stepDef.spec || stepDef.title).slice(0, 4000),
-        projectPath: goal.projectPath,
-        priority: stepDef.risk === 'high' ? 'high' : 'normal',
-        acceptance: (stepDef.acceptance?.commands?.join(' && ') || (stepDef.acceptance?.manualGate ? '人工确认' : '')).slice(0, 3900),
-        dependencies: (stepDef.deps || []).map((dep) => taskIds[dep] || stepsState[dep]?.taskId).filter(Boolean),
-      };
-      if (stepDef.isolation === 'worktree') body.branch = stepDef.branch || `agentsplit/${goal.id}/${stepDef.id}`;
-      const created = await bridge('POST', '/api/tasks', body);
-      taskId = created.task.id;
-      existingTaskIds.add(taskId);
+      const created = await bridge('POST', '/api/tasks', taskCreateBody(goal, stepDef, taskIds));
+      const taskId = created?.task?.id;
+      if (!taskId) throw createProtocolError('TASK_CREATE_FAILED', `创建重规划任务失败：${stepDef.title}`, 502);
+      createdTaskIds.push(taskId);
+      taskIds[stepDef.id] = taskId;
+      state.taskId = taskId;
+      await ensureTaskWorktree(goal, stepDef, taskId);
     }
-    await ensureTaskWorktree(goal, stepDef, taskId);
-    state.taskId = taskId;
-    taskIds[stepDef.id] = taskId;
+  } catch (error) {
+    for (const taskId of createdTaskIds.reverse()) {
+      try {
+        const board = await bridge('GET', '/api/tasks');
+        if (!board.tasks.some((item) => item.id === taskId)) continue;
+        await bridge('DELETE', `/api/tasks/${encodeURIComponent(taskId)}`, undefined, { revision: board.revision });
+      } catch {
+        // Best-effort rollback; surface the original preparation failure.
+      }
+    }
+    if (error && typeof error === 'object') error.replanRollback = { createdTaskIds: [...createdTaskIds] };
+    throw error;
   }
-  return { stepsState, taskIds, warnings };
+  return { stepsState, taskIds, staleTaskIds: [...staleTaskIds], warnings: [] };
+}
+
+/** Remove obsolete tasks after the new run state has been committed. */
+export async function cleanupReplanTasks({ bridge, staleTaskIds = [] }) {
+  const warnings = [];
+  for (const taskId of staleTaskIds) {
+    const warning = await retireReplacedTask(bridge, taskId);
+    if (warning) warnings.push(warning);
+  }
+  return warnings;
+}
+
+/** Legacy combined helper: stage, then clean up immediately. */
+export async function prepareReplanTasks(args) {
+  const staged = await stageReplanTasks(args);
+  const warnings = await cleanupReplanTasks({ bridge: args.bridge, staleTaskIds: staged.staleTaskIds });
+  return { ...staged, warnings };
 }
 
 export function selectDispatchSteps(candidates, tasks, goal, capacity) {
   const taskById = new Map((tasks || []).map((task) => [task.id, task]));
   const ready = [];
   const locked = new Set();
+  for (const task of tasks || []) {
+    if ((task.status !== 'in_progress' && task.status !== 'blocked') || task.workspaceReleased === true) continue;
+    const activePath = String(task.worktreePath || task.projectPath || goal.projectPath);
+    locked.add(process.platform === 'win32' ? activePath.toLowerCase() : activePath);
+  }
   for (const step of candidates) {
     const task = taskById.get(step.taskId);
     const workspacePath = String(task?.worktreePath || task?.projectPath || goal.projectPath);
@@ -122,6 +171,35 @@ export function selectDispatchSteps(candidates, tasks, goal, capacity) {
     if (ready.length >= Math.min(capacity, 6)) break;
   }
   return ready;
+}
+
+/** Sync cancelled run steps to the board, releasing workspaces when no agent is active. */
+export async function releaseRunTasks({ bridge, runRecord, manager }) {
+  const warnings = [];
+  for (const step of Object.values(runRecord?.steps || {})) {
+    if (step.status === 'done' || !step.taskId) continue;
+    let board;
+    try {
+      board = await bridge('GET', '/api/tasks');
+    } catch {
+      continue;
+    }
+    const task = board.tasks.find((item) => item.id === step.taskId);
+    if (!task || task.status === 'done' || task.workspaceReleased === true) continue;
+    const pane = task.paneId && manager?.getMeta ? manager.getMeta(task.paneId) : null;
+    const agentActive = Boolean(pane?.running && (pane.status === 'working' || pane.status === 'blocked'));
+    const patch = { status: 'blocked', revision: board.revision };
+    if (!agentActive) patch.workspaceReleased = true;
+    try {
+      await bridge('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, patch);
+      if (agentActive) {
+        warnings.push(`任务「${task.title}」仍有运行中的 Agent，工作区保持占用；确认后可将 workspaceReleased 设为 true`);
+      }
+    } catch (error) {
+      warnings.push(`任务「${task.title}」取消同步失败：${error?.message || error}`);
+    }
+  }
+  return warnings;
 }
 
 export function buildReplanEffect({ merged, prepared, meta }) {

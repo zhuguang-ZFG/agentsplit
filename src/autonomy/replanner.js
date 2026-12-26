@@ -125,9 +125,10 @@ function compact(text, max) {
 
 function buildReplanContext({ goal, runRecord, currentPlanSteps, failedStepId, reason }) {
   const runtimeSteps = runRecord?.steps || {};
+  const failedId = String(failedStepId || '');
   const entries = Object.entries(runtimeSteps).map(([key, value]) => ({ key, entry: value || {} }));
   const done = entries.filter(({ entry }) => entry.status === 'done');
-  const running = entries.filter(({ entry }) => entry.status === 'running');
+  const running = entries.filter(({ entry }) => entry.status === 'running' && String(entry.id || '') !== failedId);
   const unfinished = entries.filter(({ entry }) => !['done', 'running'].includes(entry.status));
   const failedEntry = runtimeSteps[failedStepId] || {};
   const failedDef = currentPlanSteps.find((step) => step.id === failedStepId) || {};
@@ -160,14 +161,15 @@ function buildReplanContext({ goal, runRecord, currentPlanSteps, failedStepId, r
   return lines.join('\n').slice(0, 2600);
 }
 
-function buildReplanRules({ runRecord }) {
+function buildReplanRules({ runRecord, failedStepId = '' }) {
+  const failedId = String(failedStepId || '');
   const preserved = Object.values(runRecord?.steps || {})
-    .filter((entry) => entry?.status === 'done' || entry?.status === 'running')
+    .filter((entry) => entry?.status === 'done' || (entry?.status === 'running' && String(entry.id || '') !== failedId))
     .map((entry) => entry.id);
   return [
     '本次是运行失败后的重规划，优先级高于默认条数与 id 命名规则：',
-    '1. 输出 JSON 的 steps 只包含 1–8 个需要新执行或替换的剩余步骤；绝对不要包含已完成（done）或运行中（running）的步骤本身。',
-    `2. 已完成/运行中步骤 id（${preserved.join(', ') || '无'}）可以写进 deps 作为前置条件，但不得出现在 steps 数组里。`,
+    '1. 输出 JSON 的 steps 只包含 1–8 个需要新执行或替换的剩余步骤；绝对不要包含已完成（done）或仍需保留的运行中（running）步骤本身。失败/受阻的原步骤如果已被排除，可以沿用其 id 重新给出修复步骤。',
+    `2. 已完成/需保留运行中步骤 id（${preserved.join(', ') || '无'}）可以写进 deps 作为前置条件，但不得出现在 steps 数组里。`,
     '3. 新步骤 id 用 r1、r2…，或沿用待修复的原未完成步骤 id（不可与已完成/运行中 id 冲突）。deps 只能引用本次输出其他步骤 id，或补充上下文列出的已完成/运行中步骤 id。',
     '4. 针对失败根因调整方案（更换实现策略、补充测试、缩小或拆分修改范围），不要原样重复已失败的做法。保持 scope.paths 为工程内相对路径且避开禁改路径，验收命令安全只读。',
     '5. 可重新调整后续未完成步骤的顺序与依赖；若 openQuestions 有内容，请简述本次重规划策略。',
@@ -192,7 +194,7 @@ export async function runReplan({
   runExternal,
 } = {}) {
   const extraContext = buildReplanContext({ goal, runRecord, currentPlanSteps, failedStepId, reason });
-  const extraRules = buildReplanRules({ runRecord });
+  const extraRules = buildReplanRules({ runRecord, failedStepId });
 
   const validatePlanFn = (normalized, ctx = {}) => {
     try {
