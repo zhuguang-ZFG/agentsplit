@@ -44,6 +44,9 @@ test('pane long-poll wait responds to status changes immediately and ignores tit
     const base = handle.baseUrl;
     // Emit the initial pane so the server registers its status signature.
     manager._emitPane(pane);
+    const state = await getJson(`${base}/api/state`);
+    assert.equal(Number.isInteger(state.data.stateVersion), true);
+    assert.equal(Number.isInteger(state.data.attentionVersion), true);
 
     // Snapshot returns the current meta and version without waiting.
     const snap = await getJson(`${base}/api/panes/p1/wait?timeoutMs=0`);

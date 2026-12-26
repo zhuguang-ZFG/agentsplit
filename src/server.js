@@ -838,6 +838,8 @@ export async function startServer(options = {}) {
     shellAdapter: runtime.shellAdapter,
     panes: manager.listPanes(),
     issues: runtime.errors,
+    stateVersion: paneVersions.get('*') || 0,
+    attentionVersion,
   });
 
   // Per-pane meta version + long-poll waiters for /api/panes/:id/wait so
@@ -2934,7 +2936,7 @@ export async function startServer(options = {}) {
           sendJson(res, 201, { pane });
           return;
         }
-        const paneMatch = /^\/api\/panes\/([^/]+)(?:\/(restart|input-lock|screen|input|wait))?$/.exec(pathname);
+        const paneMatch = /^\/api\/panes\/([^/]+)(?:\/(restart|input-lock|screen|input|wait|release-claim))?$/.exec(pathname);
         if (paneMatch) {
           const paneId = paneMatch[1];
           const isRestart = paneMatch[2] === 'restart';
@@ -2942,6 +2944,16 @@ export async function startServer(options = {}) {
           const isScreen = paneMatch[2] === 'screen';
           const isInput = paneMatch[2] === 'input';
           const isWait = paneMatch[2] === 'wait';
+          const isReleaseClaim = paneMatch[2] === 'release-claim';
+          if (isReleaseClaim) {
+            if (method !== 'POST') {
+              sendJson(res, 405, { error: '不支持的请求方法' });
+              return;
+            }
+            const released = manager.releaseDelegateClaim?.(paneId) === true;
+            sendJson(res, 200, { ok: true, paneId, released });
+            return;
+          }
           if (isWait) {
             if (method !== 'GET') {
               sendJson(res, 405, { error: '不支持的请求方法' });

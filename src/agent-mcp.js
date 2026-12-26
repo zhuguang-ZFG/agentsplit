@@ -317,6 +317,21 @@ function createPaneWatcher(api, paneId, { pollMs = 500 } = {}) {
   };
 }
 
+async function releaseIdleAgentClaim(server, paneId, fetchImpl = fetch) {
+  if (!server?.baseUrl) return;
+  const headers = {};
+  if (server.token) headers.Authorization = `Bearer ${server.token}`;
+  try {
+    await fetchImpl(`${server.baseUrl}/api/panes/${encodeURIComponent(paneId)}/release-claim`, {
+      method: 'POST',
+      headers,
+      signal: AbortSignal.timeout(1500),
+    });
+  } catch {
+    // Best-effort: the claim also expires with its TTL.
+  }
+}
+
 function createApi(server, fetchImpl = fetch, signal = null) {
   return async function api(method, pathname, { query, body, timeoutMs = 30000 } = {}) {
     const url = new URL(pathname, `${server.baseUrl}/`);
@@ -516,7 +531,7 @@ export const MCP_TOOLS = [
         paneId: paneIdSchema,
         until: { type: 'string', enum: ['working', 'blocked', 'idle', 'stopped', 'attention'] },
         timeoutMs: { type: 'integer', minimum: 0, maximum: 600000, description: 'Default 60000; 0 checks once.' },
-        pollMs: { type: 'integer', minimum: 100, maximum: 5000, description: 'Default 500.' },
+        pollMs: { type: 'integer', minimum: 100, maximum: 5000, description: 'Fallback /api/state polling interval on older servers (default 500).' },
         requireChange: { type: 'boolean', description: 'Ignore the initial state; wait until status or stateChangedAt changes before matching until. Default false.' },
       },
       required: ['paneId', 'until'],
@@ -559,14 +574,14 @@ export const MCP_TOOLS = [
         prompt: { type: 'string', minLength: 1, maxLength: 6000, description: 'Single-line prompt (no line breaks or control characters).' },
         timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'Maximum wait after sending (default 120000).' },
         startTimeoutMs: { type: 'integer', minimum: 1000, maximum: 120000, description: 'How long to wait for the pane to leave idle before returning unchanged (default 15000).' },
-        pollMs: { type: 'integer', minimum: 100, maximum: 5000, description: 'Polling interval (default 500).' },
+        pollMs: { type: 'integer', minimum: 100, maximum: 5000, description: 'Fallback /api/state polling interval on older servers (default 500).' },
         lines: { type: 'integer', minimum: 1, maximum: 2000, description: 'Terminal lines to return as output (default 200).' },
         overrideBudget: { type: 'boolean', description: 'Only with explicit user authorization: allow sending when the project budget is at/over 100%.' },
       },
       required: ['paneId', 'prompt'],
       additionalProperties: false,
     },
-    handler: async (args, { api, signal }) => {
+    handler: async (args, { api, signal, server, fetchImpl }) => {
       const paneId = requireString(args, 'paneId', 200);
       const prompt = requireString(args, 'prompt', 6000);
       if (!prompt.trim()) throw toolError('prompt 必须是非空字符串');
@@ -607,52 +622,65 @@ export const MCP_TOOLS = [
       const watcher = createPaneWatcher(api, paneId, { pollMs });
       let outcome = 'timeout';
       let final = null;
-      let next = await watcher.initial();
-      for (;;) {
-        if (!next) {
-          outcome = 'closed';
-          final = null;
-          break;
-        }
-        final = next;
-        const elapsedMs = Date.now() - started;
-        if (!next.running) {
-          outcome = 'stopped';
-          break;
-        }
-        if (next.status === 'blocked') {
-          outcome = 'attention';
-          break;
-        }
-        const programState = next.statusSource === 'program-status' ? next.programStatus?.state || '' : '';
-        if (programState === 'error') {
-          outcome = 'attention';
-          break;
-        }
-        const programUpdated = (next.programStatus?.updatedAt ?? null) !== initial.programUpdatedAt;
-        const reportedDone = programState === 'done' && (programState !== initial.programState || programUpdated);
-        if (reportedDone) {
-          outcome = 'idle';
-          break;
-        }
-        const changed = next.status !== initial.status || next.stateChangedAt !== initial.stateChangedAt ||
-          next.running !== initial.running || programUpdated;
-        if (changed) {
-          if (next.status === 'idle') {
+      let next = null;
+      try {
+        next = await watcher.initial();
+        for (;;) {
+          if (!next) {
+            outcome = 'closed';
+            final = null;
+            break;
+          }
+          final = next;
+          const elapsedMs = Date.now() - started;
+          if (!next.running) {
+            outcome = 'stopped';
+            break;
+          }
+          if (next.status === 'blocked') {
+            outcome = 'attention';
+            break;
+          }
+          const programState = next.statusSource === 'program-status' ? next.programStatus?.state || '' : '';
+          if (programState === 'error') {
+            outcome = 'attention';
+            break;
+          }
+          const programUpdated = (next.programStatus?.updatedAt ?? null) !== initial.programUpdatedAt;
+          const reportedDone = programState === 'done' && (programState !== initial.programState || programUpdated);
+          if (reportedDone) {
             outcome = 'idle';
             break;
           }
-        } else if (elapsedMs >= startTimeoutMs) {
-          outcome = 'unchanged';
-          break;
+          const changed = next.status !== initial.status || next.stateChangedAt !== initial.stateChangedAt ||
+            next.running !== initial.running || programUpdated;
+          if (changed) {
+            if (next.status === 'idle') {
+              outcome = 'idle';
+              break;
+            }
+          } else if (elapsedMs >= startTimeoutMs) {
+            outcome = 'unchanged';
+            break;
+          }
+          if (elapsedMs >= timeoutMs) {
+            outcome = 'timeout';
+            break;
+          }
+          const limit = changed ? timeoutMs : Math.min(timeoutMs, startTimeoutMs);
+          const step = await watcher.next(Math.max(50, limit - elapsedMs), signal);
+          next = step.pane;
         }
-        if (elapsedMs >= timeoutMs) {
-          outcome = 'timeout';
-          break;
-        }
-        const limit = changed ? timeoutMs : Math.min(timeoutMs, startTimeoutMs);
-        const step = await watcher.next(Math.max(50, limit - elapsedMs), signal);
-        next = step.pane;
+      } catch (error) {
+        // Releasing the claim lets the pane be delegated again immediately
+        // (e.g. after the MCP caller cancels while the pane is still idle).
+        await releaseIdleAgentClaim(server, paneId, fetchImpl);
+        throw error;
+      }
+      // The pane stayed idle (unchanged/timeout): release the claim now instead
+      // of waiting for its TTL to expire.
+      if (outcome === 'unchanged' || outcome === 'timeout') {
+        await releaseIdleAgentClaim(server, paneId, fetchImpl);
       }
       const finishedAt = Date.now();
       const elapsedMs = finishedAt - started;
@@ -740,7 +768,7 @@ export const MCP_TOOLS = [
       required: ['tasks'],
       additionalProperties: false,
     },
-    handler: async (args, { api, signal }) => {
+    handler: async (args, { api, signal, server, fetchImpl }) => {
       if (!Array.isArray(args?.tasks) || args.tasks.length < 1 || args.tasks.length > 6) {
         throw toolError('tasks 必须是 1–6 项的数组');
       }
@@ -775,7 +803,7 @@ export const MCP_TOOLS = [
       // target stays isolated and results keep the input order.
       const results = await Promise.all(tasks.map(async (task) => {
         try {
-          const result = await delegate.handler({ ...shared, ...task }, { api, signal });
+          const result = await delegate.handler({ ...shared, ...task }, { api, signal, server, fetchImpl });
           return {
             paneId: task.paneId,
             ok: result.ok,
@@ -824,20 +852,8 @@ export const MCP_TOOLS = [
       const timeoutMs = optionalInteger(args, 'timeoutMs', { min: 0, max: 600000 }) ?? 0;
       const pollMs = optionalInteger(args, 'pollMs', { min: 100, max: 5000 }) ?? 500;
       const started = Date.now();
-      let legacy = false;
       let version = null;
       for (;;) {
-        if (!legacy && version === null) {
-          // Snapshot the attention version before reading state so a change
-          // landing during the read still wakes the long-poll immediately.
-          try {
-            const snapshot = await api('GET', '/api/state/wait', { query: { attention: 1, timeoutMs: 0 } });
-            version = Number.isInteger(snapshot?.version) ? snapshot.version : 0;
-          } catch (error) {
-            if (error?.status !== 404) throw error;
-            legacy = true;
-          }
-        }
         const state = await api('GET', '/api/state');
         const items = [];
         for (const pane of state.panes || []) {
@@ -852,16 +868,25 @@ export const MCP_TOOLS = [
           return { items, elapsedMs, timedOut: timeoutMs > 0 && !items.length && elapsedMs >= timeoutMs };
         }
         const remain = Math.max(1, timeoutMs - elapsedMs);
-        if (legacy) {
+        if (!Number.isInteger(state.attentionVersion)) {
+          // Older server without the attention long-poll: fall back to polling.
           await delay(Math.min(pollMs, remain), signal);
           continue;
         }
+        // The version came from the state snapshot itself, so a change that
+        // lands before the wait call below is reported immediately.
+        version = state.attentionVersion;
         const holdMs = Math.min(600000, Math.ceil(remain));
-        const step = await api('GET', '/api/state/wait', {
-          query: { attention: 1, since: version, timeoutMs: holdMs },
-          timeoutMs: holdMs + 15000,
-        });
-        version = Number.isInteger(step?.version) ? step.version : version;
+        try {
+          const step = await api('GET', '/api/state/wait', {
+            query: { attention: 1, since: version, timeoutMs: holdMs },
+            timeoutMs: holdMs + 15000,
+          });
+          version = Number.isInteger(step?.version) ? step.version : version;
+        } catch (error) {
+          if (error?.status !== 404) throw error;
+          await delay(Math.min(pollMs, remain), signal);
+        }
       }
     },
   },
@@ -1949,7 +1974,7 @@ export async function callTool(name, args, { env = process.env, configDir, fetch
   if (tool.standalone) return tool.handler(normalized, { env, configDir, signal });
   const server = await resolveAgentServer({ env, configDir, fetchImpl });
   const api = createApi(server, fetchImpl, signal);
-  return tool.handler(normalized, { server, api, env, configDir, signal });
+  return tool.handler(normalized, { server, api, env, configDir, signal, fetchImpl });
 }
 
 export function createMcpServer({ env = process.env, configDir, fetchImpl = fetch, version = VERSION } = {}) {

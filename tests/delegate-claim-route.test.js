@@ -105,3 +105,94 @@ test('delegation input claim is atomic and blocks concurrent delegate_prompt cal
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('delegation claims are released by release-claim, input lock, cancellation and unchanged outcomes', { timeout: 30000 }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-claim-release-'));
+  const configDir = path.join(root, 'config');
+  const env = { ...process.env, AGENTSPLIT_MAGPIE_AUTOSTART: '0' };
+  const runtime = loadRuntime({ env, configDir });
+  if (!runtime.catalog.byId.has('claude')) {
+    runtime.catalog.byId.set('claude', { id: 'claude', name: 'Claude', glyph: 'C', color: '#fff', command: 'claude', executablePath: '/bin/claude' });
+  }
+  const manager = new PaneManager({ runtime, env, processScan: false, herdrBridge: false, logger: { warn() {} } });
+  manager._scheduleEval = () => {};
+  manager._flushHeadless = () => {};
+  const written = [];
+  const pane = manager._newPaneRecord({
+    id: 'p1', title: 'Claude', cwd: root, cols: 80, rows: 24, requestedAdapterId: 'shell',
+  });
+  pane.proc = { write(data) { written.push(data); }, kill() {} };
+  pane.running = true;
+  pane.rootPid = 4242;
+  pane.identity = { agentId: 'claude', source: 'process', via: 'process', process: { pid: 4243 } };
+  pane.status = 'idle';
+  pane.statusSource = 'process';
+  manager.panes.set(pane.id, pane);
+  let handle = null;
+  try {
+    handle = await startServer({
+      host: '127.0.0.1', port: 0, initialPane: false, processScan: false, configDir, runtime, paneManager: manager, env,
+      logger: { warn() {}, error() {} },
+    });
+    const base = handle.baseUrl;
+    const metaOf = async () => {
+      const state = await (await fetch(`${base}/api/state`)).json();
+      return state.panes.find((item) => item.id === 'p1');
+    };
+    const claim = (data) => postJson(base, '/api/panes/p1/input', { data, submit: true, requireIdleAgent: true, claimTtlMs: 60000 });
+
+    assert.equal((await claim('held')).status, 200);
+    assert.equal((await metaOf()).delegatePending, true);
+    const released = await postJson(base, '/api/panes/p1/release-claim', {});
+    assert.equal(released.status, 200);
+    assert.equal(released.data.released, true);
+    assert.equal((await metaOf()).delegatePending, false);
+    const releasedAgain = await postJson(base, '/api/panes/p1/release-claim', {});
+    assert.equal(releasedAgain.data.released, false);
+
+    // Locking the pane hands it to the user and drops the delegation claim.
+    assert.equal((await claim('held again')).status, 200);
+    assert.equal((await metaOf()).delegatePending, true);
+    assert.equal((await postJson(base, '/api/panes/p1/input-lock', { locked: true })).status, 200);
+    const lockedMeta = await metaOf();
+    assert.equal(lockedMeta.inputLocked, true);
+    assert.equal(lockedMeta.delegatePending, false);
+    assert.equal((await postJson(base, '/api/panes/p1/input-lock', { locked: false })).status, 200);
+    assert.equal((await claim('after unlock')).status, 200);
+
+    // Cancelling the MCP call releases the claim immediately instead of waiting for its TTL.
+    pane.delegateClaimAt = 0;
+    written.length = 0;
+    const mcpEnv = { AGENTSPLIT_URL: base };
+    const controller = new AbortController();
+    const pending = callTool('delegate_prompt', {
+      paneId: 'p1', prompt: 'cancel me', timeoutMs: 30000, startTimeoutMs: 20000, pollMs: 100,
+    }, { env: mcpEnv, signal: controller.signal });
+    for (let i = 0; i < 200 && !written.includes('cancel me\r'); i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(written.includes('cancel me\r'), true);
+    assert.equal((await metaOf()).delegatePending, true);
+    controller.abort();
+    await assert.rejects(pending, (error) => error?.code === 'CANCELLED' || /取消/.test(error?.message || ''));
+    let releasedAfterCancel = false;
+    for (let i = 0; i < 60; i += 1) {
+      if ((await metaOf()).delegatePending === false) {
+        releasedAfterCancel = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(releasedAfterCancel, true, 'cancellation must release the delegation claim');
+
+    // An unchanged outcome releases the claim before returning as well.
+    const unchanged = await callTool('delegate_prompt', {
+      paneId: 'p1', prompt: 'no response', timeoutMs: 1200, startTimeoutMs: 1000, pollMs: 100,
+    }, { env: mcpEnv });
+    assert.equal(unchanged.outcome, 'unchanged');
+    assert.equal((await metaOf()).delegatePending, false);
+    assert.equal((await claim('after unchanged')).status, 200);
+  } finally {
+    if (handle) await handle.close();
+    manager.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

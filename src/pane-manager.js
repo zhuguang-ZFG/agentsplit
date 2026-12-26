@@ -2479,6 +2479,8 @@ export class PaneManager extends EventEmitter {
     const next = Boolean(locked);
     if (pane.inputLocked === next) return this._buildMeta(pane);
     pane.inputLocked = next;
+    // Locking a pane hands control to the user; drop any pending delegation claim.
+    if (next) this._clearDelegateClaim(pane);
     this._emitPane(pane);
     return this._buildMeta(pane);
   }

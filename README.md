@@ -587,6 +587,7 @@ flowchart LR
 | `GET` | `/api/panes/:id/screen?lines=` | 从最后一行非空输出往前读窗格镜像（回滚 + 可见行，`lines` 默认 120、上限 2000，正文内空行计数）。返回 `{ paneId, text, totalLines, truncated, pane }`；`totalLines` 是原缓冲区行数，末尾空行不占读取额度。 |
 | `POST` | `/api/panes/:id/input` | `{ data, submit?, requireIdleAgent?, claimTtlMs? }`：向窗格 PTY 写入原始输入（1–100000 字符；`submit: true` 追加回车 `\r`），输入锁定返回 `409 INPUT_LOCKED`、已停止返回 `409 PANE_NOT_RUNNING`；`requireIdleAgent: true` 时在写入前原子校验窗格是可用空闲 Agent 并占用委派（`delegatePending` 在 `idleAgent` 判定中视为不可用，状态离开 `idle` 或 `claimTtlMs` 到期自动释放），不满足返回 `409 PANE_NOT_READY`、已被其他委派占用返回 `409 PANE_BUSY`；返回 `{ ok, paneId, bytes }` |
 | `GET` | `/api/panes/:id/wait?since=&timeoutMs=` | 单窗格事件驱动长轮询：省略 `since` 返回当前快照与版本；提供 `since` 时只在状态相关字段（运行/退出码/状态/来源/规则/消息/状态变更时间、OSC 7501 根状态、命令失败）变化时版本递增并立即唤醒（标题、进度等噪声不会唤醒），超时返回 `timedOut: true`；返回 `{ paneId, exists, version, pane, changed, timedOut }` |
+| `POST` | `/api/panes/:id/release-claim` | 立即释放 `requireIdleAgent` 获得的委派占用（占用也会在状态离开 `idle`、输入锁定、重启/退出或 `claimTtlMs` 到期时自动释放）；返回 `{ ok, paneId, released }` |
 | `POST` | `/api/panes/:id/restart` | 重启窗格（同一 ID，重置终端） |
 | `POST` | `/api/panes/:id/input-lock` | `{ locked }`：锁定 / 解锁窗格输入（返回 `{ pane }`；锁定后 WS `input` 被拒绝并返回 `input-rejected { locked: true }`） |
 | `PATCH` | `/api/panes/:id` | `{ title?, agentOverride?, inputLocked? }`（`agentOverride` 为 `null`/`auto` 恢复自动） |
