@@ -1027,6 +1027,7 @@ export async function startServer(options = {}) {
         pathname === '/workbench-hub.css' ||
         pathname === '/autonomy.css' ||
         pathname === '/interaction.css' ||
+        pathname === '/visual-impact.css' ||
         pathname === '/favicon.svg'
       ) {
         await sendFile(req, res, path.join(PUBLIC_DIR, pathname.slice(1)), method);

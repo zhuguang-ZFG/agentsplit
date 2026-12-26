@@ -49,6 +49,7 @@ export function openTaskDispatch(ctx) {
       let candidates = [];
       let rows = [];
       let pending;
+      let loadSeq = 0;
 
       function error(message = '') {
         $('error').hidden = !message;
@@ -84,25 +85,29 @@ export function openTaskDispatch(ctx) {
       }
 
       async function load() {
+        const seq = ++loadSeq;
         error();
         options.disabled = preview.disabled = true;
         status.textContent = '正在读取任务…';
         try {
           const data = await ctx.apiFetch('/api/tasks');
-          if (!modal.isConnected) return;
+          if (!modal.isConnected || seq !== loadSeq) return;
           revision = data.revision;
           const done = new Set(data.tasks.filter((task) => task.status === 'done').map((task) => task.id));
           candidates = data.tasks.filter((task) => task.status === 'todo' && (!task.dependencies || task.dependencies.every((id) => done.has(id))));
           candidates.sort((a, b) => priorities.indexOf(a.priority) - priorities.indexOf(b.priority));
           renderList();
         } catch (err) {
+          if (!modal.isConnected || seq !== loadSeq) return;
           candidates = rows = [];
           list.replaceChildren();
           sync();
           error(err.message);
         } finally {
-          status.textContent = '';
-          options.disabled = false;
+          if (seq === loadSeq) {
+            status.textContent = '';
+            options.disabled = false;
+          }
         }
       }
 

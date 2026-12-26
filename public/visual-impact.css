@@ -1,0 +1,261 @@
+/* Visual impact layer — stronger brand presence, layered depth and a clearer
+   active-pane focus. Loaded after feature stylesheets; every colour is a
+   token or color-mix of tokens so light and dark themes stay in sync.
+   High-contrast mode keeps the native system styles. */
+
+@media (forced-colors: none) {
+  /* ------------------------------------------------------------ canvas */
+  #app {
+    background:
+      radial-gradient(760px 460px at -4% -8%, color-mix(in srgb, var(--accent-bright) 26%, transparent), transparent 64%),
+      radial-gradient(720px 480px at 102% -6%, color-mix(in srgb, var(--violet) 20%, transparent), transparent 62%),
+      radial-gradient(640px 420px at 58% 108%, color-mix(in srgb, var(--info) 16%, transparent), transparent 68%),
+      var(--app-bg);
+  }
+
+  /* ------------------------------------------------------------ rail */
+  .app-rail {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 62%, var(--surface)) 0%, var(--surface) 38%, var(--surface-2) 100%);
+    border-color: color-mix(in srgb, var(--accent) 20%, var(--chrome-border));
+  }
+  .rail-brand-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: 11px;
+    background: var(--brand-gradient);
+    color: var(--c-white);
+    box-shadow: inset 0 1px 0 rgba(var(--c-white-rgb), 0.35), 0 8px 20px -6px color-mix(in srgb, var(--accent-bright) 78%, transparent);
+  }
+  .app-rail .rail-nav-btn.is-active,
+  .app-rail .rail-nav-btn.is-active:hover {
+    color: var(--accent-strong);
+    background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent), 0 4px 12px -6px color-mix(in srgb, var(--accent-bright) 55%, transparent);
+  }
+  .app-rail .rail-nav-btn.is-active::before { background: var(--brand-gradient); }
+
+  /* ------------------------------------------------------------ sidebar */
+  .sidebar {
+    background: linear-gradient(180deg, var(--surface) 0%, var(--surface) 54%, var(--surface-2) 100%);
+    border-color: color-mix(in srgb, var(--accent) 14%, var(--chrome-border));
+  }
+  .sidebar-brand {
+    position: relative;
+    background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 62%, var(--surface)) 0%, var(--surface) 68%);
+    border-bottom-color: color-mix(in srgb, var(--accent) 16%, var(--border));
+  }
+  .sidebar-brand::after {
+    content: '';
+    position: absolute;
+    right: 16px;
+    bottom: -1px;
+    left: 16px;
+    height: 2px;
+    border-radius: var(--radius-pill);
+    background: linear-gradient(90deg, var(--accent-bright), var(--violet) 55%, transparent 88%);
+    opacity: 0.8;
+    pointer-events: none;
+  }
+  .sidebar-brand .brand-name { font-size: 15px; font-weight: 700; letter-spacing: -0.02em; }
+  .side-head > span:first-child { display: inline-flex; align-items: center; gap: 6px; }
+  .side-head > span:first-child::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border-radius: 2px;
+    background: var(--brand-gradient);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 15%, transparent);
+  }
+  .side-count {
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface-2));
+    color: var(--accent-strong);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
+  }
+  .status-summary {
+    border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
+    background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 52%, var(--surface)) 0%, var(--surface) 64%);
+    box-shadow: inset 0 1px 0 var(--panel-rim), var(--shadow-card);
+  }
+  .agent-row,
+  .session-row {
+    transition: border-color var(--motion-base) var(--ease-standard), background var(--motion-base) var(--ease-standard), box-shadow var(--motion-base) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
+  }
+  .agent-row:hover,
+  .session-row:hover { transform: translateY(-1px); }
+  .agent-row.is-active,
+  .session-row.is-active {
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 14%, var(--surface)) 0%, var(--surface) 78%);
+    box-shadow: inset 3px 0 0 var(--accent-bright), 0 8px 20px -14px color-mix(in srgb, var(--accent-bright) 60%, transparent), var(--shadow-card);
+  }
+  .agent-row.is-active .row-glyph,
+  .session-row.is-active .row-glyph {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
+  }
+  .sidebar-tools-link {
+    border-color: color-mix(in srgb, var(--accent) 24%, var(--border));
+    background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 48%, var(--surface)) 0%, var(--surface) 74%);
+  }
+  .sidebar-tools-link .auto-dot {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--idle) 18%, transparent);
+  }
+
+  /* ------------------------------------------------------------ topbar */
+  .topbar {
+    background: linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--surface-2) 60%, var(--surface)) 100%);
+    border-color: color-mix(in srgb, var(--accent) 16%, var(--chrome-border));
+    box-shadow: inset 0 1px 0 var(--panel-rim), 0 1px 2px rgba(var(--c-navy-950-rgb), 0.05), 0 14px 34px -24px color-mix(in srgb, var(--accent-bright) 50%, transparent);
+  }
+  .topbar::before {
+    content: '';
+    position: absolute;
+    top: -1px;
+    right: 18px;
+    left: 18px;
+    height: 2px;
+    border-radius: var(--radius-pill);
+    background: linear-gradient(90deg, var(--accent-bright), var(--violet) 46%, var(--info) 78%, transparent);
+    opacity: 0.9;
+    pointer-events: none;
+  }
+  .project-chip.project-chip-primary {
+    border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+    background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 62%, var(--surface)) 0%, var(--surface) 68%);
+    box-shadow: inset 0 1px 0 var(--panel-rim), var(--shadow-card);
+  }
+  .project-chip.project-chip-primary:hover {
+    border-color: color-mix(in srgb, var(--accent) 52%, var(--border));
+  }
+  .project-chip.project-chip-primary > svg:first-of-type {
+    flex: 0 0 auto;
+    width: 26px;
+    height: 26px;
+    padding: 5px;
+    border-radius: var(--radius-sm);
+    background: var(--brand-gradient);
+    color: var(--c-white);
+    box-shadow: 0 4px 10px -4px color-mix(in srgb, var(--accent-bright) 70%, transparent);
+  }
+  .topbar #command-btn {
+    border-color: color-mix(in srgb, var(--accent) 18%, var(--border));
+    background: linear-gradient(180deg, var(--surface) 0%, var(--surface-2) 100%);
+    box-shadow: inset 0 1px 0 var(--panel-rim);
+  }
+  .topbar #command-btn > svg {
+    color: var(--accent-strong);
+  }
+  .topbar #command-btn:hover {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+    box-shadow: inset 0 1px 0 var(--panel-rim), var(--shadow-card);
+  }
+  .topbar-command-key {
+    border-color: color-mix(in srgb, var(--accent) 20%, var(--border));
+    color: var(--text-dim);
+  }
+  .autonomy-topbar-btn {
+    border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--accent-soft) 46%, var(--surface));
+    color: var(--accent-strong);
+    font-weight: 600;
+    transition: border-color var(--motion-base) var(--ease-standard), background var(--motion-base) var(--ease-standard), box-shadow var(--motion-base) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
+  }
+  .autonomy-topbar-btn:hover {
+    border-color: color-mix(in srgb, var(--accent) 46%, var(--border));
+    background: color-mix(in srgb, var(--accent-soft) 72%, var(--surface));
+    color: var(--accent-strong);
+    box-shadow: var(--shadow-card);
+    transform: translateY(-1px);
+  }
+  .topbar-start-btn,
+  .btn.btn-primary {
+    border-color: color-mix(in srgb, var(--accent-bright) 65%, transparent);
+    box-shadow: inset 0 1px 0 rgba(var(--c-white-rgb), 0.24), var(--primary-shadow), 0 10px 24px -12px color-mix(in srgb, var(--accent-bright) 78%, transparent);
+  }
+  .topbar-start-btn:hover:not(:disabled),
+  .btn.btn-primary:hover:not(:disabled) {
+    background: var(--primary-grad-hover);
+    box-shadow: inset 0 1px 0 rgba(var(--c-white-rgb), 0.28), var(--primary-shadow), 0 14px 30px -12px color-mix(in srgb, var(--accent-bright) 85%, transparent);
+    transform: translateY(-1px);
+  }
+  .topbar-pane-btn {
+    border-color: color-mix(in srgb, var(--accent) 16%, var(--border));
+    background: linear-gradient(180deg, var(--surface) 0%, var(--surface-2) 100%);
+  }
+  .topbar-pane-btn .pane-counter {
+    background: color-mix(in srgb, var(--accent) 14%, var(--surface-2));
+    color: var(--accent-strong);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+
+  /* ------------------------------------------------------------ workspace & panes */
+  .workspace-area {
+    border-color: color-mix(in srgb, var(--accent) 14%, var(--chrome-border));
+    background:
+      radial-gradient(520px 240px at 86% 0%, color-mix(in srgb, var(--violet) 9%, transparent), transparent 70%),
+      var(--workspace-wash);
+    box-shadow: inset 0 1px 0 var(--panel-rim), 0 18px 46px -34px color-mix(in srgb, var(--accent-bright) 55%, transparent);
+  }
+  .pane {
+    border-color: color-mix(in srgb, var(--border-strong) 62%, var(--border));
+  }
+  .pane.is-focused,
+  .pane.is-focused:hover {
+    border-color: color-mix(in srgb, var(--accent-bright) 72%, var(--border));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-bright) 18%, transparent), 0 22px 48px -24px color-mix(in srgb, var(--accent-bright) 62%, transparent), var(--shadow-panel);
+  }
+  .pane.is-focused .pane-header {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 9%, var(--surface)) 0%, var(--surface-2) 100%);
+    border-bottom-color: color-mix(in srgb, var(--accent) 24%, var(--border));
+    box-shadow: inset 0 2px 0 color-mix(in srgb, var(--accent-bright) 70%, transparent);
+  }
+  .pane.is-focused .terminal-wrap {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-bright) 42%, var(--terminal-frame-rim)), inset 0 1px 0 var(--panel-rim), 0 0 24px -10px color-mix(in srgb, var(--accent-bright) 45%, transparent);
+  }
+  .pane.st-blocked.is-focused {
+    border-color: color-mix(in srgb, var(--blocked) 78%, var(--border));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--blocked) 18%, transparent), var(--shadow-panel);
+  }
+  .pane.st-blocked.is-focused .pane-header {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--blocked) 10%, var(--surface)) 0%, var(--surface-2) 100%);
+    box-shadow: inset 0 2px 0 color-mix(in srgb, var(--blocked) 72%, transparent);
+  }
+
+  /* ------------------------------------------------------------ dialogs & cards */
+  .modal {
+    border-color: color-mix(in srgb, var(--accent) 22%, var(--border-strong));
+    box-shadow: var(--shadow-float), 0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+  .modal-head {
+    position: relative;
+    background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 50%, var(--surface-2)) 0%, var(--surface-2) 70%);
+  }
+  .modal-head::after {
+    content: '';
+    position: absolute;
+    right: 20px;
+    bottom: -1px;
+    left: 20px;
+    height: 2px;
+    border-radius: var(--radius-pill);
+    background: linear-gradient(90deg, var(--accent-bright), var(--violet) 55%, transparent 88%);
+    opacity: 0.75;
+    pointer-events: none;
+  }
+  .tool-card.is-selected {
+    border-color: color-mix(in srgb, var(--accent) 72%, transparent);
+    background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 86%, var(--surface)) 0%, var(--surface) 80%);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-bright) 18%, transparent), var(--shadow-card);
+  }
+  .choose-item.is-selected {
+    background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 86%, var(--surface)) 0%, var(--surface) 82%);
+  }
+  .empty-logo {
+    background: var(--brand-gradient);
+    border-color: transparent;
+    color: var(--c-white);
+    box-shadow: 0 14px 30px -12px color-mix(in srgb, var(--accent-bright) 75%, transparent), inset 0 1px 0 rgba(var(--c-white-rgb), 0.35);
+  }
+  .empty-state h2 { letter-spacing: -0.03em; }
+  .toast-accent { box-shadow: 0 0 12px -2px color-mix(in srgb, var(--accent-bright) 65%, transparent); }
+}

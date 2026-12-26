@@ -20,16 +20,19 @@ async function openSessionRecall(context) {
       const error = $('#sr-error');
       const setError = (msg = '') => { error.textContent = msg; error.hidden = !msg; };
       $('#sr-project').textContent = projectPath ? `工程：${projectPath}` : '';
+      let searchSeq = 0;
       const search = async () => {
         setError('');
         const q = $('#sr-query').value.trim();
         if (!q) return setError('请输入搜索关键词');
+        const seq = ++searchSeq;
         $('#sr-results').textContent = '搜索中…';
         try {
           const params = new URLSearchParams({ q, limit: $('#sr-limit').value || '8' });
           if ($('#sr-tool').value) params.set('tool', $('#sr-tool').value);
           if (projectPath) params.set('path', projectPath);
           const data = await apiFetch(`/api/session-history/recall?${params.toString()}`);
+          if (seq !== searchSeq || !modal.isConnected) return;
           $('#sr-results').innerHTML = data.sessions?.length
             ? `${(data.limitations || []).length ? `<p class="au-muted">${esc((data.limitations || []).map((item) => item.reason || item.tool).join('；'))}</p>` : ''}
               ${data.sessions.map((session) => `<article class="au-goal-card">
@@ -45,7 +48,11 @@ async function openSessionRecall(context) {
               catch { setError('复制失败'); }
             };
           });
-        } catch (err) { $('#sr-results').textContent = ''; setError(err?.message || '搜索历史会话失败'); }
+        } catch (err) {
+          if (seq !== searchSeq || !modal.isConnected) return;
+          $('#sr-results').textContent = '';
+          setError(err?.message || '搜索历史会话失败');
+        }
       };
       $('#sr-search').onclick = search;
       $('#sr-query').onkeydown = (event) => { if (event.key === 'Enter') { event.preventDefault(); search(); } };

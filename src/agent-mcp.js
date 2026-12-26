@@ -295,10 +295,11 @@ function createPaneWatcher(api, paneId, { pollMs = 500 } = {}) {
   const path = `/api/panes/${encodeURIComponent(paneId)}/wait`;
   const findPane = (state) => (state.panes || []).find((item) => item.id === paneId) || null;
   return {
-    async initial() {
+    async initial(timeoutMs = 0) {
+      const opts = timeoutMs > 0 ? { timeoutMs: Math.max(50, Math.ceil(timeoutMs)) } : {};
       if (!legacy) {
         try {
-          const data = await api('GET', path, { query: { timeoutMs: 0 } });
+          const data = await api('GET', path, { query: { timeoutMs: 0 }, ...opts });
           version = Number.isInteger(data?.version) ? data.version : 0;
           return data?.pane || null;
         } catch (error) {
@@ -306,7 +307,7 @@ function createPaneWatcher(api, paneId, { pollMs = 500 } = {}) {
           legacy = true;
         }
       }
-      return findPane(await api('GET', '/api/state'));
+      return findPane(await api('GET', '/api/state', opts));
     },
     async next(waitMs, signal) {
       if (legacy) {
@@ -316,7 +317,7 @@ function createPaneWatcher(api, paneId, { pollMs = 500 } = {}) {
       const holdMs = Math.max(1, Math.min(600000, Math.ceil(waitMs)));
       const data = await api('GET', path, {
         query: { since: version, timeoutMs: holdMs },
-        timeoutMs: holdMs + 15000,
+        timeoutMs: holdMs + 1000,
       });
       version = Number.isInteger(data?.version) ? data.version : version;
       return { pane: data?.pane || null, changed: data?.changed === true, timedOut: data?.timedOut === true };

@@ -700,9 +700,9 @@ async function writeCredentialStore(home, store, storage = 'file', options = {})
   } catch (err) {
     throw httpError(500, `写入 Embit 凭据失败：${err?.message || err}`, 'CREDENTIAL_WRITE_FAILED');
   }
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' }); // wx: refuse symlinks/existing files
     renameSyncWithRetry(tmp, file);
   } catch (err) {
     try {
@@ -1095,9 +1095,9 @@ export function configureEmbitProject({
     ],
   );
   if (!/\n$/.test(text)) text += '\n';
-  const tmp = `${current.configFile}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const tmp = `${current.configFile}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tmp, text, 'utf8');
+    fs.writeFileSync(tmp, text, { encoding: 'utf8', flag: 'wx' });
     try {
       fs.copyFileSync(current.configFile, `${current.configFile}.bak`);
     } catch {

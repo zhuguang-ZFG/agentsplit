@@ -680,11 +680,7 @@ export function createAgentManagementService(options = {}) {
   };
 
   const writeSources = (registry) => {
-    try {
-      writeFileAtomicSync(sourcesFile, `${JSON.stringify(registry, null, 2)}\n`, { encoding: 'utf8' });
-    } catch (err) {
-      logger?.warn?.(`[agentsplit] could not save resource source registry: ${err?.message || err}`);
-    }
+    writeFileAtomicSync(sourcesFile, `${JSON.stringify(registry, null, 2)}\n`, { encoding: 'utf8' });
   };
 
   const sourceFor = (agentId, kind, name) => {
@@ -695,16 +691,18 @@ export function createAgentManagementService(options = {}) {
 
   const setSourceFor = (agentId, kind, name, source) => {
     const registry = readSources({ strict: true });
-    if (!registry) {
-      logger?.warn?.(`[agentsplit] resource source registry is unreadable; not overwriting ${sourcesFile}`);
-      return;
-    }
+    if (!registry) throw new Error(`resource source registry is unreadable: ${sourcesFile}`);
     if (!isPlainObject(registry.sources)) registry.sources = {};
     if (!isPlainObject(registry.sources[agentId])) registry.sources[agentId] = {};
     if (!isPlainObject(registry.sources[agentId][kind])) registry.sources[agentId][kind] = {};
     if (source) registry.sources[agentId][kind][name] = source;
     else delete registry.sources[agentId][kind][name];
     writeSources(registry);
+  };
+
+  const persistSkillSource = (agentId, name, source, label) => {
+    try { setSourceFor(agentId, 'skills', name, source); return {}; }
+    catch (err) { const sourceWarning = `${label}，但来源元数据未保存：${err?.message || err}`; logger?.warn?.(`[agentsplit] ${sourceWarning}`); return { sourceWarning }; }
   };
 
   // ---------------------------------------------------------------- MCP providers
@@ -1158,8 +1156,8 @@ export function createAgentManagementService(options = {}) {
       if (backup) {
         try { fs.rmSync(backup, { recursive: true, force: true }); } catch { /* new skill in place; stale backup cleanup failure should not fail update */ }
       }
-      setSourceFor(agentId, 'skills', cleanName, rawSource);
-      return { name: cleanName, action, source: rawSource };
+      const saved = persistSkillSource(agentId, cleanName, rawSource, `Skill 已${action === 'install' ? '安装' : '更新'}`);
+      return { name: cleanName, action, source: rawSource, ...saved };
     } finally {
       if (tempClone) {
         try {
@@ -1205,8 +1203,8 @@ export function createAgentManagementService(options = {}) {
       throw httpError(400, 'Skill 路径指向技能目录之外，已拒绝删除', 'INVALID_PATH');
     }
     fs.rmSync(destination, { recursive: true, force: true });
-    setSourceFor(agentId, 'skills', cleanName, '');
-    return { name: cleanName };
+    const cleared = persistSkillSource(agentId, cleanName, '', 'Skill 已卸载');
+    return { name: cleanName, ...cleared };
   };
 
   // ---------------------------------------------------------------- Plugins
