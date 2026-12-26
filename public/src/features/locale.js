@@ -186,13 +186,83 @@ function initialLocale() {
   return normalizeLocale(language);
 }
 
+const DYNAMIC_RULES = [
+  {
+    zh: /^在「(.+)」中启动智能体或 Shell，窗格可自由分屏、拖动与最大化。$/,
+    en: /^Launch an Agent or Shell in "(.+)"\. Panes can be split, dragged and maximized freely\.$/,
+    toEn: (m) => `Launch an Agent or Shell in "${m[1]}". Panes can be split, dragged and maximized freely.`,
+    toZh: (m) => `在「${m[1]}」中启动智能体或 Shell，窗格可自由分屏、拖动与最大化。`,
+  },
+  {
+    zh: /^窗格 (\d+) \/ (\d+)$/,
+    en: /^Panes (\d+) \/ (\d+)$/,
+    toEn: (m) => `Panes ${m[1]} / ${m[2]}`,
+    toZh: (m) => `窗格 ${m[1]} / ${m[2]}`,
+  },
+  {
+    zh: /^窗格数量（最多 (\d+) 个）$/,
+    en: /^Pane count \(max (\d+)\)$/,
+    toEn: (m) => `Pane count (max ${m[1]})`,
+    toZh: (m) => `窗格数量（最多 ${m[1]} 个）`,
+  },
+  {
+    zh: /^已安装 (\d+) 个工具 · 启动新 Agent$/,
+    en: /^Installed (\d+) tools · Launch new Agent$/,
+    toEn: (m) => `Installed ${m[1]} tools · Launch new Agent`,
+    toZh: (m) => `已安装 ${m[1]} 个工具 · 启动新 Agent`,
+  },
+  {
+    zh: /^已安装 (\d+) 个 · 当前 (\d+)\/(\d+) 窗格$/,
+    en: /^Installed (\d+) · (\d+)\/(\d+) panes$/,
+    toEn: (m) => `Installed ${m[1]} · ${m[2]}/${m[3]} panes`,
+    toZh: (m) => `已安装 ${m[1]} 个 · 当前 ${m[2]}/${m[3]} 窗格`,
+  },
+  {
+    zh: /^共 (\d+) 个 Agent · 已安装 (\d+) 个$/,
+    en: /^(\d+) Agents · (\d+) installed$/,
+    toEn: (m) => `${m[1]} Agents · ${m[2]} installed`,
+    toZh: (m) => `共 ${m[1]} 个 Agent · 已安装 ${m[2]} 个`,
+  },
+  {
+    zh: /^(\d+) 条未读 · 显示 (\d+) \/ (\d+) 条(.*)$/,
+    en: /^(\d+) unread · showing (\d+) \/ (\d+)(.*)$/,
+    toEn: (m) => `${m[1]} unread · showing ${m[2]} / ${m[3]}${m[4]}`,
+    toZh: (m) => `${m[1]} 条未读 · 显示 ${m[2]} / ${m[3]} 条${m[4]}`,
+  },
+  {
+    zh: /^(\d+) 条未读 · 共 (\d+) 条(.*)$/,
+    en: /^(\d+) unread · (\d+) total(.*)$/,
+    toEn: (m) => `${m[1]} unread · ${m[2]} total${m[3]}`,
+    toZh: (m) => `${m[1]} 条未读 · 共 ${m[2]} 条${m[3]}`,
+  },
+  {
+    zh: /^更多功能 · GitHub (\d+) 条未读(.*)$/,
+    en: /^More actions · GitHub (\d+) unread(.*)$/,
+    toEn: (m) => `More actions · GitHub ${m[1]} unread${m[2]}`,
+    toZh: (m) => `更多功能 · GitHub ${m[1]} 条未读${m[2]}`,
+  },
+];
+
+function translateDynamic(core) {
+  for (const rule of DYNAMIC_RULES) {
+    const match = locale === 'en-US' ? rule.zh.exec(core) : rule.en.exec(core);
+    if (match) return locale === 'en-US' ? rule.toEn(match) : rule.toZh(match);
+  }
+  return '';
+}
+
 function translateText(value) {
   if (!value) return value;
   const match = /^(\s*)([\s\S]*?)(\s*)$/.exec(value);
   if (!match) return value;
   const core = match[2];
-  if (locale === 'en-US') return DICT[core] ? `${match[1]}${DICT[core]}${match[3]}` : value;
-  return REVERSE.has(core) ? `${match[1]}${REVERSE.get(core)}${match[3]}` : value;
+  if (locale === 'en-US') {
+    const next = DICT[core] || translateDynamic(core);
+    return next ? `${match[1]}${next}${match[3]}` : value;
+  }
+  if (REVERSE.has(core)) return `${match[1]}${REVERSE.get(core)}${match[3]}`;
+  const next = translateDynamic(core);
+  return next ? `${match[1]}${next}${match[3]}` : value;
 }
 
  function skipped(node) {

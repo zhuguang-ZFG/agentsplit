@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createProtocolError } from '../protocol.js';
 import { compileManifest, createManifestStore } from '../manifest.js';
 import { BUNDLED_MANIFEST_DIR } from '../config.js';
+import { embitProjectHome } from '../embit.js';
 import { mcpLaunchSpec } from '../agent-mcp-config.js';
 import { createAdapterRegistry, describeAdapter } from '../agents/registry.js';
 import { injectionStatus, applyMcpInjection, restoreMcpInjection, restoreStaleInjections } from '../agents/mcp-injection.js';
@@ -241,7 +242,7 @@ export function routes() {
   ];
 }
 
-export function start({ configDir, logger = console } = {}) {
+export function start({ configDir, logger = console, manager = null, env = process.env, defaultCwd = '' } = {}) {
   try {
     const result = restoreStaleInjections({ configDir });
     if (result.restored.length) logger?.warn?.(`[agentsplit] restored ${result.restored.length} stale MCP config injection(s)`);
@@ -249,5 +250,46 @@ export function start({ configDir, logger = console } = {}) {
   } catch (err) {
     logger?.warn?.(`[agentsplit] MCP injection reconciliation failed: ${err?.message || err}`);
   }
-  return () => {};
+  const cleanups = [];
+  // In the desktop app, pre-warm temporary MCP merges for already-installed
+  // Pi/Embit so the first conversation works without any manual setup. Tests
+  // and headless web servers do not set AGENTSPLIT_DESKTOP and stay untouched.
+  if (env?.AGENTSPLIT_DESKTOP === '1' && manager?.runtime?.catalog?.byId && typeof manager._agentMcp === 'function') {
+    try {
+      const mcp = manager._agentMcp();
+      if (mcp?.spec) {
+        const targetCwd = path.resolve(String(defaultCwd || manager.defaultCwd || process.cwd()));
+        for (const agentId of ['pi', 'embit']) {
+          const adapter = manager.runtime.catalog.byId.get(agentId);
+          if (!adapter?.executablePath) continue;
+          if (agentId === 'embit') {
+            const home = embitProjectHome(adapter.executablePath, targetCwd, env);
+            if (!fs.existsSync(path.join(home, 'config.toml'))) continue;
+          }
+          const result = applyMcpInjection({
+            agentId,
+            adapter,
+            cwd: targetCwd,
+            projectPath: targetCwd,
+            env,
+            configDir,
+            server: { command: mcp.spec.command, args: mcp.spec.args, env: mcp.spec.env },
+          });
+          if (result?.active && result.recordFile) {
+            const recordFile = result.recordFile;
+            cleanups.push(() => restoreMcpInjection({ recordFile }));
+          }
+        }
+      }
+    } catch (err) {
+      logger?.warn?.(`[agentsplit] desktop MCP pre-injection skipped: ${err?.message || err}`);
+    }
+  }
+  return () => {
+    for (const cleanup of cleanups) {
+      try { cleanup(); } catch (err) {
+        logger?.warn?.(`[agentsplit] MCP pre-injection cleanup failed: ${err?.message || err}`);
+      }
+    }
+  };
 }

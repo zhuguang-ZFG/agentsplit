@@ -48,7 +48,7 @@ export async function startFeatureRuntime({
     if (typeof cleanup === 'function') cleanups.push(cleanup);
   };
   const fail = (name, error) => logger.warn?.(`[agentsplit] ${name} feature startup failed: ${error?.message || error}`);
-  try { pushCleanup(adapters.start({ configDir, logger, manager })); } catch (error) { fail('adapter', error); }
+  try { pushCleanup(adapters.start({ configDir, logger, manager, env, defaultCwd })); } catch (error) { fail('adapter', error); }
   try {
     pushCleanup(await schedules.start({
       manager, configDir, env, defaultCwd, logger, run, githubRun, webhookNotifier,

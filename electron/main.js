@@ -75,6 +75,7 @@ body{display:flex;align-items:center;justify-content:center;background:#f3f2ee;c
 if (!process.env.AGENTSPLIT_MAX_PANES) {
   process.env.AGENTSPLIT_MAX_PANES = '12';
 }
+process.env.AGENTSPLIT_DESKTOP = '1';
 
 let mainWindow = null;
 const appWindows = new Map();
