@@ -10653,8 +10653,13 @@ function openGithubProjectModal() {
       <span class="foot-spacer"></span>
       <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
     </div>`;
+  let dashboardTabsObserver = null;
   openModal({
     html,
+    onClose: () => {
+      dashboardTabsObserver?.disconnect();
+      dashboardTabsObserver = null;
+    },
     onMount(modal) {
       const bodyEl = modal.querySelector('#gh-project-body');
       const changesEl = modal.querySelector('#git-changes-panel');
@@ -10665,7 +10670,33 @@ function openGithubProjectModal() {
       const dashboardSearchEl = modal.querySelector('#gh-dashboard-search');
       const dashboardStateEl = modal.querySelector('#gh-dashboard-state');
       const dashboardContextEl = modal.querySelector('#gh-dashboard-context');
+      const dashboardTabsEl = modal.querySelector('.gh-dashboard-tabs');
       const dashboardTabs = Array.from(modal.querySelectorAll('[data-gh-view]'));
+      const syncDashboardTabCue = () => {
+        if (!dashboardTabsEl) return;
+        const hasOverflow = dashboardTabsEl.scrollWidth > dashboardTabsEl.clientWidth + 1;
+        dashboardTabsEl.classList.toggle('is-scrollable', hasOverflow);
+        dashboardTabsEl.classList.toggle('is-at-start', dashboardTabsEl.scrollLeft <= 1);
+        dashboardTabsEl.classList.toggle(
+          'is-at-end',
+          dashboardTabsEl.scrollLeft + dashboardTabsEl.clientWidth >= dashboardTabsEl.scrollWidth - 1,
+        );
+      };
+      const revealDashboardTab = (tab) => {
+        if (!tab || !dashboardTabsEl || dashboardTabsEl.scrollWidth <= dashboardTabsEl.clientWidth + 1) return;
+        try {
+          tab.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+        } catch {
+          // ignore scroll failures
+        }
+        requestAnimationFrame(syncDashboardTabCue);
+      };
+      dashboardTabsEl?.addEventListener('scroll', syncDashboardTabCue, { passive: true });
+      if (dashboardTabsEl && typeof ResizeObserver === 'function') {
+        dashboardTabsObserver = new ResizeObserver(() => syncDashboardTabCue());
+        dashboardTabsObserver.observe(dashboardTabsEl);
+      }
+      requestAnimationFrame(syncDashboardTabCue);
       const LIST_PAGE_SIZE = GITHUB_DASHBOARD_LIMIT.initial;
       const COMMIT_PAGE_SIZE = 8;
       let dashboardView = 'all';
@@ -10744,6 +10775,7 @@ function openGithubProjectModal() {
           tab.tabIndex = active ? 0 : -1;
           tab.dataset.count = String(tabCounts[tab.dataset.ghView] ?? 0);
         }
+        revealDashboardTab(dashboardTabs.find((tab) => tab.dataset.ghView === dashboardView));
         changesEl.hidden = !lastChanges?.isGit || dashboardView !== 'all';
         const sections = Array.from(bodyEl.querySelectorAll('[data-gh-dashboard-section]'));
         let visibleRows = 0;
@@ -11683,7 +11715,9 @@ function openGithubProjectModal() {
           event.preventDefault();
           dashboardView = next;
           renderDashboardBody();
-          dashboardTabs.find((item) => item.dataset.ghView === next)?.focus();
+          const nextTab = dashboardTabs.find((item) => item.dataset.ghView === next);
+          revealDashboardTab(nextTab);
+          nextTab?.focus();
         });
       });
       modal.addEventListener('keydown', (event) => {

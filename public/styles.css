@@ -497,6 +497,26 @@ input, select, textarea {
 
 .gh-dashboard-tabs::-webkit-scrollbar { display: none; }
 
+.gh-dashboard-tabs.is-scrollable {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, black 24px, black calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0, black 24px, black calc(100% - 24px), transparent 100%);
+}
+
+.gh-dashboard-tabs.is-scrollable.is-at-start {
+  -webkit-mask-image: linear-gradient(90deg, black 0, black calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(90deg, black 0, black calc(100% - 24px), transparent 100%);
+}
+
+.gh-dashboard-tabs.is-scrollable.is-at-end {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, black 24px, black 100%);
+  mask-image: linear-gradient(90deg, transparent 0, black 24px, black 100%);
+}
+
+.gh-dashboard-tabs.is-scrollable.is-at-start.is-at-end {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
 .gh-dashboard-tab {
   flex: 0 0 auto;
   min-height: 30px;
@@ -5287,6 +5307,7 @@ textarea.text-input {
 
 @container (max-width: 280px) {
     .pane-heading .agent-badge { display: none; }
+    .pane-glyph { display: none; }
     .pane-title { max-width: none; }
 }
 
@@ -5300,7 +5321,6 @@ textarea.text-input {
 
 @container (max-width: 160px) {
     .pane-header { padding: 0 2px; }
-    .pane-glyph { display: none; }
   .pane-btn {
     width: 21px;
     height: 21px;
