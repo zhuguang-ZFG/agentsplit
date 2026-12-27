@@ -1,7 +1,7 @@
 # AgentSplit 交接文档
 
-> 最后更新：2026-12-27  
-> 分支：`main` · 当前基线提交：`0a2c72e fix(remote): harden sync security and automation reliability`  
+> 最后更新：2026-12-28  
+> 分支：`main` · 当前基线提交：`2939a8f docs: add project handoff document`  
 > 产品说明见 `README.md`；架构评审见 `docs/architecture-review-2026-12-26.md`；实现记录见 `docs/implementation-2026-12-26.md`。
 
 ## 1. 当前状态
@@ -12,9 +12,18 @@
   - `591d3b3`：修复远程 PTY SSH 路径并加固远程执行。
   - `0d6ffa9`：新增 remote worker/fetch、代码智能、团队协作、指标与模型路由。
   - `0a2c72e`：远程同步安全修复、自动化可靠性修复、代码索引优化与 Remote UI 加固。
+  - `2939a8f`：新增本交接文档，并完成 2026-12-28 全量回归基线记录。
 - 本机构建：`release/win-unpacked-0.1.35-0a2c72e/AgentSplit.exe`。
 - 桌面与开始菜单快捷方式均已指向上述构建；若当前仍有旧构建进程在运行，退出后重新打开即可切换。
-- 最近一次全量验证：`task_verify run` → `agentsplit-check` passed，exitCode `0`，耗时 `88263ms`，`uncovered: []`，fingerprint `b5e92c7242db395d56d81302945d3bc028134c4563864275324aeca57f6adb0e`。
+- 最近一次代码全量验证：`task_verify run` → `agentsplit-check` passed，exitCode `0`，耗时 `88263ms`，`uncovered: []`，fingerprint `b5e92c7242db395d56d81302945d3bc028134c4563864275324aeca57f6adb0e`。
+
+### 2026-12-28 回归基线
+
+- `npm run check`：**passed**。ESLint、语法检查、架构预算全部通过；单测 `829` 个，`826 pass / 3 skipped / 0 fail`。
+- `node --test tests/integration.test.js`：**passed**，`9/9`（真实 PTY、鉴权、GitHub、服务重启恢复、OSC 52、Magpie 等端到端用例）。
+- `npm run test:ui`：**passed**（Electron CDP UI smoke，无页面异常）。
+- `task_verify run`：本轮无源码改动，状态 `not-required`；代码基线仍由上述全量检查覆盖。
+- GitNexus 索引已刷新到当前基线 `2939a8f`（435 files / 18156 nodes / 56266 edges），后续 `impact`/`detect_changes` 可直接使用。
 
 ## 2. 已完成能力
 
@@ -79,7 +88,8 @@
 
 ## 4. 验证与冒烟记录
 
-- 全量：`task_verify run` 通过（ESLint、语法、架构预算、全部单测）。
+- 全量：`npm run check` / `task_verify run` 通过（ESLint、语法、架构预算、全部单测）。
+- 2026-12-28 补充回归：`npm run check` 829 测（826 pass / 3 skipped / 0 fail）；`tests/integration.test.js` 9/9；`npm run test:ui` 通过。
 - 定向测试：远程 fleet/workspaces、patch/verify、能力与记忆、orchestrator、可靠性回归、agent wiring、extended API 等 45 项通过。
 - 真实 Lima SSH 验证：
   - 干净 Git 仓库完整同步、未变更跳过、增量修改与删除同步。
@@ -92,7 +102,7 @@
 
 ## 5. 已知限制与建议下一步
 
-1. **GitNexus 索引滞后**：当前索引仍停留在 `bf003b2`，新文件在 `detect_changes`/`impact` 中显示 `UNKNOWN`/partial。继续开发前先刷新当前仓库索引，不要依赖空图结果证明无引用。
+1. **GitNexus 索引维护**：2026-12-28 已刷新到 `2939a8f`；默认 >512KB 文件会被跳过（如 `public/app.js`），需要完整覆盖时设置 `GITNEXUS_MAX_FILE_SIZE` 后重跑 `gitnexus analyze --index-only`。继续开发前先确认 `gitnexus status` 与当前提交一致，不要依赖空图结果证明无引用。
 2. **同步 marker 边界**：远端 `/tmp` marker 与目录存在性已校验，但若远端项目目录被清空重建而 `/tmp` marker 仍保留，仍可能误判无变化。可考虑目录内哨兵或远端内容摘要校验。
 3. **完整同步语义**：完整同步不删除远端多余未跟踪文件；如需镜像式同步需显式设计删除契约。
 4. **Remote Files OSC 52 交接**：从 Remote Nodes 切换到 Remote Files 时，队列中的 OSC 52 询问可能被快速关闭/替换；尚未处理。
@@ -100,3 +110,12 @@
 6. **作业终态持久化**：终态 metadata 写失败会重试一次并跳过失败事件；如需强保证可增加持久化 outbox。
 7. **测试政策**：测试、runner 输入和策略文件按本轮基线固定；新增/修改测试需 review，不得为通过而弱化断言、跳过测试或改策略。
 8. **本机运行注意**：当前用户可能有旧构建 AgentSplit 进程仍在运行，快捷方式已指向新构建，重启后生效；运行配置与 VPS 私钥路径只保存在本机用户目录，不得复制到仓库。
+
+## 6. 开发过程优化建议
+
+1. **开工前**：确认 `git status` 干净、查看 `docs/handoff.md` 与最近提交；运行 `gitnexus status`，确认索引与当前 HEAD 一致后再用 `impact`/`context`。
+2. **修改中**：先用 `rg`/源码和 GitNexus 图结果交叉确认调用链；不修改测试、runner 输入、策略文件；每批修改完成后再跑检查，不在编辑中途反复跑全量测试。
+3. **提交前**：运行 `task_verify run`（或在无源码改动时确认前一次通过 fingerprint 未变）；有代码改动时同时跑相关定向测试；不弱化断言、不跳过失败测试。
+4. **里程碑回归**：`npm run check` → `node --test tests/integration.test.js` → `npm run test:ui`；验证 VPS/远程链路时优先使用隔离的 `/tmp/...` 路径与临时 `AGENTSPLIT_HOME`，结束后清理远端和本地临时目录。
+5. **打包发布**：`npm run pack` → 重命名 `release/win-unpacked-0.1.35-<sha7>` → 校验 `app.asar` 包含目标模块 → 隔离配置 smoke 启动 → 更新桌面与开始菜单快捷方式。
+6. **收尾**：更新 `docs/handoff.md`，记录基线提交、验证 fingerprint、构建位置与剩余风险；提交并推送（若 GitHub 直连超时，可使用可达 GitHub IP 的临时 `http.curloptResolve` + `schannel` 参数，不改全局 Git 配置）。
