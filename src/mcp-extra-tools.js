@@ -358,7 +358,7 @@ export const EXTRA_MCP_TOOLS = [
   },
   {
     name: 'remote_exec',
-    description: 'Run a non-interactive shell command on a saved SSH remote workspace/VPS and return structured output { ok, exitCode, stdout, stderr, timedOut, truncated, durationMs, workspace }. Select the node with workspaceId, role (e.g. build, test, review, knowledge) or exact name; call remote_workspaces({ action: "list" }) first to discover saved roles/targets. Prefer this over asking the user to run remote builds, tests, probes or analysis manually; use remote_workspaces action="open" or spawn_pane(remote) only for interactive shells. Commands really execute on the remote host via SSH: verify targets, never copy secrets and avoid destructive commands. Non-zero remote exit codes return ok=false with output instead of throwing. Default timeout 120s (max 600s); output is capped at 2 MiB per stream.',
+    description: 'Run a non-interactive shell command on a saved SSH or Linux Docker workspace/VPS and return structured output { ok, exitCode, stdout, stderr, timedOut, truncated, durationMs, queueWaitMs, workspace }. Select with workspaceId, role or exact name; multiple matches auto-select the healthiest free node with failover. Prefer this over asking the user to run remote builds, tests, probes or analysis manually. Use background=true for long-running work (returns jobId immediately; poll remote_job status/logs/cancel). Respects per-workspace maxConcurrent and queues up to queueTimeoutMs (429 REMOTE_NODE_BUSY on overflow). Non-zero exit codes return ok=false instead of throwing. Sync timeout max 600s, background max 3600s, output capped at 2 MiB per stream (jobs: 32 MiB/stream).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -366,8 +366,10 @@ export const EXTRA_MCP_TOOLS = [
         role: { type: 'string', maxLength: 40, description: 'Saved remote workspace role, e.g. build, test, review, knowledge.' },
         name: { type: 'string', maxLength: 80, description: 'Exact saved workspace name (case-insensitive).' },
         command: { type: 'string', minLength: 1, maxLength: 20000, description: 'Shell command or script to run remotely (bash -lc when available, else sh -lc).' },
-        cwd: { type: 'string', maxLength: 4096, description: 'Optional absolute remote directory; defaults to workspace remote.cwd or the SSH home.' },
-        timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'Remote command timeout in ms (default 120000); the process is terminated at timeout.' },
+        cwd: { type: 'string', maxLength: 4096, description: 'Optional absolute remote directory; defaults to workspace remote.cwd/workdir.' },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 3600000, description: 'Command timeout in ms (default 120000; sync max 600000, background max 3600000).' },
+        queueTimeoutMs: { type: 'integer', minimum: 0, maximum: 600000, description: 'How long to wait for a concurrency slot (default 30000; 0 fails immediately when busy).' },
+        background: { type: 'boolean', description: 'Start asynchronously and return jobId; use remote_job to poll logs/status or cancel.' },
       },
       required: ['command'],
       additionalProperties: false,
@@ -380,9 +382,15 @@ export const EXTRA_MCP_TOOLS = [
       const role = str(args.role, 40);
       const name = str(args.name, 80);
       if (!workspaceId && !role && !name) throw toolError('必须提供 workspaceId、role 或 name 之一');
+      const background = args.background === true;
+      const maxTimeout = background ? 3600000 : 600000;
       const timeoutMs = args.timeoutMs === undefined ? 120000 : Number(args.timeoutMs);
-      if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 600000) {
-        throw toolError('timeoutMs 必须是 1000–600000 的整数');
+      if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > maxTimeout) {
+        throw toolError(`timeoutMs 必须是 1000–${maxTimeout} 的整数`);
+      }
+      const queueTimeoutMs = args.queueTimeoutMs === undefined ? 30000 : Number(args.queueTimeoutMs);
+      if (!Number.isInteger(queueTimeoutMs) || queueTimeoutMs < 0 || queueTimeoutMs > 600000) {
+        throw toolError('queueTimeoutMs 必须是 0–600000 的整数');
       }
       const body = {
         ...(workspaceId ? { workspaceId } : {}),
@@ -391,8 +399,114 @@ export const EXTRA_MCP_TOOLS = [
         command,
         ...(args.cwd ? { cwd: str(args.cwd, 4096) } : {}),
         timeoutMs,
+        queueTimeoutMs,
+        ...(background ? { background: true } : {}),
       };
-      return api('POST', '/api/remote-exec', { body, timeoutMs: timeoutMs + 30000 });
+      return api('POST', '/api/remote-exec', { body, timeoutMs: background ? 60000 : timeoutMs + 30000 });
     },
+  },
+  {
+    name: 'remote_probe',
+    description: 'Probe saved SSH/Docker remote node health and load (online, SSH latency, hostname, CPUs, load1/5/15, disk free). Omit selectors to probe all nodes; provide workspaceId/role/name to probe matching nodes. Results are cached for auto-selection/failover.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspaceId: { type: 'string', maxLength: 200 },
+        role: { type: 'string', maxLength: 40 },
+        name: { type: 'string', maxLength: 80 },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 30000, description: 'Per-node SSH probe timeout (default 8000).' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const query = {
+        workspaceId: str(args.workspaceId, 200) || undefined,
+        role: str(args.role, 40) || undefined,
+        name: str(args.name, 80) || undefined,
+        timeoutMs: args.timeoutMs,
+      };
+      return api('GET', '/api/remote-probe', { query, timeoutMs: 60000 });
+    },
+  },
+  {
+    name: 'remote_job',
+    description: 'Inspect or control background remote jobs started by remote_exec(background=true). action=status (default), logs (supports incremental offset/limit and stream stdout/stderr/both), cancel, or list (optional workspaceId). Status includes outputBytes for incremental polling; logs return text + nextOffset + eof.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['status', 'logs', 'cancel', 'list'], description: 'Default status.' },
+        jobId: { type: 'string', maxLength: 80, description: 'Job id from remote_exec background=true.' },
+        stream: { type: 'string', enum: ['both', 'stdout', 'stderr'], description: 'Log stream for action=logs (default both).' },
+        offset: { type: 'integer', minimum: 0, description: 'Byte offset for incremental log reads (default 0).' },
+        limit: { type: 'integer', minimum: 1, maximum: 65536, description: 'Max bytes per log stream (default 32768); list also accepts max job count.' },
+        workspaceId: { type: 'string', maxLength: 200, description: 'Filter for action=list.' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const action = str(args.action, 20) || 'status';
+      if (!['status', 'logs', 'cancel', 'list'].includes(action)) throw toolError('action 必须是 status / logs / cancel / list');
+      if (action === 'list') {
+        return api('GET', '/api/remote-jobs', {
+          query: { workspaceId: str(args.workspaceId, 200) || undefined, limit: args.limit },
+        });
+      }
+      const jobId = str(args.jobId, 80);
+      if (!jobId) throw toolError('jobId 必须是非空字符串');
+      const encoded = encodeURIComponent(jobId);
+      if (action === 'cancel') return api('POST', `/api/remote-jobs/${encoded}/cancel`, { body: {} });
+      if (action === 'logs') {
+        return api('GET', `/api/remote-jobs/${encoded}/logs`, {
+          query: { stream: args.stream, offset: args.offset, limit: args.limit },
+        });
+      }
+      return api('GET', `/api/remote-jobs/${encoded}`);
+    },
+  },
+  {
+    name: 'remote_sync',
+    description: 'Sync a local project directory snapshot to a saved remote workspace (SSH or Linux Docker) over tar stdin, then run remote_exec. Select workspaceId/role/name (multiple matches auto-select healthy/free node). Clean Git repos use git archive HEAD; dirty/non-Git or source="worktree" uses working-tree tar with .git/node_modules/release/dist/build excluded (64 MiB / 60s limit). Defaults localPath to workspace.localProjectPath and remotePath to workspace.remoteProjectPath; pass remotePath explicitly when no mapping is saved. Does not delete extra remote files.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspaceId: { type: 'string', maxLength: 200 },
+        role: { type: 'string', maxLength: 40 },
+        name: { type: 'string', maxLength: 80 },
+        localPath: { type: 'string', maxLength: 2048, description: 'Absolute local project directory; defaults to workspace.localProjectPath.' },
+        remotePath: { type: 'string', maxLength: 4096, description: 'Absolute remote destination; defaults to workspace.remoteProjectPath or remote cwd/workdir.' },
+        source: { type: 'string', enum: ['auto', 'git', 'worktree'], description: 'auto (default): git archive clean repo, tar worktree if dirty/non-git.' },
+        queueTimeoutMs: { type: 'integer', minimum: 0, maximum: 600000, description: 'Concurrency queue wait (default 30000).' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const body = {
+        ...(str(args.workspaceId, 200) ? { workspaceId: str(args.workspaceId, 200) } : {}),
+        ...(str(args.role, 40) ? { role: str(args.role, 40) } : {}),
+        ...(str(args.name, 80) ? { name: str(args.name, 80) } : {}),
+        ...(args.localPath ? { localPath: str(args.localPath, 2048) } : {}),
+        ...(args.remotePath ? { remotePath: str(args.remotePath, 4096) } : {}),
+        ...(args.source ? { source: args.source } : {}),
+        ...(args.queueTimeoutMs !== undefined ? { queueTimeoutMs: args.queueTimeoutMs } : {}),
+      };
+      return api('POST', '/api/remote-sync', { body, timeoutMs: 300000 });
+    },
+  },
+  {
+    name: 'remote_import',
+    description: 'Import or refresh saved remote workspaces from an external nodes.json catalog plus the local SSH config aliases (defaults ~/.ssh/config). Updates role/maxConcurrent and SSH target fields on matching workspaces; preserves display names, remote cwd, forwards and project mappings. Admin/sync utility.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filePath: { type: 'string', minLength: 1, maxLength: 2048, description: 'Absolute path to nodes.json (schemaVersion 1, nodes with id/sshAlias/role/maxConcurrent).' },
+        sshConfigPath: { type: 'string', maxLength: 2048, description: 'Optional SSH config path (default ~/.ssh/config).' },
+      },
+      required: ['filePath'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/remote-import', {
+      body: { filePath: requireStr(args.filePath, 'filePath', 2048), ...(args.sshConfigPath ? { sshConfigPath: str(args.sshConfigPath, 2048) } : {}) },
+      timeoutMs: 120000,
+    }),
   },
 ];

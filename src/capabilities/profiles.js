@@ -4,7 +4,7 @@
 const CORE_TOOLS = [
   'list_panes', 'read_pane', 'send_input', 'wait_for_pane',
   'search_project', 'list_project_files', 'read_file', 'write_file',
-  'run_script', 'list_scripts', 'remote_workspaces', 'remote_exec', 'git_status', 'git_diff', 'git_log', 'git_commit',
+  'run_script', 'list_scripts', 'remote_workspaces', 'remote_exec', 'remote_probe', 'remote_job', 'remote_sync', 'git_status', 'git_diff', 'git_log', 'git_commit',
   'verify', 'apply_patch', 'remember', 'recall', 'recall_sessions', 'knowledge_search', 'repo_map', 'get_diagnostics',
 ];
 

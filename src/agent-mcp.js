@@ -1163,14 +1163,14 @@ const BASE_MCP_TOOLS = [
   },
   {
     name: 'remote_workspaces',
-    description: 'Manage saved remote development workspaces (SSH host + optional remote directory, or Docker container + optional workdir/shell/user). action list is read-only; save creates/updates a preset (optional role enables remote_exec selection by role); remove deletes one; open starts a remote shell pane from a saved preset (optional projectPath associates the pane).',
+    description: 'Manage saved remote development workspaces (SSH host + optional remote directory, or Docker container + optional workdir/shell/user). action list is read-only and includes queue/health status; save creates/updates a preset (role, maxConcurrent, project mappings enable autonomous routing/sync); remove deletes one; open starts a remote shell pane from a saved preset (optional projectPath associates the pane).',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'save', 'remove', 'open'], description: 'Default list.' },
-        id: { type: 'string', maxLength: 200, description: 'Workspace id for remove/open.' },
-        name: { type: 'string', maxLength: 80, description: 'Display name for save.' },
-        role: { type: 'string', maxLength: 40, description: 'Optional role for remote_exec selection (e.g. build, test, review, knowledge).' },
+        id: { type: 'string', maxLength: 200, description: 'Workspace id for remove/open.' }, maxConcurrent: { type: 'integer', minimum: 1, maximum: 16, description: 'Per-workspace concurrency limit (1-16, default 1).' },
+        name: { type: 'string', maxLength: 80, description: 'Display name for save.' }, localProjectPath: { type: 'string', maxLength: 2048, description: 'Optional absolute local project path for remote_sync.' },
+        role: { type: 'string', maxLength: 40, description: 'Optional role for remote_exec selection (e.g. build, test, review, knowledge).' }, remoteProjectPath: { type: 'string', maxLength: 4096, description: 'Optional absolute remote project path for remote_sync.' },
         projectPath: { type: 'string', description: 'Optional absolute local project path to associate when opening.' },
         remote: {
           type: 'object',
@@ -1204,9 +1204,9 @@ const BASE_MCP_TOOLS = [
         }
         return api('POST', '/api/remote-workspaces', {
           body: {
-            id: optionalString(args, 'id', 200),
+            id: optionalString(args, 'id', 200), maxConcurrent: args.maxConcurrent,
             name: optionalString(args, 'name', 80), role: optionalString(args, 'role', 40),
-            remote: args.remote,
+            localProjectPath: optionalString(args, 'localProjectPath', 2048), remoteProjectPath: optionalString(args, 'remoteProjectPath', 4096), remote: args.remote,
           },
         });
       }

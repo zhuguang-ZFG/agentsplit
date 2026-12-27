@@ -71,7 +71,7 @@ function recordRequestAudit(res, status) {
     durationMs,
     reqId: context.reqId,
     project: context.project || undefined,
-    target: context.route,
+    target: context.target || context.route, summary: context.summary || undefined,
   });
 }
 

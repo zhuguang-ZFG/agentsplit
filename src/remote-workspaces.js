@@ -3,6 +3,7 @@ import path from 'node:path';
 import { renameWithRetry } from './file-store.js';
 import { createJsonStore } from './store/json-store.js';
 import { defaultRemoteTitle, normalizeRemoteTarget } from './remote-terminals.js';
+import { decorateRemoteWorkspace, decorateRemoteWorkspaces } from './remote-node-runtime.js';
 
 // Saved remote development workspaces: an SSH host + remote directory, or a
 // Docker container + working directory/shell. Targets are re-normalized on
@@ -13,6 +14,7 @@ export const REMOTE_WORKSPACES_VERSION = 1;
 export const MAX_REMOTE_WORKSPACES = 100;
 const MAX_NAME_LENGTH = 80;
 const MAX_ROLE_LENGTH = 40;
+const MAX_CONCURRENT_LIMIT = 16;
 const ROLE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const CONTROL_RE = /[\x00-\x1f\x7f]/;
 
@@ -47,6 +49,33 @@ function cleanRole(value) {
   return role;
 }
 
+function cleanMaxConcurrent(value) {
+  if (value === undefined || value === null) return undefined;
+  if (value === '') return '';
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_CONCURRENT_LIMIT) {
+    throw httpError(400, `maxConcurrent 必须是 1–${MAX_CONCURRENT_LIMIT} 的整数`, 'INVALID_MAX_CONCURRENT');
+  }
+  return parsed;
+}
+
+function cleanPathField(value, label, { posix = false } = {}) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw httpError(400, `${label}必须是字符串`, 'INVALID_WORKSPACE_PATH');
+  const text = value.trim();
+  if (!text) return '';
+  if (text.length > 1024 || CONTROL_RE.test(text)) throw httpError(400, `${label}过长或包含非法字符`, 'INVALID_WORKSPACE_PATH');
+  const absolute = posix ? text.startsWith('/') : (text.startsWith('/') || /^[A-Za-z]:[\\/]/.test(text) || text.startsWith('\\\\'));
+  if (!absolute) throw httpError(400, `${label}必须是绝对路径`, 'INVALID_WORKSPACE_PATH');
+  return posix ? path.posix.normalize(text) : text;
+}
+
+function applyOptionalField(record, key, value) {
+  if (value === undefined) return;
+  if (value === '' || value === null) delete record[key];
+  else record[key] = value;
+}
+
 function remoteSignature(remote) {
   return JSON.stringify(remote);
 }
@@ -65,6 +94,21 @@ function normalizeStoredWorkspace(raw, now = Date.now()) {
   const workspace = { id, name: cleanName(raw.name, remote), remote, createdAt, updatedAt };
   const role = typeof raw.role === 'string' ? raw.role.trim() : '';
   if (role && role.length <= MAX_ROLE_LENGTH && ROLE_RE.test(role)) workspace.role = role;
+  if (Number.isInteger(raw.maxConcurrent) && raw.maxConcurrent >= 1 && raw.maxConcurrent <= MAX_CONCURRENT_LIMIT) {
+    workspace.maxConcurrent = raw.maxConcurrent;
+  }
+  if (typeof raw.localProjectPath === 'string') {
+    try {
+      const local = cleanPathField(raw.localProjectPath, '本地项目路径');
+      if (local) workspace.localProjectPath = local;
+    } catch { /* ignore invalid persisted mapping */ }
+  }
+  if (typeof raw.remoteProjectPath === 'string') {
+    try {
+      const remoteProject = cleanPathField(raw.remoteProjectPath, '远端项目路径', { posix: true });
+      if (remoteProject) workspace.remoteProjectPath = remoteProject;
+    } catch { /* ignore invalid persisted mapping */ }
+  }
   return workspace;
 }
 
@@ -175,6 +219,9 @@ export async function saveRemoteWorkspace(file, input, { log, now = Date.now() }
   }
   const name = cleanName(input.name, remote);
   const requestedRole = cleanRole(input.role);
+  const requestedMaxConcurrent = cleanMaxConcurrent(input.maxConcurrent);
+  const requestedLocalProjectPath = cleanPathField(input.localProjectPath, '本地项目路径');
+  const requestedRemoteProjectPath = cleanPathField(input.remoteProjectPath, '远端项目路径', { posix: true });
   const requestedId = typeof input.id === 'string' && /^rw_[A-Za-z0-9_-]{1,80}$/.test(input.id) ? input.id : '';
   let workspace;
   const data = await mutateData(file, { log }, (current) => {
@@ -189,6 +236,9 @@ export async function saveRemoteWorkspace(file, input, { log, now = Date.now() }
         if (requestedRole) existing.role = requestedRole;
         else delete existing.role;
       }
+      applyOptionalField(existing, 'maxConcurrent', requestedMaxConcurrent);
+      applyOptionalField(existing, 'localProjectPath', requestedLocalProjectPath);
+      applyOptionalField(existing, 'remoteProjectPath', requestedRemoteProjectPath);
       existing.updatedAt = now;
     } else {
       if (current.workspaces.length >= MAX_REMOTE_WORKSPACES) {
@@ -198,6 +248,9 @@ export async function saveRemoteWorkspace(file, input, { log, now = Date.now() }
         id: `rw_${crypto.randomUUID()}`,
         name,
         ...(requestedRole ? { role: requestedRole } : {}),
+        ...(requestedMaxConcurrent ? { maxConcurrent: requestedMaxConcurrent } : {}),
+        ...(requestedLocalProjectPath ? { localProjectPath: requestedLocalProjectPath } : {}),
+        ...(requestedRemoteProjectPath ? { remoteProjectPath: requestedRemoteProjectPath } : {}),
         remote,
         createdAt: now,
         updatedAt: now,
@@ -244,24 +297,32 @@ export async function handleRemoteWorkspaces({
   }
   try {
     if (pathname === '/api/remote-workspaces' && method === 'GET') {
-      sendJson(res, 200, await listRemoteWorkspaces(file, { log }));
+      const listed = await listRemoteWorkspaces(file, { log });
+      sendJson(res, 200, { ...listed, workspaces: decorateRemoteWorkspaces(listed.workspaces) });
       return true;
     }
     if (pathname === '/api/remote-workspaces' && method === 'POST') {
       const body = (await readJsonBody(req)) || {};
-      sendJson(res, 200, await saveRemoteWorkspace(file, body, { log }));
+      const saved = await saveRemoteWorkspace(file, body, { log });
+      sendJson(res, 200, {
+        ...saved,
+        workspace: decorateRemoteWorkspace(saved.workspace),
+        workspaces: decorateRemoteWorkspaces(saved.workspaces),
+      });
       return true;
     }
     if (pathname === '/api/remote-workspaces' && method === 'DELETE') {
       const id = url?.searchParams?.get('id') || '';
-      sendJson(res, 200, await removeRemoteWorkspace(file, id, { log }));
+      const removed = await removeRemoteWorkspace(file, id, { log });
+      sendJson(res, 200, { ...removed, workspaces: decorateRemoteWorkspaces(removed.workspaces) });
       return true;
     }
     const match = /^\/api\/remote-workspaces\/([^/]+)$/.exec(pathname);
     if (match && method === 'DELETE') {
       let id;
       try { id = decodeURIComponent(match[1]); } catch { throw httpError(400, '远程工作区 ID 不合法', 'INVALID_WORKSPACE_ID'); }
-      sendJson(res, 200, await removeRemoteWorkspace(file, id, { log }));
+      const removed = await removeRemoteWorkspace(file, id, { log });
+      sendJson(res, 200, { ...removed, workspaces: decorateRemoteWorkspaces(removed.workspaces) });
       return true;
     }
     if (pathname === '/api/remote-workspaces' || match) {
