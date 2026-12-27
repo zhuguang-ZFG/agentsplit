@@ -262,3 +262,17 @@
   --tone-light-shadow: 0 8px 24px -14px rgba(31, 29, 26, 0.35);
   --tone-light-shadow-sm: 0 6px 18px -10px rgba(31, 29, 26, 0.35);
 }
+
+/* Dark terminal tone — fixed terminal-native chrome for panes using any dark
+   terminal palette, independent of the surrounding UI theme. Values keep
+   footer/status text >= 4.5:1 on --tone-dark-surface. */
+:root {
+  --tone-dark-surface: #090e1a;
+  --tone-dark-surface-2: #101829;
+  --tone-dark-ink: #e8eefb;
+  --tone-dark-ink-dim: #b1c0d9;
+  --tone-dark-ink-faint: #8f9fba;
+  --tone-dark-accent: #9bbcff;
+  --tone-dark-warning: #f0c37a;
+  --tone-dark-border: rgba(168, 190, 255, 0.16);
+}

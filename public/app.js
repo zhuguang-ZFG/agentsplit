@@ -2195,6 +2195,13 @@ function createPaneView(paneId) {
         <datalist id="${searchHistoryId}" data-role="search-history"></datalist>
       </div>
       <div class="pane-exit" data-role="exit" hidden></div>
+    </div>
+    <div class="pane-statusbar" data-role="statusbar" aria-label="终端状态">
+      <span class="pane-statusbar-path" data-role="statusbar-cwd" title=""></span>
+      <span class="pane-statusbar-spacer"></span>
+      <span class="pane-statusbar-chip pane-statusbar-remote" data-role="statusbar-remote" hidden></span>
+      <span class="pane-statusbar-chip pane-statusbar-shell" data-role="statusbar-shell"></span>
+      <span class="pane-statusbar-chip pane-statusbar-lock" data-role="statusbar-lock" hidden></span>
     </div>`;
   const headerEl = paneEl.querySelector('[data-role="header"]');
   const host = paneEl.querySelector('[data-role="host"]');
@@ -2204,6 +2211,10 @@ function createPaneView(paneId) {
   const searchInput = paneEl.querySelector('[data-role="search-input"]');
   const searchCount = paneEl.querySelector('[data-role="search-count"]');
   const searchHistoryEl = paneEl.querySelector('[data-role="search-history"]');
+  const statusbarCwdEl = paneEl.querySelector('[data-role="statusbar-cwd"]');
+  const statusbarShellEl = paneEl.querySelector('[data-role="statusbar-shell"]');
+  const statusbarRemoteEl = paneEl.querySelector('[data-role="statusbar-remote"]');
+  const statusbarLockEl = paneEl.querySelector('[data-role="statusbar-lock"]');
   const view = {
     paneId,
     paneEl,
@@ -2216,6 +2227,11 @@ function createPaneView(paneId) {
     searchInput,
     searchCount,
     searchHistoryEl,
+    statusbarCwdEl,
+    statusbarShellEl,
+    statusbarRemoteEl,
+    statusbarLockEl,
+    lastStatusbarKey: '',
     searchAddon: null,
     bellDisposable: null,
     writeBacklog: [],
@@ -5604,6 +5620,27 @@ function updatePaneUI(paneId) {
       </div>`;
     view.resourceEl = view.headerEl.querySelector('[data-role="resource"]');
     view.conflictEl = view.headerEl.querySelector('[data-role="conflict"]');
+  }
+
+  const remoteLabel = meta.remote
+    ? meta.remote.kind === 'ssh'
+      ? `SSH · ${meta.remote.user ? `${meta.remote.user}@` : ''}${meta.remote.host || ''}`
+      : meta.remote.kind === 'docker'
+        ? `Docker · ${meta.remote.container || ''}`
+        : ''
+    : '';
+  const shellLabel = meta.shell?.label || 'Shell';
+  const statusbarKey = [meta.cwd, shellLabel, remoteLabel, meta.inputLocked === true ? 'locked' : 'unlocked'].join('\u0001');
+  if (view.lastStatusbarKey !== statusbarKey) {
+    view.lastStatusbarKey = statusbarKey;
+    view.statusbarCwdEl.textContent = meta.cwd || '';
+    view.statusbarCwdEl.title = meta.cwd || '';
+    view.statusbarShellEl.textContent = shellLabel;
+    view.statusbarShellEl.title = meta.shell?.kind ? `${shellLabel} · ${meta.shell.kind}` : shellLabel;
+    view.statusbarRemoteEl.hidden = !remoteLabel;
+    view.statusbarRemoteEl.textContent = remoteLabel;
+    view.statusbarLockEl.hidden = !meta.inputLocked;
+    view.statusbarLockEl.textContent = meta.inputLocked ? '已锁定' : '';
   }
 
   const cls = view.paneEl.classList;

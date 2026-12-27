@@ -1029,6 +1029,7 @@ export async function startServer(options = {}) {
         pathname === '/interaction.css' ||
         pathname === '/terminal.css' ||
         pathname === '/visual-impact.css' ||
+        pathname === '/polish.css' ||
         pathname === '/favicon.svg'
       ) {
         await sendFile(req, res, path.join(PUBLIC_DIR, pathname.slice(1)), method);
