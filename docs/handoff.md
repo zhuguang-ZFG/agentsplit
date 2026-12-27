@@ -1,0 +1,102 @@
+# AgentSplit 交接文档
+
+> 最后更新：2026-12-27  
+> 分支：`main` · 当前基线提交：`0a2c72e fix(remote): harden sync security and automation reliability`  
+> 产品说明见 `README.md`；架构评审见 `docs/architecture-review-2026-12-26.md`；实现记录见 `docs/implementation-2026-12-26.md`。
+
+## 1. 当前状态
+
+- 应用版本：`0.1.35`。
+- `origin/main` 已与本地同步；最近提交链：
+  - `91bfa6f`、`b7e7fdc`：远程自主执行、队列、同步、健康探测与后台作业。
+  - `591d3b3`：修复远程 PTY SSH 路径并加固远程执行。
+  - `0d6ffa9`：新增 remote worker/fetch、代码智能、团队协作、指标与模型路由。
+  - `0a2c72e`：远程同步安全修复、自动化可靠性修复、代码索引优化与 Remote UI 加固。
+- 本机构建：`release/win-unpacked-0.1.35-0a2c72e/AgentSplit.exe`。
+- 桌面与开始菜单快捷方式均已指向上述构建；若当前仍有旧构建进程在运行，退出后重新打开即可切换。
+- 最近一次全量验证：`task_verify run` → `agentsplit-check` passed，exitCode `0`，耗时 `88263ms`，`uncovered: []`，fingerprint `b5e92c7242db395d56d81302945d3bc028134c4563864275324aeca57f6adb0e`。
+
+## 2. 已完成能力
+
+### 远程节点与 VPS 面板
+
+- `public/src/remote-nodes.js` / `public/remote-nodes.css`：Remote Nodes / VPS 面板，支持添加/删除 SSH 工作区、角色、最大并发、项目路径映射、健康探测、远程终端、远程文件、复制 SSH 命令，以及从 `nodes.json` + SSH config 导入。
+- 远程节点面板显示 `runtime`（active/queued/maxConcurrent/current/lastRun）和 `health`（在线延迟、load、磁盘、能力列表、最近失败）。
+- 本机 `~/.agentsplit/remote-workspaces.json` 已保存四台 VPS 工作区，角色分别为 `build`、`review`、`test`、`knowledge`。实际 IP、用户名、私钥路径属于本机私密配置，不写入仓库。
+- `src/remote-node-import.js` 支持按 `id`/`sshAlias`/目标匹配更新已有工作区并保留名称、cwd、forwards 与项目映射。
+
+### 远程执行、同步与 worker
+
+- `src/remote-ssh.js` / `src/remote-command.js`：SSH / Linux Docker 非交互执行、POSIX shell 启动、超时与输出上限、失败分类。
+- `src/remote-probe.js`：探测 hostname/kernel/CPU/load/disk 与工具链能力；缺失可选工具不会让节点误判离线。
+- `src/remote-jobs.js`：后台远程作业、增量日志、超时/取消、并发租约、终态元数据持久化与失败事件。
+- `src/remote-sync.js`：
+  - Git 干净仓库使用 `git archive`；dirty / 非 Git 使用工作树 tar。
+  - 增量同步使用 manifest、远端 generation marker 与目标锁；支持符号链接目标、权限位变化检测。
+  - 增量删除先于解包执行，使用 `ag_safe_rm` 防止经符号链接父目录越界删除；文件与目录互相替换场景会清理空父目录。
+  - `fetchRemoteArtifact` 先校验归档类型并解压到 staging，限制展开大小/文件数，再发布到本地目录。
+- `src/remote-worker.js`：`capabilities/run/status/logs/cancel/list` 结构化 worker 协议；同步与后台作业之间持有 destination lock，避免快照互相覆盖。
+- `src/features/remote-exec.js`：`/api/remote-exec`、`/api/remote-sync`、`/api/remote-fetch`、`/api/remote-jobs*`、`/api/remote-worker`、`/api/remote-import`、`/api/remote-probe` 路由。
+- `src/capabilities/command-policy.js`：高危远程命令拦截、受保护远端路径校验（含 `..`、反斜杠与系统关键目录）。
+- `src/features/remote-files.js`：SSH 文件列表/读取/写入/搜索、端口转发表单校验；写入支持 `expectedRemote` 目标指纹校验，workspace 被改指向后拒绝旧草稿写入。
+
+### 自动化、编排与团队能力
+
+- `src/automation.js` / `src/automation-store.js`：事件触发、`remote_worker` 动作、`ci.failed` / `remote.job.failed` / `remote.node.unhealthy` / `verify.failed` 事件、`causationDepth` 补救链上限。
+- `src/proactive-events.js`：主机主动事件统一入口；`verify.failed` 使用 opaque UUID，命令和输出先脱敏。
+- `src/autonomy/run-verification.js`：自主步骤可配置 `remoteRole`/`remoteWorkspaceId`/`remotePath` 在 VPS 上同步并执行验收命令；按目标 destination 串行化验证。
+- `src/autonomy/orchestrator.js`：验证失败诊断增强为 best-effort，避免项目路径不可用时阻断重试/升级；自动对账和显式 done 回报失败都会发出 `verify.failed`。
+- `src/agent-collab.js`：agent 间结构化交接消息 mailbox。
+- `src/agent-metrics.js`：审计/委托/远程作业指标、评测快照保存/列表/对比。
+- `src/agent-model-router.js`：按角色策略 + 历史 outcome 自适应选模，重算启动参数与 `supported`，要求 outcome `ok` 为布尔值。
+- `src/capabilities/experience.js` / `memory-store.js`：验证结果与显式经验写入项目记忆，保留零置信度与更新 TTL。
+
+### 代码智能与测试影响
+
+- `src/capabilities/code-index.js`：受目录项数量/耗时上限约束的同步索引、文件读取 `O_NOFOLLOW`/大小限制、TTL + LRU（8 项 / 64 MiB）缓存、线性 import 解析、`depth:0` 正确语义。
+- `src/capabilities/test-impact.js`：`git -z` 变更检测（支持 unborn HEAD）、Node ESM/file URL/空格路径堆栈解析、工程外帧过滤、目录 import 解析、扩展名不计入名称匹配。
+- `src/features/code-intelligence.js` / `agent-capabilities.js`：REST 路由与 MCP 工具 `code_intelligence`、`reflect`、`agent_collab`、`agent_metrics`、`model_route`。
+
+### Remote Nodes / Remote Files UI 修复
+
+- 复制 SSH 命令修复端口重复并安全引用私钥路径。
+- 节点/主机刷新使用请求序号，成功变更会使旧刷新失效。
+- Probe All 请求超时覆盖服务端批处理时间（180s）。
+- `nodes.json` 导入失败后刷新界面，显示已部分提交的结果。
+- 远程调用记录区分 HTTP 成功与操作失败（摘要含 `ok=false` 显示失败）。
+
+## 3. 关键文件索引
+
+| 范围 | 文件 |
+| --- | --- |
+| Remote 面板 | `public/src/remote-nodes.js`、`public/remote-nodes.css`、`public/src/features/remote-files.js` |
+| Remote 服务端 | `src/features/remote-exec.js`、`src/features/remote-files.js`、`src/remote-*.js` |
+| 自动化与主动事件 | `src/automation.js`、`src/automation-store.js`、`src/proactive-events.js`、`src/features/schedules.js` |
+| 自主编排 | `src/autonomy/*.js` |
+| 能力层 | `src/capabilities/code-index.js`、`test-impact.js`、`command-policy.js`、`experience.js`、`memory-store.js`、`src/features/code-intelligence.js`、`src/features/agent-capabilities.js` |
+| 团队与路由 | `src/agent-collab.js`、`src/agent-metrics.js`、`src/agent-model-router.js` |
+| 远程验证事件 | `src/autonomy/verify-failure-event.js` |
+
+## 4. 验证与冒烟记录
+
+- 全量：`task_verify run` 通过（ESLint、语法、架构预算、全部单测）。
+- 定向测试：远程 fleet/workspaces、patch/verify、能力与记忆、orchestrator、可靠性回归、agent wiring、extended API 等 45 项通过。
+- 真实 Lima SSH 验证：
+  - 干净 Git 仓库完整同步、未变更跳过、增量修改与删除同步。
+  - 删除远端目标目录后再次同步自动回退完整同步并恢复。
+  - `--checkpoint=1` 等选项形文件名正常传输。
+  - staged fetch、remote probe、`verifyRunStep` 远程验收命令通过。
+  - 符号链接父目录删除由 `ag_safe_rm` 拒绝（本地 bash 验证）。
+- 新构建 `release/win-unpacked-0.1.35-0a2c72e` 已用隔离配置启动 smoke test，daemon 正常启动且 `/api/state` 返回版本 `0.1.35`；临时目录与测试进程已清理。
+- 未修改测试、runner 输入或策略文件；未触碰 `.workbuddy-ai/`。
+
+## 5. 已知限制与建议下一步
+
+1. **GitNexus 索引滞后**：当前索引仍停留在 `bf003b2`，新文件在 `detect_changes`/`impact` 中显示 `UNKNOWN`/partial。继续开发前先刷新当前仓库索引，不要依赖空图结果证明无引用。
+2. **同步 marker 边界**：远端 `/tmp` marker 与目录存在性已校验，但若远端项目目录被清空重建而 `/tmp` marker 仍保留，仍可能误判无变化。可考虑目录内哨兵或远端内容摘要校验。
+3. **完整同步语义**：完整同步不删除远端多余未跟踪文件；如需镜像式同步需显式设计删除契约。
+4. **Remote Files OSC 52 交接**：从 Remote Nodes 切换到 Remote Files 时，队列中的 OSC 52 询问可能被快速关闭/替换；尚未处理。
+5. **`nodes.json` 导入事务**：导入目前逐节点写入，失败时可能留下部分已提交记录；UI 会刷新显示，但服务端尚未提供整体回滚/预校验事务。
+6. **作业终态持久化**：终态 metadata 写失败会重试一次并跳过失败事件；如需强保证可增加持久化 outbox。
+7. **测试政策**：测试、runner 输入和策略文件按本轮基线固定；新增/修改测试需 review，不得为通过而弱化断言、跳过测试或改策略。
+8. **本机运行注意**：当前用户可能有旧构建 AgentSplit 进程仍在运行，快捷方式已指向新构建，重启后生效；运行配置与 VPS 私钥路径只保存在本机用户目录，不得复制到仓库。
