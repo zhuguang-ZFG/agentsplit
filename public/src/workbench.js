@@ -17,7 +17,8 @@ import { commands as scheduleCommands } from './features/schedules.js';
 import { commands as inboxCommands } from './features/inbox-rules.js';
 import { commands as rootGroupCommands } from './features/root-groups.js';
 import { commands as mergeDeskCommands } from './features/merge-desk.js';
-import { commands as remoteFileCommands } from './features/remote-files.js';
+import { commands as remoteFileCommands, openRemoteFiles } from './features/remote-files.js';
+import { commands as remoteNodeCommands } from './remote-nodes.js';
 import { commands as teamSyncCommands } from './features/team-sync.js';
 import { commands as localeCommands } from './features/locale.js';
 import { commands as sessionRecallCommands } from './features/session-recall.js';
@@ -154,6 +155,7 @@ export function workbenchCommands(context, attention) {
     ...rootGroupCommands(context),
     ...mergeDeskCommands(context),
     ...remoteFileCommands(context),
+    ...remoteNodeCommands(context),
     ...teamSyncCommands(context),
     ...localeCommands(context),
     ...sessionRecallCommands(context),
@@ -192,6 +194,7 @@ export function workbenchContext(options) {
     openComparison: (brief) => openAgentComparison(ctx, brief),
     openCheckpoints: (id, projectPath = ctx.projectPath) => openCheckpoints({ ...ctx, projectPath }, id),
     openUsage: () => openSessionUsage(ctx),
+    openRemoteFiles: (options) => openRemoteFiles(ctx, options),
   };
   return ctx;
 }

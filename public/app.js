@@ -624,6 +624,8 @@ function currentWorkbench() {
       setProjectPath(project);
       openFilePreviewModal(file, line);
     },
+    spawnRemotePane: (remote, options) => spawnRemotePane(remote, options),
+    saveSettings: (patch) => saveSettings(patch),
   });
 }
 
@@ -8299,6 +8301,7 @@ function openMoreMenu(anchor) {
     <button class="menu-item" type="button" data-app-action="root-groups">多根工作区…</button>
     <button class="menu-item" type="button" data-app-action="merge-desk">三方冲突解决台…</button>
     <button class="menu-item" type="button" data-app-action="remote-files">远程文件与端口转发…</button>
+    <button class="menu-item" type="button" data-app-action="remote-nodes">远程节点 / VPS…</button>
     <button class="menu-item" type="button" data-app-action="team-sync">团队模板与配置同步…</button>
     <button class="menu-item" type="button" data-app-action="secret-vault">凭证保险箱…</button>
     <button class="menu-item" type="button" data-app-action="session-recall">跨会话回忆…</button>

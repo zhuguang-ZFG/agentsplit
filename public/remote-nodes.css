@@ -1,0 +1,291 @@
+/* Remote Nodes / VPS fleet modal */
+.modal:has(> .rn-body) { width: min(1020px, calc(100vw - 40px)); }
+
+.modal-body.rn-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px 18px;
+}
+
+.rn-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.rn-summary-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.rn-summary-pill strong {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.rn-summary-hint {
+  flex: 1 1 240px;
+  min-width: 0;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.rn-section { display: grid; gap: 8px; }
+
+.rn-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.rn-section-head h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.rn-muted { color: var(--text-faint); font-size: 11px; }
+
+.rn-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rn-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  transition: border-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
+}
+
+.rn-card:hover {
+  border-color: color-mix(in srgb, var(--accent-bright) 28%, var(--border));
+  box-shadow: var(--shadow-card);
+}
+
+.rn-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rn-card-glyph {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid color-mix(in srgb, var(--accent-bright) 22%, var(--border));
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.rn-card-glyph.is-host {
+  border-color: color-mix(in srgb, var(--info) 24%, var(--border));
+  background: var(--info-soft);
+  color: var(--info);
+}
+
+.rn-card-glyph svg { width: 16px; height: 16px; }
+
+.rn-card-title {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rn-card-title strong {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.rn-card-title span {
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.rn-badge {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-dim);
+  font-size: 9.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.rn-badge.is-host {
+  border-color: color-mix(in srgb, var(--info) 24%, var(--border));
+  background: var(--info-soft);
+  color: var(--info);
+}
+
+.rn-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rn-card-actions .btn {
+  height: 28px;
+  padding-inline: 8px;
+  border-radius: 6px;
+  font-size: 11px;
+}
+
+.rn-danger { color: var(--danger); }
+.rn-danger:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
+
+.rn-empty {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 18px 14px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-2) 50%, transparent);
+  color: var(--text-faint);
+  font-size: 11.5px;
+  line-height: 1.55;
+  text-align: center;
+}
+
+.rn-empty strong { color: var(--text-dim); font-size: 12px; font-weight: 600; }
+
+.rn-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-bottom: 2px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text-faint);
+}
+
+.rn-empty-icon svg { width: 17px; height: 17px; }
+
+.rn-add-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.rn-add-card summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.rn-add-card summary::-webkit-details-marker { display: none; }
+
+.rn-add-card summary > span:last-child {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.rn-add-card summary strong { color: var(--text); font-size: 12px; font-weight: 600; }
+.rn-add-card summary em { color: var(--text-faint); font-size: 11px; font-style: normal; }
+
+.rn-add-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid color-mix(in srgb, var(--accent-bright) 26%, var(--border));
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.rn-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px 10px;
+  padding: 12px 12px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.rn-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-dim);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.rn-field .text-input {
+  width: 100%;
+  height: 34px;
+  border-radius: 7px;
+  background: var(--field-bg);
+  font-size: 12px;
+}
+
+.rn-form-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 8px;
+}
+
+.rn-form-actions .btn { height: 32px; border-radius: 8px; }
+
+@media (max-width: 820px) {
+  .rn-grid { grid-template-columns: minmax(0, 1fr); }
+  .rn-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 540px) {
+  .modal-body.rn-body { padding: 12px; }
+  .rn-form { grid-template-columns: minmax(0, 1fr); }
+}

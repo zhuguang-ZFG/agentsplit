@@ -116,6 +116,7 @@
 .wb-tool[data-wb-group='tasks'] { --wb-accent: var(--accent); --wb-accent-soft: var(--accent-soft); }
 .wb-tool[data-wb-group='review'] { --wb-accent: var(--warning); --wb-accent-soft: var(--warning-soft); }
 .wb-tool[data-wb-group='insight'] { --wb-accent: var(--info); --wb-accent-soft: var(--info-soft); }
+.wb-tool[data-wb-group='remote'] { --wb-accent: var(--info); --wb-accent-soft: var(--info-soft); }
 .wb-tool[data-wb-group='git'] { --wb-accent: var(--success); --wb-accent-soft: var(--success-soft); }
 .wb-tool:hover { background: var(--surface-3); border-color: color-mix(in srgb, var(--wb-accent) 40%, var(--border)); box-shadow: var(--shadow-card); transform: translateY(-1px); }
 .wb-tool:focus-visible { outline: none; border-color: var(--accent); box-shadow: var(--focus-ring); }

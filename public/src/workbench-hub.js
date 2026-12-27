@@ -5,6 +5,7 @@ export const WORKBENCH_GROUPS = [
   { id: 'tasks', title: '任务与调度', hint: '拆分任务、派发并跟踪执行' },
   { id: 'review', title: '诊断与审阅', hint: '处理等待与异常，审阅候选变更' },
   { id: 'insight', title: '会话与度量', hint: '交接上下文，查看用量与效能' },
+  { id: 'remote', title: '远程节点', hint: '管理 SSH VPS 与远程工作区' },
   { id: 'git', title: '工作区与检查点', hint: '快照、冲突预警与合并预检' },
 ];
 
@@ -19,6 +20,7 @@ const GROUP_ICONS = new Map([
   ['tasks', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"></path><path d="m3.5 6 1.4 1.4 2.6-2.6M3.5 12l1.4 1.4 2.6-2.6M3.5 18l1.4 1.4 2.6-2.6"></path></svg>'],
   ['review', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 5.8v5.7c0 4.2 3.1 7.2 7.5 8.5 4.4-1.3 7.5-4.3 7.5-8.5V5.8L12 3Z"></path><path d="m8.8 11.8 2.2 2.2 4.3-4.3"></path></svg>'],
   ['insight', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18"></path><path d="M6 20V12M12 20V5M18 20v-8"></path></svg>'],
+  ['remote', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4" width="17" height="6" rx="1.6"></rect><rect x="3.5" y="14" width="17" height="6" rx="1.6"></rect><path d="M7 7h.01M7 17h.01M11 7h5M11 17h5"></path></svg>'],
   ['git', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2.4"></circle><circle cx="6" cy="19" r="2.4"></circle><circle cx="18" cy="7" r="2.4"></circle><path d="M6 7.4v9.2M18 9.4c0 3.8-3.2 5.6-7 5.6H6"></path></svg>'],
   ['default', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1.5"></rect><rect x="14" y="4" width="6" height="6" rx="1.5"></rect><rect x="4" y="14" width="6" height="6" rx="1.5"></rect><rect x="14" y="14" width="6" height="6" rx="1.5"></rect></svg>'],
 ]);

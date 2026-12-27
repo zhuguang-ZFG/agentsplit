@@ -41,8 +41,9 @@ export function resolveWorkspaceSelection({ workspaces = [], selectedAtStart = '
   return { targetId, userChanged, selectionChanged: targetId !== selectedNow };
 }
 
-async function openRemoteFiles(context) {
+export async function openRemoteFiles(context, options = {}) {
   const { openModal, modalHeader, esc, apiFetch, showToast } = context;
+  const initialWorkspaceId = typeof options.workspaceId === 'string' ? options.workspaceId : '';
   openModal({
     html: `${modalHeader('远程文件与端口转发', '通过已验证的 SSH 工作区浏览、搜索、读写远端文本文件；SSH 隧道参数逐项校验后以参数数组传入 ssh')}
       <div class="modal-body">
@@ -364,7 +365,7 @@ async function openRemoteFiles(context) {
         } catch (err) { setError(err?.message || '保存 SSH 工作区失败'); }
       };
       syncEditor('draft');
-      loadWorkspaces().catch((err) => setError(err?.message || '加载失败'));
+      loadWorkspaces(initialWorkspaceId).catch((err) => setError(err?.message || '加载失败'));
     },
   });
 }
