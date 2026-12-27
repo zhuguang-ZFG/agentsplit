@@ -187,13 +187,14 @@ function main() {
     flags.has('--require-signing') ||
     /^(?:1|true)$/i.test(String(process.env.AGENTSPLIT_REQUIRE_SIGNING || '').trim());
   if (!signing.configured) {
+    const building = flags.has('--build');
     const message =
       '未检测到代码签名证书（CSC_LINK / WIN_CSC_LINK 或 CSC_NAME / WIN_CSC_NAME）。安装包将以未签名方式构建，Windows 可能提示未知发布者；' +
       '如需签名，请配置 PFX（Base64 或路径）+ 密码，或已安装到 Windows 证书库的证书名后重新构建。';
-    if (requireSigning) {
+    if (requireSigning && (building || process.platform !== 'win32')) {
       throw new Error(message);
     }
-    console.warn(`警告：${message}`);
+    if (building || flags.has('--publish')) console.warn(`警告：${message}`);
   }
 
   if (flags.has('--build')) {
@@ -203,32 +204,33 @@ function main() {
   const pkg = packageInfo();
   const artifacts = verifyArtifacts(pkg);
   let signature = null;
-  if (signing.configured) {
-    if (process.platform === 'win32') {
-      signature = verifyWindowsSignature(artifacts.installer);
-      if (signature.status !== 'Valid') {
-        throw new Error(
-          `安装包代码签名校验失败：${signature.status || '未知状态'}${signature.subject ? `（${signature.subject}）` : ''}；` +
-          '请检查证书链是否受信任及签名配置。',
-        );
-      }
-    } else {
-      console.warn('警告：签名已配置，但当前平台无法校验 Windows 安装包签名；请在 Windows 上执行 --verify-only。');
+  if (process.platform === 'win32') {
+    signature = verifyWindowsSignature(artifacts.installer);
+    if ((signing.configured || requireSigning) && signature.status !== 'Valid') {
+      throw new Error(
+        `安装包代码签名校验失败：${signature.status || '未知状态'}${signature.subject ? `（${signature.subject}）` : ''}；` +
+        '请检查证书链是否受信任及签名配置。',
+      );
     }
+  } else if (requireSigning) {
+    throw new Error('已要求代码签名校验（--require-signing / AGENTSPLIT_REQUIRE_SIGNING），但当前平台无法校验 Windows 安装包签名；请在 Windows 上执行。');
+  } else if (signing.configured) {
+    console.warn('警告：当前平台无法校验 Windows 安装包签名；请核对签名后再发布。');
   }
   console.log(`发布产物校验通过：v${artifacts.version}`);
   console.log(`  安装包：${path.relative(ROOT, artifacts.installer)}`);
   console.log(`  Blockmap：${path.relative(ROOT, artifacts.blockmap)}`);
   console.log(`  更新清单：${path.relative(ROOT, artifacts.latest)}`);
-  console.log(
-    `  签名状态：${
-      signature
-        ? `已验证（${signature.status} · ${signature.subject}）`
-        : signing.configured
-          ? '已配置签名证书'
-          : '未配置签名证书（未签名）'
-    }`,
-  );
+  let signatureLabel = '未配置签名证书（未签名）';
+  if (signature) {
+    const subject = signature.subject ? ` · ${signature.subject}` : '';
+    if (signature.status === 'Valid') signatureLabel = `已验证（Valid${subject}）`;
+    else if (signature.status === 'NotSigned') signatureLabel = '未签名（NotSigned）';
+    else signatureLabel = `签名无效（${signature.status || '未知'}${subject}）`;
+  } else if (signing.configured) {
+    signatureLabel = '已配置签名证书（当前平台未校验）';
+  }
+  console.log(`  签名状态：${signatureLabel}`);
 
   if (flags.has('--publish')) {
     const tag = `v${artifacts.version}`;
