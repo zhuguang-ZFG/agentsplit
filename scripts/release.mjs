@@ -2,6 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -111,6 +112,65 @@ function verifyArtifacts(pkg) {
   };
 }
 
+function resolveWindowsSigning() {
+  const cscLink = String(process.env.WIN_CSC_LINK || process.env.CSC_LINK || '').trim();
+  const certificateSubject = String(process.env.WIN_CSC_NAME || process.env.CSC_NAME || '').trim();
+  return {
+    cscLink,
+    certificateSubject,
+    configured: Boolean(cscLink || certificateSubject),
+  };
+}
+
+function buildWindowsDist(signing) {
+  const cli = path.join(ROOT, 'node_modules', 'electron-builder', 'cli.js');
+  if (!fs.existsSync(cli)) throw new Error(`缺少 electron-builder CLI：${cli}`);
+  const builderArgs = [cli, '--win', 'nsis', '--publish', 'never'];
+  // electron-builder 26 on Windows only reads signtoolOptions for certificate
+  // store identities; CSC_NAME is a macOS env var. Map it explicitly so a
+  // configured store certificate is actually used and not silently skipped.
+  if (!signing.cscLink && signing.certificateSubject) {
+    builderArgs.push(`-c.win.signtoolOptions.certificateSubjectName=${signing.certificateSubject}`);
+  }
+  run(process.execPath, builderArgs, { env: { ...process.env, NODE_OPTIONS: '' } });
+}
+
+function verifyWindowsSignature(installer) {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-sign-check-'));
+  const scriptPath = path.join(tempDir, 'check-signature.ps1');
+  try {
+    fs.writeFileSync(
+      scriptPath,
+      [
+        'param([Parameter(Mandatory=$true)][string]$Target)',
+        '$ErrorActionPreference = "Stop"',
+        '$sig = Get-AuthenticodeSignature -LiteralPath $Target',
+        '$subject = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { "" }',
+        '[pscustomobject]@{ status = [string]$sig.Status; subject = $subject } | ConvertTo-Json -Compress',
+      ].join('\r\n'),
+      'utf8',
+    );
+    const result = run(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, installer],
+      { capture: true, allowFail: true },
+    );
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+      const detail = String(result.stderr || result.stdout || '').trim().slice(0, 300);
+      throw new Error(`无法读取安装包签名状态（退出码 ${result.status}）：${detail}`);
+    }
+    try {
+      const parsed = JSON.parse(String(result.stdout || '').replace(/^\uFEFF/, '').trim());
+      return { status: String(parsed.status || ''), subject: String(parsed.subject || '') };
+    } catch {
+      throw new Error(`无法解析安装包签名状态：${String(result.stdout || '').trim().slice(0, 300)}`);
+    }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
 function main() {
   if (requestedVersion) {
     if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(requestedVersion)) {
@@ -122,17 +182,14 @@ function main() {
     console.log(`版本已更新为 ${requestedVersion}（请记得提交 package.json / package-lock.json）`);
   }
 
-  const signingLink = process.env.CSC_LINK || process.env.WIN_CSC_LINK || '';
-  const signingPassword = process.env.CSC_KEY_PASSWORD || process.env.WIN_CSC_KEY_PASSWORD || '';
-  const signingName = process.env.CSC_NAME || process.env.WIN_CSC_NAME || '';
-  const signed = Boolean((signingLink && signingPassword) || signingName);
+  const signing = resolveWindowsSigning();
   const requireSigning =
     flags.has('--require-signing') ||
     /^(?:1|true)$/i.test(String(process.env.AGENTSPLIT_REQUIRE_SIGNING || '').trim());
-  if (!signed) {
+  if (!signing.configured) {
     const message =
-      '未检测到代码签名证书（CSC_LINK / CSC_KEY_PASSWORD 或 CSC_NAME）。安装包将以未签名方式构建，Windows 可能提示未知发布者；' +
-      '如需签名，请配置 Base64 PFX 或证书路径与密码后重新构建。';
+      '未检测到代码签名证书（CSC_LINK / WIN_CSC_LINK 或 CSC_NAME / WIN_CSC_NAME）。安装包将以未签名方式构建，Windows 可能提示未知发布者；' +
+      '如需签名，请配置 PFX（Base64 或路径）+ 密码，或已安装到 Windows 证书库的证书名后重新构建。';
     if (requireSigning) {
       throw new Error(message);
     }
@@ -140,16 +197,38 @@ function main() {
   }
 
   if (flags.has('--build')) {
-    run(NPM, ['run', 'dist'], { env: { ...process.env, NODE_OPTIONS: '' } });
+    buildWindowsDist(signing);
   }
 
   const pkg = packageInfo();
   const artifacts = verifyArtifacts(pkg);
+  let signature = null;
+  if (signing.configured) {
+    if (process.platform === 'win32') {
+      signature = verifyWindowsSignature(artifacts.installer);
+      if (signature.status !== 'Valid') {
+        throw new Error(
+          `安装包代码签名校验失败：${signature.status || '未知状态'}${signature.subject ? `（${signature.subject}）` : ''}；` +
+          '请检查证书链是否受信任及签名配置。',
+        );
+      }
+    } else {
+      console.warn('警告：签名已配置，但当前平台无法校验 Windows 安装包签名；请在 Windows 上执行 --verify-only。');
+    }
+  }
   console.log(`发布产物校验通过：v${artifacts.version}`);
   console.log(`  安装包：${path.relative(ROOT, artifacts.installer)}`);
   console.log(`  Blockmap：${path.relative(ROOT, artifacts.blockmap)}`);
   console.log(`  更新清单：${path.relative(ROOT, artifacts.latest)}`);
-  console.log(`  签名状态：${signed ? '已配置签名证书' : '未配置签名证书（未签名）'}`);
+  console.log(
+    `  签名状态：${
+      signature
+        ? `已验证（${signature.status} · ${signature.subject}）`
+        : signing.configured
+          ? '已配置签名证书'
+          : '未配置签名证书（未签名）'
+    }`,
+  );
 
   if (flags.has('--publish')) {
     const tag = `v${artifacts.version}`;

@@ -2,7 +2,7 @@
 // remote-files, root-groups, schedules, secrets, session-recall, team-sync.
 // Keys are exact static UI strings; dynamic/interpolated strings are excluded.
 
-export default {
+const featureTranslations = {
   // adapters.js
   '清单': 'Manifest',
   '扩展': 'Extension',
@@ -741,3 +741,5 @@ export default {
   '自主目标与决策收件箱…': 'Autonomy goals and decision inbox…',
   '自主目标与决策收件箱': 'Autonomy goals and decision inbox',
 };
+
+export default featureTranslations;
