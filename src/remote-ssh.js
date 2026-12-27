@@ -1,4 +1,5 @@
-import { runCommandCapture } from './command-launch.js';
+import { spawn } from 'node:child_process';
+import { resolveCommandInvocation, runCommandCapture, terminateProcessTree } from './command-launch.js';
 
 export const MAX_REMOTE_OUTPUT_BYTES = 2 * 1024 * 1024;
 
@@ -95,4 +96,73 @@ export async function runRemote(remote, script, {
   maxBuffer = MAX_REMOTE_OUTPUT_BYTES,
 } = {}) {
   return runRemoteInvocation(remoteRunInvocation(remote, script, env), { env, input, timeout, maxBuffer });
+}
+
+/** Run a remote command and capture binary stdout (used by artifact fetch). */
+export function runRemoteBinary(remote, script, {
+  env,
+  timeout = 20000,
+  maxBytes = MAX_REMOTE_OUTPUT_BYTES,
+} = {}) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      const invocation = remoteRunInvocation(remote, script, env);
+      const resolved = resolveCommandInvocation(invocation.command, invocation.args, { env });
+      child = spawn(resolved.command, resolved.args, {
+        env: { ...env, GIT_TERMINAL_PROMPT: '0' },
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+        ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      resolve({ ok: false, code: null, stdout: Buffer.alloc(0), stderr: '', message: error?.message || String(error), timedOut: false, tooLarge: false, failureKind: 'exit' });
+      return;
+    }
+    const chunks = [];
+    let total = 0;
+    let stderr = '';
+    let timedOut = false;
+    let tooLarge = false;
+    let settled = false;
+    const finish = (code, message = '') => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const result = {
+        ok: !timedOut && !tooLarge && code === 0 && !message,
+        code: Number.isInteger(code) ? code : null,
+        stdout: Buffer.concat(chunks),
+        stderr,
+        message,
+        timedOut,
+        tooLarge,
+      };
+      result.failureKind = classifyRemoteFailure(result).kind;
+      resolve(result);
+    };
+    const killTree = () => terminateProcessTree(child, { platform: process.platform, env, processGroup: process.platform !== 'win32' });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree();
+      finish(null, `远程二进制命令超时（${timeout}ms）`);
+    }, timeout);
+    child.stdout?.on('data', (chunk) => {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+      total += buffer.length;
+      if (total > maxBytes) {
+        tooLarge = true;
+        killTree();
+        finish(null, `远程输出超过 ${maxBytes} 字节上限`);
+        return;
+      }
+      chunks.push(buffer);
+    });
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < 16000) stderr += String(chunk).slice(0, 16000 - stderr.length);
+    });
+    child.on('error', (error) => finish(null, error?.message || String(error)));
+    child.on('close', (code) => finish(code, ''));
+  });
 }

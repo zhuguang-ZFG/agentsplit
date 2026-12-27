@@ -187,6 +187,9 @@ export function setRemoteHealth(workspaceId, health = {}) {
     ...(Number.isFinite(Number(health.diskFreeBytes)) ? { diskFreeBytes: Number(health.diskFreeBytes) } : {}),
     ...(Number.isFinite(Number(health.diskTotalBytes)) ? { diskTotalBytes: Number(health.diskTotalBytes) } : {}),
     ...(Number.isFinite(Number(health.diskFreePct)) ? { diskFreePct: Number(health.diskFreePct) } : {}),
+    ...(health.capabilities && typeof health.capabilities === 'object' && !Array.isArray(health.capabilities)
+      ? { capabilities: Object.fromEntries(Object.entries(health.capabilities).slice(0, 40).map(([key, value]) => [cleanText(key, 40), cleanText(value, 240)])) }
+      : {}),
     ...(health.error ? { error: cleanText(health.error, 240) } : {}),
     ...(health.failureKind ? { failureKind: cleanText(health.failureKind, 32) } : {}),
   };

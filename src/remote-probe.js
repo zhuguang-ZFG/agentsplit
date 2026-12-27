@@ -2,13 +2,19 @@ import { createProtocolError } from './protocol.js';
 import { assertRemoteExecutable } from './remote-command.js';
 import { getRemoteHealth, isRemoteHealthFresh, setRemoteHealth } from './remote-node-runtime.js';
 import { runRemote } from './remote-ssh.js';
+import { emitProactiveEvent } from './proactive-events.js';
 
+const PROBE_TOOLS = [
+  'node', 'npm', 'python3', 'pip3', 'git', 'cmake', 'make', 'gcc', 'g++', 'clang',
+  'dotnet', 'java', 'go', 'rustc', 'cargo', 'kicad-cli', 'tar', 'rsync', 'curl', 'bash',
+];
 const PROBE_SCRIPT = `
 printf 'hostname=%s\\n' "$(hostname 2>/dev/null || uname -n 2>/dev/null || echo unknown)"
 printf 'kernel=%s\\n' "$(uname -sr 2>/dev/null)"
 printf 'cpus=%s\\n' "$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)"
 printf 'load=%s\\n' "$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)"
 printf 'disk=%s\\n' "$(df -Pk / 2>/dev/null | awk 'NR==2 {print $4, $2}')"
+for c in ${PROBE_TOOLS.join(' ')}; do p=$(command -v "$c" 2>/dev/null) && printf 'cap.%s=%s\\n' "$c" "$p"; done
 `;
 
 function parseProbeOutput(stdout) {
@@ -22,8 +28,13 @@ function parseProbeOutput(stdout) {
   const disk = fields.disk ? fields.disk.split(/\s+/).map(Number).filter(Number.isFinite) : [];
   const diskFreeKb = disk[0] || 0;
   const diskTotalKb = disk[1] || 0;
+  const capabilities = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (key.startsWith('cap.') && value) capabilities[key.slice(4)] = value.slice(0, 240);
+  }
   return {
     hostname: fields.hostname || '',
+    capabilities,
     kernel: fields.kernel || '',
     cpus: Number(fields.cpus) || null,
     load1: load.length > 0 ? load[0] : null,
@@ -62,6 +73,17 @@ export async function probeRemoteWorkspace(workspace, { env, timeout = 8000, for
     error: String(result.stderr || result.message || 'probe failed').trim().slice(0, 240),
     failureKind: result.failureKind || 'ssh',
   };
+  if (record) {
+    void emitProactiveEvent({
+      type: 'remote.node.unhealthy',
+      id: `node:${workspace.id}:${Math.floor(Date.now() / 300000)}`,
+      workspaceId: workspace.id,
+      role: workspace.role || '',
+      status: 'unhealthy',
+      command: '',
+      payload: { name: workspace.name, error: health.error, failureKind: health.failureKind, latencyMs },
+    });
+  }
   return record ? setRemoteHealth(workspace.id, health) : { ...health, checkedAt: Date.now(), stale: false };
 }
 

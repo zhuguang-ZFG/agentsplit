@@ -55,6 +55,10 @@ export function normalizeStep(input, index) {
     estimateUsd: Math.max(0, Number(input.estimateUsd) || 0),
     preferredAgent: String(input.preferredAgent || '').trim().slice(0, 100),
     branch: String(input.branch || '').trim().slice(0, 200),
+    remoteRole: String(input.remoteRole || input.remote_role || '').trim().slice(0, 40),
+    remoteWorkspaceId: String(input.remoteWorkspaceId || input.remote_workspace_id || '').trim().slice(0, 80),
+    remotePath: String(input.remotePath || input.remote_path || '').trim().slice(0, 1024),
+    remoteSource: ['auto', 'git', 'worktree'].includes(input.remoteSource) ? input.remoteSource : 'auto',
   };
 }
 

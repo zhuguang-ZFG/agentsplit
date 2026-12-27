@@ -13,6 +13,7 @@ import {
 } from './remote-node-runtime.js';
 import { prepareRemoteExecution } from './remote-command.js';
 import { classifyRemoteFailure } from './remote-ssh.js';
+import { emitProactiveEvent } from './proactive-events.js';
 
 export const MAX_JOB_OUTPUT_BYTES = 32 * 1024 * 1024;
 const MAX_LOG_CHUNK_BYTES = 65536;
@@ -388,6 +389,18 @@ export async function startRemoteJob({
           }
         }
         try { writeJobFile(files.meta, finalJob); } catch { /* best effort */ }
+        if (!finalJob.ok) {
+          void emitProactiveEvent({
+            type: 'remote.job.failed',
+            id: `job:${jobId}:${finalJob.status}`,
+            workspaceId: workspace.id,
+            role: workspace.role || '',
+            jobId,
+            status: finalJob.status,
+            command: finalJob.commandPreview || '',
+            payload: { exitCode: finalJob.exitCode, failureKind: finalJob.failureKind || 'exit', error: finalJob.error || '', durationMs: finalJob.durationMs },
+          });
+        }
         completeActivity({
           ok: finalJob.ok,
           exitCode: finalJob.exitCode,

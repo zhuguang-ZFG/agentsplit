@@ -16,6 +16,8 @@ import { runVerification, suggestVerifyCommands } from '../capabilities/verify.j
 import { integrateRun } from './integration.js';
 import { verifyRunStep } from './run-verification.js';
 import { createReplanFlow } from './replan-flow.js';
+import { diagnoseFailure, summarizeForPrompt } from '../capabilities/test-impact.js';
+import { recordVerificationExperience } from '../capabilities/experience.js';
 
 const DEFAULT_POLICY = {
   maxParallel: 2,
@@ -484,15 +486,16 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
   }
 
   const verifyStep = (runRecord, goal, stepDef, stepState) => verifyRunStep({
-    runRecord, goal, stepDef, stepState, bridge, verify, env, makeDecision, iso: () => iso(now),
+    runRecord, goal, stepDef, stepState, bridge, verify, env, makeDecision, iso: () => iso(now), configDir,
   });
 
-  async function handleStepFailure(runRecord, stepDef, stepState, reason) {
+  async function handleStepFailure(runRecord, stepDef, stepState, reason, diagnostics = '') {
     const effects = [{ kind: 'event', type: 'step-failed', text: `步骤「${stepState.title}」未通过：${compactText(reason, 200)}` }];
     if (stepState.attempts < runRecord.policy.maxAttempts && stepState.taskId) {
       try {
         await resetTaskToTodo(bridge, stepState.taskId);
         effects.push({ kind: 'step', stepId: stepState.id, patch: { status: 'pending' } });
+        if (diagnostics) effects.push({ kind: 'context', text: compactText(`上次失败诊断：${diagnostics}`, 800) });
         return { retrying: true, effects };
       } catch (err) {
         effects.push({ kind: 'event', type: 'retry-failed', text: `重置任务失败：${err.message}` });
@@ -626,10 +629,17 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
       return { kind: 'failure', failure };
     }
     const verification = await verifyStep(job.runSnapshot, job.goalSnapshot, job.stepDef, job.stepState);
+    if (verification.result && job.goalSnapshot?.projectPath) {
+      await recordVerificationExperience({ configDir, projectPath: job.goalSnapshot.projectPath, result: verification.result, commands: job.stepDef?.acceptance?.commands }).catch(() => {});
+    }
     if (verification.passed) return { kind: 'passed', verification };
     if (verification.effects) return { kind: 'effects', effects: verification.effects };
-    const reason = verification.result?.checks?.map((c) => `${c.command}(exit=${c.exitCode})`).join('; ') || '验证失败';
-    const failure = await handleStepFailure(job.runSnapshot, job.stepDef, job.stepState, reason);
+    const checks = verification.result?.checks || [];
+    const reason = checks.map((c) => `${c.command}(exit=${c.exitCode})`).join('; ') || verification.result?.error || '验证失败';
+    const output = checks.map((c) => `${c.command}\n${c.outputTail || ''}`).join('\n');
+    const diagnosis = job.goalSnapshot?.projectPath ? diagnoseFailure({ root: job.goalSnapshot.projectPath, output }) : null;
+    const diagnostics = diagnosis ? summarizeForPrompt(diagnosis) : '';
+    const failure = await handleStepFailure(job.runSnapshot, job.stepDef, job.stepState, diagnostics ? `${reason}; ${diagnostics}` : reason, diagnostics);
     return { kind: 'failure', failure };
   }
 

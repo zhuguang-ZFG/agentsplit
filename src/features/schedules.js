@@ -6,6 +6,8 @@ import { createTaskBoardBridge } from '../autonomy/task-board-bridge.js';
 import { checkProjectBudget } from '../project-budgets.js';
 import { appendAudit } from '../audit.js';
 import { listProjectGithubItems } from '../github.js';
+import { setProactiveEventSink } from '../proactive-events.js';
+import { remoteWorkerRun } from '../remote-worker.js';
 
 const services = new Map();
 
@@ -176,6 +178,14 @@ export async function start({ manager, configDir, env = process.env, defaultCwd,
       async checkBudget({ projectPath }) {
         return checkProjectBudget({ configDir, projectPath, env, log: logger });
       },
+      async remoteWorker({ workspaceId, role, name, command, cwd, remotePath, timeoutMs, queueTimeoutMs, sync, projectPath, ruleId, ruleName }) {
+        const result = await remoteWorkerRun({
+          configDir, env,
+          workspaceId, role, name, command, cwd, remotePath, timeoutMs, queueTimeoutMs,
+          ...(sync && projectPath ? { localPath: projectPath, source: 'auto', incremental: true } : {}),
+        });
+        return { ...result, ruleId, ruleName };
+      },
       async runScript({ projectPath, command, ruleId, ruleName }) {
         if (!manager?.spawn) throw createProtocolError('AUTOMATION_ACTION_UNAVAILABLE', '当前服务没有可用的终端管理器', 503);
         const pane = manager.spawn({
@@ -215,7 +225,9 @@ export async function start({ manager, configDir, env = process.env, defaultCwd,
     },
   });
   services.set(configDir, service);
+  setProactiveEventSink((event) => service.ingestEvent(event));
   return async () => {
+    setProactiveEventSink(null);
     if (services.get(configDir) === service) services.delete(configDir);
     await service.stop();
   };

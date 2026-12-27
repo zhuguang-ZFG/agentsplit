@@ -27,8 +27,16 @@ import {
   listRemoteJobs,
   startRemoteJob,
 } from '../remote-jobs.js';
-import { cleanLocalProjectPath, cleanSyncSource, syncRemoteWorkspace } from '../remote-sync.js';
+import { cleanLocalProjectPath, cleanSyncSource, fetchRemoteArtifact, syncRemoteWorkspace } from '../remote-sync.js';
 import { importRemoteNodes } from '../remote-node-import.js';
+import {
+  remoteWorkerCapabilities,
+  remoteWorkerRun,
+  remoteWorkerStatus,
+  remoteWorkerLogs,
+  remoteWorkerCancel,
+  remoteWorkerList,
+} from '../remote-worker.js';
 
 function requireConfigDir(configDir) {
   if (typeof configDir !== 'string' || !configDir.trim()) {
@@ -194,7 +202,8 @@ export const routes = [
       cleanLocalProjectPath(localPath);
       const queueTimeoutMs = cleanQueueTimeout(body?.queueTimeoutMs);
       const result = await syncRemoteWorkspace({
-        env, workspace, localPath, remotePath: body?.remotePath, source, queueTimeoutMs,
+        configDir, env, workspace, localPath, remotePath: body?.remotePath, source, queueTimeoutMs,
+        incremental: body?.incremental !== false,
       });
       setAudit(res, {
         target: `remote_sync:${workspace.id}`,
@@ -255,6 +264,59 @@ export const routes = [
         summary: `remote_import imported=${result.imported} updated=${result.updated} unchanged=${result.unchanged} skipped=${result.skipped.length}`,
       });
       return result;
+    },
+  },
+  {
+    method: 'POST', path: '/api/remote-fetch',
+    handler: async ({ body, configDir, env, res }) => {
+      const workspaces = await loadWorkspaces(configDir);
+      const selection = await selectRemoteWorkspace(workspaces, selectorFromBody(body), { env, autoProbe: true });
+      const workspace = selection.workspace;
+      const remotePath = body?.remotePath || workspace.remoteProjectPath || '';
+      if (!remotePath) throw createProtocolError('INVALID_ARGUMENTS', '缺少 remotePath 或工作区 remoteProjectPath', 400);
+      const localPath = body?.localPath || workspace.localProjectPath || '';
+      if (!localPath) throw createProtocolError('INVALID_ARGUMENTS', '缺少 localPath 或工作区 localProjectPath', 400);
+      const result = await fetchRemoteArtifact({
+        env, workspace, remotePath, localPath, queueTimeoutMs: cleanQueueTimeout(body?.queueTimeoutMs),
+      });
+      setAudit(res, {
+        target: `remote_fetch:${workspace.id}`,
+        summary: `remote_fetch ${workspaceLabel(workspace)} ok=${result.ok} ${result.fileCount} files ${result.bytes}B`,
+      });
+      return { ...result, selectedBy: selection.selectedBy };
+    },
+  },
+  {
+    method: 'POST', path: '/api/remote-worker',
+    handler: async ({ body, configDir, env, res }) => {
+      const action = String(body?.action || 'capabilities').trim().toLowerCase();
+      const selector = {
+        workspaceId: body?.workspaceId,
+        role: body?.role,
+        name: body?.name,
+      };
+      if (action === 'capabilities' || action === 'probe') {
+        return remoteWorkerCapabilities({ configDir, env, ...selector });
+      }
+      if (action === 'run' || action === 'start') {
+        const result = await remoteWorkerRun({
+          configDir, env, ...selector, command: body?.command, cwd: body?.cwd,
+          timeoutMs: body?.timeoutMs, queueTimeoutMs: body?.queueTimeoutMs,
+          localPath: body?.localPath, remotePath: body?.remotePath, source: body?.source,
+          incremental: body?.incremental,
+        });
+        setAudit(res, { target: `remote_worker:${result.jobId || 'none'}`, summary: `remote_worker run ok=${result.ok} job=${result.jobId || '-'}` });
+        return result;
+      }
+      if (action === 'status') return remoteWorkerStatus({ configDir, jobId: body?.jobId });
+      if (action === 'logs') return remoteWorkerLogs({ configDir, jobId: body?.jobId, stream: body?.stream, offset: body?.offset, limit: body?.limit });
+      if (action === 'cancel') {
+        const result = remoteWorkerCancel({ configDir, jobId: body?.jobId });
+        setAudit(res, { target: `remote_worker:${body?.jobId}`, summary: `remote_worker cancel status=${result.status}` });
+        return result;
+      }
+      if (action === 'list') return remoteWorkerList({ configDir, workspaceId: body?.workspaceId || '', limit: body?.limit });
+      throw createProtocolError('INVALID_ARGUMENTS', 'action 必须是 capabilities / run / status / logs / cancel / list', 400);
     },
   },
 ];

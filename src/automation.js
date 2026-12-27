@@ -97,16 +97,20 @@ export function describeEventSources({ taskWatch = false, fileWatch = false, prW
         ? '内置 fs.watch 监听规则引用的工程目录，忽略 node_modules/.git 等噪声目录'
         : '未启用文件监听；仅接受显式 ingestEvent',
     },
-    {
-      type: 'pr.updated',
-      label: 'PR 更新',
-      automatic: prWatch,
-      mode: prWatch ? 'poll' : 'explicit',
-      reason: prWatch
-        ? '内置轮询注入的 listPullRequests 回调'
-        : '未提供 listPullRequests 回调；仅接受显式 ingestEvent',
-    },
-  ];
+   {
+     type: 'pr.updated',
+     label: 'PR 更新',
+     automatic: prWatch,
+     mode: prWatch ? 'poll' : 'explicit',
+     reason: prWatch
+       ? '内置轮询注入的 listPullRequests 回调'
+       : '未提供 listPullRequests 回调；仅接受显式 ingestEvent',
+   },
+   { type: 'verify.failed', label: '验证失败', automatic: true, mode: 'hook', reason: '验证接口与自主运行步骤失败时由宿主注入' },
+   { type: 'remote.job.failed', label: '远程作业失败', automatic: true, mode: 'hook', reason: '后台远程作业失败、超时或取消时由宿主注入' },
+   { type: 'remote.node.unhealthy', label: '远程节点不可用', automatic: true, mode: 'hook', reason: '健康探测失败时由宿主注入（5 分钟去重）' },
+   { type: 'ci.failed', label: 'CI 失败', automatic: false, mode: 'explicit', reason: '由外部 webhook / 显式 ingestEvent 注入' },
+ ];
 }
 
 /**
@@ -358,10 +362,31 @@ export async function createAutomationService(options = {}) {
     });
   }
 
+  async function executeRemoteWorker(action, context) {
+    const remoteWorker = requireCallback('remoteWorker', action.type);
+    const projectPath = action.projectPath ? await assertRuntimeScope(action.projectPath, 'actions.projectPath') : '';
+    return remoteWorker({
+      workspaceId: action.workspaceId,
+      role: action.role,
+      name: action.name,
+      command: action.command,
+      cwd: action.cwd,
+      remotePath: action.remotePath,
+      timeoutMs: action.timeoutMs,
+      queueTimeoutMs: action.queueTimeoutMs,
+      sync: action.sync === true,
+      projectPath,
+      ruleId: context.ruleId,
+      ruleName: context.rule.name,
+      event: context.event,
+    });
+  }
+
   async function executeAction(action, context) {
     if (action.type === 'notify') return executeNotify(action, context);
     if (action.type === 'create_task') return executeCreateTask(action, context);
     if (action.type === 'dispatch_task') return executeDispatchTask(action, context);
+    if (action.type === 'remote_worker') return executeRemoteWorker(action, context);
     return executeRunScript(action, context);
   }
 
@@ -710,6 +735,10 @@ export async function createAutomationService(options = {}) {
         prNumber: event.prNumber,
         path: event.path,
         projectPath: event.projectPath,
+        workspaceId: event.workspaceId,
+        role: event.role,
+        jobId: event.jobId,
+        status: event.status,
       },
       matched: matched.length,
       results,

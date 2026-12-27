@@ -482,6 +482,7 @@ export const EXTRA_MCP_TOOLS = [
         remotePath: { type: 'string', maxLength: 4096, description: 'Absolute remote destination; defaults to workspace.remoteProjectPath or remote cwd/workdir.' },
         source: { type: 'string', enum: ['auto', 'git', 'worktree'], description: 'auto (default): git archive clean repo, tar worktree if dirty/non-git.' },
         queueTimeoutMs: { type: 'integer', minimum: 0, maximum: 600000, description: 'Concurrency queue wait (default 30000).' },
+        incremental: { type: 'boolean', description: 'Use the per-workspace sync cache to send only changed/deleted files (default true).' },
       },
       additionalProperties: false,
     },
@@ -494,6 +495,7 @@ export const EXTRA_MCP_TOOLS = [
         ...(args.remotePath ? { remotePath: str(args.remotePath, 4096) } : {}),
         ...(args.source ? { source: args.source } : {}),
         ...(args.queueTimeoutMs !== undefined ? { queueTimeoutMs: args.queueTimeoutMs } : {}),
+        ...(args.incremental !== undefined ? { incremental: args.incremental === true } : {}),
       };
       const queueWaitMs = args.queueTimeoutMs !== undefined ? Number(args.queueTimeoutMs) : 30000;
       const queueBudget = Number.isInteger(queueWaitMs) && queueWaitMs >= 0 ? Math.min(600000, queueWaitMs) : 30000;
@@ -517,5 +519,238 @@ export const EXTRA_MCP_TOOLS = [
       body: { filePath: requireStr(args.filePath, 'filePath', 2048), ...(args.sshConfigPath ? { sshConfigPath: str(args.sshConfigPath, 2048) } : {}) },
       timeoutMs: 120000,
     }),
+  },
+  {
+    name: 'code_intelligence',
+    description: 'Local code intelligence: action=summary (default) returns index stats; outline(file), symbols(query,kind?), references(symbol), impact(file|symbol,depth?), search(q), test_impact(changedFiles?) selects related tests, diagnose(output,changedFiles?) parses stack locations and builds a bounded repair plan. Read-only; findings are lexical/AST-lite and should be verified with source.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['summary', 'outline', 'symbols', 'references', 'impact', 'search', 'test_impact', 'diagnose'], description: 'Default summary.' },
+        path: { type: 'string', description: 'Absolute project directory.' },
+        file: { type: 'string', description: 'Project-relative file for outline/impact.' },
+        query: { type: 'string', description: 'Symbol/code search terms.' },
+        symbol: { type: 'string', description: 'Symbol name for references/impact.' },
+        kind: { type: 'string', maxLength: 40, description: 'Optional symbol kind filter.' },
+        depth: { type: 'integer', minimum: 0, maximum: 5, description: 'Impact depth (default 2).' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Max results.' },
+        changedFiles: { type: 'array', items: { type: 'string' }, maxItems: 300, description: 'Changed files for test_impact/diagnose (omitted = git diff/status).' },
+        output: { type: 'string', maxLength: 100000, description: 'Verification/test failure output for diagnose.' },
+        maxAttempts: { type: 'integer', minimum: 1, maximum: 5, description: 'Repair loop attempt bound.' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const action = str(args.action, 30) || 'summary';
+      const path = str(args.path, 4096);
+      if (action === 'outline') return api('GET', '/api/code-index/outline', { query: { path, file: str(args.file, 4096) } });
+      if (action === 'symbols') return api('GET', '/api/code-index/symbols', { query: { path, query: str(args.query, 200), kind: str(args.kind, 40), limit: args.limit } });
+      if (action === 'references') return api('GET', '/api/code-index/references', { query: { path, symbol: str(args.symbol, 200), limit: args.limit } });
+      if (action === 'impact') return api('GET', '/api/code-index/impact', { query: { path, file: str(args.file, 4096), symbol: str(args.symbol, 200), depth: args.depth } });
+      if (action === 'search') return api('GET', '/api/code-index/search', { query: { path, q: str(args.query || args.q, 500), limit: args.limit } });
+      if (action === 'test_impact') return api('POST', '/api/test-impact', { body: { path, changedFiles: args.changedFiles, maxTests: args.limit } });
+      if (action === 'diagnose') return api('POST', '/api/diagnose-failure', { body: { path, output: String(args.output || '').slice(0, 100000), changedFiles: args.changedFiles, maxAttempts: args.maxAttempts }, timeoutMs: 60000 });
+      if (action === 'summary') return api('GET', '/api/code-index/summary', { query: { path } });
+      throw toolError('action 必须是 summary / outline / symbols / references / impact / search / test_impact / diagnose');
+    },
+  },
+  {
+    name: 'reflect',
+    description: 'Save a concise lesson/decision/pitfall/command into project memory (secret-filtered, deduplicated). Use after solving a non-trivial problem or before ending a task so future agents benefit; automatic verification outcomes are also recorded.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectPath: { type: 'string', description: 'Absolute project path.' },
+        text: { type: 'string', minLength: 1, maxLength: 1800 },
+        kind: { type: 'string', enum: ['convention', 'pitfall', 'command', 'decision', 'failed-attempt', 'fact'] },
+        confidence: { type: 'number', minimum: 0, maximum: 1 },
+        ttlMs: { type: 'integer', minimum: 0, description: 'Optional expiry (0 = none).' },
+      },
+      required: ['projectPath', 'text'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => api('POST', '/api/experience', {
+      body: { projectPath: requireStr(args.projectPath, 'projectPath', 2048), text: str(args.text, 1800), kind: args.kind || 'fact', confidence: args.confidence, ttlMs: args.ttlMs },
+    }),
+  },
+  {
+    name: 'agent_collab',
+    description: 'Structured agent-to-agent collaboration mailbox with handoff artifacts: action=send (default) posts {to, from?, kind, goal, summary, files?, acceptance?, artifacts?, blockers?, replyTo?}; inbox lists messages; ack marks one read; clear removes acked messages.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['send', 'inbox', 'ack', 'clear'], description: 'Default send.' },
+        id: { type: 'string', maxLength: 80, description: 'Message id for ack.' },
+        to: { type: 'string', maxLength: 120, description: 'Recipient agent/pane name.' },
+        from: { type: 'string', maxLength: 120 },
+        kind: { type: 'string', enum: ['handoff', 'question', 'answer', 'result', 'blocker', 'cancel', 'note'] },
+        goal: { type: 'string', maxLength: 600 },
+        summary: { type: 'string', maxLength: 3000 },
+        files: { type: 'array', items: { type: 'string', maxLength: 400 }, maxItems: 80 },
+        acceptance: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 20 },
+        artifacts: { type: 'array', items: { type: 'object' }, maxItems: 20 },
+        blockers: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 20 },
+        replyTo: { type: 'string', maxLength: 80 },
+        status: { type: 'string', maxLength: 20 },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const action = str(args.action, 20) || 'send';
+      if (action === 'send') {
+        return api('POST', '/api/agent-collab/messages', {
+          body: {
+            to: str(args.to, 120), from: str(args.from, 120) || undefined, kind: args.kind,
+            goal: str(args.goal, 600), summary: str(args.summary, 3000), files: args.files,
+            acceptance: args.acceptance, artifacts: args.artifacts, blockers: args.blockers,
+            replyTo: args.replyTo,
+          },
+        });
+      }
+      if (action === 'inbox') {
+        return api('GET', '/api/agent-collab/messages', { query: { to: str(args.to, 120), status: str(args.status, 20), limit: args.limit } });
+      }
+      if (action === 'ack') {
+        const id = requireStr(args.id, 'id', 80);
+        return api('POST', `/api/agent-collab/messages/${encodeURIComponent(id)}/ack`, { body: {} });
+      }
+      if (action === 'clear') return api('DELETE', '/api/agent-collab/messages', { query: { to: str(args.to, 120) } });
+      throw toolError('action 必须是 send / inbox / ack / clear');
+    },
+  },
+  {
+    name: 'agent_metrics',
+    description: 'Observability/eval metrics from audit, delegation archive, and remote jobs: action=metrics (default) returns success rates, durations, top failures; snapshot(name) saves metrics; list_snapshots lists; compare(a,b) returns deltas for A/B evaluation.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['metrics', 'snapshot', 'list_snapshots', 'compare'], description: 'Default metrics.' },
+        path: { type: 'string', description: 'Absolute project path.' },
+        name: { type: 'string', maxLength: 120, description: 'Snapshot name.' },
+        limit: { type: 'integer', minimum: 1, maximum: 1000 },
+        a: { type: 'string', maxLength: 80, description: 'Base snapshot id for compare.' },
+        b: { type: 'string', maxLength: 80, description: 'Target snapshot id for compare.' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const action = str(args.action, 20) || 'metrics';
+      const path = str(args.path, 4096);
+      if (action === 'snapshot') return api('POST', '/api/agent-metrics/snapshots', { body: { path, name: str(args.name, 120), pretty: args.pretty === true } });
+      if (action === 'list_snapshots') return api('GET', '/api/agent-metrics/snapshots', { query: { limit: args.limit } });
+      if (action === 'compare') return api('GET', '/api/agent-metrics/compare', { query: { a: str(args.a, 80), b: str(args.b, 80) } });
+      return api('GET', '/api/agent-metrics', { query: { path, limit: args.limit } });
+    },
+  },
+  {
+    name: 'model_route',
+    description: 'Adaptive model routing: action=route (default) chooses a model from role policy + historical outcome scores (escalate/difficulty/excludeModels supported); action=outcome records {model, ok, role, taskType, durationMs, escalated}; action=status reads policy.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['route', 'outcome', 'status'], description: 'Default route.' },
+        role: { type: 'string', enum: ['planner', 'executor', 'reviewer', 'summarizer'] },
+        adapterId: { type: 'string', maxLength: 80 },
+        executorModel: { type: 'string', maxLength: 200 },
+        taskType: { type: 'string', maxLength: 80 },
+        escalate: { type: 'boolean' },
+        difficulty: { type: 'string', enum: ['auto', 'low', 'medium', 'high'] },
+        excludeModels: { type: 'array', items: { type: 'string', maxLength: 200 }, maxItems: 20 },
+        model: { type: 'string', maxLength: 200, description: 'Model id for outcome.' },
+        ok: { type: 'boolean', description: 'Outcome success.' },
+        durationMs: { type: 'integer', minimum: 0 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const action = str(args.action, 20) || 'route';
+      if (action === 'status') return api('GET', '/api/adapters/model-policy');
+      if (action === 'outcome') {
+        return api('POST', '/api/model-outcome', { body: { model: str(args.model, 200), role: str(args.role, 40) || 'executor', taskType: str(args.taskType, 80) || 'general', ok: args.ok === true, durationMs: args.durationMs, escalated: args.escalate === true } });
+      }
+      if (action !== 'route') throw toolError('action 必须是 route / outcome / status');
+      return api('POST', '/api/model-route', { body: { role: str(args.role, 40) || 'executor', adapterId: str(args.adapterId, 80) || null, executorModel: str(args.executorModel, 200), taskType: str(args.taskType, 80) || 'general', escalate: args.escalate === true, difficulty: str(args.difficulty, 20) || 'auto', excludeModels: args.excludeModels || [] }, timeoutMs: 60000 });
+    },
+  },
+  {
+    name: 'remote_worker',
+    description: 'Structured headless remote worker protocol: action=capabilities probes toolchains (node/python/git/cmake/gcc/dotnet/kicad-cli…); action=run starts a background worker job (optionally syncs localPath to remotePath first); status/logs/cancel delegate to remote_job; list lists jobs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['capabilities', 'run', 'status', 'logs', 'cancel', 'list'], description: 'Default capabilities.' },
+        workspaceId: { type: 'string', maxLength: 200 },
+        role: { type: 'string', maxLength: 40 },
+        name: { type: 'string', maxLength: 80 },
+        command: { type: 'string', maxLength: 20000 },
+        cwd: { type: 'string', maxLength: 4096 },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 3600000 },
+        queueTimeoutMs: { type: 'integer', minimum: 0, maximum: 600000 },
+        localPath: { type: 'string', maxLength: 2048 },
+        remotePath: { type: 'string', maxLength: 4096 },
+        source: { type: 'string', enum: ['auto', 'git', 'worktree'] },
+        incremental: { type: 'boolean' },
+        jobId: { type: 'string', maxLength: 80 },
+        stream: { type: 'string', enum: ['both', 'stdout', 'stderr'] },
+        offset: { type: 'integer', minimum: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 65536 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const action = str(args.action, 20) || 'capabilities';
+      const body = {
+        action,
+        workspaceId: str(args.workspaceId, 200) || undefined,
+        role: str(args.role, 40) || undefined,
+        name: str(args.name, 80) || undefined,
+        command: args.command ? str(args.command, 20000) : undefined,
+        cwd: str(args.cwd, 4096) || undefined,
+        timeoutMs: args.timeoutMs,
+        queueTimeoutMs: args.queueTimeoutMs,
+        localPath: str(args.localPath, 2048) || undefined,
+        remotePath: str(args.remotePath, 4096) || undefined,
+        source: args.source,
+        incremental: args.incremental,
+        jobId: str(args.jobId, 80) || undefined,
+        stream: args.stream,
+        offset: args.offset,
+        limit: args.limit,
+      };
+      const queueWait = Number.isInteger(Number(args.queueTimeoutMs)) && Number(args.queueTimeoutMs) >= 0 ? Number(args.queueTimeoutMs) : 30000;
+      const timeoutMs = action === 'capabilities' ? 60000 : action === 'run' ? Math.min(1200000, queueWait + 300000) : 30000;
+      return api('POST', '/api/remote-worker', { body, timeoutMs });
+    },
+  },
+  {
+    name: 'remote_fetch',
+    description: 'Pull a remote artifact directory back into a local directory via tar over SSH/Docker with archive path validation. Select workspaceId/role/name; remotePath defaults to workspace.remoteProjectPath and localPath to workspace.localProjectPath.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspaceId: { type: 'string', maxLength: 200 },
+        role: { type: 'string', maxLength: 40 },
+        name: { type: 'string', maxLength: 80 },
+        remotePath: { type: 'string', maxLength: 4096 },
+        localPath: { type: 'string', maxLength: 2048 },
+        queueTimeoutMs: { type: 'integer', minimum: 0, maximum: 600000 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const queueWait = Number.isInteger(Number(args.queueTimeoutMs)) && Number(args.queueTimeoutMs) >= 0 ? Number(args.queueTimeoutMs) : 30000;
+      return api('POST', '/api/remote-fetch', {
+        body: {
+          ...(str(args.workspaceId, 200) ? { workspaceId: str(args.workspaceId, 200) } : {}),
+          ...(str(args.role, 40) ? { role: str(args.role, 40) } : {}),
+          ...(str(args.name, 80) ? { name: str(args.name, 80) } : {}),
+          ...(args.remotePath ? { remotePath: str(args.remotePath, 4096) } : {}),
+          ...(args.localPath ? { localPath: str(args.localPath, 2048) } : {}),
+          ...(args.queueTimeoutMs !== undefined ? { queueTimeoutMs: args.queueTimeoutMs } : {}),
+        },
+        timeoutMs: queueWait + 300000,
+      });
+    },
   },
 ];

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { assertCommandAllowed } from './capabilities/command-policy.js';
 import { createProtocolError } from './protocol.js';
 import { remoteRunInvocation, shellQuote } from './remote-ssh.js';
 
@@ -105,6 +106,7 @@ export function describeRemoteWorkspace(workspace) {
 /** Prepare a validated command invocation for an SSH or Linux Docker workspace. */
 export function prepareRemoteExecution(workspace, { command, cwd, env }) {
   assertRemoteExecutable(workspace);
+  assertCommandAllowed(command, { allowDangerous: env?.AGENTSPLIT_ALLOW_DANGEROUS_COMMANDS === '1' });
   const remote = workspace.remote;
   if (remote.kind === 'docker') {
     const effectiveCwd = cwd || remote.workdir || '';

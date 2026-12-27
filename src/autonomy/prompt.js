@@ -18,8 +18,11 @@ export function buildStepPrompt(goal, step, runId, runRecord = null) {
     .slice(-5)
     .map((note) => compactText(note?.text || '', 160))
     .filter(Boolean);
+  const remoteNote = step.remoteRole || step.remoteWorkspaceId
+    ? `远程验收节点：${step.remoteWorkspaceId || `role=${step.remoteRole}`}${step.remotePath ? `，远端目录 ${step.remotePath}` : ''}。`
+    : '';
   const handoff = [
-    `目标：${goal.title}。当前步骤：${step.title}。要求：${step.spec}。修改范围：${scope}。验收标准：${checks}。`,
+    `目标：${goal.title}。当前步骤：${step.title}。要求：${step.spec}。修改范围：${scope}。验收标准：${checks}。${remoteNote}`,
     goal.brief ? `目标说明：${compactText(goal.brief, 300)}。` : '',
     forbidden.length ? `禁止修改：${forbidden.join('、')}。` : '',
     protectedBranches.length ? `保护分支（禁止直接修改）：${protectedBranches.join('、')}。` : '',

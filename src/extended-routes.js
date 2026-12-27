@@ -4,6 +4,8 @@ import { applyUnifiedPatch } from './capabilities/apply-patch.js';
 import { runVerification, suggestVerifyCommands } from './capabilities/verify.js';
 import { getDiagnostics, afterWrite } from './capabilities/diagnostics.js';
 import { rememberMemory, recallMemory, listMemoryEntries, deleteMemory } from './capabilities/memory-store.js';
+import { recordVerificationExperience } from './capabilities/experience.js';
+import { emitProactiveEvent } from './proactive-events.js';
 import {
   searchKnowledge, readKnowledgeDocument,
   createKnowledgeDocument, updateKnowledgeDocument, deleteKnowledgeDocument,
@@ -33,10 +35,22 @@ export function buildExtendedRoutes() {
         providers: Object.fromEntries(LLM_PLANNER_PROVIDERS.map((name) => [name, all[name] || { available: false }])),
       };
     } },
-    { method: 'POST', path: '/api/verify', handler: async ({ body, defaultCwd }) => {
+    { method: 'POST', path: '/api/verify', handler: async ({ body, defaultCwd, configDir }) => {
       const cwd = resolveWorkingDirectory(body.path || body.cwd, defaultCwd);
       const commands = Array.isArray(body.commands) && body.commands.length ? body.commands : await suggestVerifyCommands(cwd);
-      return runVerification({ cwd, commands, timeoutMs: body.timeoutMs });
+      const result = await runVerification({ cwd, commands, timeoutMs: body.timeoutMs });
+      if (configDir && body?.experience !== false) {
+        await recordVerificationExperience({ configDir, projectPath: cwd, result, commands }).catch(() => {});
+      }
+      if (!result.ok) {
+        const failed = (result.checks || []).find((item) => !item.ok);
+        void emitProactiveEvent({
+          type: 'verify.failed', id: `verify:${cwd}:${Date.now()}:${failed?.command || ''}`.slice(0, 200),
+          projectPath: cwd, command: failed?.command || '', status: 'failed',
+          payload: { exitCode: failed?.exitCode ?? null, durationMs: result.durationMs, outputTail: String(failed?.outputTail || '').slice(-1200) },
+        });
+      }
+      return result;
     } },
     { method: 'POST', path: '/api/apply-patch', handler: async ({ body, defaultCwd, env }) => {
       const root = resolveWorkingDirectory(body.path, defaultCwd);

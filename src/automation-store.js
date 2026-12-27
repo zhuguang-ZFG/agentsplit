@@ -11,8 +11,11 @@ export const AUTOMATION_DEFAULT_RUN_LIMIT = 500;
 export const AUTOMATION_DEFAULT_DELIVERY_LIMIT = 2000;
 export const AUTOMATION_MAX_ACTIONS = 10;
 export const AUTOMATION_CRON_MAX_DAYS = 1465;
-export const EVENT_TYPES = Object.freeze(['task.completed', 'pr.updated', 'project.file.changed']);
-export const ACTION_TYPES = Object.freeze(['create_task', 'dispatch_task', 'run_script', 'notify']);
+export const EVENT_TYPES = Object.freeze([
+  'task.completed', 'pr.updated', 'project.file.changed',
+  'verify.failed', 'remote.job.failed', 'remote.node.unhealthy', 'ci.failed',
+]);
+export const ACTION_TYPES = Object.freeze(['create_task', 'dispatch_task', 'run_script', 'notify', 'remote_worker']);
 export const CRON_TIMEZONE = 'utc';
 
 const CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
@@ -264,6 +267,9 @@ function normalizeFilters(raw) {
     if (!Number.isInteger(number) || number <= 0) throw invalid('trigger.filters.prNumber 必须是正整数', 'AUTOMATION_INVALID_EVENT');
     filters.prNumber = number;
   }
+  if (raw.workspaceId !== undefined && raw.workspaceId !== '') filters.workspaceId = singleLine(raw.workspaceId, 200, 'trigger.filters.workspaceId');
+  if (raw.role !== undefined && raw.role !== '') filters.role = singleLine(raw.role, 40, 'trigger.filters.role');
+  if (raw.jobId !== undefined && raw.jobId !== '') filters.jobId = singleLine(raw.jobId, 80, 'trigger.filters.jobId');
   return Object.keys(filters).length ? filters : null;
 }
 
@@ -318,6 +324,31 @@ function normalizeAction(raw, index) {
     const prompt = singleLine(raw.prompt, 6000, `${label}.prompt`, 'AUTOMATION_INVALID_ACTION');
     return { type, taskId, prompt };
   }
+  if (type === 'remote_worker') {
+    const command = optionalText(raw.command, 20000, `${label}.command`, 'AUTOMATION_INVALID_ACTION');
+    if (!command.trim()) throw invalid(`${label}.command 不能为空`, 'AUTOMATION_INVALID_ACTION');
+    const workspaceId = optionalText(raw.workspaceId, 200, `${label}.workspaceId`, 'AUTOMATION_INVALID_ACTION');
+    const role = optionalText(raw.role, 40, `${label}.role`, 'AUTOMATION_INVALID_ACTION');
+    const name = optionalText(raw.name, 80, `${label}.name`, 'AUTOMATION_INVALID_ACTION');
+    if (!workspaceId && !role && !name) throw invalid(`${label} 需要 workspaceId、role 或 name`, 'AUTOMATION_INVALID_ACTION');
+    const projectPath = raw.projectPath ? requireAbsolutePath(raw.projectPath, `${label}.projectPath`) : '';
+    const remotePath = raw.remotePath ? String(raw.remotePath).trim().slice(0, 1024) : '';
+    if (remotePath && !remotePath.startsWith('/')) throw invalid(`${label}.remotePath 必须是远端绝对路径`, 'AUTOMATION_INVALID_ACTION');
+    const cwd = raw.cwd ? String(raw.cwd).trim().slice(0, 4096) : '';
+    if (cwd && !cwd.startsWith('/')) throw invalid(`${label}.cwd 必须是远端绝对路径`, 'AUTOMATION_INVALID_ACTION');
+    const timeoutMs = raw.timeoutMs === undefined ? 600000 : Number(raw.timeoutMs);
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 3600000) {
+      throw invalid(`${label}.timeoutMs 必须在 1000–3600000 之间`, 'AUTOMATION_INVALID_ACTION', { timeoutMs });
+    }
+    const queueTimeoutMs = raw.queueTimeoutMs === undefined ? 30000 : Number(raw.queueTimeoutMs);
+    if (!Number.isInteger(queueTimeoutMs) || queueTimeoutMs < 0 || queueTimeoutMs > 600000) {
+      throw invalid(`${label}.queueTimeoutMs 必须在 0–600000 之间`, 'AUTOMATION_INVALID_ACTION', { queueTimeoutMs });
+    }
+    return {
+      type, command, workspaceId, role, name, projectPath, remotePath, cwd, timeoutMs, queueTimeoutMs,
+      sync: raw.sync === true,
+    };
+  }
   const projectPath = requireAbsolutePath(raw.projectPath, `${label}.projectPath`);
   const script = singleLine(raw.script, 100, `${label}.script`, 'AUTOMATION_INVALID_ACTION');
   if (!SCRIPT_NAME_RE.test(script)) throw invalid(`${label}.script 名称不合法`, 'AUTOMATION_INVALID_ACTION', { script });
@@ -370,6 +401,14 @@ export function normalizeEvent(raw) {
     if (serialized && serialized.length > 16384) throw invalid('event.payload 不能超过 16 KB', 'AUTOMATION_INVALID_EVENT');
     event.payload = raw.payload;
   }
+  if (['verify.failed', 'remote.job.failed', 'remote.node.unhealthy', 'ci.failed'].includes(type)) {
+    for (const key of ['workspaceId', 'role', 'jobId', 'status', 'command', 'repo', 'sha']) {
+      if (raw[key] !== undefined && raw[key] !== '') event[key] = singleLine(raw[key], key === 'command' ? 500 : 200, `event.${key}`, 'AUTOMATION_INVALID_EVENT');
+    }
+    if (raw.path !== undefined && raw.path !== '') event.path = normalizeRelativePath(raw.path, 'event.path');
+    if (type === 'verify.failed' && !event.projectPath) throw invalid('verify.failed 事件需要 projectPath', 'AUTOMATION_INVALID_EVENT');
+    return event;
+  }
   if (type === 'task.completed') {
     event.taskId = singleLine(raw.taskId, 100, 'event.taskId', 'AUTOMATION_INVALID_EVENT');
     if (raw.finishedAt !== undefined && raw.finishedAt !== '') {
@@ -412,7 +451,8 @@ export function eventKey(event) {
   if (event.id) raw = `id:${event.id}`;
   else if (event.type === 'task.completed') raw = `task:${event.taskId}:${event.finishedAt || ''}`;
   else if (event.type === 'pr.updated') raw = `pr:${event.projectPath || event.repo}:${event.prNumber}:${event.headSha || event.updatedAt || ''}`;
-  else raw = `file:${event.projectPath}:${event.path}:${event.hash || event.mtimeMs || ''}`;
+  else if (event.type === 'project.file.changed') raw = `file:${event.projectPath}:${event.path}:${event.hash || event.mtimeMs || ''}`;
+  else raw = `${event.type}:${event.projectPath || ''}:${event.workspaceId || ''}:${event.role || ''}:${event.jobId || ''}:${event.status || ''}:${event.path || ''}`;
   if (raw.length <= 512) return raw;
   return `h:${crypto.createHash('sha256').update(raw).digest('hex')}`;
 }
@@ -428,6 +468,9 @@ export function eventMatchesRule(rule, event) {
   }
   if (filters.taskId && filters.taskId !== event.taskId) return false;
   if (filters.prNumber && filters.prNumber !== event.prNumber) return false;
+  if (filters.workspaceId && filters.workspaceId !== event.workspaceId) return false;
+  if (filters.role && filters.role !== event.role) return false;
+  if (filters.jobId && filters.jobId !== event.jobId) return false;
   return true;
 }
 
