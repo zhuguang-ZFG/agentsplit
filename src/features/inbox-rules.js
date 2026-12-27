@@ -63,9 +63,13 @@ async function createInboxService({ configDir, broadcast, webhookNotifier, logge
     version: 1,
     defaults: () => ({ rules: [], history: [] }),
     validate(data) {
+      if (!data || typeof data !== 'object' || Array.isArray(data) ||
+          !Array.isArray(data.rules) || !Array.isArray(data.history)) {
+        throw Object.assign(new Error('收件箱规则文件结构不合法'), { code: 'STORE_CORRUPT' });
+      }
       return {
-        rules: Array.isArray(data?.rules) ? data.rules.filter((item) => item && typeof item.id === 'string').slice(-RULES_LIMIT) : [],
-        history: Array.isArray(data?.history) ? data.history.filter((item) => item && typeof item.id === 'string').slice(0, HISTORY_LIMIT) : [],
+        rules: data.rules.filter((item) => item && typeof item.id === 'string').slice(-RULES_LIMIT),
+        history: data.history.filter((item) => item && typeof item.id === 'string').slice(0, HISTORY_LIMIT),
       };
     },
   });

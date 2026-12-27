@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   appendDelegation,
   clearDelegations,
+  DELEGATION_ARCHIVE_VERSION,
   handleDelegationArchive,
   listDelegations,
   MAX_DELEGATION_OUTPUT,
@@ -146,6 +147,43 @@ test('delegation archive survives reload, quarantines corrupt files and serializ
     const recovered = await listDelegations(file, '/repo', { log: { warn() {} } });
     assert.deepEqual(recovered.records, []);
     assert.equal(fs.readdirSync(root).some((name) => name.startsWith('delegation-archive.json.corrupt-')), true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('refuses future-version and oversized archives without quarantining or overwriting them', async () => {
+  const root = makeDir();
+  const file = path.join(root, 'delegation-archive.json');
+  try {
+    const request = makeHandler(root);
+    const future = `${JSON.stringify({ version: DELEGATION_ARCHIVE_VERSION + 1, revision: 5, projects: {} })}\n`;
+    fs.writeFileSync(file, future);
+    for (const [requestPath, method, body] of [
+      ['/api/delegation-archive?projectPath=/repo', 'GET'],
+      ['/api/delegation-archive', 'POST', { projectPath: '/repo', record: record({ prompt: 'future write' }) }],
+    ]) {
+      const response = await request(requestPath, method, body);
+      assert.equal(response.status, 409);
+      assert.equal(response.data.code, 'STORE_VERSION_AHEAD');
+      assert.match(response.data.error, /拒绝覆盖/);
+      assert.equal(fs.readFileSync(file, 'utf8'), future);
+    }
+    assert.equal(fs.readdirSync(root).some((name) => name.startsWith('delegation-archive.json.corrupt-')), false);
+
+    fs.writeFileSync(file, '{');
+    fs.truncateSync(file, 32 * 1024 * 1024 + 1);
+    const oversizedSize = fs.statSync(file).size;
+    for (const [requestPath, method, body] of [
+      ['/api/delegation-archive?projectPath=/repo', 'GET'],
+      ['/api/delegation-archive', 'POST', { projectPath: '/repo', record: record({ prompt: 'oversized write' }) }],
+    ]) {
+      const response = await request(requestPath, method, body);
+      assert.equal(response.status, 413);
+      assert.equal(response.data.code, 'STORE_TOO_LARGE');
+      assert.equal(fs.statSync(file).size, oversizedSize);
+    }
+    assert.equal(fs.readdirSync(root).some((name) => name.startsWith('delegation-archive.json.corrupt-')), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

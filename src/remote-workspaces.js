@@ -96,13 +96,25 @@ function workspaceStore(file, { log } = {}) {
 }
 
 function isRecoverableCorruption(error) {
-  return error?.code === 'STORE_CORRUPT' || error?.code === 'STORE_VERSION_AHEAD' || error?.code === 'STORE_TOO_LARGE';
+  return error?.code === 'STORE_CORRUPT';
+}
+
+function storeRefusal(error) {
+  if (error?.code === 'STORE_VERSION_AHEAD') {
+    return httpError(409, `远程工作区文件来自较新版本，当前版本拒绝覆盖：${error.message}`, error.code);
+  }
+  if (error?.code === 'STORE_TOO_LARGE') {
+    return httpError(413, `远程工作区文件超过大小上限，当前版本拒绝覆盖：${error.message}`, error.code);
+  }
+  return null;
 }
 
 async function readData(file, { log } = {}) {
   try {
     return await workspaceStore(file, { log }).read();
   } catch (error) {
+    const refusal = storeRefusal(error);
+    if (refusal) throw refusal;
     if (isRecoverableCorruption(error)) {
       await quarantine(file, log, error);
       return emptyData();
@@ -118,6 +130,8 @@ async function mutateData(file, { log } = {}, task) {
   try {
     return await store.update(task);
   } catch (error) {
+    const refusal = storeRefusal(error);
+    if (refusal) throw refusal;
     if (isRecoverableCorruption(error)) {
       await quarantine(file, log, error);
       return store.update(task);

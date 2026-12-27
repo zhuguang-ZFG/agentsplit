@@ -456,3 +456,44 @@ test('upserts one round by id and evicts the oldest rounds across projects', asy
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('refuses future-version and oversized archives without quarantining or overwriting them', async () => {
+  const root = tempRoot('refusal');
+  const configDir = path.join(root, 'config');
+  const projectPath = path.join(root, 'project');
+  const filePath = path.join(configDir, ARCHIVE_FILE);
+  try {
+    fs.mkdirSync(configDir, { recursive: true });
+    const request = makeRequest({ configDir });
+
+    const future = `${JSON.stringify({ version: COMPARISON_ARCHIVE_VERSION + 1, revision: 5, projects: {} })}\n`;
+    fs.writeFileSync(filePath, future);
+    for (const [method, body] of [
+      ['GET'],
+      ['PUT', { projectPath, revision: 5, records: [record('future write', 1000)] }],
+    ]) {
+      const response = await request(archiveUrl(projectPath), method, body);
+      assert.equal(response.status, 409);
+      assert.equal(response.data.code, 'STORE_VERSION_AHEAD');
+      assert.match(response.data.error, /拒绝覆盖/);
+      assert.equal(fs.readFileSync(filePath, 'utf8'), future);
+    }
+    assert.equal(fs.readdirSync(configDir).some((name) => name.startsWith(`${ARCHIVE_FILE}.corrupt-`)), false);
+
+    fs.writeFileSync(filePath, '{');
+    fs.truncateSync(filePath, 32 * 1024 * 1024 + 1);
+    const oversizedSize = fs.statSync(filePath).size;
+    for (const [method, body] of [
+      ['GET'],
+      ['PUT', { projectPath, records: [record('oversized write', 1000)] }],
+    ]) {
+      const response = await request(archiveUrl(projectPath), method, body);
+      assert.equal(response.status, 413);
+      assert.equal(response.data.code, 'STORE_TOO_LARGE');
+      assert.equal(fs.statSync(filePath).size, oversizedSize);
+    }
+    assert.equal(fs.readdirSync(configDir).some((name) => name.startsWith(`${ARCHIVE_FILE}.corrupt-`)), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

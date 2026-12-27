@@ -66,10 +66,14 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     version: 1,
     defaults: () => ({ goals: [], runs: [], decisions: [] }),
     validate(data) {
+      if (!data || typeof data !== 'object' || Array.isArray(data) ||
+          !Array.isArray(data.goals) || !Array.isArray(data.runs) || !Array.isArray(data.decisions)) {
+        throw Object.assign(new Error('自主运行状态文件结构不合法'), { code: 'STORE_CORRUPT' });
+      }
       return {
-        goals: Array.isArray(data?.goals) ? data.goals.filter((g) => g && g.id) : [],
-        runs: Array.isArray(data?.runs) ? data.runs.filter((r) => r && r.id) : [],
-        decisions: Array.isArray(data?.decisions) ? data.decisions.filter((d) => d && d.id) : [],
+        goals: data.goals.filter((g) => g && g.id),
+        runs: data.runs.filter((r) => r && r.id),
+        decisions: data.decisions.filter((d) => d && d.id),
       };
     },
   });

@@ -121,7 +121,10 @@ function trustStore(configDir) {
     version: 1,
     defaults: () => ({ trusted: [] }),
     validate(value) {
-      return { trusted: Array.isArray(value?.trusted) ? value.trusted.filter((item) => item && typeof item.fingerprint === 'string') : [] };
+      if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.trusted)) {
+        throw Object.assign(new Error('团队同步信任文件结构不合法'), { code: 'STORE_CORRUPT' });
+      }
+      return { trusted: value.trusted.filter((item) => item && typeof item.fingerprint === 'string') };
     },
   });
 }

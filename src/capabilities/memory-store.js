@@ -38,7 +38,10 @@ function makeStore(configDir, projectPath, scope) {
     version: 1,
     defaults: { projectPath: scope === 'global' ? '' : String(projectPath || ''), entries: [] },
     validate(data) {
-      const entries = Array.isArray(data?.entries) ? data.entries.filter((entry) => entry && typeof entry.id === 'string' && typeof entry.text === 'string') : [];
+      if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.entries)) {
+        throw Object.assign(new Error('记忆文件结构不合法'), { code: 'STORE_CORRUPT' });
+      }
+      const entries = data.entries.filter((entry) => entry && typeof entry.id === 'string' && typeof entry.text === 'string');
       return { ...data, entries };
     },
   });

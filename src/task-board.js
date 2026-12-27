@@ -70,10 +70,14 @@ function taskBoardStore(file) {
     migrations: { 1: (data) => data },
     quarantine: false,
     validate(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value) ||
+          !Array.isArray(value.tasks) || !Array.isArray(value.templates)) {
+        throw Object.assign(new Error('任务板文件结构不合法'), { code: 'STORE_CORRUPT' });
+      }
       return {
         revision: Number.isSafeInteger(value?.revision) && value.revision >= 0 ? value.revision : 0,
-        tasks: Array.isArray(value?.tasks) ? value.tasks.filter((task) => task && typeof task.id === 'string') : [],
-        templates: Array.isArray(value?.templates) ? value.templates : [],
+        tasks: value.tasks.filter((task) => task && typeof task.id === 'string'),
+        templates: value.templates,
       };
     },
   });

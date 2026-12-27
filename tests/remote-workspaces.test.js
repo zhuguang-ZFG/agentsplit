@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   handleRemoteWorkspaces,
   listRemoteWorkspaces,
+  REMOTE_WORKSPACES_VERSION,
   saveRemoteWorkspace,
 } from '../src/remote-workspaces.js';
 import { buildRemoteSpawnSpec, normalizeRemoteTarget } from '../src/remote-terminals.js';
@@ -147,6 +148,43 @@ test('server exposes saved remote workspaces through the workbench route', { tim
     assert.equal((await deleted.json()).workspaces.length, 0);
   } finally {
     await handle?.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('refuses future-version and oversized workspace files without quarantining or overwriting them', async () => {
+  const root = makeDir();
+  const file = path.join(root, 'remote-workspaces.json');
+  try {
+    const request = makeHandler(root);
+    const future = `${JSON.stringify({ version: REMOTE_WORKSPACES_VERSION + 1, revision: 5, workspaces: [] })}\n`;
+    fs.writeFileSync(file, future);
+    for (const [method, body] of [
+      ['GET'],
+      ['POST', { name: 'Future', remote: { kind: 'ssh', host: 'example.com', cwd: '/srv/app' } }],
+    ]) {
+      const response = await request('/api/remote-workspaces', method, body);
+      assert.equal(response.status, 409);
+      assert.equal(response.data.code, 'STORE_VERSION_AHEAD');
+      assert.match(response.data.error, /拒绝覆盖/);
+      assert.equal(fs.readFileSync(file, 'utf8'), future);
+    }
+    assert.equal(fs.readdirSync(root).some((name) => name.startsWith('remote-workspaces.json.corrupt-')), false);
+
+    fs.writeFileSync(file, '{');
+    fs.truncateSync(file, 32 * 1024 * 1024 + 1);
+    const oversizedSize = fs.statSync(file).size;
+    for (const [method, body] of [
+      ['GET'],
+      ['POST', { name: 'Oversized', remote: { kind: 'ssh', host: 'example.com', cwd: '/srv/app' } }],
+    ]) {
+      const response = await request('/api/remote-workspaces', method, body);
+      assert.equal(response.status, 413);
+      assert.equal(response.data.code, 'STORE_TOO_LARGE');
+      assert.equal(fs.statSync(file).size, oversizedSize);
+    }
+    assert.equal(fs.readdirSync(root).some((name) => name.startsWith('remote-workspaces.json.corrupt-')), false);
+  } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

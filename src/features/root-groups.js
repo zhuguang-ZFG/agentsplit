@@ -15,7 +15,10 @@ function groupStore(configDir) {
     version: 1,
     defaults: () => ({ groups: [] }),
     validate(data) {
-      return { groups: Array.isArray(data?.groups) ? data.groups.filter((item) => item && typeof item.id === 'string' && Array.isArray(item.roots)).slice(0, MAX_GROUPS) : [] };
+      if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.groups)) {
+        throw Object.assign(new Error('多根工作区文件结构不合法'), { code: 'STORE_CORRUPT' });
+      }
+      return { groups: data.groups.filter((item) => item && typeof item.id === 'string' && Array.isArray(item.roots)).slice(0, MAX_GROUPS) };
     },
   });
 }

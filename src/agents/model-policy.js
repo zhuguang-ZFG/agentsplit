@@ -80,8 +80,12 @@ function normalizeRole(raw, role) {
 
 function normalizePolicy(raw) {
   const base = defaults();
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
-  const roles = raw.roles && typeof raw.roles === 'object' && !Array.isArray(raw.roles) ? raw.roles : {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+      !raw.roles || typeof raw.roles !== 'object' || Array.isArray(raw.roles) ||
+      !raw.fallback || typeof raw.fallback !== 'object' || Array.isArray(raw.fallback)) {
+    throw Object.assign(new Error('模型策略文件结构不合法'), { code: 'STORE_CORRUPT' });
+  }
+  const roles = raw.roles;
   return {
     version: raw.version,
     enabled: raw.enabled !== false,
