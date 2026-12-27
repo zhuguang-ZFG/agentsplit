@@ -8,7 +8,7 @@ import { openFileLocation, revealFileLocation, isLaunchableFile, isWindowsNetwor
 import { parseFileUri, parseTerminalLinkUri, osc8LinkNeedsConfirm } from '../public/src/terminal-input.js';
 import { readSnippets, upsertSnippet } from '../src/snippets.js';
 import { saveTemplate, listTemplates } from '../src/templates.js';
-import { saveProjectWorkspace, readProjectWorkspaces } from '../src/project-workspaces.js';
+import { saveProjectWorkspace, readProjectWorkspaces, deleteProjectWorkspace } from '../src/project-workspaces.js';
 import { saveClipboardImage, clipboardImageDir } from '../src/clipboard-image.js';
 import { getPullRequestDetails, listGithubNotifications } from '../src/github.js';
 import { installProcessErrorGuards, isRecoverableProcessError } from '../src/server.js';
@@ -211,6 +211,53 @@ test('snippet and workspace writes refuse to overwrite a corrupt store', async (
     fs.mkdirSync(lockedFile);
     await assert.rejects(upsertSnippet(lockedFile, { name: 'x', command: 'echo x' }), (err) => err.code === 'SNIPPETS_UNREADABLE');
     assert.deepEqual(await readProjectWorkspaces(lockedFile), {});
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('valid JSON stores with malformed top-level fields are never overwritten', async () => {
+  const dir = tempDir();
+  try {
+    const malformedSnippets = JSON.stringify({ version: 1, snippets: 'corrupt' });
+    const snippetsFile = path.join(dir, 'snippets.json');
+    fs.writeFileSync(snippetsFile, malformedSnippets);
+    assert.deepEqual(await readSnippets(snippetsFile), []);
+    await assert.rejects(readSnippets(snippetsFile, { strict: true }), (err) => err.code === 'SNIPPETS_CORRUPT');
+    await assert.rejects(
+      upsertSnippet(snippetsFile, { title: 'x', command: 'echo x' }),
+      (err) => err.code === 'SNIPPETS_CORRUPT',
+    );
+    assert.equal(fs.readFileSync(snippetsFile, 'utf8'), malformedSnippets);
+
+    const malformedTemplates = JSON.stringify({ version: 1, templates: {} });
+    const templateFile = path.join(dir, 'templates.json');
+    fs.writeFileSync(templateFile, malformedTemplates);
+    assert.deepEqual(await listTemplates(templateFile), []);
+    await assert.rejects(listTemplates(templateFile, { strict: true }), (err) => err.code === 'TEMPLATES_CORRUPT');
+    await assert.rejects(
+      saveTemplate(templateFile, { name: 't', layout: { type: 'leaf', adapterId: 'shell' } }),
+      (err) => err.code === 'TEMPLATES_CORRUPT',
+    );
+    assert.equal(fs.readFileSync(templateFile, 'utf8'), malformedTemplates);
+
+    const malformedWorkspaces = JSON.stringify({ version: 2, workspaces: [] });
+    const workspacesFile = path.join(dir, 'project-workspaces.json');
+    fs.writeFileSync(workspacesFile, malformedWorkspaces);
+    assert.deepEqual(await readProjectWorkspaces(workspacesFile), {});
+    await assert.rejects(
+      readProjectWorkspaces(workspacesFile, { strict: true }),
+      (err) => err.code === 'WORKSPACES_CORRUPT',
+    );
+    await assert.rejects(
+      saveProjectWorkspace(workspacesFile, dir, {}),
+      (err) => err.code === 'WORKSPACES_CORRUPT',
+    );
+    await assert.rejects(
+      deleteProjectWorkspace(workspacesFile, dir),
+      (err) => err.code === 'WORKSPACES_CORRUPT',
+    );
+    assert.equal(fs.readFileSync(workspacesFile, 'utf8'), malformedWorkspaces);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

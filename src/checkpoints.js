@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { resolveCommandInvocation, runCommandCapture } from './command-launch.js';
 import { findGitRootUp } from './workspace.js';
 import { serializeFileMutation } from './file-store.js';
+import { openVerifiedRegularFile } from './project-files.js';
 
 /**
  * 开发检查点：保存 HEAD 基线引用 + 当时工作区中已修改/未跟踪文件的内容快照。
@@ -174,16 +175,42 @@ async function readWorkingFile(root, rel) {
   const abs = await checkedPath(root, rel);
   const st = await fs.lstat(abs).catch((e) => (e.code === 'ENOENT' ? null : Promise.reject(e)));
   if (!st) return { exists: false, hash: null, size: 0, mode: null };
+  if (st.isSymbolicLink()) throw error(400, `不支持符号链接或联接：${rel}`, 'UNSAFE_PATH');
   if (!st.isFile()) return { exists: false, hash: null, size: 0, mode: null, unsupported: true };
   if (st.size > MAX_FILE_BYTES) return { exists: false, hash: null, size: st.size, mode: null, unsupported: true };
-  const bytes = await fs.readFile(abs);
-  return {
-    exists: true,
-    bytes,
-    hash: crypto.createHash('sha256').update(bytes).digest('hex'),
-    size: bytes.length,
-    mode: (st.mode & 0o777) || 0o644,
-  };
+  // Open and read through the verified handle so a symlink/junction swap
+  // between the lstat above and the read cannot redirect us outside the repo.
+  let opened;
+  try {
+    opened = await openVerifiedRegularFile(abs, { rootReal: root });
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { exists: false, hash: null, size: 0, mode: null };
+    if (err?.code === 'INVALID_FILE' && /符号链接|超出工程范围/.test(err.message || '')) {
+      throw error(400, `不支持符号链接或联接：${rel}`, 'UNSAFE_PATH');
+    }
+    throw err;
+  }
+  try {
+    const stat = opened.stat;
+    if (stat.size > MAX_FILE_BYTES) return { exists: false, hash: null, size: stat.size, mode: null, unsupported: true };
+    const buffer = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const { bytesRead } = await opened.handle.read(buffer, offset, stat.size - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    const bytes = offset === stat.size ? buffer : buffer.subarray(0, offset);
+    return {
+      exists: true,
+      bytes,
+      hash: crypto.createHash('sha256').update(bytes).digest('hex'),
+      size: bytes.length,
+      mode: (stat.mode & 0o777) || 0o644,
+    };
+  } finally {
+    await opened.handle.close().catch(() => {});
+  }
 }
 
 async function headState(root, run, env) {

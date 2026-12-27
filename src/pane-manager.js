@@ -2422,7 +2422,7 @@ export class PaneManager extends EventEmitter {
       clearTimeout(pane.delegateClaimTimer);
       pane.delegateClaimTimer = null;
     }
-    pane.delegateClaimAt = 0;
+    pane.delegateClaimAt = 0; pane.delegateClaimToken = null;
   }
 
   /**
@@ -2430,7 +2430,7 @@ export class PaneManager extends EventEmitter {
    * callers from interleaving prompts before the pane leaves idle, and expires
    * automatically if the pane never starts working.
    */
-  claimIdleAgent(paneId, { ttlMs } = {}) {
+  claimIdleAgent(paneId, { ttlMs, issueToken = false } = {}) {
     const pane = this.panes.get(paneId);
     if (!pane || pane.deleted || !pane.running || pane.inputLocked) return false;
     const now = Date.now();
@@ -2439,22 +2439,25 @@ export class PaneManager extends EventEmitter {
     this._clearDelegateClaim(pane);
     pane.delegateClaimAt = now;
     pane.delegateClaimTtlMs = ttl;
+    pane.delegateClaimToken = crypto.randomBytes(24).toString('hex');
     const claimAt = now;
     const timer = setTimeout(() => {
       if (pane.delegateClaimAt !== claimAt) return;
-      pane.delegateClaimAt = 0;
-      pane.delegateClaimTimer = null;
+      this._clearDelegateClaim(pane);
       this._emitPane(pane);
     }, ttl);
     timer.unref?.();
     pane.delegateClaimTimer = timer;
     this._emitPane(pane);
-    return true;
+    return issueToken ? pane.delegateClaimToken : true;
   }
 
-  releaseDelegateClaim(paneId) {
+  releaseDelegateClaim(paneId, token) {
     const pane = this.panes.get(paneId);
-    if (!pane || !pane.delegateClaimAt) return false;
+    if (!pane || !this._delegateClaimPending(pane)) return false;
+    const expected = Buffer.from(typeof pane.delegateClaimToken === 'string' ? pane.delegateClaimToken : '');
+    const actual = Buffer.from(typeof token === 'string' ? token : '');
+    if (!expected.length || actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) throw httpError(403, '委派认领令牌无效', 'CLAIM_TOKEN_INVALID');
     this._clearDelegateClaim(pane);
     this._emitPane(pane);
     return true;

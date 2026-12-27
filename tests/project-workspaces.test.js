@@ -147,6 +147,72 @@ test('saveProjectWorkspace preserves vertical layouts and the full pane limit', 
   }
 });
 
+test('saveProjectWorkspace persists remote pane targets and drops invalid remote panes', async () => {
+  const { dir, file } = tempFile();
+  try {
+    const saved = await saveProjectWorkspace(
+      file,
+      'D:/Work/Remote',
+      {
+        panes: [
+          {
+            id: 'p1',
+            title: 'SSH',
+            cwd: 'D:/Work/Remote',
+            adapterId: 'shell',
+            remote: {
+              kind: 'ssh',
+              host: 'example.com',
+              user: 'deploy',
+              port: 2222,
+              identityFile: 'C:/keys/id',
+              cwd: '/srv/app',
+              forwards: [{ type: 'local', bind: '127.0.0.1', port: 8080, host: 'localhost', targetPort: 80 }],
+            },
+          },
+          {
+            id: 'p2',
+            cwd: 'D:/Work/Remote',
+            adapterId: 'shell',
+            remote: { kind: 'docker', container: 'dev-box', shell: 'bash', user: 'root', workdir: '/workspace' },
+          },
+          {
+            id: 'bad-host',
+            cwd: 'D:/Work/Remote',
+            adapterId: 'shell',
+            remote: { kind: 'ssh', host: 'bad host' },
+          },
+          {
+            id: 'bad-agent',
+            cwd: 'D:/Work/Remote',
+            adapterId: 'claude',
+            remote: { kind: 'ssh', host: 'example.com' },
+          },
+        ],
+        layout: null,
+      },
+      { platform: 'win32' },
+    );
+    assert.equal(saved.panes.length, 2);
+    assert.deepEqual(saved.panes[0].remote, {
+      kind: 'ssh',
+      host: 'example.com',
+      user: 'deploy',
+      port: 2222,
+      identityFile: 'C:/keys/id',
+      cwd: '/srv/app',
+      forwards: [{ type: 'local', bind: '127.0.0.1', port: 8080, host: 'localhost', targetPort: 80 }],
+    });
+    assert.deepEqual(saved.panes[1].remote, {
+      kind: 'docker', container: 'dev-box', shell: 'bash', user: 'root', workdir: '/workspace',
+    });
+    const loaded = await getProjectWorkspace(file, 'D:/Work/Remote', { platform: 'win32' });
+    assert.deepEqual(loaded.panes, saved.panes);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('concurrent saveProjectWorkspace calls serialize writes without losing updates or leaving temp files', async () => {
   const { dir, file } = tempFile();
   try {

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { createJsonStore } from './store/json-store.js';
 import { MAX_PANES_LIMIT } from './constants.js';
+import { normalizeRemoteTarget } from './remote-terminals.js';
 
 export const MAX_WORKSPACES = 40;
 export const MAX_WORKSPACE_PANES = MAX_PANES_LIMIT;
@@ -53,13 +54,24 @@ function sanitizePane(raw, index) {
   const adapterId = cleanString(raw.adapterId || raw.requestedAdapterId || 'shell', 64) || 'shell';
   const cwd = cleanString(raw.cwd, 1024);
   if (!cwd) return null;
+  const initialCommand = cleanString(raw.initialCommand, 2000) || null;
+  let remote = null;
+  if (raw.remote !== undefined && raw.remote !== null && raw.remote !== '') {
+    if (adapterId !== 'shell' || initialCommand) return null;
+    try {
+      remote = normalizeRemoteTarget(raw.remote);
+    } catch {
+      return null;
+    }
+  }
   return {
     id,
     title: cleanString(raw.title, 120) || path.basename(cwd) || id,
     cwd,
     adapterId,
     shellProfileId: cleanString(raw.shellProfileId, 64) || 'default',
-    initialCommand: cleanString(raw.initialCommand, 2000) || null,
+    initialCommand,
+    remote,
     resumeSession:
       raw.resumeSession && typeof raw.resumeSession === 'object' && !Array.isArray(raw.resumeSession)
         ? {
@@ -101,13 +113,18 @@ function workspaceStore(filePath, platform, strict = false) {
     version: WORKSPACES_VERSION,
     defaults: () => ({ workspaces: {} }),
     migrations: {
-      1: (data) => ({ workspaces: data?.workspaces && typeof data.workspaces === 'object' && !Array.isArray(data.workspaces) ? data.workspaces : {} }),
+      1: (data) => ({ workspaces: data?.workspaces }),
     },
     quarantine: !strict,
     validate(data) {
-      const source = data?.workspaces && typeof data.workspaces === 'object' && !Array.isArray(data.workspaces) ? data.workspaces : {};
+      // A valid JSON object with workspaces []/null/wrong type must not be
+      // normalised into an empty map and then overwritten by the next write.
+      if (!data || typeof data !== 'object' || Array.isArray(data) ||
+          !data.workspaces || typeof data.workspaces !== 'object' || Array.isArray(data.workspaces)) {
+        throw Object.assign(new Error('工程工作区文件结构不合法'), { code: 'STORE_CORRUPT' });
+      }
       const workspaces = {};
-      for (const [key, item] of Object.entries(source)) {
+      for (const [key, item] of Object.entries(data.workspaces)) {
         try {
           const clean = sanitizeWorkspace(item?.path, item, platform);
           if (clean.key && clean.key === key) workspaces[key] = clean;
@@ -148,6 +165,7 @@ function mapWorkspaceWriteError(filePath, error) {
   if (error?.code === 'STORE_CORRUPT') {
     return httpError(500, `工程工作区文件已损坏，请修复或移走后重试：${filePath}`, 'WORKSPACES_CORRUPT');
   }
+  if (Number.isInteger(error?.status) && error.status < 500) return error;
   return httpError(503, `无法写入工程工作区，已保留原文件：${error?.message || error}`, 'WORKSPACES_UNREADABLE');
 }
 
@@ -172,11 +190,15 @@ export async function saveProjectWorkspace(filePath, projectPath, payload, optio
 export async function deleteProjectWorkspace(filePath, projectPath, options = {}) {
   const key = workspaceKey(projectPath, options.platform);
   if (!key) throw httpError(400, '工程路径不能为空', 'INVALID_PROJECT_PATH');
-  await workspaceStore(filePath, options.platform || process.platform, true).update((current) => {
-    if (!current.workspaces[key]) throw httpError(404, '工程工作区不存在', 'WORKSPACE_NOT_FOUND');
-    const workspaces = { ...current.workspaces };
-    delete workspaces[key];
-    return { workspaces };
-  });
+  try {
+    await workspaceStore(filePath, options.platform || process.platform, true).update((current) => {
+      if (!current.workspaces[key]) throw httpError(404, '工程工作区不存在', 'WORKSPACE_NOT_FOUND');
+      const workspaces = { ...current.workspaces };
+      delete workspaces[key];
+      return { workspaces };
+    });
+  } catch (error) {
+    throw mapWorkspaceWriteError(filePath, error);
+  }
   return { deleted: key };
 }

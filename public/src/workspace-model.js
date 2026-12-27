@@ -5,6 +5,51 @@ export function normalizeProjectKeyClient(value, platform = '') {
   return text;
 }
 
+function remoteDescriptor(remote) {
+  if (!remote || typeof remote !== 'object' || Array.isArray(remote)) return null;
+  if (remote.kind === 'ssh') {
+    if (typeof remote.host !== 'string' || !remote.host) return null;
+    const descriptor = {
+      kind: 'ssh',
+      host: remote.host.slice(0, 256),
+      user: typeof remote.user === 'string' ? remote.user.slice(0, 64) : '',
+      port: Number.isInteger(remote.port) ? remote.port : null,
+      identityFile: typeof remote.identityFile === 'string' ? remote.identityFile.slice(0, 1024) : '',
+    };
+    if (typeof remote.cwd === 'string' && remote.cwd) descriptor.cwd = remote.cwd.slice(0, 1024);
+    const forwards = Array.isArray(remote.forwards)
+      ? remote.forwards
+          .filter((rule) => rule && typeof rule === 'object' && !Array.isArray(rule))
+          .slice(0, 12)
+          .map((rule) => {
+            const entry = {
+              type: typeof rule.type === 'string' ? rule.type.slice(0, 16) : 'local',
+              bind: typeof rule.bind === 'string' ? rule.bind.slice(0, 64) : '127.0.0.1',
+              port: Number(rule.port),
+            };
+            if (entry.type !== 'dynamic') {
+              entry.host = typeof rule.host === 'string' ? rule.host.slice(0, 253) : '';
+              entry.targetPort = Number(rule.targetPort);
+            }
+            return entry;
+          })
+      : [];
+    if (forwards.length) descriptor.forwards = forwards;
+    return descriptor;
+  }
+  if (remote.kind === 'docker') {
+    if (typeof remote.container !== 'string' || !remote.container) return null;
+    return {
+      kind: 'docker',
+      container: remote.container.slice(0, 128),
+      shell: typeof remote.shell === 'string' ? remote.shell.slice(0, 64) : '',
+      user: typeof remote.user === 'string' ? remote.user.slice(0, 64) : '',
+      workdir: typeof remote.workdir === 'string' ? remote.workdir.slice(0, 256) : '',
+    };
+  }
+  return null;
+}
+
 export function paneDescriptorFromMeta(meta) {
   if (!meta || typeof meta !== 'object' || !meta.id) return null;
   const cwd = typeof meta.cwd === 'string' ? meta.cwd.trim() : '';
@@ -15,6 +60,7 @@ export function paneDescriptorFromMeta(meta) {
     [meta.agentSession, meta.resumeSession].find(
       (candidate) => candidate && typeof candidate === 'object' && (candidate.path || candidate.id),
     ) || null;
+  const remote = remoteDescriptor(meta.remote);
   return {
     id: String(meta.id).slice(0, 64),
     title: typeof meta.title === 'string' ? meta.title.slice(0, 120) : '',
@@ -31,6 +77,7 @@ export function paneDescriptorFromMeta(meta) {
             source: session.source || null,
           }
         : null,
+    ...(remote ? { remote } : {}),
   };
 }
 

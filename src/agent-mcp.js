@@ -325,14 +325,15 @@ function createPaneWatcher(api, paneId, { pollMs = 500 } = {}) {
   };
 }
 
-async function releaseIdleAgentClaim(server, paneId, fetchImpl = fetch) {
-  if (!server?.baseUrl) return;
-  const headers = {};
+async function releaseIdleAgentClaim(server, paneId, claimToken, fetchImpl = fetch) {
+  if (!server?.baseUrl || typeof claimToken !== 'string' || !claimToken) return;
+  const headers = { 'Content-Type': 'application/json' };
   if (server.token) headers.Authorization = `Bearer ${server.token}`;
   try {
     await fetchImpl(`${server.baseUrl}/api/panes/${encodeURIComponent(paneId)}/release-claim`, {
       method: 'POST',
       headers,
+      body: JSON.stringify({ claimToken }),
       signal: AbortSignal.timeout(1500),
     });
   } catch {
@@ -689,13 +690,13 @@ const BASE_MCP_TOOLS = [
       } catch (error) {
         // Releasing the claim lets the pane be delegated again immediately
         // (e.g. after the MCP caller cancels while the pane is still idle).
-        await releaseIdleAgentClaim(server, paneId, fetchImpl);
+        await releaseIdleAgentClaim(server, paneId, sent?.claimToken, fetchImpl);
         throw error;
       }
       // The pane stayed idle (unchanged/timeout): release the claim now instead
       // of waiting for its TTL to expire.
       if (outcome === 'unchanged' || outcome === 'timeout') {
-        await releaseIdleAgentClaim(server, paneId, fetchImpl);
+        await releaseIdleAgentClaim(server, paneId, sent?.claimToken, fetchImpl);
       }
       const finishedAt = Date.now();
       const elapsedMs = finishedAt - started;

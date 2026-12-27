@@ -67,6 +67,30 @@ test('restore completes normally and clears its operation guard', async () => {
   assert.equal(ctx.restoringProjectWorkspaces.size,0);
 });
 
+test('restore forwards the saved remote target when recreating a pane', async () => {
+  const remote = {
+    kind: 'ssh',
+    host: 'example.com',
+    user: 'deploy',
+    port: 2222,
+    identityFile: '',
+    cwd: '/srv/app',
+  };
+  const calls = [];
+  const { ctx, state } = workspaceContext(async (url, options) => {
+    calls.push({ url, options });
+    return { pane: { id: 'a2', projectPath: 'A', remote } };
+  });
+  state.panes.set('a1', { id: 'a1', projectPath: 'A' });
+  const remoteSaved = {
+    panes: [{ id: 'saved-a', cwd: 'A', adapterId: 'shell', remote }],
+    layout: { type: 'leaf', paneId: 'saved-a' },
+  };
+  assert.equal(await ctx.restoreProjectWorkspacePanes(remoteSaved, 'A'), true);
+  const spawn = calls.find((call) => call.options.method === 'POST');
+  assert.deepEqual(spawn.options.body.remote, remote);
+});
+
 test('a restore response after switching projects tracks its pane without replacing the new layout', async () => {
   let release;
   const {ctx,state}=workspaceContext(async ()=>new Promise(resolve=>{release=()=>resolve({pane:{id:'a2',projectPath:'A'}});}));

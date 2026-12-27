@@ -141,13 +141,21 @@ test('delegation claims are released by release-claim, input lock, cancellation 
     };
     const claim = (data) => postJson(base, '/api/panes/p1/input', { data, submit: true, requireIdleAgent: true, claimTtlMs: 60000 });
 
-    assert.equal((await claim('held')).status, 200);
+    const firstClaim = await claim('held');
+    assert.equal(firstClaim.status, 200);
+    assert.match(firstClaim.data.claimToken, /^[a-f0-9]{48}$/);
     assert.equal((await metaOf()).delegatePending, true);
-    const released = await postJson(base, '/api/panes/p1/release-claim', {});
+    const missingToken = await postJson(base, '/api/panes/p1/release-claim', {});
+    assert.equal(missingToken.status, 403);
+    assert.equal(missingToken.data.code, 'CLAIM_TOKEN_INVALID');
+    const wrongToken = await postJson(base, '/api/panes/p1/release-claim', { claimToken: 'wrong-token' });
+    assert.equal(wrongToken.status, 403);
+    assert.equal((await metaOf()).delegatePending, true, 'a foreign client must not release another claim');
+    const released = await postJson(base, '/api/panes/p1/release-claim', { claimToken: firstClaim.data.claimToken });
     assert.equal(released.status, 200);
     assert.equal(released.data.released, true);
     assert.equal((await metaOf()).delegatePending, false);
-    const releasedAgain = await postJson(base, '/api/panes/p1/release-claim', {});
+    const releasedAgain = await postJson(base, '/api/panes/p1/release-claim', { claimToken: firstClaim.data.claimToken });
     assert.equal(releasedAgain.data.released, false);
 
     // Locking the pane hands it to the user and drops the delegation claim.

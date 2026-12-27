@@ -119,13 +119,20 @@ function templateStore(filePath, maxPanes = MAX_TEMPLATE_PANES) {
     // Reads are tolerant: a corrupt file is left untouched (never quarantined)
     // so a later strict read-modify-write cannot silently replace it.
     quarantine: false,
-    validate: (value) => ({
-      version: Number.isInteger(value?.version) ? value.version : 1,
-      templates: (Array.isArray(value?.templates) ? value.templates : [])
-        .map((item) => sanitizeStoredTemplate(item, { maxPanes }))
-        .filter(Boolean)
-        .sort((a, b) => b.updatedAt - a.updatedAt),
-    }),
+    validate: (value) => {
+      // A valid JSON object with the wrong top-level field must not be
+      // normalised into an empty list and then overwritten by the next write.
+      if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.templates)) {
+        throw Object.assign(new Error('模板文件结构不合法'), { code: 'STORE_CORRUPT' });
+      }
+      return {
+        version: Number.isInteger(value.version) ? value.version : 1,
+        templates: value.templates
+          .map((item) => sanitizeStoredTemplate(item, { maxPanes }))
+          .filter(Boolean)
+          .sort((a, b) => b.updatedAt - a.updatedAt),
+      };
+    },
   });
 }
 

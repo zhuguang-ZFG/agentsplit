@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +10,9 @@ import { serializeFileMutation } from '../src/file-store.js';
 import { writeProjectFile } from '../src/project-files.js';
 import { handleCheckpoints } from '../src/checkpoints.js';
 import { saveSessionIndex, loadSessionIndex, sessionEntryKey } from '../src/session-index.js';
+import { routes as settingsRoutes } from '../src/features/settings-routes.js';
 import { routes as teamSyncRoutes } from '../src/features/team-sync.js';
+import { readSnippets, upsertSnippet } from '../src/snippets.js';
 import { resolveWorkspaceSelection } from '../public/src/features/remote-files.js';
 
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
@@ -155,6 +158,138 @@ test('checkpoint restore waits on the target file lock and does not clobber a co
     assert.equal(restored.status, 200);
     await assert.rejects(saving, (err) => err?.code === 'FILE_CHANGED' && err?.status === 409);
     assert.equal(await fsp.readFile(absA, 'utf8'), 'checkpoint\n');
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('config import rollback keeps concurrent edits made before its writes', async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'agentsplit-import-race-'));
+  const configDir = path.join(root, 'config');
+  const settingsFile = path.join(configDir, 'settings.json');
+  const snippetsFile = path.join(configDir, 'snippets.json');
+  const templateFile = path.join(configDir, 'templates.json');
+  await fsp.mkdir(configDir, { recursive: true });
+  const handler = settingsRoutes.find(
+    (route) => route.method === 'POST' && route.path === '/api/config/import',
+  ).handler;
+  let runtimeCalls = 0;
+  let concurrentEdit = null;
+  try {
+    await assert.rejects(
+      handler({
+        settingsFile,
+        snippetsFile,
+        templateFile,
+        body: {
+          mode: 'merge',
+          config: {
+            app: 'AgentSplit',
+            version: 1,
+            settings: { notificationsEnabled: false },
+            snippets: [{ id: 'sn_import', title: 'Imported', command: 'echo import' }],
+            templates: [{ name: 'Template', layout: { type: 'leaf', adapterId: 'shell' } }],
+          },
+        },
+        applySettingsToRuntime: () => {
+          runtimeCalls += 1;
+          if (runtimeCalls !== 1) return;
+          // Simulate another request updating snippets after this import's
+          // preflight but before the import reaches its snippets write.
+          concurrentEdit = upsertSnippet(snippetsFile, {
+            id: 'sn_concurrent', title: 'Concurrent', command: 'echo concurrent',
+          });
+          fs.writeFileSync(templateFile, '{not json');
+        },
+      }),
+      (error) => error?.code === 'TEMPLATES_CORRUPT' && !error.rollbackSkipped,
+    );
+    assert.ok(concurrentEdit);
+    await concurrentEdit;
+    const snippets = await readSnippets(snippetsFile, { strict: true });
+    assert.deepEqual(snippets.map((item) => item.id), ['sn_concurrent']);
+    await assert.rejects(fsp.access(settingsFile));
+    assert.equal(await fsp.readFile(templateFile, 'utf8'), '{not json');
+  } finally {
+    await concurrentEdit?.catch?.(() => {});
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('checkpoint working-file reads reject a symlink swapped in before open', async (t) => {
+  const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'agentsplit-cp-symlink-')));
+  const repo = path.join(root, 'repo');
+  const configDir = path.join(root, 'config');
+  const outside = path.join(root, 'outside.txt');
+  await fsp.mkdir(repo, { recursive: true });
+  try {
+    git(repo, 'init', '-b', 'main');
+    git(repo, 'config', 'user.email', 'test@example.com');
+    git(repo, 'config', 'user.name', 'Test');
+    await fsp.writeFile(path.join(repo, 'a.txt'), 'base\n');
+    git(repo, 'add', 'a.txt');
+    git(repo, 'commit', '-m', 'init');
+    await fsp.writeFile(path.join(repo, 'a.txt'), 'changed\n');
+    await fsp.writeFile(outside, 'SECRET\n');
+    const probe = path.join(repo, '.symlink-probe');
+    try {
+      await fsp.symlink(outside, probe, 'file');
+      await fsp.rm(probe, { force: true });
+    } catch {
+      t.skip('symlink creation is not available in this environment');
+      return;
+    }
+    const target = path.join(repo, 'a.txt');
+    const originalOpen = fsp.open;
+    let swapped = false;
+    fsp.open = async function patchedOpen(file, flags, mode) {
+      if (!swapped && path.resolve(String(file)) === target) {
+        swapped = true;
+        await fsp.rm(target, { force: true });
+        await fsp.symlink(outside, target, 'file');
+      }
+      return originalOpen.call(this, file, flags, mode);
+    };
+    try {
+      let status = 0;
+      let payload = null;
+      await handleCheckpoints({
+        pathname: '/api/checkpoints',
+        method: 'POST',
+        url: new URL('http://127.0.0.1/api/checkpoints'),
+        req: {},
+        res: { writableEnded: false },
+        env: process.env,
+        configDir,
+        defaultCwd: repo,
+        readJsonBody: async () => ({ path: repo, label: 'cp' }),
+        sendJson: (_res, code, data) => { status = code; payload = data; },
+        onMutated: () => {},
+      });
+      assert.equal(swapped, true);
+      assert.equal(status, 400);
+      assert.equal(payload.code, 'UNSAFE_PATH');
+      let listStatus = 0;
+      let listPayload = null;
+      await handleCheckpoints({
+        pathname: '/api/checkpoints',
+        method: 'GET',
+        url: new URL(`http://127.0.0.1/api/checkpoints?path=${encodeURIComponent(repo)}`),
+        req: {},
+        res: { writableEnded: false },
+        env: process.env,
+        configDir,
+        defaultCwd: repo,
+        readJsonBody: async () => ({}),
+        sendJson: (_res, code, data) => { listStatus = code; listPayload = data; },
+        onMutated: () => {},
+      });
+      assert.equal(listStatus, 200);
+      assert.deepEqual(listPayload.checkpoints, []);
+      assert.equal(await fsp.readFile(outside, 'utf8'), 'SECRET\n');
+    } finally {
+      fsp.open = originalOpen;
+    }
   } finally {
     await fsp.rm(root, { recursive: true, force: true });
   }

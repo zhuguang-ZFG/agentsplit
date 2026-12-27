@@ -1181,6 +1181,7 @@ async function restoreProjectWorkspacePanesNow(workspace, targetPath) {
           shellProfileId: descriptor.shellProfileId || 'default',
           initialCommand: descriptor.initialCommand || undefined,
           resumeSession: descriptor.resumeSession || undefined,
+          remote: descriptor.remote || undefined,
         },
       });
       idMap.set(descriptor.id, pane.id);

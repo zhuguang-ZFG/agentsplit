@@ -173,8 +173,8 @@ export const routes = [
   },
   {
     method: 'POST', path: '/api/panes/:id/release-claim',
-    handler: ({ params, manager }) => ({
-      ok: true, paneId: params.id, released: manager.releaseDelegateClaim?.(params.id) === true,
+    handler: ({ params, body, manager }) => ({
+      ok: true, paneId: params.id, released: manager.releaseDelegateClaim?.(params.id, body?.claimToken) === true,
     }),
   },
   {
@@ -254,16 +254,18 @@ export const routes = [
       if (!meta) throw routeError(404, '窗格不存在');
       if (!meta.running) throw routeError(409, '窗格未在运行', 'PANE_NOT_RUNNING');
       if (meta.inputLocked) throw routeError(409, '窗格输入已锁定', 'INPUT_LOCKED');
+      let claimToken = null;
       if (body?.requireIdleAgent === true) {
         if (!isAvailableAgent(meta)) throw routeError(409, '窗格当前不可委派（忙碌、已锁定或已被其他委派占用）', 'PANE_NOT_READY');
-        if (!manager.claimIdleAgent(paneId, { ttlMs: body?.claimTtlMs })) throw routeError(409, '窗格已被其他委派占用', 'PANE_BUSY');
+        claimToken = manager.claimIdleAgent(paneId, { ttlMs: body?.claimTtlMs, issueToken: true });
+        if (typeof claimToken !== 'string' || !claimToken) throw routeError(409, '窗格已被其他委派占用', 'PANE_BUSY');
       }
       const payload = body?.submit === true && !data.endsWith('\r') ? `${data}\r` : data;
       if (!manager.write(paneId, payload)) {
-        if (body?.requireIdleAgent === true) manager.releaseDelegateClaim(paneId);
+        if (claimToken) manager.releaseDelegateClaim(paneId, claimToken);
         throw routeError(409, '窗格未接受输入', 'WRITE_FAILED');
       }
-      return { ok: true, paneId, bytes: Buffer.byteLength(payload) };
+      return { ok: true, paneId, bytes: Buffer.byteLength(payload), ...(claimToken ? { claimToken } : {}) };
     },
   },
   {

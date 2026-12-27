@@ -66,10 +66,17 @@ function snippetsStore(filePath) {
     // Reads are tolerant: a corrupt file is left untouched (never quarantined)
     // so a later strict read-modify-write cannot silently replace it.
     quarantine: false,
-    validate: (value) => ({
-      version: Number.isInteger(value?.version) ? value.version : 1,
-      snippets: normalizeSnippets(value),
-    }),
+    validate: (value) => {
+      // A valid JSON object with the wrong top-level field must not be
+      // normalised into an empty list and then overwritten by the next write.
+      if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.snippets)) {
+        throw Object.assign(new Error('命令片段文件结构不合法'), { code: 'STORE_CORRUPT' });
+      }
+      return {
+        version: Number.isInteger(value.version) ? value.version : 1,
+        snippets: normalizeSnippets(value),
+      };
+    },
   });
 }
 

@@ -67,6 +67,35 @@ test('paneDescriptorFromMeta preserves restore fields and drops missing cwd', ()
   assert.equal(both.resumeSession.path, 'C:/sessions/new.jsonl');
 });
 
+test('paneDescriptorFromMeta preserves remote targets and omits invalid ones', () => {
+  const ssh = {
+    kind: 'ssh',
+    host: 'example.com',
+    user: 'deploy',
+    port: 2222,
+    identityFile: 'C:/keys/id',
+    cwd: '/srv/app',
+    forwards: [{ type: 'local', bind: '127.0.0.1', port: 8080, host: 'localhost', targetPort: 80 }],
+  };
+  const sshDescriptor = paneDescriptorFromMeta({
+    id: 'p5', title: 'SSH', cwd: 'D:/work/proj', requestedAdapterId: 'shell', remote: ssh,
+  });
+  assert.deepEqual(sshDescriptor.remote, ssh);
+  const dockerDescriptor = paneDescriptorFromMeta({
+    id: 'p6',
+    cwd: 'D:/work/proj',
+    requestedAdapterId: 'shell',
+    remote: { kind: 'docker', container: 'dev-box', shell: 'bash', user: 'root', workdir: '/workspace' },
+  });
+  assert.deepEqual(dockerDescriptor.remote, {
+    kind: 'docker', container: 'dev-box', shell: 'bash', user: 'root', workdir: '/workspace',
+  });
+  const localDescriptor = paneDescriptorFromMeta({ id: 'p7', cwd: 'D:/work/proj', remote: null });
+  assert.equal('remote' in localDescriptor, false);
+  const invalidDescriptor = paneDescriptorFromMeta({ id: 'p8', cwd: 'D:/work/proj', remote: { kind: 'ssh' } });
+  assert.equal('remote' in invalidDescriptor, false);
+});
+
 test('mapLayoutPaneIds remaps leaves and collapses unmatched splits', () => {
   const layout = {
     type: 'split',

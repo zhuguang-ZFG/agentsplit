@@ -120,24 +120,25 @@ async function importConfig(ctx) {
     if (parsed.hasSettings) await readSettingsStrict(settingsFile);
     if (parsed.hasSnippets) await readSnippets(snippetsFile, { strict: true });
     if (parsed.hasTemplates) await listTemplates(templateFile, { maxPanes, strict: true });
-    const targets = [
-      parsed.hasSettings ? settingsFile : null,
-      parsed.hasSnippets ? snippetsFile : null,
-      parsed.hasTemplates ? templateFile : null,
-    ].filter(Boolean);
+    // Snapshots are captured inside each file's mutation lock immediately
+    // before this import writes it, so a concurrent edit that lands while the
+    // import is starting is part of what a rollback restores instead of being
+    // overwritten with an older pre-import copy.
     const snapshots = new Map();
-    for (const file of targets) {
+    const captureSnapshot = async (file) => {
       try {
         snapshots.set(file, { exists: true, content: await fsp.readFile(file) });
       } catch (err) {
         if (err?.code !== 'ENOENT') throw err;
         snapshots.set(file, { exists: false });
       }
-    }
+    };
     // The webhook URL lives in the encrypted vault behind a stable reference;
-    // snapshot the value so a rollback restores what the old settings file points to.
+    // snapshot the value inside the settings lock right before writing so a
+    // rollback restores what the old settings file pointed to.
     const settingsConfigDir = path.dirname(path.resolve(settingsFile));
-    const previousSecret = parsed.hasSettings ? await getStoredSecret(settingsConfigDir, 'settings.webhookUrl') : null;
+    let previousSecret = null;
+    let importedSecret = null;
     // file -> bytes this import persisted (captured inside each write's queue
     // from the persisted value itself), so rollback never clobbers a concurrent edit.
     const writtenFiles = new Map();
@@ -161,20 +162,30 @@ async function importConfig(ctx) {
     let templatesResult = null;
     try {
       if (parsed.hasSettings) {
-        settings = await enqueue(settingsQueues, settingsFile, async () => {
-          const next = await writeSettings(settingsFile, parsed.settings, { onPersisted: recordPersisted(settingsFile) });
-          applySettingsToRuntime(next, parsed.settings);
-          return next;
-        });
+        settings = await enqueue(settingsQueues, settingsFile, () =>
+          serializeFileMutation(path.resolve(settingsFile), async () => {
+            await captureSnapshot(settingsFile);
+            previousSecret = await getStoredSecret(settingsConfigDir, 'settings.webhookUrl');
+            const next = await writeSettings(settingsFile, parsed.settings, { onPersisted: recordPersisted(settingsFile) });
+            importedSecret = next?.webhookUrl || null;
+            applySettingsToRuntime(next, parsed.settings);
+            return next;
+          }));
       }
       if (parsed.hasSnippets) {
-        snippetsResult = await importSnippets(snippetsFile, parsed.snippets, {
-          mode, onPersisted: recordPersisted(snippetsFile),
+        snippetsResult = await serializeFileMutation(path.resolve(snippetsFile), async () => {
+          await captureSnapshot(snippetsFile);
+          return importSnippets(snippetsFile, parsed.snippets, {
+            mode, onPersisted: recordPersisted(snippetsFile),
+          });
         });
       }
       if (parsed.hasTemplates) {
-        templatesResult = await importTemplates(templateFile, parsed.templates, {
-          mode, onPersisted: recordPersisted(templateFile),
+        templatesResult = await serializeFileMutation(path.resolve(templateFile), async () => {
+          await captureSnapshot(templateFile);
+          return importTemplates(templateFile, parsed.templates, {
+            mode, onPersisted: recordPersisted(templateFile),
+          });
         });
       }
     } catch (error) {
@@ -185,7 +196,6 @@ async function importConfig(ctx) {
           await enqueue(settingsQueues, settingsFile, async () => {
             await serializeFileMutation(path.resolve(settingsFile), async () => {
               if (!(await fileUnchanged(settingsFile))) { rollbackSkipped.add(settingsFile); return; }
-              const importedSecret = settings?.webhookUrl || null;
               if (importedSecret !== previousSecret) {
                 let currentSecret;
                 try { currentSecret = await getStoredSecret(settingsConfigDir, 'settings.webhookUrl'); }
