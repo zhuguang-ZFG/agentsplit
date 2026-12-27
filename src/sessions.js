@@ -99,8 +99,8 @@ function publicAgent(adapter) {
 function collectDescendants(children, rootPid) {
   const result = new Set();
   const queue = [...(children.get(rootPid) || [])];
-  while (queue.length) {
-    const pid = queue.shift();
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    const pid = queue[cursor];
     if (result.has(pid)) continue;
     result.add(pid);
     for (const child of children.get(pid) || []) queue.push(child);

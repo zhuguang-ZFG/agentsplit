@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { resolveCommandInvocation, terminateProcessTree } from './command-launch.js';
 import { createProtocolError } from './protocol.js';
 import { sanitizeAuditText } from './audit.js';
+import { writeFileAtomicSync } from './file-store.js';
 import {
   acquireRemoteSlot,
   beginRemoteActivity,
@@ -45,10 +46,9 @@ export function cleanRemoteJobId(value) {
 }
 
 function writeJobFile(file, job) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(job, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(temp, file);
+  // Retrying atomic replace matters on Windows where a reader or AV scanner
+  // can briefly hold the target open and make rename fail with EPERM/EBUSY.
+  writeFileAtomicSync(file, `${JSON.stringify(job, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
 }
 
 function fileSize(file) {
@@ -63,7 +63,8 @@ function fileSize(file) {
 function hydrateJob(job) {
   const files = jobFiles(job.configDir, job.id);
   const active = activeJobs.has(job.id);
-  const status = job.status === 'running' && !active ? 'interrupted' : job.status;
+  // A job left in a transitional state after a restart has no live child.
+  const status = (job.status === 'running' || job.status === 'cancelling') && !active ? 'interrupted' : job.status;
   return {
     ...job,
     status,

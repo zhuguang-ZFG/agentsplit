@@ -181,6 +181,7 @@ export async function createAutomationService(options = {}) {
   let taskPriming = null;
   let prPriming = null;
   let taskBaseline = new Map();
+  let taskBoardSignature = '';
   let prBaseline = new Map();
   let cachedRules = [];
   const activeRules = new Map();
@@ -924,12 +925,29 @@ export async function createAutomationService(options = {}) {
   async function pollTaskBoard() {
     if (!running) return;
     const file = path.join(configDir, 'task-board.json');
+    let stat;
+    try {
+      stat = await fsp.stat(file);
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        taskBaseline = new Map();
+        taskBoardSignature = '';
+        taskPrimed = true;
+        return;
+      }
+      throw error;
+    }
+    // The board file can be large and is polled every 2s; skip reading and
+    // parsing it while its identity/mtime are unchanged.
+    const signature = `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`;
+    if (signature === taskBoardSignature) return;
     let text;
     try {
       text = await fsp.readFile(file, 'utf8');
     } catch (error) {
       if (error?.code === 'ENOENT') {
         taskBaseline = new Map();
+        taskBoardSignature = '';
         taskPrimed = true;
         return;
       }
@@ -941,6 +959,7 @@ export async function createAutomationService(options = {}) {
     } catch {
       return;
     }
+    taskBoardSignature = signature;
     const tasks = Array.isArray(parsed?.tasks) ? parsed.tasks : [];
     const next = new Map();
     const completed = [];

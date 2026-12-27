@@ -128,10 +128,20 @@ function extractSymbols(rel, text) {
   return symbols.slice(0, 500);
 }
 
-function probeProjectFile(root, rel) {
+function probeProjectFile(root, rel, probe = null) {
   const absolute = path.resolve(root, rel);
   const relative = path.relative(root, absolute);
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return false;
+  if (probe) {
+    // Files already discovered by the directory walk are regular files by
+    // construction; avoid a synchronous lstat per import candidate.
+    if (probe.knownFiles?.has(rel)) return true;
+    if (probe.results.has(rel)) return probe.results.get(rel);
+    let ok = false;
+    try { ok = fs.lstatSync(absolute).isFile(); } catch { ok = false; }
+    probe.results.set(rel, ok);
+    return ok;
+  }
   try {
     return fs.lstatSync(absolute).isFile();
   } catch {
@@ -139,7 +149,7 @@ function probeProjectFile(root, rel) {
   }
 }
 
-function resolveImport(root, fromRel, spec) {
+function resolveImport(root, fromRel, spec, probe = null) {
   if (!spec || !spec.startsWith('.')) return '';
   const normalizedSpec = String(spec).replace(/\\/g, '/');
   const baseDir = path.posix.dirname(fromRel);
@@ -156,15 +166,19 @@ function resolveImport(root, fromRel, spec) {
     for (const ext of ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx']) candidates.push(`${raw}/index${ext}`);
   }
   for (const candidate of candidates) {
-    if (probeProjectFile(root, candidate)) return candidate;
+    if (probeProjectFile(root, candidate, probe)) return candidate;
   }
   return '';
 }
 
 function extractJsImportSpecs(text) {
   const specs = [];
+  const seen = new Set();
   const push = (spec) => {
-    if (spec && !specs.includes(spec)) specs.push(spec);
+    if (spec && !seen.has(spec)) {
+      seen.add(spec);
+      specs.push(spec);
+    }
   };
   const lines = text.split(/\r?\n/);
   let pending = '';
@@ -194,11 +208,13 @@ function extractJsImportSpecs(text) {
   return specs;
 }
 
-function extractImports(root, rel, text) {
+function extractImports(root, rel, text, probe = null) {
   const ext = path.extname(rel).toLowerCase();
   const specs = [];
+  const seen = new Set();
   const push = (spec) => {
-    if (!spec || specs.includes(spec)) return;
+    if (!spec || seen.has(spec)) return;
+    seen.add(spec);
     specs.push(spec);
   };
   if (['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.vue', '.svelte'].includes(ext)) {
@@ -208,7 +224,7 @@ function extractImports(root, rel, text) {
   } else if (ext === '.go') {
     for (const match of text.matchAll(/"([^"]+\.go)"/g)) push(match[1]);
   }
-  const resolved = specs.map((spec) => resolveImport(root, rel, spec)).filter(Boolean);
+  const resolved = specs.map((spec) => resolveImport(root, rel, spec, probe)).filter(Boolean);
   return { raw: specs.slice(0, 100), resolved: [...new Set(resolved)] };
 }
 
@@ -229,6 +245,7 @@ export function buildCodeIndex(rootInput, { force = false } = {}) {
   const reverse = new Map();
   let totalBytes = 0;
   const walked = walkSources(root);
+  const probe = { knownFiles: new Set(walked.files), results: new Map() };
   for (const rel of walked.files) {
     const filePath = path.join(root, rel);
     let fd = null;
@@ -255,10 +272,12 @@ export function buildCodeIndex(rootInput, { force = false } = {}) {
         try { fs.closeSync(fd); } catch { /* ignore */ }
       }
     }
-    if (text.includes('\u0000')) continue;
+    // Account for every byte read, including binary files that are skipped
+    // below; otherwise a tree full of binary files could blow past the budget.
     totalBytes += stat.size;
+    if (text.includes('\u0000')) continue;
     const symbols = extractSymbols(rel, text);
-    const imports = extractImports(root, rel, text);
+    const imports = extractImports(root, rel, text, probe);
     files.set(rel, { rel, text, size: stat.size, mtimeMs: stat.mtimeMs, symbols, imports });
     for (const dep of imports.resolved) {
       if (!reverse.has(dep)) reverse.set(dep, new Set());
@@ -287,6 +306,11 @@ export function buildCodeIndex(rootInput, { force = false } = {}) {
     }
   }
   return index;
+}
+
+function entryLines(entry) {
+  if (!entry.lines) entry.lines = entry.text.split(/\r?\n/);
+  return entry.lines;
 }
 
 function requireFile(index, file) {
@@ -337,7 +361,7 @@ export function findReferences(root, symbol, { limit = 80 } = {}) {
   const results = [];
   let truncated = false;
   outer: for (const entry of index.files.values()) {
-    const lines = entry.text.split(/\r?\n/);
+    const lines = entryLines(entry);
     for (let i = 0; i < lines.length; i += 1) {
       regex.lastIndex = 0;
       if (!regex.test(lines[i])) continue;
@@ -357,6 +381,7 @@ export function computeImpact(root, { file = '', symbol = '', depth = 2 } = {}) 
   const maxDepth = Number.isFinite(rawDepth) ? Math.max(0, Math.min(5, Math.trunc(rawDepth))) : 2;
   const seed = new Set();
   const reasons = new Map();
+  let references = [];
   if (file) {
     const entry = requireFile(index, file);
     seed.add(entry.rel);
@@ -372,11 +397,13 @@ export function computeImpact(root, { file = '', symbol = '', depth = 2 } = {}) 
       }
     }
     if (!defined.length) {
-      const refs = findReferences(root, symbol, { limit: 200 }).results;
-      for (const ref of refs) {
+      references = findReferences(root, symbol, { limit: 200 }).results;
+      for (const ref of references) {
         seed.add(ref.file);
         reasons.set(ref.file, `references ${symbol}`);
       }
+    } else {
+      references = findReferences(root, symbol, { limit: 80 }).results;
     }
   }
   if (!seed.size) throw createProtocolError('INVALID_ARGUMENTS', '请提供 file 或 symbol');
@@ -400,7 +427,7 @@ export function computeImpact(root, { file = '', symbol = '', depth = 2 } = {}) 
     root: index.root,
     seeds: [...seed].map((file) => ({ file, reason: reasons.get(file) || 'changed' })),
     affected,
-    references: symbol ? findReferences(root, symbol, { limit: 80 }).results : [],
+    references: symbol ? references.slice(0, 80) : [],
     depth: maxDepth,
   };
 }
@@ -416,7 +443,7 @@ export function searchCode(root, query, { limit = 20 } = {}) {
     const symbols = entry.symbols.map((s) => s.name.toLowerCase());
     const pathBoost = tokens.reduce((sum, token) => sum + (lowerPath.includes(token) ? 2 : 0), 0);
     const symbolBoost = tokens.reduce((sum, token) => sum + (symbols.some((name) => name.includes(token)) ? 2 : 0), 0);
-    const lines = entry.text.split(/\r?\n/);
+    const lines = entryLines(entry);
     let best = null;
     for (let i = 0; i < lines.length; i += 1) {
       if (!lines[i].trim()) continue;

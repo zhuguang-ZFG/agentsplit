@@ -1,13 +1,33 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { runCommandCapture } from '../command-launch.js';
+import { spawn } from 'node:child_process';
+import { resolveCommandInvocation, runCommandCapture } from '../command-launch.js';
 import { writeFileAtomic } from '../file-store.js';
+import { openVerifiedRegularFile } from '../project-files.js';
 import { createProtocolError } from '../protocol.js';
 import { runVerification, suggestVerifyCommands } from '../capabilities/verify.js';
 
 const MAX_CONFLICTS = 80;
 const MAX_CONTENT_BYTES = 256 * 1024;
+const STAGE_READ_CONCURRENCY = 8;
+const MISSING_WORKING = Object.freeze({ exists: false, content: '', binary: false, truncated: false, hash: '' });
+
+async function mapLimit(items, limit, mapper) {
+  const list = Array.from(items || []);
+  const results = new Array(list.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, list.length || 1)) }, async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= list.length) return;
+      results[index] = await mapper(list[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
 
 function gitEnv(env = process.env) {
   return {
@@ -78,51 +98,155 @@ async function detectOperation(gitDir) {
 async function listConflictFiles(root, env) {
   const result = await gitText(root, ['diff', '--name-only', '--diff-filter=U', '-z'], { env });
   if (!result.ok) throw createProtocolError('GIT_FAILED', `无法读取冲突列表：${result.stderr || result.error?.message || ''}`, 502);
-  return [...new Set(result.stdout.split('\0').filter(Boolean))].slice(0, MAX_CONFLICTS);
+  const all = [...new Set(result.stdout.split('\0').filter(Boolean))];
+  return { files: all.slice(0, MAX_CONFLICTS), total: all.length };
 }
 
-async function readStage(root, stage, file, env) {
-  const result = await gitText(root, ['show', `:${stage}:${file}`], { env });
-  if (!result.ok) return { exists: false, content: '', binary: false, truncated: false };
-  const buffer = Buffer.from(result.stdout, 'utf8');
-  const binary = buffer.includes(0);
-  if (binary) return { exists: true, content: '', binary: true, truncated: false };
-  const truncated = buffer.length > MAX_CONTENT_BYTES;
-  return { exists: true, content: truncated ? result.stdout.slice(0, MAX_CONTENT_BYTES) : result.stdout, binary: false, truncated };
-}
-
-async function readWorking(root, file) {
-  const abs = path.join(root, file);
-  try {
-    const stat = await fs.stat(abs);
-    if (!stat.isFile()) return { exists: false, content: '', binary: false, truncated: false, hash: '' };
-    if (stat.size > MAX_CONTENT_BYTES) {
-      const raw = await fs.readFile(abs);
-      return { exists: true, content: '', binary: raw.includes(0), truncated: true, hash: crypto.createHash('sha256').update(raw).digest('hex') };
+function decodeStageBuffer(buffer, truncated) {
+  if (buffer.includes(0)) return { exists: true, content: '', binary: true, truncated: false };
+  let bytes = buffer;
+  if (truncated) {
+    // Trim a split multi-byte UTF-8 sequence at the capture boundary.
+    let start = bytes.length - 1;
+    while (start >= 0 && bytes.length - start <= 3 && (bytes[start] & 0xc0) === 0x80) start -= 1;
+    if (start >= 0) {
+      const lead = bytes[start];
+      let expected = 1;
+      if ((lead & 0xe0) === 0xc0) expected = 2;
+      else if ((lead & 0xf0) === 0xe0) expected = 3;
+      else if ((lead & 0xf8) === 0xf0) expected = 4;
+      if (bytes.length - start < expected) bytes = bytes.subarray(0, start);
     }
-    const buffer = await fs.readFile(abs);
-    const binary = buffer.includes(0);
+  }
+  return { exists: true, content: bytes.toString('utf8'), binary: false, truncated };
+}
+
+function readStage(root, stage, file, env, { maxBytes = MAX_CONTENT_BYTES, timeout = 30000 } = {}) {
+  const missing = { exists: false, content: '', binary: false, truncated: false };
+  return new Promise((resolve) => {
+    const childEnv = gitEnv(env);
+    const invocation = resolveCommandInvocation(gitCommand(env), ['show', `:${stage}:${file}`], { env: childEnv });
+    let child;
+    try {
+      child = spawn(invocation.command, invocation.args, {
+        cwd: root,
+        env: childEnv,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      });
+    } catch {
+      resolve(missing);
+      return;
+    }
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* already exited */ }
+      finish(missing);
+    }, timeout);
+    timer.unref?.();
+    child.stdout.on('data', (chunk) => {
+      if (settled) return;
+      const remaining = maxBytes - total;
+      if (chunk.length > remaining) {
+        if (remaining > 0) chunks.push(chunk.subarray(0, remaining));
+        total = maxBytes;
+        // The stage definitely exists once Git streams content; stop reading a
+        // huge blob instead of letting the capture buffer grow without bound.
+        try { child.kill(); } catch { /* already exited */ }
+        finish(decodeStageBuffer(Buffer.concat(chunks, total), true));
+        return;
+      }
+      chunks.push(chunk);
+      total += chunk.length;
+    });
+    child.stderr.on('data', () => { /* status comes from the exit code */ });
+    child.on('error', () => finish(missing));
+    child.on('close', (code) => {
+      if (code !== 0) {
+        finish(missing);
+        return;
+      }
+      finish(decodeStageBuffer(Buffer.concat(chunks, total), false));
+    });
+  });
+}
+
+async function hashHandle(handle) {
+  const hash = crypto.createHash('sha256');
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  let binary = false;
+  for (;;) {
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+    if (!bytesRead) break;
+    const slice = buffer.subarray(0, bytesRead);
+    if (!binary && slice.includes(0)) binary = true;
+    hash.update(slice);
+  }
+  return { hash: hash.digest('hex'), binary };
+}
+
+async function readWorking(root, file, rootReal = '') {
+  const abs = path.join(root, file);
+  let opened;
+  try {
+    opened = await openVerifiedRegularFile(abs, { rootReal: rootReal || root });
+  } catch {
+    // Missing files, symlinks and paths escaping the repository all read as absent.
+    return { ...MISSING_WORKING };
+  }
+  try {
+    const stat = opened.stat;
+    if (stat.size > MAX_CONTENT_BYTES) {
+      const { hash, binary } = await hashHandle(opened.handle);
+      return { exists: true, content: '', binary, truncated: true, hash };
+    }
+    const buffer = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const { bytesRead } = await opened.handle.read(buffer, offset, stat.size - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    const bytes = offset === stat.size ? buffer : buffer.subarray(0, offset);
+    const binary = bytes.includes(0);
     return {
-      exists: true, binary, truncated: false, content: binary ? '' : buffer.toString('utf8'),
-      hash: crypto.createHash('sha256').update(buffer).digest('hex'),
+      exists: true, binary, truncated: false, content: binary ? '' : bytes.toString('utf8'),
+      hash: crypto.createHash('sha256').update(bytes).digest('hex'),
     };
   } catch {
-    return { exists: false, content: '', binary: false, truncated: false, hash: '' };
+    return { ...MISSING_WORKING };
+  } finally {
+    await opened.handle.close().catch(() => {});
   }
 }
 
 async function buildStatus(rawPath, defaultCwd, env) {
   const { root, gitDir } = await resolveWorktree(rawPath, defaultCwd);
+  const rootReal = await fs.realpath(root).catch(() => root);
   const operation = await detectOperation(gitDir);
-  const files = await listConflictFiles(root, env);
-  const conflicts = [];
-  for (const file of files) {
+  const { files, total } = await listConflictFiles(root, env);
+  // Each conflict needs three `git show` calls; run them with bounded
+  // concurrency so a large conflict set does not serialize 240+ subprocesses.
+  const conflicts = await mapLimit(files, STAGE_READ_CONCURRENCY, async (file) => {
     const [base, ours, theirs, working] = await Promise.all([
-      readStage(root, 1, file, env), readStage(root, 2, file, env), readStage(root, 3, file, env), readWorking(root, file),
+      readStage(root, 1, file, env), readStage(root, 2, file, env), readStage(root, 3, file, env), readWorking(root, file, rootReal),
     ]);
-    conflicts.push({ file, base, ours, theirs, working, hash: working.hash });
-  }
-  return { ok: true, path: root, operation, conflicts, conflictCount: conflicts.length };
+    return { file, base, ours, theirs, working, hash: working.hash };
+  });
+  return {
+    ok: true, path: root, operation, conflicts,
+    conflictCount: total,
+    conflictsTruncated: total > conflicts.length,
+  };
 }
 
 export const routes = [
@@ -134,17 +258,21 @@ export const routes = [
     method: 'POST', path: '/api/merge-desk/resolve',
     handler: async ({ body, defaultCwd, env }) => {
       const { root } = await resolveWorktree(body.path, defaultCwd);
+      const rootReal = await fs.realpath(root).catch(() => root);
       const file = cleanRelativeFile(body.file);
       const conflicts = await listConflictFiles(root, env);
-      if (!conflicts.includes(file)) throw createProtocolError('NOT_CONFLICTED', `文件当前没有未解决冲突：${file}`, 409);
+      if (!conflicts.files.includes(file)) throw createProtocolError('NOT_CONFLICTED', `文件当前没有未解决冲突：${file}`, 409);
       const abs = path.join(root, file);
-      const current = await readWorking(root, file);
+      const current = await readWorking(root, file, rootReal);
       if (typeof body.expectedHash === 'string' && body.expectedHash !== current.hash) {
         throw createProtocolError('FILE_CHANGED', '冲突文件已被其他窗口修改，请刷新后重试', 409);
       }
       if (body.delete === true) {
-        const removed = await gitText(root, ['rm', '-f', '--', file], { env });
-        if (!removed.ok) await gitText(root, ['rm', '--cached', '--ignore-unmatch', '--', file], { env });
+        let removed = await gitText(root, ['rm', '-f', '--', file], { env });
+        if (!removed.ok) removed = await gitText(root, ['rm', '-f', '--cached', '--ignore-unmatch', '--', file], { env });
+        if (!removed.ok) {
+          throw createProtocolError('GIT_FAILED', `移除冲突文件失败：${removed.stderr || removed.error?.message || ''}`, 502);
+        }
         try { await fs.rm(abs, { force: true }); } catch { /* already removed */ }
       } else {
         if (typeof body.content !== 'string') throw createProtocolError('INVALID_ARGUMENTS', '请提供解决后的文件内容', 400);
@@ -155,7 +283,10 @@ export const routes = [
         if (!staged.ok) throw createProtocolError('GIT_FAILED', `暂存解决结果失败：${staged.stderr || staged.error?.message || ''}`, 502);
       }
       const remaining = await listConflictFiles(root, env);
-      return { ok: true, file, remaining, conflictCount: remaining.length };
+      return {
+        ok: true, file, remaining: remaining.files, conflictCount: remaining.total,
+        conflictsTruncated: remaining.total > remaining.files.length,
+      };
     },
   },
   {
@@ -168,7 +299,7 @@ export const routes = [
       if (!operation) throw createProtocolError('NO_OPERATION', '当前没有进行中的 merge / rebase / cherry-pick', 409);
       if (action === 'continue') {
         const remaining = await listConflictFiles(root, env);
-        if (remaining.length) throw createProtocolError('CONFLICTS_REMAIN', `仍有 ${remaining.length} 个冲突未解决`, 409, { files: remaining });
+        if (remaining.total) throw createProtocolError('CONFLICTS_REMAIN', `仍有 ${remaining.total} 个冲突未解决`, 409, { files: remaining.files });
       }
       const command = operation === 'merge' ? ['merge'] : [operation];
       const result = await gitText(root, [...command, `--${action}`], { env, timeout: 120000 });

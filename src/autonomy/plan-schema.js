@@ -85,21 +85,26 @@ export function normalizePlan(raw) {
 export function topologicalOrder(steps) {
   const byId = new Map(steps.map((step) => [step.id, step]));
   const indegree = new Map(steps.map((step) => [step.id, 0]));
+  const dependents = new Map(steps.map((step) => [step.id, []]));
   for (const step of steps) {
-    for (const dep of step.deps) {
-      if (byId.has(dep)) indegree.set(step.id, indegree.get(step.id) + 1);
+    for (const dep of new Set(step.deps)) {
+      if (!byId.has(dep)) continue;
+      indegree.set(step.id, indegree.get(step.id) + 1);
+      dependents.get(dep).push(step.id);
     }
   }
-  const queue = steps.filter((step) => indegree.get(step.id) === 0).map((step) => step.id);
+  const queue = [];
+  for (const step of steps) {
+    if (indegree.get(step.id) === 0) queue.push(step.id);
+  }
   const order = [];
-  while (queue.length) {
-    const id = queue.shift();
+  for (let head = 0; head < queue.length; head += 1) {
+    const id = queue[head];
     order.push(id);
-    for (const step of steps) {
-      if (step.deps.includes(id)) {
-        indegree.set(step.id, indegree.get(step.id) - 1);
-        if (indegree.get(step.id) === 0) queue.push(step.id);
-      }
+    for (const dependent of dependents.get(id) || []) {
+      const next = indegree.get(dependent) - 1;
+      indegree.set(dependent, next);
+      if (next === 0) queue.push(dependent);
     }
   }
   return order.length === steps.length ? order : null;

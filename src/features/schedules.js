@@ -103,28 +103,41 @@ async function listPullRequests({ manager, defaultCwd, env, run }) {
     if (typeof pane.projectPath === 'string' && path.isAbsolute(pane.projectPath)) paths.add(pane.projectPath);
     if (typeof pane.cwd === 'string' && path.isAbsolute(pane.cwd)) paths.add(pane.cwd);
   }
-  const out = [];
-  for (const projectPath of [...paths].slice(0, 12)) {
-    try {
-      const result = await listProjectGithubItems('prs', projectPath, { env, run, limit: 20, state: 'open' });
-      for (const item of result?.items || []) {
-        const number = Number(item?.number);
-        if (!Number.isInteger(number) || number <= 0) continue;
-        const repo = item?.repository?.nameWithOwner || item?.repository?.fullName || item?.repository || item?.repo || '';
-        out.push({
-          number,
-          projectPath,
-          repo: typeof repo === 'string' ? repo : '',
-          headSha: item?.headRefOid || item?.headSha || '',
-          updatedAt: item?.updatedAt || '',
-          state: item?.state || '',
-        });
+  const projects = [...paths].slice(0, 12);
+  // Each project needs its own `gh` call; run a few at a time so polling does
+  // not wait for 12 CLI round-trips in sequence.
+  const perProject = new Array(projects.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(4, projects.length) }, async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= projects.length) return;
+      const projectPath = projects[index];
+      const items = [];
+      try {
+        const result = await listProjectGithubItems('prs', projectPath, { env, run, limit: 20, state: 'open' });
+        for (const item of result?.items || []) {
+          const number = Number(item?.number);
+          if (!Number.isInteger(number) || number <= 0) continue;
+          const repo = item?.repository?.nameWithOwner || item?.repository?.fullName || item?.repository || item?.repo || '';
+          items.push({
+            number,
+            projectPath,
+            repo: typeof repo === 'string' ? repo : '',
+            headSha: item?.headRefOid || item?.headSha || '',
+            updatedAt: item?.updatedAt || '',
+            state: item?.state || '',
+          });
+        }
+      } catch {
+        // A non-GitHub project is a valid project; PR polling simply skips it.
       }
-    } catch {
-      // A non-GitHub project is a valid project; PR polling simply skips it.
+      perProject[index] = items;
     }
-  }
-  return out;
+  });
+  await Promise.all(workers);
+  return perProject.flat();
 }
 
 export async function start({ manager, configDir, env = process.env, defaultCwd, logger = console, run, githubRun, webhookNotifier, broadcast } = {}) {

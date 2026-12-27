@@ -4,6 +4,27 @@ function compactText(value, max = 600) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
+function boardCache() {
+  return { board: null };
+}
+
+async function getBoard(bridge, cache) {
+  if (cache?.board) return cache.board;
+  const board = await bridge('GET', '/api/tasks');
+  if (cache) cache.board = board;
+  return board;
+}
+
+function bumpRevision(cache, result) {
+  if (!cache?.board) return;
+  const revision = Number(result?.revision);
+  cache.board.revision = Number.isFinite(revision) ? revision : cache.board.revision + 1;
+}
+
+function invalidateBoard(cache) {
+  if (cache) cache.board = null;
+}
+
 export function captureRunSnapshot(runRecord) {
   const steps = Object.values(runRecord?.steps || {})
     .map((step) => [String(step?.id || ''), step?.status || '', Number(step?.attempts) || 0, String(step?.taskId || '')])
@@ -42,29 +63,38 @@ export async function markTaskDone(bridge, taskId) {
   await bridge('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, { status: 'done', revision: board.revision });
 }
 
-async function retireReplacedTask(bridge, taskId) {
+async function retireReplacedTask(bridge, taskId, cache = null) {
   if (!taskId) return '';
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const board = await bridge('GET', '/api/tasks');
+    const board = await getBoard(bridge, cache);
     const task = board.tasks.find((item) => item.id === taskId);
     if (!task || task.status === 'done') return '';
     try {
-      await bridge('DELETE', `/api/tasks/${encodeURIComponent(taskId)}`, undefined, { revision: board.revision });
+      const result = await bridge('DELETE', `/api/tasks/${encodeURIComponent(taskId)}`, undefined, { revision: board.revision });
+      bumpRevision(cache, result);
+      if (cache?.board) cache.board.tasks = cache.board.tasks.filter((item) => item.id !== taskId);
       return '';
     } catch (error) {
       if (error?.status === 404) return '';
-      if (error?.status === 409 && error?.code === 'TASK_REVISION' && attempt === 0) continue;
+      if (error?.status === 409 && error?.code === 'TASK_REVISION' && attempt === 0) {
+        invalidateBoard(cache);
+        continue;
+      }
       if (error?.status === 409) {
         try {
-          await bridge('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, { status: 'blocked', revision: board.revision });
+          const result = await bridge('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, { status: 'blocked', revision: board.revision });
+          bumpRevision(cache, result);
           return `旧任务 ${taskId} 无法删除（${error?.message || error}），已标记为受阻，请确认后释放工作区`;
         } catch (patchError) {
+          invalidateBoard(cache);
           return `旧任务 ${taskId} 删除失败且归档失败：${error?.message || error}；${patchError?.message || patchError}`;
         }
       }
+      invalidateBoard(cache);
       return `旧任务 ${taskId} 删除失败：${error?.message || error}`;
     }
   }
+  invalidateBoard(cache);
   return `旧任务 ${taskId} 清理时版本冲突`;
 }
 
@@ -120,12 +150,16 @@ export async function stageReplanTasks({ bridge, goal, runRecord, merged, ensure
       await ensureTaskWorktree(goal, stepDef, taskId);
     }
   } catch (error) {
+    const cache = boardCache();
     for (const taskId of createdTaskIds.reverse()) {
       try {
-        const board = await bridge('GET', '/api/tasks');
+        const board = await getBoard(bridge, cache);
         if (!board.tasks.some((item) => item.id === taskId)) continue;
-        await bridge('DELETE', `/api/tasks/${encodeURIComponent(taskId)}`, undefined, { revision: board.revision });
+        const result = await bridge('DELETE', `/api/tasks/${encodeURIComponent(taskId)}`, undefined, { revision: board.revision });
+        bumpRevision(cache, result);
+        if (cache.board) cache.board.tasks = cache.board.tasks.filter((item) => item.id !== taskId);
       } catch {
+        invalidateBoard(cache);
         // Best-effort rollback; surface the original preparation failure.
       }
     }
@@ -138,8 +172,9 @@ export async function stageReplanTasks({ bridge, goal, runRecord, merged, ensure
 /** Remove obsolete tasks after the new run state has been committed. */
 export async function cleanupReplanTasks({ bridge, staleTaskIds = [] }) {
   const warnings = [];
+  const cache = boardCache();
   for (const taskId of staleTaskIds) {
-    const warning = await retireReplacedTask(bridge, taskId);
+    const warning = await retireReplacedTask(bridge, taskId, cache);
     if (warning) warnings.push(warning);
   }
   return warnings;
@@ -176,12 +211,14 @@ export function selectDispatchSteps(candidates, tasks, goal, capacity) {
 /** Sync cancelled run steps to the board, releasing workspaces when no agent is active. */
 export async function releaseRunTasks({ bridge, runRecord, manager }) {
   const warnings = [];
+  const cache = boardCache();
   for (const step of Object.values(runRecord?.steps || {})) {
     if (step.status === 'done' || !step.taskId) continue;
     let board;
     try {
-      board = await bridge('GET', '/api/tasks');
+      board = await getBoard(bridge, cache);
     } catch {
+      invalidateBoard(cache);
       continue;
     }
     const task = board.tasks.find((item) => item.id === step.taskId);
@@ -191,11 +228,13 @@ export async function releaseRunTasks({ bridge, runRecord, manager }) {
     const patch = { status: 'blocked', revision: board.revision };
     if (!agentActive) patch.workspaceReleased = true;
     try {
-      await bridge('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, patch);
+      const result = await bridge('PATCH', `/api/tasks/${encodeURIComponent(task.id)}`, patch);
+      bumpRevision(cache, result);
       if (agentActive) {
         warnings.push(`任务「${task.title}」仍有运行中的 Agent，工作区保持占用；确认后可将 workspaceReleased 设为 true`);
       }
     } catch (error) {
+      invalidateBoard(cache);
       warnings.push(`任务「${task.title}」取消同步失败：${error?.message || error}`);
     }
   }

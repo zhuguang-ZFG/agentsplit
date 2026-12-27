@@ -196,9 +196,17 @@ export const routes = [
       if (!dirs.ok) throw remotePathError(dirs, '列出远端目录');
       const files = await runRemote(workspace.remote, findScript(root, base, '! -type d'), { env });
       if (!files.ok) throw remotePathError(files, '列出远端文件');
-      const dirEntries = parseEntries(dirs.stdout).slice(0, 500).map((name) => ({ name, type: 'directory', path: path.posix.join(base, name) }));
-      const fileEntries = parseEntries(files.stdout).slice(0, 1000).map((name) => ({ name, type: 'file', path: path.posix.join(base, name) }));
-      return { ok: true, workspaceId: workspace.id, path: base, entries: [...dirEntries, ...fileEntries], truncated: dirEntries.length >= 500 || fileEntries.length >= 1000 };
+      const dirNames = parseEntries(dirs.stdout);
+      const fileNames = parseEntries(files.stdout);
+      const dirEntries = dirNames.slice(0, 500).map((name) => ({ name, type: 'directory', path: path.posix.join(base, name) }));
+      const fileEntries = fileNames.slice(0, 1000).map((name) => ({ name, type: 'file', path: path.posix.join(base, name) }));
+      return {
+        ok: true,
+        workspaceId: workspace.id,
+        path: base,
+        entries: [...dirEntries, ...fileEntries],
+        truncated: dirNames.length > 500 || fileNames.length > 1000,
+      };
     },
   },
   {

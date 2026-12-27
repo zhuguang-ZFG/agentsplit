@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { readClaudeSessions, readCodexHistory, claudeConfigDir, codexHomeDir } from './agent-sessions.js';
+import { readClaudeSessionsAsync, readCodexHistory, claudeConfigDir, codexHomeDir } from './agent-sessions.js';
 import { parseSessionUsage } from './session-usage.js';
 import { collectOpenCodeUsage, usageCoverage } from './opencode-usage.js';
 import { createJsonStore } from './store/json-store.js';
@@ -62,6 +62,22 @@ function clampParam(value, min, max, fallback) {
   const parsed = Number.parseInt(String(value ?? ''), 10);
   return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
 }
+
+async function mapLimit(items, limit, mapper) {
+  const list = Array.from(items || []);
+  const results = new Array(list.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, list.length || 1)) }, async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= list.length) return;
+      results[index] = await mapper(list[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
 function homeDir(env) { return path.resolve(env?.USERPROFILE || env?.HOME || os.homedir()); }
 function historyRoots(env) {
   const home = homeDir(env);
@@ -106,6 +122,34 @@ function projectSessionDirNames(cwd) {
   }
   return names;
 }
+async function loadPiOmpSession(file, stat, { cwd, tool, preview }) {
+  let head;
+  try {
+    head = await readSessionText(file, stat.size, 16 * 1024);
+  } catch {
+    return null;
+  }
+  const rowCwd = sessionCwdFromText(head);
+  if (typeof rowCwd !== 'string' || !path.isAbsolute(rowCwd) || path.relative(cwd, rowCwd) !== '') return null;
+  let content = head;
+  if (preview && stat.size > Buffer.byteLength(head, 'utf8')) {
+    try {
+      content = await readSessionText(file, stat.size, 256 * 1024);
+    } catch {
+      // Keep the header-only preview if the file disappears mid-scan.
+    }
+  }
+  return {
+    sessionId: path.basename(file, '.jsonl'),
+    tool,
+    path: file,
+    cwd,
+    createdAt: stat.birthtimeMs || stat.mtimeMs,
+    updatedAt: stat.mtimeMs,
+    preview: preview ? parseConversation(content).slice(-2).map((r) => r.text).join(' ').slice(0, 240) : undefined,
+  };
+}
+
 async function readPiOmp(cwd, env, preview) {
   const sessions = [];
   const roots = new Set();
@@ -117,64 +161,49 @@ async function readPiOmp(cwd, env, preview) {
     if (roots.has(realRoot)) continue;
     roots.add(realRoot);
     entries.sort((a, b) => Number(projectDirs.has(String(b.name).toLowerCase())) - Number(projectDirs.has(String(a.name).toLowerCase())));
-    const candidates = [];
-    for (const entry of entries.slice(0, 400)) {
+    // OMP/Pi stores sessions in <sessions>/<project-dir>/<session>.jsonl.
+    // The sibling <session-id>/ sidecar directory holds subagent logs and
+    // must not be treated as a top-level session.
+    const perEntry = await mapLimit(entries.slice(0, 400), 16, async (entry) => {
       const full = path.join(realRoot, entry.name);
-      if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-        candidates.push(full);
-      } else if (entry.isDirectory()) {
-        // OMP/Pi stores sessions in <sessions>/<project-dir>/<session>.jsonl.
-        // The sibling <session-id>/ sidecar directory holds subagent logs and
-        // must not be treated as a top-level session.
-        try {
-          const nested = await fs.readdir(full, { withFileTypes: true });
-          for (const child of nested) {
-            if (child.isFile() && child.name.endsWith('.jsonl')) candidates.push(path.join(full, child.name));
-          }
-        } catch {
-          // Unreadable project directory: skip it.
+      if (entry.isFile() && entry.name.endsWith('.jsonl')) return [full];
+      if (!entry.isDirectory()) return [];
+      try {
+        const nested = await fs.readdir(full, { withFileTypes: true });
+        const out = [];
+        for (const child of nested) {
+          if (child.isFile() && child.name.endsWith('.jsonl')) out.push(path.join(full, child.name));
         }
+        return out;
+      } catch {
+        return [];
       }
-    }
-    const files = [];
-    for (const file of candidates.slice(0, 2000)) {
+    });
+    const candidates = perEntry.flat();
+    const validated = await mapLimit(candidates.slice(0, 2000), 16, async (file) => {
       try {
         const realFile = await fs.realpath(file);
-        if (!sameOrChild(realRoot, realFile)) continue;
+        if (!sameOrChild(realRoot, realFile)) return null;
         const stat = await fs.stat(realFile);
-        if (stat.isFile()) files.push({ file: realFile, stat });
+        return stat.isFile() ? { file: realFile, stat } : null;
       } catch {
-        // Session may disappear while scanning.
+        return null;
       }
-    }
-    files.sort((a, b) => (Number(b.stat.mtimeMs) || 0) - (Number(a.stat.mtimeMs) || 0));
+    });
+    const files = validated.filter(Boolean).sort((a, b) => (Number(b.stat.mtimeMs) || 0) - (Number(a.stat.mtimeMs) || 0));
+    // Read headers in bounded batches while preserving newest-first order and
+    // the per-project 80-session cap.
     let matched = 0;
-    for (const { file, stat } of files) {
-      if (matched >= 80) break;
-      // Read only the session header to determine ownership before applying the
-      // per-project limit, so newer sessions from other projects cannot hide it.
-      let head;
-      try {
-        head = await readSessionText(file, stat.size, 16 * 1024);
-      } catch {
-        continue;
+    const HEADER_BATCH = 8;
+    for (let offset = 0; offset < files.length && matched < 80; offset += HEADER_BATCH) {
+      const batch = files.slice(offset, offset + HEADER_BATCH);
+      const loaded = await Promise.all(batch.map(({ file, stat }) => loadPiOmpSession(file, stat, { cwd, tool, preview })));
+      for (const session of loaded) {
+        if (!session) continue;
+        if (matched >= 80) break;
+        matched += 1;
+        sessions.push(session);
       }
-      const rowCwd = sessionCwdFromText(head);
-      if (typeof rowCwd !== 'string' || !path.isAbsolute(rowCwd) || path.relative(cwd, rowCwd) !== '') continue;
-      matched += 1;
-      let content = head;
-      if (preview && stat.size > Buffer.byteLength(head, 'utf8')) {
-        try {
-          content = await readSessionText(file, stat.size, 256 * 1024);
-        } catch {
-          // Keep the header-only preview if the file disappears mid-scan.
-        }
-      }
-      sessions.push({
-        sessionId: path.basename(file, '.jsonl'), tool, path: file, cwd,
-        createdAt: stat.birthtimeMs || stat.mtimeMs, updatedAt: stat.mtimeMs,
-        preview: preview ? parseConversation(content).slice(-2).map((r) => r.text).join(' ').slice(0, 240) : undefined,
-      });
     }
   }
   return sessions;
@@ -222,11 +251,11 @@ function sessionText(record) {
 }
 async function projectSessions(cwd, env, { tool, preview = false } = {}) {
   const options = { limit: MAX_SESSIONS };
-  const [codex, piOmp] = await Promise.all([
+  const [claude, codex, piOmp] = await Promise.all([
+    !tool || tool === 'Claude' ? readClaudeSessionsAsync(cwd, env, options) : [],
     !tool || tool === 'Codex' ? readCodexHistory(cwd, env, options) : [],
     !tool || tool === 'Pi' || tool === 'OMP' ? readPiOmp(cwd, env, preview) : [],
   ]);
-  const claude = !tool || tool === 'Claude' ? readClaudeSessions(cwd, env, options) : [];
   return [
     ...claude.map((s) => ({ ...s, tool: 'Claude' })),
     ...codex.map((s) => ({ ...s, tool: 'Codex' })),

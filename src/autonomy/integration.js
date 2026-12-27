@@ -351,6 +351,9 @@ export async function integrateRun({
   ];
   const sources = [];
   const commands = [];
+  // Worktree topology does not change while validating steps; list it once
+  // instead of spawning `git worktree list` for every plan step.
+  const worktreeListing = await listWorktrees(goal.projectPath, { env, run: gitRun });
   for (const stepDef of plan.steps) {
     const state = states[stepDef.id];
     if (!state || state.status !== 'done') {
@@ -376,8 +379,7 @@ export async function integrateRun({
       throw integrationError(`步骤「${stepDef.title || stepDef.id}」缺少已分配的 worktree`, 'WORKTREE_REQUIRED', 409, { stepId: stepDef.id });
     }
     const worktreePath = path.resolve(task.worktreePath);
-    const listing = await listWorktrees(goal.projectPath, { env, run: gitRun });
-    const tree = listing.worktrees.find((item) => item.exists && !item.isMain && !item.bare && !item.prunable && path.relative(item.path, worktreePath) === '');
+    const tree = worktreeListing.worktrees.find((item) => item.exists && !item.isMain && !item.bare && !item.prunable && path.relative(item.path, worktreePath) === '');
     if (!tree) throw integrationError(`步骤工作区不是有效的链接 Worktree：${worktreePath}`, 'WORKTREE_INVALID', 409, { stepId: stepDef.id });
     if (tree.branch && task.branch && tree.branch !== task.branch) {
       throw integrationError('步骤工作区的分支已变化，拒绝自动集成', 'WORKTREE_BRANCH_MISMATCH', 409, { stepId: stepDef.id });
@@ -405,8 +407,7 @@ export async function integrateRun({
     });
   }
   const uniqueCommands = [...new Set(commands)];
-  let listing = await listWorktrees(goal.projectPath, { env, run: gitRun });
-  let destination = listing.worktrees.find((item) => item.exists && !item.isMain && !item.bare && !item.prunable && item.branch === branch);
+  let destination = worktreeListing.worktrees.find((item) => item.exists && !item.isMain && !item.bare && !item.prunable && item.branch === branch);
   if (!destination) {
     const added = await addWorktree(goal.projectPath, { branch, base }, { env, run: gitRun });
     destination = added.worktree;

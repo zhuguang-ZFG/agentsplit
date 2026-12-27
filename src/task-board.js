@@ -464,7 +464,13 @@ async function dispatchTasks(data, body, manager, git, file, configDir) {
     if (info.isGit && (!checkout?.exists || checkout.prunable || checkout.locked || checkout.bare)) {
       throw fail(`「${task.title}」工作区已失效或锁定`, 409);
     }
-    return { info, root: await fs.realpath(dir), branch: checkout?.branch ?? null, head: checkout?.head ?? null };
+    let root;
+    try {
+      root = await fs.realpath(dir);
+    } catch {
+      throw fail(`「${task.title}」的工作区不存在或不可访问：${dir}`, 409);
+    }
+    return { info, root, branch: checkout?.branch ?? null, head: checkout?.head ?? null };
   }));
   const panes = manager.listPanes().filter(isAvailableAgent);
   const targets = new Set();

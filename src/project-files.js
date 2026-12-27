@@ -38,6 +38,22 @@ function hashBuffer(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
+async function mapLimit(items, limit, mapper) {
+  const list = Array.from(items || []);
+  const results = new Array(list.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, list.length || 1)) }, async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= list.length) return;
+      results[index] = await mapper(list[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 export function looksBinary(buffer) {
   // Scan the whole buffer for both markers; a text preview truncates the
   // content, so only the bytes actually read here matter.
@@ -202,6 +218,7 @@ export async function listProjectTree(projectPath, { dir = '', limit = MAX_ENTRI
     throw httpError(400, `无法读取目录：${err?.message || err}`, 'READ_DIR_FAILED');
   }
   const entries = [];
+  const fileEntries = [];
   for (const dirent of dirents) {
     if (dirent.name === '.git') continue;
     if (dirent.isDirectory() && isIgnoredDir(dirent.name)) continue;
@@ -211,14 +228,19 @@ export async function listProjectTree(projectPath, { dir = '', limit = MAX_ENTRI
     if (dirent.isDirectory()) {
       entries.push({ name: dirent.name, path: relPath, type: 'dir' });
     } else if (dirent.isFile()) {
-      let size = 0;
-      try {
-        size = (await fsp.lstat(absolute)).size;
-      } catch {
-        size = 0;
-      }
-      entries.push({ name: dirent.name, path: relPath, type: 'file', size });
+      fileEntries.push({ absolute, relPath, name: dirent.name });
     }
+  }
+  const fileSizes = await mapLimit(fileEntries, 32, async (item) => {
+    try {
+      return (await fsp.lstat(item.absolute)).size;
+    } catch {
+      return 0;
+    }
+  });
+  for (let index = 0; index < fileEntries.length; index += 1) {
+    const item = fileEntries[index];
+    entries.push({ name: item.name, path: item.relPath, type: 'file', size: fileSizes[index] });
   }
   entries.sort((a, b) => {
     if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
@@ -275,16 +297,21 @@ async function collectTextFiles(root) {
       }
     }
     localFiles.sort();
-    for (const name of localFiles) {
+    // Stat files in small parallel batches; sequential lstat over a large
+    // directory dominated Node-fallback search latency.
+    const statResults = await mapLimit(localFiles, 32, async (name) => {
       const rel = relDir ? path.join(relDir, name) : name;
-      let stat;
       try {
-        stat = await fsp.lstat(path.join(root, rel));
+        const stat = await fsp.lstat(path.join(root, rel));
+        if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return null;
+        return { rel: toPosix(rel), absolute: path.join(root, rel), size: stat.size };
       } catch {
-        continue;
+        return null;
       }
-      if (!stat.isFile() || stat.size > MAX_FILE_BYTES) continue;
-      files.push({ rel: toPosix(rel), absolute: path.join(root, rel), size: stat.size });
+    });
+    for (const item of statResults) {
+      if (!item) continue;
+      files.push(item);
       if (files.length >= MAX_FILES) {
         truncated = true;
         break;

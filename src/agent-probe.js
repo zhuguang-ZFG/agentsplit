@@ -144,14 +144,38 @@ async function claudeSessionFile(pane, env) {
   return existingFile(candidate);
 }
 
-async function codexSessionFile(pane, env) {
+async function mapLimit(items, limit, mapper) {
+  const list = Array.from(items || []);
+  const results = new Array(list.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, list.length || 1)) }, async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= list.length) return;
+      results[index] = await mapper(list[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+async function codexSessionFile(pane, env, cache = null) {
   const session = pane.agentSession || {};
   const direct = await existingFile(session.path);
   if (direct) return direct;
   const id = String(session.id || '');
-  if (!SESSION_ID_RE.test(id) || !(pane.cwd || pane.projectPath)) return null;
+  const cwd = pane.cwd || pane.projectPath;
+  if (!SESSION_ID_RE.test(id) || !cwd) return null;
   try {
-    const sessions = await readCodexHistory(pane.cwd || pane.projectPath, env, { limit: 50 });
+    // Several Codex panes often share one project; scan its history once per probe.
+    const key = `${cwd}\u0000${env?.CODEX_HOME || ''}`;
+    let pending = cache?.get(key);
+    if (!pending) {
+      pending = Promise.resolve().then(() => readCodexHistory(cwd, env, { limit: 50 })).catch(() => []);
+      cache?.set(key, pending);
+    }
+    const sessions = await pending;
     const match = (Array.isArray(sessions) ? sessions : []).find((entry) => entry?.sessionId === id);
     return existingFile(match?.path);
   } catch {
@@ -164,7 +188,7 @@ async function codexSessionFile(pane, env) {
  * session data (or Embit's project config). Never throws; unknown sources
  * return `{ name: null, source: null }`.
  */
-export async function detectPaneModel({ pane, env = process.env, adapter = null } = {}) {
+export async function detectPaneModel({ pane, env = process.env, adapter = null, cache = null } = {}) {
   const unknown = { name: null, source: null };
   if (!pane || !pane.agentSession && adapter?.id !== 'embit') return unknown;
   const agentId = adapter?.id || pane.agent?.id || pane.agentSession?.agent || '';
@@ -182,7 +206,7 @@ export async function detectPaneModel({ pane, env = process.env, adapter = null 
       return found || unknown;
     }
     if (agentId === 'codex') {
-      const file = await codexSessionFile(pane, env);
+      const file = await codexSessionFile(pane, env, cache);
       if (!file) return unknown;
       const lines = await readTailLines(file);
       const found = scanJsonLinesReversed(lines, (row) => {
@@ -351,16 +375,22 @@ export async function probeAgents({ manager, env = process.env, projectPath = ''
 
   const filterProject = projectPath ? path.resolve(projectPath) : '';
   const metas = typeof manager?.listPanes === 'function' ? manager.listPanes() : [];
-  const panes = [];
-  for (const meta of metas) {
-    if (paneId && meta.id !== paneId) continue;
-    if (filterProject && !paneInProject(meta, filterProject)) continue;
-    const adapter = meta.agent?.id ? adapters.find((item) => item.id === meta.agent.id) || null : null;
+  const adapterById = new Map(adapters.map((adapter) => [adapter.id, adapter]));
+  const cache = new Map();
+  const selected = metas.filter((meta) => {
+    if (paneId && meta.id !== paneId) return false;
+    if (filterProject && !paneInProject(meta, filterProject)) return false;
+    return true;
+  });
+  // Reading each pane's session tail is independent; probe them with bounded
+  // concurrency instead of serializing file I/O across every pane.
+  const panes = await mapLimit(selected, 6, async (meta) => {
+    const adapter = meta.agent?.id ? adapterById.get(meta.agent.id) || null : null;
     const capabilities = meta.agent?.id ? capsById.get(meta.agent.id) || null : null;
     const model = meta.agent?.id
-      ? await detectPaneModel({ pane: meta, env, adapter })
+      ? await detectPaneModel({ pane: meta, env, adapter, cache })
       : { name: null, source: null };
-    panes.push({
+    return {
       id: meta.id,
       title: meta.title,
       cwd: meta.cwd,
@@ -383,8 +413,8 @@ export async function probeAgents({ manager, env = process.env, projectPath = ''
         : null,
       model,
       capabilities,
-    });
-  }
+    };
+  });
 
   return {
     probedAt: Date.now(),

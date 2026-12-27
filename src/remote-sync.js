@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
@@ -129,8 +130,11 @@ function safeRelativeSyncPath(file) {
   return normalized.replace(/^\.\//, '');
 }
 
-function collectManifest(localPath) {
+function collectManifest(localPath, previousEntry = null) {
   const files = {};
+  const stats = {};
+  const previousFiles = previousEntry?.manifest && typeof previousEntry.manifest === 'object' ? previousEntry.manifest : null;
+  const previousStats = previousEntry?.stats && typeof previousEntry.stats === 'object' ? previousEntry.stats : null;
   let count = 0;
   const stack = [''];
   try {
@@ -155,13 +159,22 @@ function collectManifest(localPath) {
         if (count > MAX_INCREMENTAL_FILES) return null;
         const full = path.join(localPath, rel);
         const stat = fs.lstatSync(full);
+        const mode = (stat.mode & 0o777).toString(8);
+        const statKey = `${mode}:${stat.size}:${Math.trunc(stat.mtimeMs)}`;
+        stats[rel] = statKey;
+        if (previousStats?.[rel] === statKey && typeof previousFiles?.[rel] === 'string') {
+          // Unchanged file identity: reuse the previous hash instead of
+          // re-reading and hashing every file in the worktree.
+          files[rel] = previousFiles[rel];
+          continue;
+        }
         const hash = stat.size <= 2 * 1024 * 1024
           ? crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')
           : `stat:${stat.size}:${Math.trunc(stat.mtimeMs)}`;
-        files[rel] = `${(stat.mode & 0o777).toString(8)}:${hash}`;
+        files[rel] = `${mode}:${hash}`;
       }
     }
-    return files;
+    return { files, stats };
   } catch {
     return null;
   }
@@ -400,6 +413,7 @@ export async function syncRemoteWorkspace({
     let deletedFiles = [];
     let incrementalUsed = false;
     let manifest = null;
+    let manifestAttempted = false;
     let skipped = false;
     let pendingDeletes = [];
 
@@ -418,7 +432,10 @@ export async function syncRemoteWorkspace({
                 : Buffer.alloc(0);
               incrementalUsed = true;
             } else {
-              pendingDeletes = diff.deleted;
+              // Full sync will still be uploaded; only carry deletions that fit
+              // the incremental delete budget so the fallback cannot fail on a
+              // delete-limit error after already building the full archive.
+              pendingDeletes = diff.deleted.length <= MAX_INCREMENTAL_DELETED ? diff.deleted : [];
             }
           } catch {
             incrementalUsed = false;
@@ -426,9 +443,10 @@ export async function syncRemoteWorkspace({
           }
         }
       } else if (mode === 'worktree' && previous.mode === 'worktree' && previous.manifest && typeof previous.manifest === 'object') {
-        manifest = collectManifest(resolvedLocal);
+        manifestAttempted = true;
+        manifest = collectManifest(resolvedLocal, previous);
         if (manifest) {
-          const diff = diffManifests(previous.manifest, manifest);
+          const diff = diffManifests(previous.manifest, manifest.files);
           changedFiles = diff.changed;
           deletedFiles = diff.deleted;
           if (!changedFiles.length && !deletedFiles.length) {
@@ -441,10 +459,10 @@ export async function syncRemoteWorkspace({
                 : Buffer.alloc(0);
               incrementalUsed = true;
             } else {
-              pendingDeletes = diff.deleted;
+              pendingDeletes = diff.deleted.length <= MAX_INCREMENTAL_DELETED ? diff.deleted : [];
             }
           } else {
-            pendingDeletes = diff.deleted;
+            pendingDeletes = diff.deleted.length <= MAX_INCREMENTAL_DELETED ? diff.deleted : [];
           }
         }
       }
@@ -483,7 +501,7 @@ export async function syncRemoteWorkspace({
       mode = archiveInfo.source;
       commit = archiveInfo.commit;
       dirty = archiveInfo.dirty;
-      if (mode === 'worktree' && !manifest) manifest = collectManifest(resolvedLocal);
+      if (mode === 'worktree' && !manifest && !manifestAttempted) manifest = collectManifest(resolvedLocal, previous);
     }
     if (archive.length > MAX_ARCHIVE_BYTES) throw archiveTooLargeError();
     const requestedDeletes = incrementalUsed ? deletedFiles : pendingDeletes;
@@ -546,7 +564,10 @@ export async function syncRemoteWorkspace({
         marker: markerId,
         updatedAt: Date.now(),
       };
-      if (mode === 'worktree' && manifest) nextEntry.manifest = manifest;
+      if (mode === 'worktree' && manifest) {
+        nextEntry.manifest = manifest.files;
+        nextEntry.stats = manifest.stats;
+      }
       await saveSyncCacheEntry(configDir, key, nextEntry);
     }
     return base;
@@ -558,13 +579,13 @@ export async function syncRemoteWorkspace({
   }
 }
 
-function validateExtractedTree(root) {
+async function validateExtractedTree(root) {
   const stack = [''];
   let files = 0;
   let bytes = 0;
   while (stack.length) {
     const relDir = stack.pop();
-    const entries = fs.readdirSync(path.join(root, relDir), { withFileTypes: true });
+    const entries = await fsp.readdir(path.join(root, relDir), { withFileTypes: true });
     for (const entry of entries) {
       const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
       if (entry.isSymbolicLink()) {
@@ -578,7 +599,7 @@ function validateExtractedTree(root) {
         throw createProtocolError('REMOTE_ARCHIVE_UNSAFE', `远端归档包含不支持的条目类型：${rel.slice(0, 120)}`, 400);
       }
       files += 1;
-      const stat = fs.lstatSync(path.join(root, rel));
+      const stat = await fsp.lstat(path.join(root, rel));
       bytes += stat.size;
       if (files > MAX_FETCH_FILES || bytes > MAX_FETCH_EXTRACTED_BYTES) {
         throw createProtocolError('REMOTE_FETCH_TOO_LARGE', '远端归档展开后超过大小或文件数上限', 413);
@@ -624,7 +645,7 @@ export async function fetchRemoteArtifact({
     }
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-fetch-'));
     const archiveFile = path.join(tempDir, 'artifact.tgz');
-    fs.writeFileSync(archiveFile, result.stdout);
+    await fsp.writeFile(archiveFile, result.stdout);
     const listed = await runCommandCapture('tar', ['-tzf', archiveFile], { env, timeoutMs: 60000, maxBuffer: 8 * 1024 * 1024 });
     const entries = String(listed.stdout || '').split(/\r?\n/).filter(Boolean);
     for (const entry of entries) {
@@ -640,8 +661,8 @@ export async function fetchRemoteArtifact({
     }
     stageDir = fs.mkdtempSync(path.join(path.dirname(resolvedLocal), '.agentsplit-fetch-'));
     await runCommandCapture('tar', ['-xzf', archiveFile, '-C', stageDir], { env, timeoutMs: 60000, maxBuffer: 2 * 1024 * 1024 });
-    const extracted = validateExtractedTree(stageDir);
-    fs.cpSync(stageDir, resolvedLocal, { recursive: true, force: true });
+    const extracted = await validateExtractedTree(stageDir);
+    await fsp.cp(stageDir, resolvedLocal, { recursive: true, force: true });
     const fileCount = extracted.files;
     finishRemoteActivity(workspace.id, activity.id, { ok: true, exitCode: 0 });
     return {

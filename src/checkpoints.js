@@ -380,12 +380,10 @@ async function readBaselineBlob(root, env, entry) {
 async function listCheckpoints(ctx, configDir) {
   const dir = repoDir(ctx, configDir);
   const names = await fs.readdir(dir).catch((e) => (e.code === 'ENOENT' ? [] : Promise.reject(e)));
-  const out = [];
-  for (const name of names) {
-    if (!ID_RE.test(name)) continue;
+  const loaded = await Promise.all(names.filter((name) => ID_RE.test(name)).map(async (name) => {
     try {
       const manifest = validateManifest(await readJsonFile(path.join(dir, name, 'manifest.json')));
-      out.push({
+      return {
         id: manifest.id,
         label: manifest.label,
         createdAt: manifest.createdAt,
@@ -393,12 +391,13 @@ async function listCheckpoints(ctx, configDir) {
         bytes: manifest.bytes || 0,
         head: manifest.head || null,
         branch: manifest.branch || '',
-      });
+      };
     } catch {
       // 损坏条目在列表中忽略，避免整体不可用
+      return null;
     }
-  }
-  return out.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  }));
+  return loaded.filter(Boolean).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
 }
 
 async function storeUsage(dir) {
@@ -557,13 +556,7 @@ async function diffCheckpoint(ctx, configDir, id, run, env, { compareTo } = {}) 
       if (!display.has(normPath(item.path))) display.set(normPath(item.path), item.path);
     }
   }
-  const changes = [];
-  let truncated = false;
-  for (const key of [...paths].sort()) {
-    if (changes.length >= MAX_COMPARE_FILES) {
-      truncated = true;
-      break;
-    }
+  const describe = async (key) => {
     const item = overlay.get(key);
     const otherItem = otherOverlay?.get(key);
     const rel = item?.path || otherItem?.path || display.get(key) || key;
@@ -606,12 +599,10 @@ async function diffCheckpoint(ctx, configDir, id, run, env, { compareTo } = {}) 
       : entry.checkpointExists !== entry.currentExists ||
         (entry.checkpointExists && entry.currentHash !== crypto.createHash('sha256').update(checkpointBytes).digest('hex'));
     if (entry.unsupported) entry.changed = true;
-    if (!entry.changed) continue;
+    if (!entry.changed) return null;
     if (!other) entry.hunks = listHunks(currentState.bytes, checkpointBytes);
     entry.kind = other
-      ? entry.changed
-        ? 'modify'
-        : 'same'
+      ? 'modify'
       : !entry.checkpointExists
         ? entry.currentExists
           ? 'remove'
@@ -619,7 +610,34 @@ async function diffCheckpoint(ctx, configDir, id, run, env, { compareTo } = {}) 
         : entry.currentExists
           ? 'modify'
           : 'add';
-    changes.push(entry);
+    return entry;
+  };
+
+  const changes = [];
+  let truncated = false;
+  const sortedKeys = [...paths].sort();
+  const COMPARE_CONCURRENCY = 8;
+  for (let offset = 0; offset < sortedKeys.length; offset += COMPARE_CONCURRENCY) {
+    if (changes.length >= MAX_COMPARE_FILES) {
+      truncated = true;
+      break;
+    }
+    const batch = sortedKeys.slice(offset, offset + COMPARE_CONCURRENCY);
+    const entries = await Promise.all(batch.map((key) => describe(key)));
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (entry) {
+        if (changes.length >= MAX_COMPARE_FILES) {
+          truncated = true;
+          break;
+        }
+        changes.push(entry);
+      }
+      if (changes.length >= MAX_COMPARE_FILES && (i + 1 < entries.length || offset + batch.length < sortedKeys.length)) {
+        truncated = true;
+        break;
+      }
+    }
   }
   return {
     checkpoint: {

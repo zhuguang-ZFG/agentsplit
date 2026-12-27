@@ -143,6 +143,22 @@ function parseMarkdownDocument(raw, relPath, mtimeMs, size) {
   };
 }
 
+async function mapLimit(items, limit, mapper) {
+  const list = Array.from(items || []);
+  const results = new Array(list.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, list.length || 1)) }, async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= list.length) return;
+      results[index] = await mapper(list[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 function markdownExtension(filePath) {
   const ext = path.extname(String(filePath || '')).toLowerCase();
   return MARKDOWN_EXTENSIONS.has(ext);
@@ -429,17 +445,16 @@ export async function searchKnowledge({
     };
   }
 
-  const allDocs = [];
-  for (const file of scan.files) {
+  const parsedDocs = await mapLimit(scan.files, 8, async (file) => {
     let raw;
     try {
       raw = await fs.readFile(file.fullPath, 'utf8');
     } catch {
-      continue;
+      return null;
     }
-    const doc = parseMarkdownDocument(raw, file.relPath, file.mtimeMs, file.size);
-    if (doc) allDocs.push(doc);
-  }
+    return parseMarkdownDocument(raw, file.relPath, file.mtimeMs, file.size);
+  });
+  const allDocs = parsedDocs.filter(Boolean);
 
   const scopedDocs = allDocs.filter((doc) => {
     if (scopeFilter && doc.scope.toLowerCase() !== scopeFilter) return false;

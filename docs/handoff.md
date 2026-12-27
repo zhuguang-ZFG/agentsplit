@@ -25,6 +25,18 @@
 - `task_verify run`：本轮无源码改动，状态 `not-required`；代码基线仍由上述全量检查覆盖。
 - GitNexus 索引已刷新到当前基线 `2939a8f`（435 files / 18156 nodes / 56266 edges），后续 `impact`/`detect_changes` 可直接使用。
 
+### 2026-12-28 性能与缺陷修复
+
+- 修复进程识别 hint 正则重复编译（微基准 20k 次 `identifyProcess`：1944ms → 194ms）、会话历史同步阻塞与串行扫描、项目搜索/代码索引/知识库/repo-map 重复 IO、远程同步重复哈希与同步大文件复制、自动化任务板轮询重复解析。
+- 修复远程同步回退完整同步时的删除上限误失败、远程作业元数据非重试写入与遗留 `cancelling` 状态、远程文件列表截断误报、截断 usage 缓存复用窗口判断。
+- 新增 `tests/perf-bugfix-regressions.test.js`；`npm run check` 833 测（830 pass / 3 skipped / 0 fail）与 `tests/integration.test.js` 9/9 通过。详见 `docs/perf-bugfix-2026-12-28.md`。
+
+### 2026-12-28 第二轮代码审查与修复
+
+- 合并冲突台改为有界并发 + 流式读取/哈希冲突阶段，暴露真实冲突总数与截断标记，修复删除回退与多字节 UTF-8 截断边界；检查点与 Agent 探针并发化并共享 Codex 历史扫描。
+- 自主编排优化：工作区列表复用、`topologicalOrder` 邻接表 O(V+E) 与重复依赖去重、计划校验映射查找、replan 任务板快照复用、PR 轮询并发化、任务分派单任务错误隔离。
+- 新增 `tests/perf-bugfix-round2.test.js`（5 个回归测试）；`npm run check` 838 测（835 pass / 3 skipped / 0 fail）与 `tests/integration.test.js` 9/9 通过。详见 `docs/perf-bugfix-2026-12-28-round2.md`。
+
 ## 2. 已完成能力
 
 ### 远程节点与 VPS 面板

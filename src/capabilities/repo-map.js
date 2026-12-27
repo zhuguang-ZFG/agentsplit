@@ -77,8 +77,8 @@ function walkProject(root, maxDepth) {
   let overflow = false;
   const limitDepth = Math.max(1, Math.floor(maxDepth) || 1);
   const queue = [{ abs: root, rel: '', depth: 0 }];
-  while (queue.length > 0) {
-    const current = queue.shift();
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    const current = queue[cursor];
     if (current.depth >= limitDepth) continue;
     const children = safeReaddir(current.abs);
     for (const child of children) {
@@ -95,13 +95,10 @@ function walkProject(root, maxDepth) {
       } else if (child.isFile()) {
         fileCount += 1;
         if (fileCount <= MAX_SCAN_FILES) {
-          let size = 0;
-          try {
-            size = fs.statSync(abs).size;
-          } catch {
-            size = 0;
-          }
-          files.push({ rel, name, depth, size });
+          // Size is checked lazily by collectSymbols only for the few files
+          // that are actually read; stat-ing every file here made large repos
+          // pay thousands of synchronous syscalls per map request.
+          files.push({ rel, name, depth });
           entries.push({ rel, name, depth, type: 'file' });
         } else {
           overflow = true;
@@ -148,7 +145,7 @@ function collectSymbols(root, candidates, { maxSymbolFiles = 60, budget = MAX_RE
   for (const candidate of candidates) {
     if (shown >= maxSymbolFiles || budget <= 0 || usedBytes >= budget) break;
     const ext = path.extname(candidate.rel).toLowerCase();
-    if (!SOURCE_EXTS.has(ext) || candidate.size > MAX_FILE_BYTES) continue;
+    if (!SOURCE_EXTS.has(ext)) continue;
     const abs = path.resolve(root, candidate.rel);
     if (!isInsideRoot(root, abs)) continue;
     let buf;

@@ -294,7 +294,7 @@ export function isUsageCacheReusable(entry, { tool, size, mtimeMs, limit } = {})
   const truncated = entry.bytesRead < entry.size;
   if (entry.truncated !== truncated) return false;
   // A larger budget would read a wider tail (or the whole file): sample it live.
-  if (truncated && limit >= entry.size) return false;
+  if (truncated && limit > entry.bytesRead) return false;
   return true;
 }
 

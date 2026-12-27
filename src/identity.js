@@ -72,15 +72,31 @@ function normalizeForMatch(value) {
     .replace(/\/+/g, '/');
 }
 
+// Package hints are matched for every process on every sampler tick, so the
+// normalized needle and compiled boundary regex are cached per hint instead of
+// being rebuilt for each process/command line.
+const HINT_PATTERN_CACHE = new Map();
+const MAX_HINT_PATTERNS = 500;
+
+function hintPattern(hint) {
+  const raw = String(hint ?? '');
+  if (HINT_PATTERN_CACHE.has(raw)) return HINT_PATTERN_CACHE.get(raw);
+  const needle = normalizeForMatch(raw).replace(/\/+$/, '');
+  let pattern = null;
+  if (needle) {
+    const before = "[\\s/\"'=;:(,]";
+    const after = "[\\s/\"'=;:),.@]";
+    pattern = { needle, regex: new RegExp(`(?:^|${before})${escapeRegExp(needle)}(?=$|${after})`) };
+  }
+  if (HINT_PATTERN_CACHE.size < MAX_HINT_PATTERNS) HINT_PATTERN_CACHE.set(raw, pattern);
+  return pattern;
+}
+
 /** Match a package hint against a normalized (forward-slash, lowercase) command line. */
 export function commandLineMatchesHint(normalizedCommandLine, hint) {
-  const haystack = normalizeForMatch(normalizedCommandLine);
-  let needle = normalizeForMatch(hint).replace(/\/+$/, '');
-  if (!needle) return false;
-  const before = "[\\s/\"'=;:(,]";
-  const after = "[\\s/\"'=;:),.@]";
-  const rx = new RegExp(`(?:^|${before})${escapeRegExp(needle)}(?=$|${after})`);
-  return rx.test(haystack);
+  const pattern = hintPattern(hint);
+  if (!pattern) return false;
+  return pattern.regex.test(normalizeForMatch(normalizedCommandLine));
 }
 
 function matchByExecutable(token, index, seen) {
@@ -91,8 +107,13 @@ function matchByExecutable(token, index, seen) {
 }
 
 function matchByPackageHint(normalized, index) {
+  const haystack = normalizeForMatch(normalized);
   for (const { hint, agentId } of index.hints) {
-    if (commandLineMatchesHint(normalized, hint)) {
+    const pattern = hintPattern(hint);
+    // Cheap substring prefilter before the boundary regex: most hints cannot
+    // appear in a given command line at all.
+    if (!pattern || !haystack.includes(pattern.needle)) continue;
+    if (pattern.regex.test(haystack)) {
       return { agentId, via: 'package', matched: hint };
     }
   }
@@ -222,8 +243,8 @@ export function selectForegroundAgent(processes, rootPid, index) {
   for (const child of children.get(rootPid) || []) queue.push({ proc: child, depth: 1 });
   const candidates = [];
   const visited = new Set();
-  while (queue.length) {
-    const { proc, depth } = queue.shift();
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    const { proc, depth } = queue[cursor];
     if (visited.has(proc.pid)) continue;
     visited.add(proc.pid);
     const match = identifyProcess(proc, index);

@@ -123,8 +123,8 @@ export async function listListeningPorts({
     const set = new Set();
     if (!Number.isInteger(rootPid) || rootPid <= 0) return set;
     const queue = [rootPid];
-    while (queue.length) {
-      const pid = queue.shift();
+    for (let cursor = 0; cursor < queue.length; cursor += 1) {
+      const pid = queue[cursor];
       if (set.has(pid)) continue;
       set.add(pid);
       for (const child of children.get(pid) || []) queue.push(child);

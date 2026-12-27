@@ -34,9 +34,10 @@ export function validatePlan(plan, options = {}) {
     return { ok: false, errors, warnings, order: [], plan };
   }
 
+  const stepById = new Map(steps.map((step) => [step.id, step]));
   const ancestors = new Map(steps.map((step) => [step.id, new Set()]));
   for (const id of order) {
-    const step = steps.find((item) => item.id === id);
+    const step = stepById.get(id);
     for (const dep of step.deps) {
       ancestors.get(id).add(dep);
       for (const up of ancestors.get(dep) || []) ancestors.get(id).add(up);
@@ -77,6 +78,7 @@ export function validatePlan(plan, options = {}) {
     scopeLists.set(step.id, cleanPaths);
   }
 
+  const orderRank = new Map(order.map((id, index) => [id, index]));
   for (let i = 0; i < steps.length; i += 1) {
     for (let j = i + 1; j < steps.length; j += 1) {
       const a = steps[i];
@@ -87,8 +89,8 @@ export function validatePlan(plan, options = {}) {
       const overlap = aPaths.some((pa) => bPaths.some((pb) => pathsOverlap(pa, pb)));
       if (!overlap) continue;
       if (options.autoSerialize) {
-        const rankA = order.indexOf(a.id);
-        const rankB = order.indexOf(b.id);
+        const rankA = orderRank.get(a.id);
+        const rankB = orderRank.get(b.id);
         const [before, after] = rankA < rankB ? [a, b] : [b, a];
         extraDeps.push({ stepId: after.id, dep: before.id });
       } else {

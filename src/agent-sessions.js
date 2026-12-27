@@ -12,6 +12,22 @@ const MAX_SESSION_FILES = 500;
 const MAX_DAY_DIR = 500;
 const MAX_CODEX_DAY_DIRS = 120;
 
+async function mapLimit(items, limit, mapper) {
+  const list = Array.from(items || []);
+  const results = new Array(list.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, list.length || 1)) }, async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= list.length) return;
+      results[index] = await mapper(list[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 function homeDir(env = process.env) {
   return path.resolve(env.USERPROFILE || env.HOME || os.homedir());
 }
@@ -230,6 +246,41 @@ function clampLimit(limit, fallback = 20) {
  * Only the first 256 KB is parsed, enough to find `cwd` / `sessionId` / first
  * timestamp without reading long transcripts.
  */
+function parseClaudeSessionHead(head, targetKey) {
+  if (!head) return null;
+  let sessionCwd = '';
+  let firstTimestamp = 0;
+  for (const rawLine of head.split(/\r?\n/)) {
+    if (!rawLine) continue;
+    let record;
+    try {
+      record = JSON.parse(rawLine);
+    } catch {
+      continue;
+    }
+    if (!record || typeof record !== 'object') continue;
+    if (!sessionCwd && typeof record.cwd === 'string' && record.cwd) sessionCwd = record.cwd;
+    if (!firstTimestamp && typeof record.timestamp === 'string') {
+      const parsed = Date.parse(record.timestamp);
+      if (Number.isFinite(parsed) && parsed > 0) firstTimestamp = parsed;
+    }
+    if (sessionCwd && firstTimestamp) break;
+  }
+  if (!sessionCwd || comparablePathKey(sessionCwd) !== targetKey) return null;
+  return { sessionCwd, firstTimestamp };
+}
+
+function claudeSessionRecord(file, stat, resolvedCwd, parsed) {
+  const createdAt = parsed.firstTimestamp || Number(stat.birthtimeMs) || Number(stat.mtimeMs) || 0;
+  return {
+    sessionId: path.basename(file, '.jsonl'),
+    path: file,
+    cwd: resolvedCwd,
+    createdAt,
+    updatedAt: Number(stat.mtimeMs) || createdAt,
+  };
+}
+
 export function readClaudeSessions(
   cwd,
   env = process.env,
@@ -267,35 +318,59 @@ export function readClaudeSessions(
     const sessionId = path.basename(file, '.jsonl');
     if (!SESSION_ID_RE.test(sessionId) || seen.has(sessionId)) continue;
     const head = readJsonlHead(file, stat.size);
-    if (!head) continue;
-    let sessionCwd = '';
-    let firstTimestamp = 0;
-    for (const rawLine of head.split(/\r?\n/)) {
-      if (!rawLine) continue;
-      let record;
-      try {
-        record = JSON.parse(rawLine);
-      } catch {
-        continue;
-      }
-      if (!record || typeof record !== 'object') continue;
-      if (!sessionCwd && typeof record.cwd === 'string' && record.cwd) sessionCwd = record.cwd;
-      if (!firstTimestamp && typeof record.timestamp === 'string') {
-        const parsed = Date.parse(record.timestamp);
-        if (Number.isFinite(parsed) && parsed > 0) firstTimestamp = parsed;
-      }
-      if (sessionCwd && firstTimestamp) break;
-    }
-    if (!sessionCwd || comparablePathKey(sessionCwd) !== targetKey) continue;
+    const parsed = parseClaudeSessionHead(head, targetKey);
+    if (!parsed) continue;
     seen.add(sessionId);
-    const createdAt = firstTimestamp || Number(stat.birthtimeMs) || Number(stat.mtimeMs) || 0;
-    sessions.push({
-      sessionId,
-      path: file,
-      cwd: resolvedCwd,
-      createdAt,
-      updatedAt: Number(stat.mtimeMs) || createdAt,
-    });
+    sessions.push(claudeSessionRecord(file, stat, resolvedCwd, parsed));
+  }
+  sessions.sort(sortRecentFirst);
+  return sessions.slice(0, clampLimit(limit));
+}
+
+/** Async counterpart used by request handlers so large histories never block the event loop. */
+export async function readClaudeSessionsAsync(
+  cwd,
+  env = process.env,
+  { limit = 20, sinceMs = 0 } = {},
+) {
+  const targetKey = comparablePathKey(cwd);
+  if (!targetKey) return [];
+  const resolvedCwd = path.resolve(cwd);
+  const dir = path.join(claudeConfigDir(env), 'projects', encodeClaudeProjectDir(resolvedCwd));
+  let entries;
+  try {
+    entries = await fsp.readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const candidates = entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.jsonl'))
+    .map((entry) => path.join(dir, entry.name));
+  const stats = await mapLimit(candidates, 32, async (file) => {
+    try {
+      const stat = await fsp.stat(file);
+      if (!stat.isFile()) return null;
+      if (sinceMs > 0 && stat.mtimeMs && stat.mtimeMs < sinceMs - 5000) return null;
+      return { file, stat };
+    } catch {
+      return null;
+    }
+  });
+  const files = stats.filter(Boolean).sort((a, b) => (Number(b.stat.mtimeMs) || 0) - (Number(a.stat.mtimeMs) || 0));
+  const sessions = [];
+  const seen = new Set();
+  const loaded = await mapLimit(files.slice(0, MAX_SESSION_FILES), 8, async ({ file, stat }) => {
+    const sessionId = path.basename(file, '.jsonl');
+    if (!SESSION_ID_RE.test(sessionId) || seen.has(sessionId)) return null;
+    const maxBytes = Math.max(1, Math.min(MAX_CLAUDE_HEAD_BYTES, Number(stat.size) || MAX_CLAUDE_HEAD_BYTES));
+    const head = await readHeadAsync(file, maxBytes);
+    const parsed = parseClaudeSessionHead(head, targetKey);
+    if (!parsed) return null;
+    seen.add(sessionId);
+    return claudeSessionRecord(file, stat, resolvedCwd, parsed);
+  });
+  for (const session of loaded) {
+    if (session) sessions.push(session);
   }
   sessions.sort(sortRecentFirst);
   return sessions.slice(0, clampLimit(limit));
@@ -419,8 +494,10 @@ async function collectCodexSessionsAsync(
   const sessions = [];
   const seenIds = new Set();
   const cwdResolved = path.resolve(cwd || '.');
-  for (const { file, stat } of files) {
-    const meta = await readFirstJsonLineAsync(file, stat.size);
+  const metas = await mapLimit(files, 16, async ({ file, stat }) => ({
+    file, stat, meta: await readFirstJsonLineAsync(file, stat.size),
+  }));
+  for (const { file, stat, meta } of metas) {
     const session = codexSessionFromMeta(cwdResolved, targetKey, file, stat, meta, minCreatedAtMs);
     if (!session || seenIds.has(session.sessionId)) continue;
     seenIds.add(session.sessionId);
