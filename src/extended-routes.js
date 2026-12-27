@@ -4,7 +4,10 @@ import { applyUnifiedPatch } from './capabilities/apply-patch.js';
 import { runVerification, suggestVerifyCommands } from './capabilities/verify.js';
 import { getDiagnostics, afterWrite } from './capabilities/diagnostics.js';
 import { rememberMemory, recallMemory, listMemoryEntries, deleteMemory } from './capabilities/memory-store.js';
-import { searchKnowledge, readKnowledgeDocument } from './capabilities/knowledge-base.js';
+import {
+  searchKnowledge, readKnowledgeDocument,
+  createKnowledgeDocument, updateKnowledgeDocument, deleteKnowledgeDocument,
+} from './capabilities/knowledge-base.js';
 import { buildRepoMap } from './capabilities/repo-map.js';
 import { reviewDiff } from './autonomy/integration.js';
 import { describeExternalAgents } from './external-agents.js';
@@ -13,6 +16,12 @@ import { createProtocolError } from './protocol.js';
 
 function isMcpRequest(req) {
   return String(req?.headers?.['x-agentsplit-client'] || '').trim().toLowerCase() === 'mcp';
+}
+
+function assertKnowledgeUiWrite(req) {
+  if (isMcpRequest(req)) {
+    throw createProtocolError('KNOWLEDGE_READ_ONLY', 'MCP 工具对个人知识库保持只读；请在桌面界面中编辑或删除文档', 403);
+  }
 }
 
 export function buildExtendedRoutes() {
@@ -92,6 +101,18 @@ export function buildExtendedRoutes() {
     { method: 'GET', path: '/api/knowledge/doc', handler: ({ query, configDir, env }) => readKnowledgeDocument({
       configDir, env, relPath: query.get('path') || '',
     }) },
+    { method: 'POST', path: '/api/knowledge/doc', handler: ({ body, configDir, env, req }) => {
+      assertKnowledgeUiWrite(req);
+      return createKnowledgeDocument({ configDir, env, relPath: body.path, content: body.content });
+    } },
+    { method: 'PUT', path: '/api/knowledge/doc', handler: ({ body, configDir, env, req }) => {
+      assertKnowledgeUiWrite(req);
+      return updateKnowledgeDocument({ configDir, env, relPath: body.path, content: body.content, expectedHash: body.expectedHash });
+    } },
+    { method: 'DELETE', path: '/api/knowledge/doc', handler: ({ query, configDir, env, req }) => {
+      assertKnowledgeUiWrite(req);
+      return deleteKnowledgeDocument({ configDir, env, relPath: query.get('path') || '' });
+    } },
     { method: 'GET', path: '/api/repo-map', handler: ({ query, defaultCwd }) => {
       const root = resolveWorkingDirectory(query.get('path'), defaultCwd);
       return buildRepoMap(root, {

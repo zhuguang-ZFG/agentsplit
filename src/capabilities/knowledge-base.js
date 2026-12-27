@@ -1,10 +1,13 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createProtocolError } from '../protocol.js';
+import { writeFileAtomic } from '../file-store.js';
 
-// Read-only personal Markdown knowledge base. Files are supplied by the user
-// under <configDir>/knowledge (or AGENTSPLIT_KNOWLEDGE_DIR). No write/delete
-// helper is exported: agents and the UI can only list, search and read.
+// Personal Markdown knowledge base under <configDir>/knowledge (or
+// AGENTSPLIT_KNOWLEDGE_DIR). Agent-facing search/read helpers are read-only;
+// create/update/delete helpers are only reachable through UI routes that reject
+// MCP callers.
 
 export const KNOWLEDGE_DIR_NAME = 'knowledge';
 const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown']);
@@ -14,6 +17,8 @@ const DEFAULT_MAX_DEPTH = 6;
 const DEFAULT_MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_DOC_CHARS = 60000;
+const HASH_PATTERN = /^[a-f0-9]{64}$/i;
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 const MAX_QUERY_CHARS = 300;
 const MAX_FILTER_CHARS = 80;
 
@@ -230,6 +235,87 @@ function safeRelPath(value) {
   return normalized;
 }
 
+function normalizeWritePath(value) {
+  const cleaned = safeRelPath(value);
+  if (!cleaned) return '';
+  for (const segment of cleaned.split('/')) {
+    if (!segment || segment === '.' || segment === '..' || segment.startsWith('.')) return '';
+    if (/[<>:"|?*\u0000-\u001f]/.test(segment) || /[. ]$/.test(segment)) return '';
+    if (WINDOWS_RESERVED_NAME.test(segment.split('.')[0])) return '';
+  }
+  return cleaned;
+}
+
+function normalizeWriteContent(value) {
+  if (typeof value !== 'string') throw createProtocolError('INVALID_ARGUMENTS', '知识文档内容必须是文本');
+  if (value.includes('\0')) throw createProtocolError('INVALID_ARGUMENTS', '知识文档内容不能包含二进制空字符');
+  if (Buffer.byteLength(value, 'utf8') > MAX_FILE_BYTES) {
+    throw createProtocolError('INVALID_ARGUMENTS', `知识文档不能超过 ${Math.round(MAX_FILE_BYTES / 1024)}KB`);
+  }
+  return value;
+}
+
+function isInsideRoot(rootReal, targetReal) {
+  const relative = path.relative(rootReal, targetReal);
+  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+async function ensureWritableRoot(root) {
+  await fs.mkdir(root, { recursive: true });
+  const stat = await fs.stat(root);
+  if (!stat.isDirectory()) throw createProtocolError('INVALID_ARGUMENTS', '知识库路径不是目录');
+  return fs.realpath(root);
+}
+
+async function resolveParentDir(rootReal, relDir, { create = false } = {}) {
+  let current = rootReal;
+  if (!relDir) return current;
+  for (const segment of relDir.split('/').filter(Boolean)) {
+    const next = path.join(current, segment);
+    let stat;
+    try {
+      stat = await fs.lstat(next);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      if (!create) throw createProtocolError('NOT_FOUND', '知识文档不存在', 404);
+      try {
+        await fs.mkdir(next);
+      } catch (mkdirError) {
+        if (mkdirError?.code !== 'EEXIST') throw mkdirError;
+      }
+      stat = await fs.lstat(next);
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw createProtocolError('INVALID_ARGUMENTS', '知识库路径包含符号链接或非目录项');
+    }
+    const real = await fs.realpath(next);
+    if (!isInsideRoot(rootReal, real)) throw createProtocolError('INVALID_ARGUMENTS', '知识库路径越界');
+    current = real;
+  }
+  return current;
+}
+
+async function resolveExistingWriteTarget(rootReal, cleaned, { create = false } = {}) {
+  const dirName = path.posix.dirname(cleaned);
+  const parentReal = await resolveParentDir(rootReal, dirName === '.' ? '' : dirName, { create });
+  const target = path.join(parentReal, path.posix.basename(cleaned));
+  let stat = null;
+  try {
+    stat = await fs.lstat(target);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  if (stat?.isSymbolicLink() || (stat && !stat.isFile())) {
+    throw createProtocolError('INVALID_ARGUMENTS', '知识库目标不是普通文件');
+  }
+  if (stat) {
+    const real = await fs.realpath(target);
+    if (!isInsideRoot(rootReal, real)) throw createProtocolError('INVALID_ARGUMENTS', '知识库路径越界');
+    return { parentReal, target: real, stat };
+  }
+  return { parentReal, target, stat: null };
+}
+
 function tokenizeQuery(query) {
   const lower = String(query || '').trim().toLowerCase().slice(0, MAX_QUERY_CHARS);
   const terms = [...new Set(lower.split(/\s+/).filter(Boolean))].slice(0, 12);
@@ -441,7 +527,72 @@ export async function readKnowledgeDocument({
     summary: doc.summary,
     updatedAt: doc.updatedAt,
     size: doc.size,
+    hash: crypto.createHash('sha256').update(raw, 'utf8').digest('hex'),
     truncated,
     content: truncated ? `${doc.content.slice(0, limit)}\n…` : doc.content,
   };
+}
+
+// Writes are intentionally exported separately for UI routes only (the REST
+// layer rejects MCP callers). Agent-facing functions above remain read-only.
+export async function createKnowledgeDocument({ configDir, env = process.env, knowledgeDir, relPath, content } = {}) {
+  const cleaned = normalizeWritePath(relPath);
+  if (!cleaned) throw createProtocolError('INVALID_ARGUMENTS', '知识文档路径无效（需为 .md/.markdown 相对路径，且不能指向隐藏项或上级目录）');
+  const text = normalizeWriteContent(content);
+  const root = resolveKnowledgeDir({ configDir, env, knowledgeDir });
+  const rootReal = await ensureWritableRoot(root);
+  const { target, stat } = await resolveExistingWriteTarget(rootReal, cleaned, { create: true });
+  if (stat) throw createProtocolError('KNOWLEDGE_EXISTS', '知识文档已存在', 409);
+  let handle;
+  try {
+    handle = await fs.open(target, 'wx', 0o600);
+    await handle.writeFile(text, 'utf8');
+  } catch (error) {
+    if (error?.code === 'EEXIST') throw createProtocolError('KNOWLEDGE_EXISTS', '知识文档已存在', 409);
+    throw error;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+  return readKnowledgeDocument({ configDir, env, knowledgeDir: rootReal, relPath: cleaned });
+}
+
+export async function updateKnowledgeDocument({ configDir, env = process.env, knowledgeDir, relPath, content, expectedHash } = {}) {
+  const cleaned = normalizeWritePath(relPath);
+  if (!cleaned) throw createProtocolError('INVALID_ARGUMENTS', '知识文档路径无效（需为 .md/.markdown 相对路径，且不能指向隐藏项或上级目录）');
+  const text = normalizeWriteContent(content);
+  const hash = String(expectedHash || '').trim();
+  if (!HASH_PATTERN.test(hash)) throw createProtocolError('INVALID_ARGUMENTS', '缺少文档版本哈希 expectedHash');
+  const root = resolveKnowledgeDir({ configDir, env, knowledgeDir });
+  let rootReal;
+  try {
+    rootReal = await fs.realpath(root);
+  } catch {
+    throw createProtocolError('NOT_FOUND', '知识文档不存在', 404);
+  }
+  const { target, stat } = await resolveExistingWriteTarget(rootReal, cleaned, { create: false });
+  if (!stat) throw createProtocolError('NOT_FOUND', '知识文档不存在', 404);
+  if (stat.size > MAX_FILE_BYTES) throw createProtocolError('INVALID_ARGUMENTS', `知识文档超过 ${Math.round(MAX_FILE_BYTES / 1024)}KB，未读取`);
+  const raw = await fs.readFile(target);
+  const currentHash = crypto.createHash('sha256').update(raw).digest('hex');
+  if (currentHash !== hash.toLowerCase()) {
+    throw createProtocolError('KNOWLEDGE_CONFLICT', '知识文档已被其他窗口修改，请刷新后重试', 409);
+  }
+  await writeFileAtomic(target, text, { mode: 0o600 });
+  return readKnowledgeDocument({ configDir, env, knowledgeDir: rootReal, relPath: cleaned });
+}
+
+export async function deleteKnowledgeDocument({ configDir, env = process.env, knowledgeDir, relPath } = {}) {
+  const cleaned = normalizeWritePath(relPath);
+  if (!cleaned) throw createProtocolError('INVALID_ARGUMENTS', '知识文档路径无效（需为 .md/.markdown 相对路径，且不能指向隐藏项或上级目录）');
+  const root = resolveKnowledgeDir({ configDir, env, knowledgeDir });
+  let rootReal;
+  try {
+    rootReal = await fs.realpath(root);
+  } catch {
+    throw createProtocolError('NOT_FOUND', '知识文档不存在', 404);
+  }
+  const { target, stat } = await resolveExistingWriteTarget(rootReal, cleaned, { create: false });
+  if (!stat) throw createProtocolError('NOT_FOUND', '知识文档不存在', 404);
+  await fs.unlink(target);
+  return { deleted: true, path: cleaned };
 }

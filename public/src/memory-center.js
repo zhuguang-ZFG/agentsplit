@@ -1,7 +1,15 @@
 import { esc as defaultEsc } from './format-utils.js';
 
-// Memory Center: manage project/global memories and browse the user's
-// read-only Markdown personal knowledge base from one workbench modal.
+if (typeof document !== 'undefined' && !document.getElementById('memory-center-stylesheet')) {
+  const stylesheet = document.createElement('link');
+  stylesheet.id = 'memory-center-stylesheet';
+  stylesheet.rel = 'stylesheet';
+  stylesheet.href = '/memory-center.css';
+  document.head?.appendChild(stylesheet);
+}
+
+// Memory Center: manage project/global memories and browse/edit the user's
+// Markdown personal knowledge base. Agents remain read-only through MCP.
 
 const KIND_OPTIONS = [
   { id: 'convention', label: '约定' },
@@ -46,7 +54,7 @@ export function openMemoryCenter(ctx, options = {}) {
   let kbSearchTimer = null;
 
   const html = `
-    ${modalHeader('记忆与知识库', '管理项目/全局记忆，并搜索只读 Markdown 个人知识库')}
+    ${modalHeader('记忆与知识库', '管理项目/全局记忆，并浏览或编辑 Markdown 个人知识库（Agent 只读检索）')}
     <div class="modal-body mc-body">
       <div class="mc-tabs" role="tablist" aria-label="记忆与知识库视图">
         <button class="mc-tab${activeTab === 'memory' ? ' is-active' : ''}" id="mc-tab-memory" type="button" role="tab" tabindex="${activeTab === 'memory' ? '0' : '-1'}" aria-selected="${activeTab === 'memory'}" aria-controls="mc-panel-memory" data-mc-tab="memory">项目记忆</button>
@@ -100,15 +108,16 @@ export function openMemoryCenter(ctx, options = {}) {
           <div class="mc-kb-dir">
             <span class="mc-kb-dir-label">知识库目录</span>
             <code id="mc-kb-dir">—</code>
-            <span class="mc-readonly-pill">只读</span>
+            <span class="mc-readonly-pill">Agent 只读</span>
           </div>
           <div class="mc-kb-actions">
+            <button class="btn btn-primary btn-mini" type="button" id="mc-kb-new">新建文档</button>
             <button class="btn btn-ghost btn-mini" type="button" id="mc-kb-copy">复制路径</button>
             <button class="btn btn-ghost btn-mini" type="button" id="mc-kb-open">打开目录</button>
             <button class="btn btn-ghost btn-mini" type="button" id="mc-kb-refresh">刷新</button>
           </div>
         </div>
-        <p class="mc-kb-note">将 Markdown 文件放入该目录，支持 frontmatter（title、tags、scope）。Agent 可通过 knowledge_search 工具检索；此处不提供写入。</p>
+        <p class="mc-kb-note">将 Markdown 文件放入该目录，支持 frontmatter（title、tags、scope）。Agent 仅可通过 knowledge_search 只读检索；界面可新建、编辑和删除文档。</p>
         <div class="mc-kb-toolbar">
           <div class="mc-search-wrap">
             <span class="mc-search-icon" aria-hidden="true">${ICONS.search}</span>
@@ -123,7 +132,7 @@ export function openMemoryCenter(ctx, options = {}) {
       </section>
     </div>
     <div class="modal-foot">
-      <span class="window-hint">项目记忆会自动注入 Agent 启动提示；个人知识库只读</span>
+      <span class="window-hint">项目记忆会自动注入 Agent 启动提示；个人知识库对 Agent 只读</span>
       <span class="foot-spacer"></span>
       <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
     </div>`;
@@ -148,6 +157,7 @@ export function openMemoryCenter(ctx, options = {}) {
       const kbQueryEl = $('#mc-kb-query');
       const kbResultsEl = $('#mc-kb-results');
       const kbDocEl = $('#mc-kb-doc');
+      const kbNewEl = $('#mc-kb-new');
       const kbCopyEl = $('#mc-kb-copy');
       const kbOpenEl = $('#mc-kb-open');
       const kbRefreshEl = $('#mc-kb-refresh');
@@ -347,8 +357,10 @@ export function openMemoryCenter(ctx, options = {}) {
 
       // ------------------------------------------------------------ knowledge tab
       let kbLoading = false;
+      let kbBusy = false;
       let kbSeq = 0;
       let kbDocSeq = 0;
+      let kbEditor = null;
       let kbState = {
         knowledgeDir: '',
         exists: false,
@@ -368,6 +380,30 @@ export function openMemoryCenter(ctx, options = {}) {
       renderProjectPath();
 
       function renderKnowledgeDoc() {
+        if (kbEditor) {
+          const isEdit = kbEditor.mode === 'edit';
+          kbDocEl.innerHTML = `<form class="mc-doc-editor" id="mc-doc-form" novalidate>
+            <div class="mc-doc-editor-head">
+              <h3>${isEdit ? '编辑文档' : '新建文档'}</h3>
+              <span class="mc-muted">${isEdit ? '保存时会校验文档版本' : '支持 frontmatter：title、tags、scope'}</span>
+            </div>
+            <label class="mc-field" for="mc-doc-path">
+              <span>文档路径</span>
+              <input class="text-input" id="mc-doc-path" type="text" maxlength="500" value="${esc(kbEditor.path || '')}" placeholder="例如 notes/terminal.md" autocomplete="off" spellcheck="false"${isEdit ? ' readonly' : ''} />
+            </label>
+            <label class="mc-field mc-field-grow" for="mc-doc-editor">
+              <span>文档内容</span>
+              <textarea class="text-input mc-doc-textarea" id="mc-doc-editor" rows="14" placeholder="支持 Markdown 与 frontmatter（title、tags、scope）" spellcheck="false"></textarea>
+            </label>
+            <div class="mc-doc-editor-actions">
+              <button class="btn btn-primary" type="submit" data-mc-save-doc${kbBusy ? ' disabled' : ''}>保存</button>
+              <button class="btn btn-ghost" type="button" data-mc-cancel-doc>取消</button>
+            </div>
+          </form>`;
+          const area = kbDocEl.querySelector('#mc-doc-editor');
+          if (area) area.value = kbEditor.content ?? '';
+          return;
+        }
         if (kbState.docLoading) {
           kbDocEl.innerHTML = `<div class="mc-empty mc-empty-compact"><span class="mc-empty-icon" aria-hidden="true">${ICONS.doc}</span><strong>读取文档中…</strong></div>`;
           return;
@@ -376,7 +412,7 @@ export function openMemoryCenter(ctx, options = {}) {
           kbDocEl.innerHTML = `<div class="mc-empty mc-empty-compact">
             <span class="mc-empty-icon" aria-hidden="true">${ICONS.doc}</span>
             <strong>选择左侧文档预览</strong>
-            <span class="mc-empty-text">内容以只读方式显示，Agent 不会通过此入口修改知识库。</span>
+            <span class="mc-empty-text">预览模式；Agent 只能通过 knowledge_search 只读检索。</span>
           </div>`;
           return;
         }
@@ -387,14 +423,19 @@ export function openMemoryCenter(ctx, options = {}) {
         const doc = kbState.doc;
         const tags = (doc.tags || []).map((tag) => `<span class="mc-tag">${esc(tag)}</span>`).join('');
         kbDocEl.innerHTML = `<header class="mc-doc-head">
-            <h3 class="mc-doc-title">${esc(doc.title)}</h3>
+            <div class="mc-doc-title-row">
+              <h3 class="mc-doc-title">${esc(doc.title)}</h3>
+              <div class="mc-doc-actions">
+                <button class="btn btn-ghost btn-mini" type="button" data-mc-edit-doc${doc.truncated ? ' disabled title="文档过长，无法在界面内编辑"' : ''}>编辑</button>
+                <button class="btn btn-ghost btn-mini mc-danger" type="button" data-mc-delete-doc>删除</button>
+              </div>
+            </div>
             <div class="mc-doc-meta">
               <code>${esc(doc.path)}</code>
               ${doc.scope ? `<span class="mc-scope-pill" data-scope="personal">${esc(doc.scope)}</span>` : ''}
               ${doc.updatedAt ? `<time datetime="${esc(doc.updatedAt)}">${esc(formatTime(doc.updatedAt))}</time>` : ''}
             </div>
             ${tags ? `<div class="mc-doc-tags">${tags}</div>` : ''}
-            ${doc.summary ? `<p class="mc-doc-summary">${esc(doc.summary)}</p>` : ''}
           </header>
           <pre class="mc-doc-content">${esc(doc.content)}</pre>
           ${doc.truncated ? '<p class="mc-doc-truncated">文档较长，仅显示前一部分内容。</p>' : ''}`;
@@ -415,7 +456,7 @@ export function openMemoryCenter(ctx, options = {}) {
           kbResultsEl.innerHTML = `<div class="mc-empty">
             <span class="mc-empty-icon" aria-hidden="true">${ICONS.book}</span>
             <strong>知识库目录不存在</strong>
-            <span class="mc-empty-text">请先创建上方目录并放入 Markdown 文件，然后点击刷新。</span>
+            <span class="mc-empty-text">点击「新建文档」即可创建目录并写入第一篇文档。</span>
           </div>`;
           return;
         }
@@ -424,7 +465,7 @@ export function openMemoryCenter(ctx, options = {}) {
           kbResultsEl.innerHTML = `<div class="mc-empty">
             <span class="mc-empty-icon" aria-hidden="true">${ICONS.book}</span>
             <strong>${hasQuery ? '没有匹配的知识文档' : '知识库为空'}</strong>
-            <span class="mc-empty-text">${hasQuery ? '尝试更短的关键词，或清空搜索查看全部文档。' : '将 Markdown 文件放入上方目录后点击刷新。'}</span>
+            <span class="mc-empty-text">${hasQuery ? '尝试更短的关键词，或清空搜索查看全部文档。' : '点击「新建文档」创建第一篇文档，或把 Markdown 文件放入该目录后点击刷新。'}</span>
           </div>`;
           return;
         }
@@ -469,7 +510,7 @@ export function openMemoryCenter(ctx, options = {}) {
             kbState.doc = null;
           }
           renderKnowledge();
-          renderKnowledgeDoc();
+          if (!kbEditor) renderKnowledgeDoc();
         } catch (error) {
           if (seq !== kbSeq || !modal.isConnected) return;
           kbLoading = false;
@@ -502,6 +543,72 @@ export function openMemoryCenter(ctx, options = {}) {
         }
       }
 
+      async function saveKnowledgeEditor(event) {
+        event?.preventDefault();
+        if (kbBusy || !kbEditor) return;
+        const pathInput = kbDocEl.querySelector('#mc-doc-path');
+        const contentInput = kbDocEl.querySelector('#mc-doc-editor');
+        const relPath = kbEditor.mode === 'edit' ? kbEditor.path : String(pathInput?.value || '').trim();
+        const content = String(contentInput?.value ?? '');
+        kbEditor.content = content;
+        if (!relPath) {
+          setError('请输入文档路径');
+          pathInput?.focus();
+          return;
+        }
+        const saveButton = kbDocEl.querySelector('[data-mc-save-doc]');
+        kbBusy = true;
+        if (saveButton) saveButton.disabled = true;
+        setError('');
+        try {
+          if (kbEditor.mode === 'create') {
+            await apiFetch('/api/knowledge/doc', { method: 'POST', body: { path: relPath, content }, timeoutMs: 15000 });
+          } else {
+            await apiFetch('/api/knowledge/doc', {
+              method: 'PUT',
+              body: { path: relPath, content, expectedHash: kbEditor.hash },
+              timeoutMs: 15000,
+            });
+          }
+          if (!modal.isConnected) return;
+          kbEditor = null;
+          clearTimeout(kbSearchTimer);
+          kbQueryEl.value = '';
+          kbState.selectedPath = relPath;
+          kbState.doc = null;
+          showToast?.({ tone: 'success', title: '知识文档已保存' });
+          await loadKnowledge();
+          if (modal.isConnected) await openKnowledgeDoc(relPath);
+        } catch (error) {
+          if (modal.isConnected) setError(error?.message || '保存知识文档失败');
+        } finally {
+          kbBusy = false;
+          const button = kbDocEl.querySelector('[data-mc-save-doc]');
+          if (button?.isConnected) button.disabled = false;
+        }
+      }
+
+      async function deleteKnowledgeDocumentUi() {
+        if (kbBusy || !kbState.doc) return;
+        const doc = kbState.doc;
+        if (!window.confirm(`删除知识文档？\n\n${doc.path}`)) return;
+        kbBusy = true;
+        setError('');
+        try {
+          await apiFetch(`/api/knowledge/doc?path=${encodeURIComponent(doc.path)}`, { method: 'DELETE', timeoutMs: 15000 });
+          if (!modal.isConnected) return;
+          kbState.selectedPath = '';
+          kbState.doc = null;
+          kbEditor = null;
+          showToast?.({ tone: 'success', title: '已删除知识文档' });
+          await loadKnowledge();
+        } catch (error) {
+          if (modal.isConnected) setError(error?.message || '删除知识文档失败');
+        } finally {
+          kbBusy = false;
+        }
+      }
+
       kbQueryEl.addEventListener('input', () => {
         clearTimeout(kbSearchTimer);
         kbSearchTimer = setTimeout(() => {
@@ -509,9 +616,63 @@ export function openMemoryCenter(ctx, options = {}) {
         }, 240);
       });
       kbRefreshEl.addEventListener('click', () => loadKnowledge());
+      kbNewEl.addEventListener('click', () => {
+        if (kbBusy || kbEditor) return;
+        kbDocSeq += 1;
+        const previous = { selectedPath: kbState.selectedPath, doc: kbState.doc };
+        kbState.selectedPath = '';
+        kbState.doc = null;
+        kbState.docLoading = false;
+        kbEditor = { mode: 'create', path: '', content: '', hash: '', previous };
+        setError('');
+        renderKnowledge();
+        renderKnowledgeDoc();
+        kbDocEl.querySelector('#mc-doc-path')?.focus();
+      });
       kbResultsEl.addEventListener('click', (event) => {
-        const button = event.target.closest('[data-mc-doc]');
-        if (button) openKnowledgeDoc(button.dataset.mcDoc);
+        const button = event.target.closest?.('[data-mc-doc]');
+        if (!button) return;
+        if (kbEditor) {
+          setError('请先保存或取消当前文档编辑');
+          return;
+        }
+        openKnowledgeDoc(button.dataset.mcDoc);
+      });
+      kbDocEl.addEventListener('click', (event) => {
+        const target = event.target;
+        if (!target?.closest) return;
+        const cancel = target.closest('[data-mc-cancel-doc]');
+        if (cancel) {
+          if (kbEditor?.mode === 'create' && kbEditor.previous) {
+            kbState.selectedPath = kbEditor.previous.selectedPath || '';
+            kbState.doc = kbEditor.previous.doc || null;
+          }
+          kbEditor = null;
+          setError('');
+          renderKnowledge();
+          renderKnowledgeDoc();
+          return;
+        }
+        const edit = target.closest('[data-mc-edit-doc]');
+        if (edit) {
+          if (kbBusy || !kbState.doc) return;
+          if (kbState.doc.truncated) {
+            setError('文档过长，无法在界面内编辑');
+            return;
+          }
+          kbEditor = { mode: 'edit', path: kbState.doc.path, content: kbState.doc.content || '', hash: kbState.doc.hash || '' };
+          setError('');
+          renderKnowledgeDoc();
+          kbDocEl.querySelector('#mc-doc-editor')?.focus();
+          return;
+        }
+        const remove = target.closest('[data-mc-delete-doc]');
+        if (remove) {
+          deleteKnowledgeDocumentUi();
+        }
+      });
+      kbDocEl.addEventListener('submit', (event) => {
+        if (event.target?.id === 'mc-doc-form') saveKnowledgeEditor(event);
       });
       kbCopyEl.addEventListener('click', async () => {
         if (!kbState.knowledgeDir) return;
@@ -550,7 +711,7 @@ export function commands(context) {
       group: 'insight',
       title: '记忆与知识库…',
       keywords: 'memory knowledge notes wiki markdown personal remember recall 记忆 知识库 笔记 项目记忆 个人知识',
-      hint: '管理项目/全局记忆，并搜索只读 Markdown 个人知识库',
+      hint: '管理项目/全局记忆，并浏览或编辑 Markdown 个人知识库',
       run: () => openMemoryCenter(context()),
     },
   ];
