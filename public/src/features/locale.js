@@ -271,6 +271,12 @@ const DYNAMIC_RULES = [
     toEn: (m) => `Exit code ${m[1]}`,
     toZh: (m) => `退出码 ${m[1]}`,
   },
+  {
+    zh: /^共 (\d+) 个目标 · 自动刷新$/,
+    en: /^(\d+) goals · auto-refresh$/,
+    toEn: (m) => `${m[1]} goals · auto-refresh`,
+    toZh: (m) => `共 ${m[1]} 个目标 · 自动刷新`,
+  },
 ];
 
 function translateDynamic(core) {

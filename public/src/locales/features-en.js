@@ -740,6 +740,16 @@ const featureTranslations = {
   '自主目标编排与决策收件箱（审批计划、回答 Agent 升级提问）': 'Autonomy goals and decision inbox (approve plans, answer Agent escalations)',
   '自主目标与决策收件箱…': 'Autonomy goals and decision inbox…',
   '自主目标与决策收件箱': 'Autonomy goals and decision inbox',
+  '太棒了，当前没有等待你处理的 Agent 决策。': 'Great — no Agent decisions are waiting for you.',
+  '暂无决策记录。': 'No decision history yet.',
+  '新决策出现时会自动显示在这里。': 'New decisions will appear here automatically.',
+  '尚未选择目标': 'No goal selected',
+  '＋ 新建目标': '+ New goal',
+  'AI 无头规划 → 人工审批计划 → 编排器自动派发与验证 → 异常只在此处打扰你': 'Headless AI planning → human plan approval → orchestrator dispatch and verification → only exceptions interrupt you here',
+  '搜索任务': 'Search tasks',
+  '按工程筛选': 'Filter by project',
+  '按状态筛选': 'Filter by status',
+  '按优先级筛选': 'Filter by priority',
 };
 
 export default featureTranslations;

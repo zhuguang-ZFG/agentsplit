@@ -10175,7 +10175,10 @@ function openCommandPalette() {
   const html = `
     ${modalHeader('命令面板', '输入命令或工程名；↑↓ 选择，Enter 执行，Esc 关闭')}
     <div class="modal-body">
-      <input class="text-input command-input" id="command-input" type="text" placeholder="输入命令，例如：工程、模板、Embit、设置、GitHub…" autocomplete="off" spellcheck="false" autofocus role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="command-list" aria-activedescendant="" aria-label="搜索命令" />
+      <div class="command-search">
+        <svg class="command-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.2-3.2"></path></svg>
+        <input class="text-input command-input" id="command-input" type="text" placeholder="输入命令，例如：工程、模板、Embit、设置、GitHub…" autocomplete="off" spellcheck="false" autofocus role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="command-list" aria-activedescendant="" aria-label="搜索命令" />
+      </div>
       <div class="command-list" id="command-list" role="listbox" aria-label="命令列表"></div>
     </div>
     <div class="modal-foot">

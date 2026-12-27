@@ -70,19 +70,19 @@ export function openTaskBoard(ctx, prefill = {}) {
     <div class="modal-body task-board">
       <div class="form-error" id="tb-error" hidden></div>
       <div class="tb-toolbar">
-        <input class="text-input" id="tb-filter-text" type="search" placeholder="搜索标题、描述、分支或 Issue" />
-        <select class="text-input" id="tb-filter-project">
+        <input class="text-input" id="tb-filter-text" type="search" placeholder="搜索标题、描述、分支或 Issue" aria-label="搜索任务" />
+        <select class="text-input" id="tb-filter-project" aria-label="按工程筛选">
           <option value="all">全部工程</option>
           <option value="current">当前工程</option>
           ${batch ? `<option value="batch" selected>本次创建（${batch.size}）</option>` : ''}
         </select>
-        <select class="text-input" id="tb-filter-status">
+        <select class="text-input" id="tb-filter-status" aria-label="按状态筛选">
           <option value="all">全部状态</option>
           <option value="open">未完成</option>
           ${Object.entries(TODO_QUEUES).map(([id, label]) => `<option value="${id}">${label}（按优先级）</option>`).join('')}
           ${STATUSES.map((s) => `<option value="${s.id}">${s.label}</option>`).join('')}
         </select>
-        <select class="text-input" id="tb-filter-priority">
+        <select class="text-input" id="tb-filter-priority" aria-label="按优先级筛选">
           <option value="all">全部优先级</option>
           ${PRIORITIES.map((p) => `<option value="${p.id}">${p.label}</option>`).join('')}
         </select>
@@ -299,7 +299,7 @@ export function openTaskBoard(ctx, prefill = {}) {
         boardEl.innerHTML = STATUSES.map((s) => `<section class="tb-col">
             <h3>${s.label} <span class="tb-count">${columns.get(s.id).length}</span></h3>
             <div class="tb-col-body">${columns.get(s.id).map((task) => cardHtml(task, panes)).join('') || '<div class="tb-empty">暂无任务</div>'}</div>
-          </section>`).join('') + (list.length ? '' : '<div class="tb-empty">没有符合筛选条件的任务</div>');
+          </section>`).join('');
       }
 
       function renderEditor(task = null, draft = {}, allocate = false) {

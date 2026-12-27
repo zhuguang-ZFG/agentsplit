@@ -24,6 +24,22 @@ function shortPath(value) {
   return text.split(/[\\/]/).pop() || text || '未指定工程';
 }
 
+const AU_EMPTY_ICONS = {
+  inbox: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 13.5 6.3 5.6A2 2 0 0 1 8.2 4h7.6a2 2 0 0 1 1.9 1.6L20 13.5v3.1a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3.1Z"></path><path d="M4 13.5h4.2l1.1 2h5.4l1.1-2H20"></path></svg>',
+  archive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.2"></circle><path d="M12 7.6V12l2.9 1.8"></path></svg>',
+  target: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7.8"></circle><circle cx="12" cy="12" r="3.2"></circle><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4"></path></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.2-3.2"></path></svg>',
+};
+
+function emptyState({ icon = 'target', title = '', text = '', compact = false, action = '' } = {}) {
+  return `<div class="au-empty${compact ? ' au-empty-compact' : ''}">
+    <span class="au-empty-icon" aria-hidden="true">${AU_EMPTY_ICONS[icon] || AU_EMPTY_ICONS.target}</span>
+    ${title ? `<strong class="au-empty-title">${escHtml(title)}</strong>` : ''}
+    ${text ? `<span class="au-empty-text">${escHtml(text)}</span>` : ''}
+    ${action}
+  </div>`;
+}
+
 function newGoalForm(projectPath = '') {
   return {
     title: '', projectPath, brief: '', budgetUsd: '', forbiddenPaths: '',
@@ -201,6 +217,9 @@ export function initAutonomyPanel() {
     bodyEl.className = 'autonomy-body is-scroll';
     const filter = state.decisionFilter;
     const items = state.decisions.filter((d) => !filter || d.status === filter);
+    const inboxEmpty = filter === 'open'
+      ? emptyState({ icon: 'inbox', title: '太棒了，当前没有等待你处理的 Agent 决策。', text: '新决策出现时会自动显示在这里。' })
+      : emptyState({ icon: 'archive', title: '暂无决策记录。' });
     const options = [
       `<option value="open"${filter === 'open' ? ' selected' : ''}>待处理</option>`,
       `<option value="answered"${filter === 'answered' ? ' selected' : ''}>已处理</option>`,
@@ -246,7 +265,7 @@ export function initAutonomyPanel() {
         ${replanStepsHtml}
         ${radioHtml}
       </section>`;
-    }).join('') : `<div class="au-empty">${filter === 'open' ? '太棒了，当前没有等待你处理的 Agent 决策。' : '暂无决策记录。'}</div>`;
+    }).join('') : inboxEmpty;
 
     bodyEl.innerHTML = `
       <div class="au-toolbar">
@@ -471,9 +490,18 @@ export function initAutonomyPanel() {
           <span title="${escHtml(goal.projectPath)}">${escHtml(shortPath(goal.projectPath))}</span>
         </div>
       </button>`;
-    }).join('') : `<div class="au-empty">${state.goals.length ? '没有匹配搜索的目标' : '还没有自主目标'}</div>`;
+    }).join('') : emptyState({
+      icon: state.goals.length ? 'search' : 'target',
+      title: state.goals.length ? '没有匹配搜索的目标' : '还没有自主目标',
+      compact: true,
+    });
 
-    let detailHtml = `<div class="au-empty">点击左侧「新建目标」创建第一个目标，或从列表选择已有目标。</div>`;
+    let detailHtml = emptyState({
+      icon: 'target',
+      title: '尚未选择目标',
+      text: '点击左侧「新建目标」创建第一个目标，或从列表选择已有目标。',
+      action: '<button class="btn btn-primary" type="button" data-au-new-goal>＋ 新建目标</button>',
+    });
     if (selected) {
       const st = statusInfo(GOAL_STATUS, selected.status);
       const validationErrors = selected.lastValidation?.errors || [];
@@ -511,7 +539,7 @@ export function initAutonomyPanel() {
       </div>
       <div class="au-split">
         <div class="au-goal-list">${listHtml}</div>
-        <div class="au-goal-detail">${state.showNewGoal ? renderNewGoalForm() : ''}${detailHtml}</div>
+        <div class="au-goal-detail">${state.showNewGoal ? renderNewGoalForm() : detailHtml}</div>
       </div>`;
   }
 
