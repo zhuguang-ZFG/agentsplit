@@ -5194,6 +5194,7 @@ function updateFocusClasses() {
       }
     }
   }
+  renderWorkspaceTabs();
 }
 
 function setFocus(paneId, { focusTerminal: shouldFocus = true } = {}) {
@@ -5235,6 +5236,73 @@ function applyMaximizedClasses() {
     view.paneEl.classList.toggle('is-maximized', paneId === state.maximizedPaneId);
   }
   syncWebglForVisiblePanes();
+}
+
+let workspaceTabbarEl = null;
+let workspaceTabsSignature = '';
+
+function ensureWorkspaceTabbar() {
+  const host = els.workspace?.closest('.workspace-area');
+  if (!host) return null;
+  if (!workspaceTabbarEl || !workspaceTabbarEl.isConnected) {
+    workspaceTabbarEl = document.createElement('nav');
+    workspaceTabbarEl.id = 'workspace-tabbar';
+    workspaceTabbarEl.className = 'workspace-tabbar';
+    workspaceTabbarEl.setAttribute('aria-label', '工作区窗格标签');
+    workspaceTabbarEl.hidden = true;
+    workspaceTabbarEl.addEventListener('click', (event) => {
+      const tab = event.target?.closest?.('[data-pane-tab]');
+      if (tab) {
+        setFocus(tab.dataset.paneTab, { focusTerminal: true });
+        return;
+      }
+      if (event.target?.closest?.('#workspace-tab-add')) {
+        if (atPaneLimit()) return;
+        openLaunchModal();
+      }
+    });
+    host.insertBefore(workspaceTabbarEl, host.firstChild);
+  }
+  return workspaceTabbarEl;
+}
+
+function renderWorkspaceTabs() {
+  const bar = ensureWorkspaceTabbar();
+  if (!bar) return;
+  const panes = activePanes();
+  const visible = Boolean(state.layout && panes.length);
+  bar.hidden = !visible;
+  if (!visible) {
+    if (workspaceTabsSignature) {
+      workspaceTabsSignature = '';
+      bar.innerHTML = '';
+    }
+    return;
+  }
+  const full = atPaneLimit();
+  const tabs = panes.map((meta) => {
+    const visual = paneVisual(meta);
+    const status = statusInfo(meta);
+    const active = meta.id === state.focusedPaneId;
+    const stateCls = meta.agent ? `st-${meta.status}` : meta.running ? 'st-idle' : 'st-exited';
+    const stateLabel = meta.agent ? status.label : meta.running ? 'Shell 运行中' : '已退出';
+    const title = meta.title || (meta.agent ? meta.agent.name : 'Shell');
+    const agentLabel = meta.agent ? meta.agent.name : (meta.shell?.label || 'Shell');
+    return `<button class="workspace-tab ${stateCls}${active ? ' is-active' : ''}" type="button" data-pane-tab="${esc(meta.id)}"${active ? ' aria-current="true"' : ''} title="${esc([title, agentLabel, stateLabel, meta.cwd].filter(Boolean).join('\n'))}">
+      <span class="workspace-tab-glyph" style="--agent-color:${esc(visual.color)}" aria-hidden="true">${agentGlyphHtml(visual)}</span>
+      <span class="workspace-tab-label">${esc(title)}</span>
+      <span class="workspace-tab-agent">${esc(agentLabel)}</span>
+      <span class="workspace-tab-dot" aria-hidden="true"></span>
+    </button>`;
+  }).join('');
+  const signature = `${panes.length}|${full}|${state.maximizedPaneId || ''}|${tabs}`;
+  if (workspaceTabsSignature === signature) return;
+  workspaceTabsSignature = signature;
+  bar.innerHTML = `<div class="workspace-tab-list" aria-label="窗格">${tabs}</div>
+    <button class="workspace-tab-add" id="workspace-tab-add" type="button" title="${full ? `已达 ${state.maxPanes} 个窗格上限` : '启动 Agent 或新终端'}" aria-label="启动 Agent 或新终端"${full ? ' disabled' : ''}>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+    </button>`;
+  bar.classList.toggle('is-maximized', Boolean(state.maximizedPaneId));
 }
 
 function toggleMaximize(paneId) {
@@ -5362,6 +5430,7 @@ function renderWorkspace() {
   updateAllPaneUI();
   renderSidebar();
   updateTopbar();
+  renderWorkspaceTabs();
   scheduleFitAll();
   savePrefsDebounced();
 }
@@ -5712,6 +5781,7 @@ function updatePaneUI(paneId) {
     view.lastExitKey = '';
   }
   updatePaneStatusIndicators(paneId);
+  renderWorkspaceTabs();
 }
 
 const AGENT_SOURCE_LABELS = {
@@ -6007,6 +6077,7 @@ function updateTopbar() {
   updateBroadcastUI();
 
   updateProjectChip();
+  renderWorkspaceTabs();
   document.title = counts.blocked > 0 ? `(${counts.blocked}) AgentSplit` : 'AgentSplit';
 }
 

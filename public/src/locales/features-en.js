@@ -850,6 +850,11 @@ const featureTranslations = {
   '知识文档内容不能包含二进制空字符': 'Knowledge document content cannot contain NUL characters',
   '知识库路径不是目录': 'Knowledge path is not a directory',
   'MCP 工具对个人知识库保持只读；请在桌面界面中编辑或删除文档': 'MCP tools keep personal knowledge read-only; edit or delete documents in the desktop UI',
+  '工作区窗格标签': 'Workspace pane tabs',
+  '启动 Agent 或新终端': 'Launch Agent or new terminal',
+  'Shell 运行中': 'Shell running',
+  '已退出': 'Exited',
+  '窗格': 'Panes',
 };
 
 export default featureTranslations;
