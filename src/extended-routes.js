@@ -3,7 +3,8 @@ import { resolveWorkingDirectory } from './shell.js';
 import { applyUnifiedPatch } from './capabilities/apply-patch.js';
 import { runVerification, suggestVerifyCommands } from './capabilities/verify.js';
 import { getDiagnostics, afterWrite } from './capabilities/diagnostics.js';
-import { rememberMemory, recallMemory } from './capabilities/memory-store.js';
+import { rememberMemory, recallMemory, listMemoryEntries, deleteMemory } from './capabilities/memory-store.js';
+import { searchKnowledge, readKnowledgeDocument } from './capabilities/knowledge-base.js';
 import { buildRepoMap } from './capabilities/repo-map.js';
 import { reviewDiff } from './autonomy/integration.js';
 import { describeExternalAgents } from './external-agents.js';
@@ -77,6 +78,19 @@ export function buildExtendedRoutes() {
     { method: 'POST', path: '/api/memory', handler: ({ body, configDir }) => rememberMemory({
       configDir, projectPath: body.projectPath || '', scope: body.scope || 'project', kind: body.kind || 'fact',
       text: body.text, confidence: body.confidence, ttlMs: body.ttlMs,
+    }) },
+    { method: 'GET', path: '/api/memory/entries', handler: ({ query, configDir }) => listMemoryEntries({
+      configDir, projectPath: query.get('projectPath') || '',
+    }) },
+    { method: 'DELETE', path: '/api/memory/entries/:id', handler: ({ params, query, configDir }) => deleteMemory({
+      configDir, projectPath: query.get('projectPath') || '', scope: query.get('scope') || 'project', id: params.id,
+    }) },
+    { method: 'GET', path: '/api/knowledge', handler: ({ query, configDir, env }) => searchKnowledge({
+      configDir, env, query: query.get('q') || '', tag: query.get('tag') || '',
+      scope: query.get('scope') || '', limit: query.get('limit') || 20,
+    }) },
+    { method: 'GET', path: '/api/knowledge/doc', handler: ({ query, configDir, env }) => readKnowledgeDocument({
+      configDir, env, relPath: query.get('path') || '',
     }) },
     { method: 'GET', path: '/api/repo-map', handler: ({ query, defaultCwd }) => {
       const root = resolveWorkingDirectory(query.get('path'), defaultCwd);

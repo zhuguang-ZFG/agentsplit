@@ -21,6 +21,7 @@ import { commands as remoteFileCommands } from './features/remote-files.js';
 import { commands as teamSyncCommands } from './features/team-sync.js';
 import { commands as localeCommands } from './features/locale.js';
 import { commands as sessionRecallCommands } from './features/session-recall.js';
+import { commands as memoryCenterCommands } from './memory-center.js';
 import { commands as secretCommands } from './features/secrets.js';
 
 async function exportPaneCast(ctx) {
@@ -156,6 +157,7 @@ export function workbenchCommands(context, attention) {
     ...teamSyncCommands(context),
     ...localeCommands(context),
     ...sessionRecallCommands(context),
+    ...memoryCenterCommands(context),
     ...secretCommands(context),
     {
       id: 'new-window',

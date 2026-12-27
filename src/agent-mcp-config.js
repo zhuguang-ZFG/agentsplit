@@ -104,6 +104,7 @@ export function toolHintText(spec, { cliPath, profile = spec.env?.AGENTSPLIT_MCP
     `- List tools: ${command} list`,
     `- Call a tool: ${command} call <tool> '<json>' (or pipe JSON on stdin: ... call <tool> -)`,
     ...profileHintLines(profile),
+    'For personal Markdown notes outside the current project, call knowledge_search (read-only); project memory stays available through remember/recall.',
     '',
     'When to collaborate proactively:',
     '- Delegate when the user asks to hand off, split, parallelize or fan out work, asks another agent or model to implement or review something, or an independent subtask can run in another idle agent pane. Keep quick reads, searches, edits and work needing shared context in your own pane.',

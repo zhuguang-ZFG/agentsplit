@@ -8231,6 +8231,7 @@ function openMoreMenu(anchor) {
     <button class="menu-item" type="button" data-app-action="team-sync">团队模板与配置同步…</button>
     <button class="menu-item" type="button" data-app-action="secret-vault">凭证保险箱…</button>
     <button class="menu-item" type="button" data-app-action="session-recall">跨会话回忆…</button>
+    <button class="menu-item" type="button" data-app-action="memory-center">记忆与知识库…</button>
     <button class="menu-item" type="button" data-app-action="adapters-registry">Agent 适配器与清单…</button>
     <button class="menu-item" type="button" data-app-action="model-policy">Magpie 角色模型路由…</button>
     <button class="menu-item" type="button" data-app-action="mcp-injection">Pi / Embit MCP 注入…</button>

@@ -133,6 +133,48 @@ export async function recallMemory({ configDir, projectPath = '', query = '', ki
   return { entries: results.map((item) => ({ ...item.entry, score: Math.round(item.score * 10) / 10 })) };
 }
 
+export async function listMemoryEntries({ configDir, projectPath = '', now = Date.now() } = {}) {
+  const collections = [];
+  if (projectPath) {
+    const projectData = await makeStore(configDir, projectPath, 'project').read();
+    collections.push(['project', projectData.entries]);
+  }
+  const globalData = await makeStore(configDir, projectPath, 'global').read();
+  collections.push(['global', globalData.entries]);
+  const counts = { project: 0, global: 0 };
+  const entries = [];
+  for (const [scope, items] of collections) {
+    for (const entry of items) {
+      if (entry.expiresAt && Number(entry.expiresAt) <= now) continue;
+      entries.push({ ...entry, scope });
+      counts[scope] += 1;
+    }
+  }
+  entries.sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+  return { projectPath: String(projectPath || ''), entries, counts };
+}
+
+export async function deleteMemory({ configDir, projectPath = '', scope = 'project', id, now = Date.now() } = {}) {
+  if (scope !== 'project' && scope !== 'global') {
+    throw createProtocolError('INVALID_ARGUMENTS', '记忆 scope 只能是 project 或 global');
+  }
+  const entryId = String(id || '').trim();
+  if (!entryId || entryId.length > 120) {
+    throw createProtocolError('INVALID_ARGUMENTS', '记忆 ID 无效');
+  }
+  let deleted = false;
+  let count = 0;
+  await makeStore(configDir, projectPath, scope).update((current) => {
+    const alive = current.entries.filter((item) => !item.expiresAt || item.expiresAt > now);
+    const remaining = alive.filter((item) => item.id !== entryId);
+    deleted = remaining.length !== alive.length;
+    current.entries = remaining;
+    count = remaining.length;
+    return current;
+  });
+  return { deleted, count, scope };
+}
+
 export async function buildMemoryDigest({ configDir, projectPath, maxChars = 2200, now = Date.now() }) {
   const { entries } = await recallMemory({ configDir, projectPath, limit: 30, now });
   if (!entries.length) return '';
