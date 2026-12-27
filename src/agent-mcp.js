@@ -1163,13 +1163,14 @@ const BASE_MCP_TOOLS = [
   },
   {
     name: 'remote_workspaces',
-    description: 'Manage saved remote development workspaces (SSH host + optional remote directory, or Docker container + optional workdir/shell/user). action list is read-only; save creates/updates a preset; remove deletes one; open starts a remote shell pane from a saved preset (optional projectPath associates the pane).',
+    description: 'Manage saved remote development workspaces (SSH host + optional remote directory, or Docker container + optional workdir/shell/user). action list is read-only; save creates/updates a preset (optional role enables remote_exec selection by role); remove deletes one; open starts a remote shell pane from a saved preset (optional projectPath associates the pane).',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'save', 'remove', 'open'], description: 'Default list.' },
         id: { type: 'string', maxLength: 200, description: 'Workspace id for remove/open.' },
         name: { type: 'string', maxLength: 80, description: 'Display name for save.' },
+        role: { type: 'string', maxLength: 40, description: 'Optional role for remote_exec selection (e.g. build, test, review, knowledge).' },
         projectPath: { type: 'string', description: 'Optional absolute local project path to associate when opening.' },
         remote: {
           type: 'object',
@@ -1204,7 +1205,7 @@ const BASE_MCP_TOOLS = [
         return api('POST', '/api/remote-workspaces', {
           body: {
             id: optionalString(args, 'id', 200),
-            name: optionalString(args, 'name', 80),
+            name: optionalString(args, 'name', 80), role: optionalString(args, 'role', 40),
             remote: args.remote,
           },
         });

@@ -10,6 +10,7 @@ if (typeof document !== 'undefined' && !document.getElementById('remote-nodes-st
 
 const HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$/;
 const USER_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const ROLE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 
 function targetLabel(remote) {
   const user = remote?.user ? `${remote.user}@` : '';
@@ -43,6 +44,7 @@ function formValue(modal, selector) {
 function readNodeForm(modal) {
   const host = formValue(modal, '#rn-host');
   const user = formValue(modal, '#rn-user');
+  const role = formValue(modal, '#rn-role');
   const portRaw = formValue(modal, '#rn-port');
   const port = portRaw ? Number(portRaw) : null;
   const identityFile = formValue(modal, '#rn-identity');
@@ -50,10 +52,12 @@ function readNodeForm(modal) {
   if (!host) return { error: '请填写 SSH 主机地址', field: '#rn-host' };
   if (!HOST_RE.test(host)) return { error: 'SSH 主机地址不合法', field: '#rn-host' };
   if (user && !USER_RE.test(user)) return { error: 'SSH 用户名不合法', field: '#rn-user' };
+  if (role && !ROLE_RE.test(role)) return { error: '角色只能包含字母、数字、点、下划线或连字符（最多 40 字符）', field: '#rn-role' };
   if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535)) return { error: 'SSH 端口必须是 1–65535 的整数', field: '#rn-port' };
   if (identityFile && !/^(\/|[A-Za-z]:[\\/])/.test(identityFile)) return { error: '私钥路径必须是绝对路径', field: '#rn-identity' };
   if (cwd && !cwd.startsWith('/')) return { error: '远程目录必须以 / 开头', field: '#rn-cwd' };
   return {
+    ...(role ? { role } : {}),
     remote: {
       kind: 'ssh',
       host,
@@ -107,6 +111,7 @@ export function openRemoteNodes(ctx) {
           <label class="rn-field" for="rn-name"><span>名称</span><input class="text-input" id="rn-name" maxlength="80" placeholder="vps-1" autocomplete="off" /></label>
           <label class="rn-field" for="rn-host"><span>主机</span><input class="text-input" id="rn-host" maxlength="253" placeholder="127.0.0.1 或 vps.example.com" autocomplete="off" spellcheck="false" /></label>
           <label class="rn-field" for="rn-user"><span>用户</span><input class="text-input" id="rn-user" maxlength="64" placeholder="root" autocomplete="off" spellcheck="false" /></label>
+          <label class="rn-field" for="rn-role"><span>角色</span><input class="text-input" id="rn-role" maxlength="40" placeholder="可选，如 build / test / review / knowledge" autocomplete="off" spellcheck="false" /></label>
           <label class="rn-field" for="rn-port"><span>端口</span><input class="text-input" id="rn-port" type="number" min="1" max="65535" placeholder="22" /></label>
           <label class="rn-field" for="rn-identity"><span>私钥路径</span><input class="text-input" id="rn-identity" maxlength="1024" placeholder="可选，绝对路径" autocomplete="off" spellcheck="false" /></label>
           <label class="rn-field" for="rn-cwd"><span>远端目录</span><input class="text-input" id="rn-cwd" maxlength="1024" placeholder="可选，例如 /srv/app" autocomplete="off" spellcheck="false" /></label>
@@ -164,6 +169,7 @@ export function openRemoteNodes(ctx) {
               const target = targetLabel(remote);
               const meta = [
                 target,
+                workspace.role ? `角色 ${workspace.role}` : '',
                 remote.cwd || '',
                 Array.isArray(remote.forwards) && remote.forwards.length ? `${remote.forwards.length} 条端口转发` : '',
                 remote.identityFile ? `私钥 ${remote.identityFile}` : '',
@@ -358,7 +364,7 @@ export function openRemoteNodes(ctx) {
         try {
           const data = await apiFetch('/api/remote-workspaces', {
             method: 'POST',
-            body: { name: formValue(modal, '#rn-name') || undefined, remote: result.remote },
+            body: { name: formValue(modal, '#rn-name') || undefined, ...(result.role ? { role: result.role } : {}), remote: result.remote },
             timeoutMs: 15000,
           });
           if (!modal.isConnected) return;

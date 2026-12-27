@@ -5,6 +5,7 @@ import * as inbox from './inbox-rules.js';
 import * as rootGroups from './root-groups.js';
 import * as mergeDesk from './merge-desk.js';
 import * as remoteFiles from './remote-files.js';
+import * as remoteExec from './remote-exec.js';
 import * as teamSync from './team-sync.js';
 import { start as startSessionIndexRefresh } from './session-index-refresh.js';
 import { routes as coreRoutes } from './core-routes.js';
@@ -33,6 +34,7 @@ export function createFeatureRouteTable() {
     ...rootGroups.routes,
     ...mergeDesk.routes,
     ...remoteFiles.routes,
+    ...remoteExec.routes,
     ...teamSync.routes,
   ];
   return createRouteTable(routes);

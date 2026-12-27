@@ -1,12 +1,11 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { runCommandCapture } from '../command-launch.js';
 import { createProtocolError } from '../protocol.js';
 import { listRemoteWorkspaces } from '../remote-workspaces.js';
+import { runRemote, shellQuote } from '../remote-ssh.js';
 
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_WRITE_BYTES = 2 * 1024 * 1024;
-const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 
 // Exit codes of the remote containment script. ssh forwards the remote shell
 // status, so these stay distinct from ssh's own 255 (connection failure) and
@@ -67,10 +66,6 @@ ag_inside() {
   case "$2" in "$1"/*) return 0 ;; esac
   return 1
 }`;
-
-function shellQuote(value) {
-  return `'${String(value).replace(/'/g, "'\\''")}'`;
-}
 
 function cleanRemotePath(value, { required = false, base = '' } = {}) {
   let text = String(value ?? '').trim();
@@ -136,39 +131,6 @@ async function workspaceFor(configDir, id) {
     throw createProtocolError('REMOTE_TYPE_UNSUPPORTED', '远程文件管理当前需要 SSH 工作区', 400);
   }
   return { workspace, root: workspaceRoot(workspace) };
-}
-
-function sshInvocation(remote, env) {
-  const args = ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=accept-new'];
-  if (remote.port) args.push('-p', String(remote.port));
-  if (remote.identityFile) args.push('-i', remote.identityFile);
-  for (const rule of Array.isArray(remote.forwards) ? remote.forwards : []) {
-    if (rule.type === 'local') args.push('-L', `${rule.bind}:${rule.port}:${rule.host}:${rule.targetPort}`);
-    else if (rule.type === 'remote') args.push('-R', `${rule.bind}:${rule.port}:${rule.host}:${rule.targetPort}`);
-    else args.push('-D', `${rule.bind}:${rule.port}`);
-  }
-  args.push(`${remote.user ? `${remote.user}@` : ''}${remote.host}`);
-  return { command: String(env?.AGENTSPLIT_SSH || 'ssh'), args };
-}
-
-async function runRemote(remote, script, { env, input, timeout = 20000 } = {}) {
-  const { command, args } = sshInvocation(remote, env);
-  try {
-    const result = await runCommandCapture(command, [...args, script], {
-      env: { ...env, GIT_TERMINAL_PROMPT: '0' },
-      timeoutMs: timeout,
-      maxBuffer: MAX_OUTPUT_BYTES,
-      input,
-    });
-    return { ok: true, stdout: String(result.stdout || ''), stderr: String(result.stderr || '') };
-  } catch (error) {
-    const code = typeof error?.code === 'number' ? error.code : null;
-    return {
-      ok: false, code, stdout: String(error?.stdout || ''), stderr: String(error?.stderr || ''),
-      message: error?.message || String(error),
-      tooLarge: /output|maxBuffer|ENOBUFS/i.test(String(error?.message || '')),
-    };
-  }
 }
 
 const remoteWriteQueues = new Map();

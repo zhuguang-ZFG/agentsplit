@@ -12,6 +12,8 @@ import { defaultRemoteTitle, normalizeRemoteTarget } from './remote-terminals.js
 export const REMOTE_WORKSPACES_VERSION = 1;
 export const MAX_REMOTE_WORKSPACES = 100;
 const MAX_NAME_LENGTH = 80;
+const MAX_ROLE_LENGTH = 40;
+const ROLE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const CONTROL_RE = /[\x00-\x1f\x7f]/;
 
 function httpError(status, message, code) {
@@ -34,6 +36,17 @@ function cleanName(value, remote) {
   return name || defaultRemoteTitle(remote);
 }
 
+function cleanRole(value) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw httpError(400, '远程工作区角色必须是字符串', 'INVALID_WORKSPACE_ROLE');
+  const role = value.trim();
+  if (!role) return '';
+  if (role.length > MAX_ROLE_LENGTH || !ROLE_RE.test(role)) {
+    throw httpError(400, `远程工作区角色不合法（1-${MAX_ROLE_LENGTH} 位字母、数字、点、下划线或连字符）`, 'INVALID_WORKSPACE_ROLE');
+  }
+  return role;
+}
+
 function remoteSignature(remote) {
   return JSON.stringify(remote);
 }
@@ -49,7 +62,10 @@ function normalizeStoredWorkspace(raw, now = Date.now()) {
   const id = typeof raw.id === 'string' && /^rw_[A-Za-z0-9_-]{1,80}$/.test(raw.id) ? raw.id : `rw_${crypto.randomUUID()}`;
   const createdAt = Number.isFinite(raw.createdAt) ? Math.trunc(raw.createdAt) : now;
   const updatedAt = Number.isFinite(raw.updatedAt) ? Math.trunc(raw.updatedAt) : createdAt;
-  return { id, name: cleanName(raw.name, remote), remote, createdAt, updatedAt };
+  const workspace = { id, name: cleanName(raw.name, remote), remote, createdAt, updatedAt };
+  const role = typeof raw.role === 'string' ? raw.role.trim() : '';
+  if (role && role.length <= MAX_ROLE_LENGTH && ROLE_RE.test(role)) workspace.role = role;
+  return workspace;
 }
 
 function emptyData() {
@@ -158,6 +174,7 @@ export async function saveRemoteWorkspace(file, input, { log, now = Date.now() }
     throw httpError(Number(error?.status) || 400, error?.message || '远程工作区目标不合法', error?.code || 'INVALID_REMOTE');
   }
   const name = cleanName(input.name, remote);
+  const requestedRole = cleanRole(input.role);
   const requestedId = typeof input.id === 'string' && /^rw_[A-Za-z0-9_-]{1,80}$/.test(input.id) ? input.id : '';
   let workspace;
   const data = await mutateData(file, { log }, (current) => {
@@ -168,6 +185,10 @@ export async function saveRemoteWorkspace(file, input, { log, now = Date.now() }
     if (existing) {
       existing.name = name;
       existing.remote = remote;
+      if (requestedRole !== undefined) {
+        if (requestedRole) existing.role = requestedRole;
+        else delete existing.role;
+      }
       existing.updatedAt = now;
     } else {
       if (current.workspaces.length >= MAX_REMOTE_WORKSPACES) {
@@ -176,6 +197,7 @@ export async function saveRemoteWorkspace(file, input, { log, now = Date.now() }
       existing = {
         id: `rw_${crypto.randomUUID()}`,
         name,
+        ...(requestedRole ? { role: requestedRole } : {}),
         remote,
         createdAt: now,
         updatedAt: now,

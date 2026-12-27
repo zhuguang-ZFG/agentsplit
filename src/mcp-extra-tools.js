@@ -356,4 +356,43 @@ export const EXTRA_MCP_TOOLS = [
     inputSchema: { type: 'object', properties: { status: { type: 'string', enum: ['open', 'answered'] } }, additionalProperties: false },
     handler: async (args, { api }) => api('GET', '/api/decisions', { query: { status: args.status } }),
   },
+  {
+    name: 'remote_exec',
+    description: 'Run a non-interactive shell command on a saved SSH remote workspace/VPS and return structured output { ok, exitCode, stdout, stderr, timedOut, truncated, durationMs, workspace }. Select the node with workspaceId, role (e.g. build, test, review, knowledge) or exact name; call remote_workspaces({ action: "list" }) first to discover saved roles/targets. Prefer this over asking the user to run remote builds, tests, probes or analysis manually; use remote_workspaces action="open" or spawn_pane(remote) only for interactive shells. Commands really execute on the remote host via SSH: verify targets, never copy secrets and avoid destructive commands. Non-zero remote exit codes return ok=false with output instead of throwing. Default timeout 120s (max 600s); output is capped at 2 MiB per stream.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspaceId: { type: 'string', maxLength: 200, description: 'Saved remote workspace id.' },
+        role: { type: 'string', maxLength: 40, description: 'Saved remote workspace role, e.g. build, test, review, knowledge.' },
+        name: { type: 'string', maxLength: 80, description: 'Exact saved workspace name (case-insensitive).' },
+        command: { type: 'string', minLength: 1, maxLength: 20000, description: 'Shell command or script to run remotely (bash -lc when available, else sh -lc).' },
+        cwd: { type: 'string', maxLength: 4096, description: 'Optional absolute remote directory; defaults to workspace remote.cwd or the SSH home.' },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'Remote command timeout in ms (default 120000); the process is terminated at timeout.' },
+      },
+      required: ['command'],
+      additionalProperties: false,
+    },
+    handler: async (args, { api }) => {
+      const command = typeof args?.command === 'string' ? args.command : '';
+      if (!command.trim()) throw toolError('command 必须是非空字符串');
+      if (command.length > 20000) throw toolError('command 超过 20000 字符');
+      const workspaceId = str(args.workspaceId, 200);
+      const role = str(args.role, 40);
+      const name = str(args.name, 80);
+      if (!workspaceId && !role && !name) throw toolError('必须提供 workspaceId、role 或 name 之一');
+      const timeoutMs = args.timeoutMs === undefined ? 120000 : Number(args.timeoutMs);
+      if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 600000) {
+        throw toolError('timeoutMs 必须是 1000–600000 的整数');
+      }
+      const body = {
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(role ? { role } : {}),
+        ...(name ? { name } : {}),
+        command,
+        ...(args.cwd ? { cwd: str(args.cwd, 4096) } : {}),
+        timeoutMs,
+      };
+      return api('POST', '/api/remote-exec', { body, timeoutMs: timeoutMs + 30000 });
+    },
+  },
 ];
