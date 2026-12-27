@@ -315,12 +315,17 @@ function shortcutKbd(action, fallbackShortcut = '') {
 
 function updateShortcutHints() {
   const label = shortcutDisplayLabel('commandPalette');
-  if (!label) return;
-  const keyEl = document.querySelector('.topbar-command-key');
-  if (keyEl) keyEl.textContent = label;
-  if (els.commandBtn) {
-    els.commandBtn.title = `命令面板（${label}）`;
-    els.commandBtn.setAttribute('aria-label', `搜索命令或操作… ${label}`);
+  if (label) {
+    const keyEl = document.querySelector('.topbar-command-key');
+    if (keyEl) keyEl.textContent = label;
+    if (els.commandBtn) {
+      els.commandBtn.title = `命令面板（${label}）`;
+      els.commandBtn.setAttribute('aria-label', `搜索命令或操作… ${label}`);
+    }
+  }
+  for (const hint of document.querySelectorAll('[data-empty-shortcut]')) {
+    const text = shortcutDisplayLabel(hint.dataset.emptyShortcut);
+    if (text) hint.textContent = text;
   }
 }
 
@@ -376,6 +381,16 @@ const ICON = {
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>',
   unlock:
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 7.4-2"></path></svg>',
+  search:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.2-3.2"></path></svg>',
+  arrowUp:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 6-6 6 6"></path></svg>',
+  arrowDown:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m6 10 6 6 6-6"></path></svg>',
+  export:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"></path><path d="m7.5 10.5 4.5 4.5 4.5-4.5"></path><path d="M5 20h14"></path></svg>',
+  power:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9"></path><path d="M7.2 6.2a8 8 0 1 0 9.6 0"></path></svg>',
 };
 
 const els = {};
@@ -2181,17 +2196,25 @@ function createPaneView(paneId) {
     <header class="pane-header" data-role="header"></header>
     <div class="pane-body">
       <div class="terminal-wrap"><div class="terminal-host" data-role="host"></div></div>
-      <button class="pane-scroll-bottom" data-role="scroll-bottom" type="button" title="滚动到底部" aria-label="滚动到底部" hidden>↓</button>
-      <div class="pane-search" data-role="search" hidden>
-        <input class="pane-search-input" data-role="search-input" type="text" list="${searchHistoryId}" placeholder="在终端中搜索" spellcheck="false" autocomplete="off" aria-label="在终端中搜索" />
-        <button class="pane-search-btn pane-search-toggle" type="button" data-search-toggle="caseSensitive" title="区分大小写 (Alt+C)" aria-label="区分大小写" aria-pressed="false">Aa</button>
-        <button class="pane-search-btn pane-search-toggle" type="button" data-search-toggle="wholeWord" title="全词匹配 (Alt+W)" aria-label="全词匹配" aria-pressed="false">W</button>
-        <button class="pane-search-btn pane-search-toggle" type="button" data-search-toggle="regex" title="正则表达式 (Alt+R)" aria-label="正则表达式" aria-pressed="false">.*</button>
+      <button class="pane-scroll-bottom" data-role="scroll-bottom" type="button" title="滚动到底部" aria-label="滚动到底部" hidden><span class="pane-scroll-bottom-icon" aria-hidden="true">${ICON.arrowDown}</span><span class="pane-scroll-bottom-label">回到底部</span></button>
+      <div class="pane-search" data-role="search" role="search" aria-label="终端内搜索" hidden>
+        <div class="pane-search-field">
+          <span class="pane-search-icon" aria-hidden="true">${ICON.search}</span>
+          <input class="pane-search-input" data-role="search-input" type="text" list="${searchHistoryId}" placeholder="在终端中搜索" spellcheck="false" autocomplete="off" aria-label="在终端中搜索" />
+          <button class="pane-search-clear" data-role="search-clear" type="button" data-search-action="clear" title="清空搜索" aria-label="清空搜索" hidden>${ICON.close}</button>
+        </div>
+        <div class="pane-search-toggles" role="group" aria-label="搜索选项">
+          <button class="pane-search-btn pane-search-toggle" type="button" data-search-toggle="caseSensitive" title="区分大小写 (Alt+C)" aria-label="区分大小写" aria-pressed="false">Aa</button>
+          <button class="pane-search-btn pane-search-toggle" type="button" data-search-toggle="wholeWord" title="全词匹配 (Alt+W)" aria-label="全词匹配" aria-pressed="false">W</button>
+          <button class="pane-search-btn pane-search-toggle" type="button" data-search-toggle="regex" title="正则表达式 (Alt+R)" aria-label="正则表达式" aria-pressed="false">.*</button>
+        </div>
         <span class="pane-search-count" data-role="search-count"></span>
-        <button class="pane-search-btn" type="button" data-search-action="prev" title="上一个 (Shift+Enter)" aria-label="上一个">↑</button>
-        <button class="pane-search-btn" type="button" data-search-action="next" title="下一个 (Enter)" aria-label="下一个">↓</button>
-        <button class="pane-search-btn" type="button" data-search-action="export" title="导出搜索结果" aria-label="导出搜索结果">⤓</button>
-        <button class="pane-search-btn" type="button" data-search-action="close" title="关闭 (Esc)" aria-label="关闭搜索">✕</button>
+        <div class="pane-search-actions" role="group" aria-label="搜索结果导航">
+          <button class="pane-search-btn" type="button" data-search-action="prev" title="上一个 (Shift+Enter)" aria-label="上一个">${ICON.arrowUp}</button>
+          <button class="pane-search-btn" type="button" data-search-action="next" title="下一个 (Enter)" aria-label="下一个">${ICON.arrowDown}</button>
+          <button class="pane-search-btn" type="button" data-search-action="export" title="导出搜索结果" aria-label="导出搜索结果">${ICON.export}</button>
+          <button class="pane-search-btn pane-search-close" type="button" data-search-action="close" title="关闭 (Esc)" aria-label="关闭搜索">${ICON.close}</button>
+        </div>
         <datalist id="${searchHistoryId}" data-role="search-history"></datalist>
       </div>
       <div class="pane-exit" data-role="exit" hidden></div>
@@ -2209,6 +2232,7 @@ function createPaneView(paneId) {
   const exitEl = paneEl.querySelector('[data-role="exit"]');
   const searchEl = paneEl.querySelector('[data-role="search"]');
   const searchInput = paneEl.querySelector('[data-role="search-input"]');
+  const searchClearEl = paneEl.querySelector('[data-role="search-clear"]');
   const searchCount = paneEl.querySelector('[data-role="search-count"]');
   const searchHistoryEl = paneEl.querySelector('[data-role="search-history"]');
   const statusbarCwdEl = paneEl.querySelector('[data-role="statusbar-cwd"]');
@@ -2225,6 +2249,7 @@ function createPaneView(paneId) {
     exitEl,
     searchEl,
     searchInput,
+    searchClearEl,
     searchCount,
     searchHistoryEl,
     statusbarCwdEl,
@@ -2387,6 +2412,7 @@ function createPaneView(paneId) {
   searchInput.addEventListener('input', () => {
     clearTimeout(view.searchDebounceTimer);
     view.searchDebounceTimer = null;
+    syncPaneSearchClear(view);
     if (!searchInput.value) {
       runPaneSearch(view, { incremental: true });
       return;
@@ -2433,6 +2459,12 @@ function createPaneView(paneId) {
     event.preventDefault();
     event.stopPropagation();
     const action = button.dataset.searchAction;
+    if (action === 'clear') {
+      searchInput.value = '';
+      runPaneSearch(view, { incremental: false });
+      searchInput.focus();
+      return;
+    }
     if (action === 'close') {
       closePaneSearch(view);
       return;
@@ -3766,6 +3798,11 @@ function syncPaneSearchToggles(view) {
   }
 }
 
+function syncPaneSearchClear(view) {
+  if (!view?.searchClearEl) return;
+  view.searchClearEl.hidden = !(view.searchInput?.value || '');
+}
+
 function togglePaneSearchOption(view, key) {
   if (!Object.prototype.hasOwnProperty.call(state.paneSearch, key)) return;
   state.paneSearch[key] = !state.paneSearch[key];
@@ -3787,6 +3824,7 @@ function togglePaneSearchOption(view, key) {
 
 function runPaneSearch(view, { previous = false, incremental = false } = {}) {
   if (!view?.searchAddon || !view.searchInput) return;
+  syncPaneSearchClear(view);
   if (!incremental && view.searchDebounceTimer) {
     clearTimeout(view.searchDebounceTimer);
     view.searchDebounceTimer = null;
@@ -3876,6 +3914,7 @@ function openPaneSearch(paneId) {
   view.searchEl.hidden = false;
   view.paneEl.classList.add('search-open');
   syncPaneSearchToggles(view);
+  syncPaneSearchClear(view);
   requestAnimationFrame(() => {
     view.searchInput.focus();
     view.searchInput.select();
@@ -5654,11 +5693,17 @@ function updatePaneUI(paneId) {
     const exitKey = `${meta.exitCode ?? 'unknown'}\u0001${meta.agent?.name || ''}`;
     if (view.lastExitKey !== exitKey) {
       view.lastExitKey = exitKey;
+      const exitCode = Number(meta.exitCode);
+      const hasExitCode = meta.exitCode !== null && meta.exitCode !== undefined && meta.exitCode !== '' && Number.isFinite(exitCode);
+      const exitStateClass = hasExitCode ? (exitCode === 0 ? ' is-ok' : ' is-failed') : '';
       view.exitEl.innerHTML = `
-        <div class="pane-exit-card">
+        <div class="pane-exit-card${exitStateClass}">
+          <span class="pane-exit-icon" aria-hidden="true">${ICON.power}</span>
           <div class="pane-exit-title">会话已结束</div>
           <div class="pane-exit-meta">退出码 ${esc(meta.exitCode ?? '未知')}${meta.agent ? ` · ${esc(meta.agent.name)}` : ''}</div>
-          <button class="btn btn-primary btn-mini" type="button" data-exit-action="restart">${ICON.restart} 重新启动</button>
+          <div class="pane-exit-actions">
+            <button class="btn btn-primary btn-mini" type="button" data-exit-action="restart">${ICON.restart}<span>重新启动</span></button>
+          </div>
         </div>`;
     }
   } else if (!view.exitEl.hidden || view.exitEl.innerHTML) {

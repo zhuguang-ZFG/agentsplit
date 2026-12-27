@@ -265,6 +265,12 @@ const DYNAMIC_RULES = [
     toEn: (m) => `Matching "${m[1]}"`,
     toZh: (m) => `匹配「${m[1]}」`,
   },
+  {
+    zh: /^退出码 (.+)$/,
+    en: /^Exit code (.+)$/,
+    toEn: (m) => `Exit code ${m[1]}`,
+    toZh: (m) => `退出码 ${m[1]}`,
+  },
 ];
 
 function translateDynamic(core) {

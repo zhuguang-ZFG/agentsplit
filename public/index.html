@@ -23,6 +23,7 @@
     <link rel="stylesheet" href="/terminal.css" />
     <link rel="stylesheet" href="/visual-impact.css" />
     <link rel="stylesheet" href="/polish.css" />
+    <link rel="stylesheet" href="/redesign.css" />
   </head>
   <body>
     <div id="app" class="app">
@@ -196,23 +197,68 @@
           </div>
           <main id="workspace" class="workspace" aria-label="终端工作区"></main>
           <section id="empty-state" class="empty-state" aria-label="开始使用" hidden>
-            <div class="empty-logo" aria-hidden="true">
-              <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="4" width="18" height="16" rx="3"></rect>
-                <path d="M12 4v16M12 12h9"></path>
-              </svg>
+            <div class="empty-shell">
+              <div class="empty-copy">
+                <div class="empty-kicker">
+                  <span class="empty-logo" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+                      <path d="M12 4v16M12 12h9"></path>
+                    </svg>
+                  </span>
+                  <span>多 Agent 终端工作台</span>
+                </div>
+                <h2 id="empty-title">从选择工程开始</h2>
+                <p id="empty-subtitle">选择工程并启动 Agent，窗格可自由分屏、拖动与最大化。</p>
+                <div class="empty-actions">
+                  <button id="empty-new-btn" class="btn btn-primary" type="button">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+                    <span>启动 Agent / 终端</span>
+                  </button>
+                  <button id="empty-pick-btn" class="btn" type="button">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+                    <span>选择工程…</span>
+                  </button>
+                  <button id="empty-guide-btn" class="btn btn-ghost" type="button">新手引导</button>
+                </div>
+                <div class="empty-shortcuts">
+                  <span><kbd data-empty-shortcut="newPane"></kbd> 启动 Agent</span>
+                  <span><kbd data-empty-shortcut="commandPalette"></kbd> 命令面板</span>
+                </div>
+              </div>
+              <div class="empty-preview" aria-hidden="true">
+                <div class="empty-preview-head">
+                  <span class="empty-preview-title">工作台概览</span>
+                  <span class="empty-preview-live"><i></i>本地服务在线</span>
+                </div>
+                <div class="empty-preview-grid">
+                  <div class="empty-preview-card is-working">
+                    <span class="ep-glyph">C</span>
+                    <span class="ep-main"><strong>Claude Code</strong><em>终端 1 · 任务看板</em></span>
+                    <span class="ep-state">运行中</span>
+                  </div>
+                  <div class="empty-preview-card is-waiting">
+                    <span class="ep-glyph">X</span>
+                    <span class="ep-main"><strong>Codex</strong><em>终端 2 · 变更审阅</em></span>
+                    <span class="ep-state">等待输入</span>
+                  </div>
+                  <div class="empty-preview-card">
+                    <span class="ep-glyph">$</span>
+                    <span class="ep-main"><strong>Shell</strong><em>PowerShell · 工作区</em></span>
+                    <span class="ep-state">空闲</span>
+                  </div>
+                </div>
+                <div class="empty-preview-foot">
+                  <span><i></i>分屏窗格</span>
+                  <span><i></i>检查点</span>
+                  <span><i></i>工作台工具</span>
+                </div>
+              </div>
             </div>
-            <h2 id="empty-title">从选择工程开始</h2>
-            <p id="empty-subtitle">选择工程并启动 Agent，窗格可自由分屏、拖动与最大化。</p>
             <div class="empty-steps">
-              <div class="empty-step"><span>1</span><strong>选择工程</strong><em>顶栏工程名可随时切换</em></div>
-              <div class="empty-step"><span>2</span><strong>启动 Agent</strong><em>已安装工具支持搜索与收藏</em></div>
-              <div class="empty-step"><span>3</span><strong>管理窗格</strong><em>拖动分隔条 / 等分 / 最大化</em></div>
-            </div>
-            <div class="empty-actions">
-              <button id="empty-pick-btn" class="btn" type="button">选择工程…</button>
-              <button id="empty-new-btn" class="btn btn-primary" type="button">启动 Agent / 终端</button>
-              <button id="empty-guide-btn" class="btn btn-ghost" type="button">新手引导</button>
+              <div class="empty-step"><span>01</span><strong>选择工程</strong><em>顶栏工程名可随时切换</em></div>
+              <div class="empty-step"><span>02</span><strong>启动 Agent</strong><em>已安装工具支持搜索与收藏</em></div>
+              <div class="empty-step"><span>03</span><strong>管理窗格</strong><em>拖动分隔条 / 等分 / 最大化</em></div>
             </div>
           </section>
         </div>
