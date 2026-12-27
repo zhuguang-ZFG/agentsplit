@@ -241,6 +241,30 @@ const DYNAMIC_RULES = [
     toEn: (m) => `More actions · GitHub ${m[1]} unread${m[2]}`,
     toZh: (m) => `更多功能 · GitHub ${m[1]} 条未读${m[2]}`,
   },
+  {
+    zh: /^共 (\d+) 个工具 · (\d+) 个分类$/,
+    en: /^(\d+) tools · (\d+) categories$/,
+    toEn: (m) => `${m[1]} tools · ${m[2]} categories`,
+    toZh: (m) => `共 ${m[1]} 个工具 · ${m[2]} 个分类`,
+  },
+  {
+    zh: /^共 (\d+) 个工具$/,
+    en: /^(\d+) tools$/,
+    toEn: (m) => `${m[1]} tools`,
+    toZh: (m) => `共 ${m[1]} 个工具`,
+  },
+  {
+    zh: /^找到 (\d+) 个工具$/,
+    en: /^(\d+) tools found$/,
+    toEn: (m) => `${m[1]} tools found`,
+    toZh: (m) => `找到 ${m[1]} 个工具`,
+  },
+  {
+    zh: /^匹配「(.+)」$/,
+    en: /^Matching "(.+)"$/,
+    toEn: (m) => `Matching "${m[1]}"`,
+    toZh: (m) => `匹配「${m[1]}」`,
+  },
 ];
 
 function translateDynamic(core) {
