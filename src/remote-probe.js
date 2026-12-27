@@ -1,4 +1,5 @@
 import { createProtocolError } from './protocol.js';
+import { assertRemoteExecutable } from './remote-command.js';
 import { getRemoteHealth, isRemoteHealthFresh, setRemoteHealth } from './remote-node-runtime.js';
 import { runRemote } from './remote-ssh.js';
 
@@ -43,9 +44,7 @@ export async function probeRemoteWorkspace(workspace, { env, timeout = 8000, for
     const cached = getRemoteHealth(workspace.id);
     if (isRemoteHealthFresh(cached)) return { ...cached, cached: true };
   }
-  if (workspace.remote.kind !== 'ssh' && workspace.remote.kind !== 'docker') {
-    throw createProtocolError('REMOTE_TYPE_UNSUPPORTED', '健康探测仅支持 SSH / Docker 工作区', 400);
-  }
+  assertRemoteExecutable(workspace);
   const started = Date.now();
   const result = await runRemote(workspace.remote, PROBE_SCRIPT, { env, timeout, maxBuffer: 64 * 1024 });
   const latencyMs = Date.now() - started;

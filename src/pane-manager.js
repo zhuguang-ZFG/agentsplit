@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { buildRemoteSpawnSpec, defaultRemoteTitle, describeRemoteTarget, normalizeRemoteTarget } from './remote-terminals.js';
 import { OscScanner, TERMINAL_COLOR_REPLIES } from './osc.js';
 import { PROGRAM_STATUS_QUERY_REPLY, PROGRAM_STATUS_CHILD_ID_RE } from './program-status.js';
-import { executableKey } from './catalog.js';
+import { executableKey, resolveSpawnExecutable } from './catalog.js';
 import { detectState } from './manifest.js';
 import { selectForegroundAgent, detectAgentFromSignals, identifyProcess } from './identity.js';
 import {
@@ -1916,7 +1916,7 @@ export class PaneManager extends EventEmitter {
       const ptyBackoffsMs = [35, 90];
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
-          proc = nodePty().spawn(spec.file, spawnArgs, {
+          proc = nodePty().spawn(resolveSpawnExecutable(spec.file, this.env), spawnArgs, {
             name: 'xterm-256color',
             cols: pane.cols,
             rows: pane.rows,

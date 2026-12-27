@@ -4,7 +4,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { resolveCommandInvocation, terminateProcessTree } from './command-launch.js';
 import { createProtocolError } from './protocol.js';
-import { cleanCwd, describeRemoteWorkspace } from './remote-command.js';
+import { assertRemoteExecutable, cleanCwd, describeRemoteWorkspace } from './remote-command.js';
 import { classifyRemoteFailure, runRemote, shellQuote } from './remote-ssh.js';
 import {
   acquireRemoteSlot,
@@ -155,6 +155,7 @@ export function cleanRemoteProjectPath(value, { fallback = '' } = {}) {
 export async function syncRemoteWorkspace({
   env, workspace, localPath, remotePath, source = 'auto', queueTimeoutMs = 30000, signal,
 }) {
+  assertRemoteExecutable(workspace);
   const resolvedLocal = cleanLocalProjectPath(localPath);
   const fallbackRemote = workspace.remoteProjectPath || '';
   const resolvedRemote = cleanRemoteProjectPath(remotePath, { fallback: fallbackRemote });
@@ -163,7 +164,14 @@ export async function syncRemoteWorkspace({
   const activity = beginRemoteActivity(workspace.id, { kind: 'sync', role: workspace.role });
   const started = Date.now();
   try {
-    const { archive, source: mode, commit, dirty } = await buildArchive(resolvedLocal, { source: archiveSource, env });
+    let archiveInfo;
+    try {
+      archiveInfo = await buildArchive(resolvedLocal, { source: archiveSource, env });
+    } catch (error) {
+      if (error?.status) throw error;
+      throw createProtocolError('REMOTE_SYNC_ARCHIVE_FAILED', `本地快照创建失败：${error?.message || error}`, 500);
+    }
+    const { archive, source: mode, commit, dirty } = archiveInfo;
     if (archive.length > MAX_ARCHIVE_BYTES) throw archiveTooLargeError();
     const script = [
       `mkdir -p -- ${shellQuote(resolvedRemote)}`,
@@ -187,6 +195,7 @@ export async function syncRemoteWorkspace({
       dirty,
       archiveBytes: archive.length,
       durationMs,
+      queueWaitMs: lease.queuedMs,
       exitCode: result.ok ? 0 : result.code,
       ...(result.ok ? {} : {
         stderr: result.stderr,

@@ -653,6 +653,13 @@ function defaultEnv() {
   return process.env;
 }
 
+/** Resolve a bare PTY executable name to an absolute path; node-pty on Windows cannot search PATH itself. */
+export function resolveSpawnExecutable(command, env = process.env) {
+  const raw = String(command || '').trim();
+  if (!raw || /[\\/]/.test(raw)) return raw;
+  return findExecutable(raw, { env }) || raw;
+}
+
 /**
  * Locate an executable on PATH without spawning a subprocess.
  * Returns the absolute path or null.

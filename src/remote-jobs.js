@@ -116,6 +116,25 @@ export function listRemoteJobs(configDir, { workspaceId = '', limit = 20 } = {})
   return jobs.slice(0, cap);
 }
 
+function utf8SafeByteLength(buffer, bytes, eof) {
+  if (eof || bytes <= 0) return bytes;
+  let leadIndex = bytes - 1;
+  let continuations = 0;
+  while (leadIndex >= 0 && continuations < 3 && (buffer[leadIndex] & 0xc0) === 0x80) {
+    leadIndex -= 1;
+    continuations += 1;
+  }
+  if (leadIndex < 0) return bytes;
+  const lead = buffer[leadIndex];
+  let expected = 0;
+  if ((lead & 0xe0) === 0xc0) expected = 2;
+  else if ((lead & 0xf0) === 0xe0) expected = 3;
+  else if ((lead & 0xf8) === 0xf0) expected = 4;
+  if (!expected) return bytes;
+  const available = bytes - leadIndex;
+  return available < expected ? leadIndex : bytes;
+}
+
 function readStreamChunk(file, offset, limit) {
   const total = fileSize(file);
   const start = Math.max(0, Math.min(total, Number.isInteger(offset) ? offset : 0));
@@ -128,13 +147,15 @@ function readStreamChunk(file, offset, limit) {
   try {
     fd = fs.openSync(file, 'r');
     const bytes = fs.readSync(fd, buffer, 0, buffer.length, start);
+    const eof = start + bytes >= total;
+    const safeBytes = utf8SafeByteLength(buffer, bytes, eof);
     return {
-      text: buffer.subarray(0, bytes).toString('utf8'),
+      text: buffer.subarray(0, safeBytes).toString('utf8'),
       offset: start,
-      nextOffset: start + bytes,
+      nextOffset: start + safeBytes,
       totalBytes: total,
-      eof: start + bytes >= total,
-      bytes,
+      eof: start + safeBytes >= total,
+      bytes: safeBytes,
     };
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
@@ -172,11 +193,30 @@ function pruneJobs(configDir) {
       .sort((a, b) => b.mtime - a.mtime);
     for (const stale of metas.slice(MAX_JOB_HISTORY)) {
       const base = stale.name.slice(0, -5);
+      if (activeJobs.has(base)) continue;
       for (const ext of ['.json', '.out', '.err']) {
         try { fs.rmSync(path.join(root, `${base}${ext}`), { force: true }); } catch { /* ignore */ }
       }
     }
   } catch { /* best effort */ }
+}
+
+function endWriteStream(stream) {
+  return new Promise((resolve) => {
+    if (!stream || stream.destroyed || stream.writableEnded) {
+      resolve();
+      return;
+    }
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    stream.once('close', finish);
+    stream.once('error', finish);
+    try { stream.end(finish); } catch { finish(); }
+  });
 }
 
 function readTailSync(file, maxBytes = 8192) {
@@ -203,49 +243,77 @@ export async function startRemoteJob({
   configDir, env, workspace, command, cwd, timeoutMs, queueTimeoutMs, signal,
 }) {
   const lease = await acquireRemoteSlot(workspace.id, workspace.maxConcurrent || 1, { queueTimeoutMs, signal });
-  let prepared;
-  try {
-    prepared = prepareRemoteExecution(workspace, { command, cwd, env });
-  } catch (error) {
-    lease.release();
-    throw error;
-  }
   const jobId = `rj_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
   const files = jobFiles(configDir, jobId);
-  fs.mkdirSync(path.dirname(files.meta), { recursive: true });
-  fs.writeFileSync(files.stdout, '');
-  fs.writeFileSync(files.stderr, '');
-  const activity = beginRemoteActivity(workspace.id, { kind: 'exec', background: true, jobId, role: workspace.role });
   const startedAt = Date.now();
-  const job = {
-    id: jobId,
-    status: 'running',
-    ok: null,
-    exitCode: null,
-    timedOut: false,
-    cancelRequested: false,
-    truncated: false,
-    outputTruncated: { stdout: false, stderr: false },
-    workspace: prepareWorkspaceSummary(workspace),
-    commandPreview: sanitizeAuditText(command, 160),
-    cwd: prepared.cwd || null,
-    startedAt,
-    finishedAt: null,
-    durationMs: null,
-    queueWaitMs: lease.queuedMs,
-    timeoutMs,
-    background: true,
-    outputLimitBytes: MAX_JOB_OUTPUT_BYTES,
-  };
-  writeJobFile(files.meta, job);
-
-  const stdoutStream = fs.createWriteStream(files.stdout);
-  const stderrStream = fs.createWriteStream(files.stderr);
+  let activity = null;
+  let stdoutStream = null;
+  let stderrStream = null;
+  let job = null;
+  let child = null;
   let stdoutBytes = 0;
   let stderrBytes = 0;
   let stdoutTruncated = false;
   let stderrTruncated = false;
+  let finished = false;
+  let spawnError = null;
+  const cleanupStartFailure = (error) => {
+    for (const stream of [stdoutStream, stderrStream]) {
+      try { stream?.destroy(); } catch { /* ignore */ }
+    }
+    for (const file of [files.meta, files.stdout, files.stderr]) {
+      try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
+    }
+    if (activity) {
+      finishRemoteActivity(workspace.id, activity.id, { ok: false, background: true, jobId, error: error?.message || String(error) });
+    }
+    lease.release();
+  };
+  try {
+    const prepared = prepareRemoteExecution(workspace, { command, cwd, env });
+    fs.mkdirSync(path.dirname(files.meta), { recursive: true });
+    fs.writeFileSync(files.stdout, '');
+    fs.writeFileSync(files.stderr, '');
+    activity = beginRemoteActivity(workspace.id, { kind: 'exec', background: true, jobId, role: workspace.role });
+    job = {
+      id: jobId,
+      status: 'running',
+      ok: null,
+      exitCode: null,
+      timedOut: false,
+      cancelRequested: false,
+      truncated: false,
+      outputTruncated: { stdout: false, stderr: false },
+      workspace: prepareWorkspaceSummary(workspace),
+      commandPreview: sanitizeAuditText(command, 160),
+      cwd: prepared.cwd || null,
+      startedAt,
+      finishedAt: null,
+      durationMs: null,
+      queueWaitMs: lease.queuedMs,
+      timeoutMs,
+      background: true,
+      outputLimitBytes: MAX_JOB_OUTPUT_BYTES,
+    };
+    writeJobFile(files.meta, job);
+    stdoutStream = fs.createWriteStream(files.stdout);
+    stderrStream = fs.createWriteStream(files.stderr);
+    stdoutStream.on('error', (error) => { spawnError = spawnError || error; });
+    stderrStream.on('error', (error) => { spawnError = spawnError || error; });
+    const invocation = resolveCommandInvocation(prepared.invocation.command, prepared.invocation.args, { env });
+    child = spawn(invocation.command, invocation.args, {
+      env,
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+      ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (error) {
+    cleanupStartFailure(error);
+    throw error;
+  }
   const writeChunk = (stream, which, chunk) => {
+    if (!stream || stream.destroyed || stream.writableEnded) return;
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
     const written = which === 'stdout' ? stdoutBytes : stderrBytes;
     const remaining = MAX_JOB_OUTPUT_BYTES - written;
@@ -260,36 +328,15 @@ export async function startRemoteJob({
     stream.write(slice);
     if (which === 'stdout') stdoutBytes += slice.length; else stderrBytes += slice.length;
   };
-
-  let invocation;
-  try {
-    invocation = resolveCommandInvocation(prepared.invocation.command, prepared.invocation.args, { env });
-  } catch (error) {
-    lease.release();
-    stdoutStream.end(); stderrStream.end();
-    finishRemoteActivity(workspace.id, activity.id, { ok: false, background: true, jobId, error: error.message });
-    throw error;
-  }
-  let child;
-  try {
-    child = spawn(invocation.command, invocation.args, {
-      env,
-      windowsHide: true,
-      detached: process.platform !== 'win32',
-      ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-  } catch (error) {
-    lease.release();
-    stdoutStream.end(); stderrStream.end();
-    finishRemoteActivity(workspace.id, activity.id, { ok: false, background: true, jobId, error: error.message });
-    throw error;
-  }
   child.stdout.on('data', (chunk) => writeChunk(stdoutStream, 'stdout', chunk));
   child.stderr.on('data', (chunk) => writeChunk(stderrStream, 'stderr', chunk));
 
-  let finished = false;
-  let spawnError = null;
+  let activityFinished = false;
+  const completeActivity = (result) => {
+    if (activityFinished) return;
+    activityFinished = true;
+    finishRemoteActivity(workspace.id, activity.id, { background: true, jobId, ...result });
+  };
   const timer = setTimeout(() => {
     if (finished) return;
     job.timedOut = true;
@@ -302,56 +349,57 @@ export async function startRemoteJob({
     clearTimeout(timer);
     activeJobs.delete(jobId);
     spawnError = error || spawnError;
-    Promise.all([
-      new Promise((resolve) => { try { stdoutStream.end(resolve); } catch { resolve(); } }),
-      new Promise((resolve) => { try { stderrStream.end(resolve); } catch { resolve(); } }),
-    ]).then(() => {
-      const finishedAt = Date.now();
-      const cancelled = Boolean(job.cancelRequested);
-      const status = cancelled ? 'cancelled' : job.timedOut ? 'timeout' : spawnError ? 'failed' : code === 0 ? 'done' : 'failed';
-      const finalJob = {
-        ...job,
-        status,
-        ok: status === 'done',
-        exitCode: Number.isInteger(code) ? code : null,
-        signal: signal || null,
-        finishedAt,
-        durationMs: Math.max(0, finishedAt - startedAt),
-        truncated: stdoutTruncated || stderrTruncated,
-        outputTruncated: { stdout: stdoutTruncated, stderr: stderrTruncated },
-        outputBytes: { stdout: stdoutBytes, stderr: stderrBytes },
-      };
-      if (spawnError) finalJob.error = String(spawnError.message || spawnError).slice(0, 240);
-      if (status !== 'done') {
-        const stderrTail = readTailSync(files.stderr, 8192);
-        const failure = classifyRemoteFailure({
-          ok: false,
-          code: Number.isInteger(code) ? code : null,
-          stderr: stderrTail,
-          timedOut: job.timedOut,
-          tooLarge: false,
-          message: spawnError?.message || '',
+    Promise.all([endWriteStream(stdoutStream), endWriteStream(stderrStream)]).then(() => {
+      try {
+        const finishedAt = Date.now();
+        const cancelled = Boolean(job.cancelRequested);
+        const status = cancelled ? 'cancelled' : job.timedOut ? 'timeout' : spawnError ? 'failed' : code === 0 ? 'done' : 'failed';
+        const finalJob = {
+          ...job,
+          status,
+          ok: status === 'done',
+          exitCode: Number.isInteger(code) ? code : null,
+          signal: signal || null,
+          finishedAt,
+          durationMs: Math.max(0, finishedAt - startedAt),
+          truncated: stdoutTruncated || stderrTruncated,
+          outputTruncated: { stdout: stdoutTruncated, stderr: stderrTruncated },
+          outputBytes: { stdout: stdoutBytes, stderr: stderrBytes },
+        };
+        if (spawnError) finalJob.error = String(spawnError.message || spawnError).slice(0, 240);
+        if (status !== 'done') {
+          const stderrTail = readTailSync(files.stderr, 8192);
+          const failure = classifyRemoteFailure({
+            ok: false,
+            code: Number.isInteger(code) ? code : null,
+            stderr: stderrTail,
+            timedOut: job.timedOut,
+            tooLarge: false,
+            message: spawnError?.message || '',
+          });
+          finalJob.failureKind = failure.kind;
+          if (!finalJob.error) {
+            finalJob.error = job.timedOut
+              ? `远程作业超过 ${timeoutMs} ms 已终止`
+              : (failure.message || stderrTail || `remote job ${status}`).trim().slice(0, 240);
+          }
+          if (['auth', 'network', 'hostkey'].includes(failure.kind) || (Number.isInteger(code) && code === 255 && stderrTail.trim())) {
+            setRemoteHealth(workspace.id, { status: 'unhealthy', error: stderrTail || failure.message, failureKind: failure.kind });
+          }
+        }
+        try { writeJobFile(files.meta, finalJob); } catch { /* best effort */ }
+        completeActivity({
+          ok: finalJob.ok,
+          exitCode: finalJob.exitCode,
+          timedOut: finalJob.timedOut,
+          truncated: finalJob.truncated,
+          error: finalJob.error,
         });
-        finalJob.failureKind = failure.kind;
-        if (!finalJob.error) {
-          finalJob.error = job.timedOut
-            ? `远程作业超过 ${timeoutMs} ms 已终止`
-            : (failure.message || stderrTail || `remote job ${status}`).trim().slice(0, 240);
-        }
-        if (['auth', 'network', 'hostkey'].includes(failure.kind) || (Number.isInteger(code) && code === 255 && stderrTail.trim())) {
-          setRemoteHealth(workspace.id, { status: 'unhealthy', error: stderrTail || failure.message, failureKind: failure.kind });
-        }
+      } finally {
+        lease.release();
       }
-      try { writeJobFile(files.meta, finalJob); } catch { /* best effort */ }
-      finishRemoteActivity(workspace.id, activity.id, {
-        ok: finalJob.ok,
-        exitCode: finalJob.exitCode,
-        timedOut: finalJob.timedOut,
-        truncated: finalJob.truncated,
-        background: true,
-        jobId,
-        error: finalJob.error,
-      });
+    }).catch((failure) => {
+      completeActivity({ ok: false, exitCode: null, error: failure?.message || String(failure) });
       lease.release();
     });
   };

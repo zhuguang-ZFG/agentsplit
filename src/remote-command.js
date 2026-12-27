@@ -60,6 +60,21 @@ export function buildRemoteExecScript(command, cwd = '') {
 
 const POSIX_DOCKER_SHELL_RE = /^(?:\/bin\/|\/usr\/bin\/)?(?:sh|bash|zsh|ash|dash|ksh)(?:\s.*)?$/;
 
+/** Validate that a workspace can run POSIX shell scripts non-interactively. */
+export function assertRemoteExecutable(workspace) {
+  const remote = workspace?.remote;
+  if (!remote || (remote.kind !== 'ssh' && remote.kind !== 'docker')) {
+    throw createProtocolError('REMOTE_TYPE_UNSUPPORTED', '不支持远程执行的工作区类型', 400);
+  }
+  if (remote.kind === 'docker') {
+    const shell = String(remote.shell || '').trim();
+    if (shell && !POSIX_DOCKER_SHELL_RE.test(shell)) {
+      throw createProtocolError('REMOTE_TYPE_UNSUPPORTED', '远程操作仅支持 POSIX shell 的 Docker 工作区', 400);
+    }
+  }
+  return workspace;
+}
+
 export function describeRemoteWorkspace(workspace) {
   const remote = workspace.remote || {};
   if (remote.kind === 'docker') {
@@ -89,15 +104,9 @@ export function describeRemoteWorkspace(workspace) {
 
 /** Prepare a validated command invocation for an SSH or Linux Docker workspace. */
 export function prepareRemoteExecution(workspace, { command, cwd, env }) {
+  assertRemoteExecutable(workspace);
   const remote = workspace.remote;
-  if (!remote || (remote.kind !== 'ssh' && remote.kind !== 'docker')) {
-    throw createProtocolError('REMOTE_TYPE_UNSUPPORTED', '不支持远程执行的工作区类型', 400);
-  }
   if (remote.kind === 'docker') {
-    const shell = String(remote.shell || '').trim();
-    if (shell && !POSIX_DOCKER_SHELL_RE.test(shell)) {
-      throw createProtocolError('REMOTE_TYPE_UNSUPPORTED', '远程命令执行仅支持 POSIX shell 的 Docker 工作区', 400);
-    }
     const effectiveCwd = cwd || remote.workdir || '';
     const script = buildRemoteExecScript(command, '');
     const target = effectiveCwd ? { ...remote, workdir: effectiveCwd } : remote;

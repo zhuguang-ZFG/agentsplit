@@ -402,7 +402,13 @@ export const EXTRA_MCP_TOOLS = [
         queueTimeoutMs,
         ...(background ? { background: true } : {}),
       };
-      return api('POST', '/api/remote-exec', { body, timeoutMs: background ? 60000 : timeoutMs + 30000 });
+      // Background start only waits for queue acquisition, while sync waits for
+      // both the queue slot and the full command timeout; keep the MCP fetch
+      // alive past both bounds so the server never continues untracked.
+      const requestTimeoutMs = background
+        ? queueTimeoutMs + 30000
+        : queueTimeoutMs + timeoutMs + 30000;
+      return api('POST', '/api/remote-exec', { body, timeoutMs: requestTimeoutMs });
     },
   },
   {
@@ -425,7 +431,7 @@ export const EXTRA_MCP_TOOLS = [
         name: str(args.name, 80) || undefined,
         timeoutMs: args.timeoutMs,
       };
-      return api('GET', '/api/remote-probe', { query, timeoutMs: 60000 });
+      return api('GET', '/api/remote-probe', { query, timeoutMs: 600000 });
     },
   },
   {
@@ -489,7 +495,10 @@ export const EXTRA_MCP_TOOLS = [
         ...(args.source ? { source: args.source } : {}),
         ...(args.queueTimeoutMs !== undefined ? { queueTimeoutMs: args.queueTimeoutMs } : {}),
       };
-      return api('POST', '/api/remote-sync', { body, timeoutMs: 300000 });
+      const queueWaitMs = args.queueTimeoutMs !== undefined ? Number(args.queueTimeoutMs) : 30000;
+      const queueBudget = Number.isInteger(queueWaitMs) && queueWaitMs >= 0 ? Math.min(600000, queueWaitMs) : 30000;
+      // Queue wait + local archive (60s) + remote extract (180s) + margin.
+      return api('POST', '/api/remote-sync', { body, timeoutMs: queueBudget + 300000 });
     },
   },
   {

@@ -72,7 +72,14 @@ function makeLease(workspaceId, state, queuedMs) {
  */
 export async function acquireRemoteSlot(workspaceId, maxConcurrent, { queueTimeoutMs = 30000, signal } = {}) {
   const state = stateFor(workspaceId);
-  state.limit = normalizeLimit(maxConcurrent);
+  const nextLimit = normalizeLimit(maxConcurrent);
+  if (nextLimit > state.limit) {
+    state.limit = nextLimit;
+    // A widened limit must admit already-queued callers before new arrivals.
+    drainQueue(state);
+  } else {
+    state.limit = nextLimit;
+  }
   if (state.active < state.limit) {
     state.active += 1;
     return makeLease(workspaceId, state, 0);
