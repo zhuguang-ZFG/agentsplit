@@ -1,5 +1,7 @@
+import crypto from 'node:crypto';
 import { createRouteTable } from './route-table.js';
 import { resolveWorkingDirectory } from './shell.js';
+import { sanitizeAuditText } from './audit.js';
 import { applyUnifiedPatch } from './capabilities/apply-patch.js';
 import { runVerification, suggestVerifyCommands } from './capabilities/verify.js';
 import { getDiagnostics, afterWrite } from './capabilities/diagnostics.js';
@@ -37,17 +39,23 @@ export function buildExtendedRoutes() {
     } },
     { method: 'POST', path: '/api/verify', handler: async ({ body, defaultCwd, configDir }) => {
       const cwd = resolveWorkingDirectory(body.path || body.cwd, defaultCwd);
-      const commands = Array.isArray(body.commands) && body.commands.length ? body.commands : await suggestVerifyCommands(cwd);
+      const explicitCommands = Array.isArray(body.commands) && body.commands.length > 0;
+      const commands = explicitCommands ? body.commands : await suggestVerifyCommands(cwd);
       const result = await runVerification({ cwd, commands, timeoutMs: body.timeoutMs });
-      if (configDir && body?.experience !== false) {
+      const hasProjectChecks = explicitCommands || commands.some((command) => command !== 'node --version');
+      if (configDir && body?.experience !== false && hasProjectChecks) {
         await recordVerificationExperience({ configDir, projectPath: cwd, result, commands }).catch(() => {});
       }
       if (!result.ok) {
         const failed = (result.checks || []).find((item) => !item.ok);
         void emitProactiveEvent({
-          type: 'verify.failed', id: `verify:${cwd}:${Date.now()}:${failed?.command || ''}`.slice(0, 200),
-          projectPath: cwd, command: failed?.command || '', status: 'failed',
-          payload: { exitCode: failed?.exitCode ?? null, durationMs: result.durationMs, outputTail: String(failed?.outputTail || '').slice(-1200) },
+          type: 'verify.failed', id: `verify:${crypto.randomUUID()}`,
+          projectPath: cwd, command: sanitizeAuditText(failed?.command || '', 500), status: 'failed',
+          payload: {
+            exitCode: failed?.exitCode ?? null,
+            durationMs: result.durationMs,
+            outputTail: sanitizeAuditText(String(failed?.outputTail || '').slice(-1200), 1200),
+          },
         });
       }
       return result;

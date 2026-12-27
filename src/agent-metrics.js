@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import { readAuditLog } from './audit.js';
 import { listDelegations } from './delegation-archive.js';
 import { listRemoteJobs } from './remote-jobs.js';
 import { createProtocolError } from './protocol.js';
+import { createJsonStore } from './store/json-store.js';
 
 const MAX_SNAPSHOTS = 50;
 
@@ -32,7 +32,8 @@ function safeRatio(ok, total) {
 export async function buildAgentMetrics({ configDir, projectPath = '', limit = 500 } = {}) {
   if (!configDir) throw createProtocolError('INVALID_ARGUMENTS', '未配置数据目录');
   const project = typeof projectPath === 'string' && path.isAbsolute(projectPath) ? path.resolve(projectPath) : '';
-  const cap = Math.max(10, Math.min(1000, Number(limit) || 500));
+  const numericLimit = limit === undefined || limit === null || limit === '' ? 500 : Number(limit);
+  const cap = Math.max(10, Math.min(1000, Number.isFinite(numericLimit) ? Math.trunc(numericLimit) : 500));
   const entries = await readAuditLog(configDir, { limit: cap });
   const byResult = groupCounts(entries, (entry) => entry.result);
   const byActor = groupCounts(entries, (entry) => entry.actor);
@@ -108,22 +109,26 @@ function snapshotFile(configDir) {
   return path.join(configDir, 'eval-snapshots.json');
 }
 
-function readSnapshots(configDir) {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(snapshotFile(configDir), 'utf8'));
-    if (!parsed || !Array.isArray(parsed.snapshots)) return [];
-    return parsed.snapshots.filter((item) => item && typeof item.id === 'string');
-  } catch {
-    return [];
-  }
+function snapshotStore(configDir) {
+  return createJsonStore({
+    file: snapshotFile(configDir),
+    version: 1,
+    defaults: { version: 1, snapshots: [] },
+    validate(raw) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.snapshots)) {
+        throw Object.assign(new Error('评测快照文件结构不合法'), { code: 'STORE_CORRUPT' });
+      }
+      return {
+        version: 1,
+        snapshots: raw.snapshots.filter((item) => item && typeof item.id === 'string').slice(-MAX_SNAPSHOTS),
+      };
+    },
+  });
 }
 
-function writeSnapshots(configDir, snapshots) {
-  const file = snapshotFile(configDir);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify({ version: 1, snapshots: snapshots.slice(-MAX_SNAPSHOTS) }, null, 2)}\n`, 'utf8');
-  fs.renameSync(temp, file);
+async function readSnapshots(configDir) {
+  const data = await snapshotStore(configDir).read();
+  return data.snapshots;
 }
 
 export async function saveEvalSnapshot({ configDir, name = '', projectPath = '', pretty = false } = {}) {
@@ -145,28 +150,32 @@ export async function saveEvalSnapshot({ configDir, name = '', projectPath = '',
     },
     metrics,
   };
-  const snapshots = readSnapshots(configDir);
-  snapshots.push(snapshot);
-  writeSnapshots(configDir, snapshots);
+  await snapshotStore(configDir).update((current) => {
+    current.snapshots.push(snapshot);
+    current.snapshots = current.snapshots.slice(-MAX_SNAPSHOTS);
+    return current;
+  });
   return { ok: true, snapshot };
 }
 
-export function listEvalSnapshots({ configDir, limit = 20 } = {}) {
+export async function listEvalSnapshots({ configDir, limit = 20 } = {}) {
   const cap = Math.max(1, Math.min(MAX_SNAPSHOTS, Number(limit) || 20));
-  return { ok: true, snapshots: readSnapshots(configDir).slice(-cap).reverse() };
+  return { ok: true, snapshots: (await readSnapshots(configDir)).slice(-cap).reverse() };
 }
 
-export function compareEvalSnapshots({ configDir, baseId, targetId }) {
-  const snapshots = readSnapshots(configDir);
+export async function compareEvalSnapshots({ configDir, baseId, targetId }) {
+  const snapshots = await readSnapshots(configDir);
   const base = snapshots.find((item) => item.id === baseId);
   const target = snapshots.find((item) => item.id === targetId);
   if (!base || !target) throw createProtocolError('SNAPSHOT_NOT_FOUND', '评测快照不存在', 404);
   const keys = ['auditTotal', 'failedOrDenied', 'mcpSuccessRatePct', 'remoteSuccessRatePct', 'delegationSuccessRatePct', 'remoteJobsTotal'];
   const delta = {};
   for (const key of keys) {
-    const before = Number(base.summary?.[key]);
-    const after = Number(target.summary?.[key]);
-    delta[key] = Number.isFinite(before) && Number.isFinite(after) ? Math.round((after - before) * 10) / 10 : null;
+    const beforeRaw = base.summary?.[key];
+    const afterRaw = target.summary?.[key];
+    const before = typeof beforeRaw === 'number' && Number.isFinite(beforeRaw) ? beforeRaw : null;
+    const after = typeof afterRaw === 'number' && Number.isFinite(afterRaw) ? afterRaw : null;
+    delta[key] = before !== null && after !== null ? Math.round((after - before) * 10) / 10 : null;
   }
   return { ok: true, base: { id: base.id, name: base.name, at: base.createdAt }, target: { id: target.id, name: target.name, at: target.createdAt }, delta };
 }

@@ -18,6 +18,7 @@ import { verifyRunStep } from './run-verification.js';
 import { createReplanFlow } from './replan-flow.js';
 import { diagnoseFailure, summarizeForPrompt } from '../capabilities/test-impact.js';
 import { recordVerificationExperience } from '../capabilities/experience.js';
+import { emitVerifyFailure } from './verify-failure-event.js';
 
 const DEFAULT_POLICY = {
   maxParallel: 2,
@@ -637,9 +638,19 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     const checks = verification.result?.checks || [];
     const reason = checks.map((c) => `${c.command}(exit=${c.exitCode})`).join('; ') || verification.result?.error || '验证失败';
     const output = checks.map((c) => `${c.command}\n${c.outputTail || ''}`).join('\n');
-    const diagnosis = job.goalSnapshot?.projectPath ? diagnoseFailure({ root: job.goalSnapshot.projectPath, output }) : null;
+    let diagnosis = null;
+    if (job.goalSnapshot?.projectPath) {
+      try {
+        diagnosis = diagnoseFailure({ root: job.goalSnapshot.projectPath, output });
+      } catch {
+        diagnosis = null;
+      }
+    }
     const diagnostics = diagnosis ? summarizeForPrompt(diagnosis) : '';
     const failure = await handleStepFailure(job.runSnapshot, job.stepDef, job.stepState, diagnostics ? `${reason}; ${diagnostics}` : reason, diagnostics);
+    if (job.goalSnapshot?.projectPath) {
+      emitVerifyFailure({ projectPath: job.goalSnapshot.projectPath, result: verification.result, checks });
+    }
     return { kind: 'failure', failure };
   }
 
@@ -910,6 +921,9 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
         return getRun(runId);
       }
       const failure = await handleStepFailure(runRecord, stepDef, step, summary || '验收命令未通过');
+      if (goal?.projectPath) {
+        emitVerifyFailure({ projectPath: goal.projectPath, result: verification.result });
+      }
       return applyFailureOutcome(runId, effects, failure);
     }
 

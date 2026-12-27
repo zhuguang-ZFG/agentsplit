@@ -628,6 +628,7 @@ export const EXTRA_MCP_TOOLS = [
         action: { type: 'string', enum: ['metrics', 'snapshot', 'list_snapshots', 'compare'], description: 'Default metrics.' },
         path: { type: 'string', description: 'Absolute project path.' },
         name: { type: 'string', maxLength: 120, description: 'Snapshot name.' },
+        pretty: { type: 'boolean' },
         limit: { type: 'integer', minimum: 1, maximum: 1000 },
         a: { type: 'string', maxLength: 80, description: 'Base snapshot id for compare.' },
         b: { type: 'string', maxLength: 80, description: 'Target snapshot id for compare.' },
@@ -658,7 +659,8 @@ export const EXTRA_MCP_TOOLS = [
         difficulty: { type: 'string', enum: ['auto', 'low', 'medium', 'high'] },
         excludeModels: { type: 'array', items: { type: 'string', maxLength: 200 }, maxItems: 20 },
         model: { type: 'string', maxLength: 200, description: 'Model id for outcome.' },
-        ok: { type: 'boolean', description: 'Outcome success.' },
+        ok: { type: 'boolean', description: 'Outcome success (required for action=outcome).' },
+        escalated: { type: 'boolean', description: 'Alias for escalate when recording an outcome.' },
         durationMs: { type: 'integer', minimum: 0 },
       },
       additionalProperties: false,
@@ -667,7 +669,10 @@ export const EXTRA_MCP_TOOLS = [
       const action = str(args.action, 20) || 'route';
       if (action === 'status') return api('GET', '/api/adapters/model-policy');
       if (action === 'outcome') {
-        return api('POST', '/api/model-outcome', { body: { model: str(args.model, 200), role: str(args.role, 40) || 'executor', taskType: str(args.taskType, 80) || 'general', ok: args.ok === true, durationMs: args.durationMs, escalated: args.escalate === true } });
+        if (typeof args.ok !== 'boolean') throw toolError('ok 必须是布尔值');
+        const model = str(args.model, 200);
+        if (!model) throw toolError('model 不能为空');
+        return api('POST', '/api/model-outcome', { body: { model, role: str(args.role, 40) || 'executor', taskType: str(args.taskType, 80) || 'general', ok: args.ok, durationMs: args.durationMs, escalated: args.escalate === true || args.escalated === true } });
       }
       if (action !== 'route') throw toolError('action 必须是 route / outcome / status');
       return api('POST', '/api/model-route', { body: { role: str(args.role, 40) || 'executor', adapterId: str(args.adapterId, 80) || null, executorModel: str(args.executorModel, 200), taskType: str(args.taskType, 80) || 'general', escalate: args.escalate === true, difficulty: str(args.difficulty, 20) || 'auto', excludeModels: args.excludeModels || [] }, timeoutMs: 60000 });

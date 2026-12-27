@@ -28,8 +28,8 @@ export function cleanCwd(value) {
   if (value === undefined || value === null || value === '') return '';
   if (typeof value !== 'string') throw createProtocolError('INVALID_ARGUMENTS', 'cwd 必须是字符串', 400);
   const text = value.trim();
-  if (!text || text.length > 4096 || /[\x00-\x1f\x7f]/.test(text) || !text.startsWith('/')) {
-    throw createProtocolError('INVALID_ARGUMENTS', 'cwd 必须是绝对 POSIX 路径（以 / 开头）', 400);
+  if (!text || text.length > 4096 || /[\x00-\x1f\x7f]/.test(text) || !text.startsWith('/') || text.includes('\\')) {
+    throw createProtocolError('INVALID_ARGUMENTS', 'cwd 必须是绝对 POSIX 路径（以 / 开头，且不能包含反斜杠）', 400);
   }
   return path.posix.normalize(text);
 }

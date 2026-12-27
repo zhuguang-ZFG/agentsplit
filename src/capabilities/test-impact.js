@@ -11,23 +11,41 @@ export function isTestFile(file) {
 }
 
 function normalizeRel(value) {
-  const text = String(value || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  const text = String(value || '').replace(/\\/g, '/').replace(/^\.\//, '');
   if (!text || text.startsWith('/') || /^[A-Za-z]:/.test(text) || text.split('/').includes('..')) return '';
   return path.posix.normalize(text);
 }
 
 function baseTokens(file) {
   const rel = String(file || '').replace(/\\/g, '/');
+  const withoutExt = rel.replace(/\.[A-Za-z0-9]+$/, '');
   const base = path.posix.basename(rel).replace(/(?:\.test|\.spec)?\.[A-Za-z0-9]+$/i, '');
-  return new Set([base.toLowerCase(), ...rel.toLowerCase().split(/[\/._-]+/).filter((token) => token.length >= 3 && !['src', 'lib', 'index', 'test', 'tests', 'spec', 'main', 'app'].includes(token))]);
+  return new Set([
+    base.toLowerCase(),
+    ...withoutExt.toLowerCase().split(/[\/._-]+/).filter((token) => token.length >= 3 && !['src', 'lib', 'index', 'test', 'tests', 'spec', 'main', 'app'].includes(token)),
+  ]);
+}
+
+function gitNames(root, args) {
+  return execFileSync('git', ['-C', root, ...args, '-z'], {
+    encoding: 'utf8', windowsHide: true, timeout: 10000, maxBuffer: 4 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
 }
 
 /** Detect changed files from git status when the caller does not supply a list. */
 export function detectChangedFiles(root) {
   try {
-    const tracked = execFileSync('git', ['-C', root, 'diff', '--name-only', 'HEAD'], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
-    const untracked = execFileSync('git', ['-C', root, 'ls-files', '--others', '--exclude-standard'], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
-    return [...new Set(`${tracked}\n${untracked}`.split(/\r?\n/).map(normalizeRel).filter(Boolean))].slice(0, 500);
+    const outputs = [];
+    try {
+      outputs.push(gitNames(root, ['diff', '--name-only', 'HEAD']));
+    } catch {
+      // Unborn HEAD (fresh repository): staged and unstaged changes are separate.
+      outputs.push(gitNames(root, ['diff', '--name-only']));
+      outputs.push(gitNames(root, ['diff', '--cached', '--name-only']));
+    }
+    outputs.push(gitNames(root, ['ls-files', '--others', '--exclude-standard']));
+    return [...new Set(outputs.join('\0').split('\0').map(normalizeRel).filter(Boolean))].slice(0, 500);
   } catch {
     return [];
   }
@@ -85,9 +103,21 @@ export function findRelatedTests(rootInput, inputFiles = [], { maxTests = 25 } =
 
 const FILE_EXT = '(?:js|mjs|cjs|jsx|ts|tsx|py|go|rs|java|kt|cs|c|cc|cpp|h|hpp|rb|php|swift|vue|svelte)';
 const STACK_PATTERNS = [
-  new RegExp(`(?:^|[\\s(])([A-Za-z]:[\\\\/][^\\s():]+\\.${FILE_EXT}|[^\\s():]+\\.${FILE_EXT}):(\\d+)(?::(\\d+))?`, 'i'),
+  new RegExp(`(?:^|[\\s(])(file://[^\\s()]+?\\.${FILE_EXT}):(\\d+)(?::(\\d+))?`, 'i'),
+  new RegExp(`(?:^|[\\s(])([A-Za-z]:[\\\\/][^()\\n]+?\\.${FILE_EXT}|\\/[^()\\n]+?\\.${FILE_EXT}):(\\d+)(?::(\\d+))?`, 'i'),
+  new RegExp(`(?:^|[\\s(])([^\\s():]+\\.${FILE_EXT}):(\\d+)(?::(\\d+))?`, 'i'),
   new RegExp(`File\\s+"([^"]+\\.${FILE_EXT})",\\s+line\\s+(\\d+)`, 'i'),
 ];
+
+function normalizeFramePath(rawFile) {
+  let file = String(rawFile || '');
+  if (/^file:\/\//i.test(file)) {
+    file = file.replace(/^file:\/\//i, '');
+    if (/^\/[A-Za-z]:/.test(file)) file = file.slice(1);
+    try { file = decodeURIComponent(file); } catch { /* keep raw */ }
+  }
+  return file.replace(/\\/g, '/');
+}
 
 export function parseFailureLocations(output, { root = '' } = {}) {
   const locations = [];
@@ -100,16 +130,22 @@ export function parseFailureLocations(output, { root = '' } = {}) {
       if (match) break;
     }
     if (!match) continue;
-    let file = String(match[1] || '').replace(/\\/g, '/');
+    const rawFile = normalizeFramePath(match[1]);
     const lineNo = Number(match[2]);
     const column = match[3] ? Number(match[3]) : null;
     if (!Number.isInteger(lineNo) || lineNo <= 0 || !Number.isFinite(lineNo)) continue;
-    if (root && path.isAbsolute(match[1])) {
-      const rel = path.relative(root, match[1]).replace(/\\/g, '/');
-      if (rel.startsWith('..')) continue;
-      file = rel;
+    let file;
+    if (/^(?:[A-Za-z]:[\\/]|\/)/.test(rawFile)) {
+      if (!root) {
+        file = rawFile;
+      } else {
+        const rel = path.relative(root, rawFile).replace(/\\/g, '/');
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+        file = rel.startsWith('./') ? rel.slice(2) : rel;
+      }
     } else {
-      file = normalizeRel(file) || file;
+      file = normalizeRel(rawFile);
+      if (!file) continue;
     }
     const key = `${file}:${lineNo}:${column || 0}`;
     if (seen.has(key)) continue;

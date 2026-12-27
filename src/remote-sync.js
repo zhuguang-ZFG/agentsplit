@@ -6,6 +6,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { resolveCommandInvocation, runCommandCapture, terminateProcessTree } from './command-launch.js';
 import { createProtocolError } from './protocol.js';
+import { createJsonStore } from './store/json-store.js';
 import { assertWritableRemoteProjectPath, isProtectedRemotePath } from './capabilities/command-policy.js';
 import { assertRemoteExecutable, cleanCwd, describeRemoteWorkspace } from './remote-command.js';
 import { classifyRemoteFailure, runRemote, runRemoteBinary, shellQuote } from './remote-ssh.js';
@@ -20,6 +21,10 @@ const execFileAsync = promisify(execFile);
 const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
 const MAX_INCREMENTAL_FILES = 4000;
 const MAX_INCREMENTAL_CHANGED = 300;
+const MAX_INCREMENTAL_DELETED = 500;
+const MAX_REMOTE_SYNC_SCRIPT_CHARS = 20000;
+const MAX_FETCH_FILES = 20000;
+const MAX_FETCH_EXTRACTED_BYTES = 256 * 1024 * 1024;
 const ARCHIVE_TIMEOUT_MS = 60000;
 const REMOTE_EXTRACT_TIMEOUT_MS = 180000;
 const EXCLUDE_NAMES = new Set([
@@ -116,9 +121,12 @@ async function gitDiffChanged(localPath, fromCommit, toCommit) {
 }
 
 function safeRelativeSyncPath(file) {
-  const raw = String(file || '').trim().replace(/\\/g, '/');
-  if (!raw || raw.startsWith('/') || /^[A-Za-z]:/.test(raw) || raw.split('/').includes('..')) return '';
-  return path.posix.normalize(raw).replace(/^\.\//, '');
+  if (typeof file !== 'string') return '';
+  const raw = file;
+  if (!raw || raw.startsWith('/') || /^[A-Za-z]:/.test(raw) || raw.includes('\0')) return '';
+  const normalized = path.posix.normalize(raw);
+  if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../') || normalized.startsWith('/')) return '';
+  return normalized.replace(/^\.\//, '');
 }
 
 function collectManifest(localPath) {
@@ -130,20 +138,27 @@ function collectManifest(localPath) {
       const relDir = stack.pop();
       const entries = fs.readdirSync(path.join(localPath, relDir), { withFileTypes: true });
       for (const entry of entries) {
+        if (EXCLUDE_NAMES.has(entry.name) || /\.log$/i.test(entry.name)) continue;
         const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
-        if (entry.isDirectory()) {
-          if (!EXCLUDE_NAMES.has(entry.name)) stack.push(rel);
+        if (entry.isSymbolicLink()) {
+          count += 1;
+          if (count > MAX_INCREMENTAL_FILES) return null;
+          files[rel] = `link:${fs.readlinkSync(path.join(localPath, rel))}`;
           continue;
         }
-        if (!entry.isFile() || /\.log$/i.test(entry.name)) continue;
+        if (entry.isDirectory()) {
+          stack.push(rel);
+          continue;
+        }
+        if (!entry.isFile()) continue;
         count += 1;
         if (count > MAX_INCREMENTAL_FILES) return null;
         const full = path.join(localPath, rel);
-        const stat = fs.statSync(full);
+        const stat = fs.lstatSync(full);
         const hash = stat.size <= 2 * 1024 * 1024
           ? crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')
           : `stat:${stat.size}:${Math.trunc(stat.mtimeMs)}`;
-        files[rel] = hash;
+        files[rel] = `${(stat.mode & 0o777).toString(8)}:${hash}`;
       }
     }
     return files;
@@ -168,30 +183,71 @@ function syncCacheFile(configDir) {
   return path.join(configDir, 'remote-sync-cache.json');
 }
 
-function loadSyncCache(configDir) {
+function syncCacheStore(configDir) {
+  return createJsonStore({
+    file: syncCacheFile(configDir),
+    version: 1,
+    defaults: { version: 1, entries: {} },
+    validate(raw) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !raw.entries || typeof raw.entries !== 'object' || Array.isArray(raw.entries)) {
+        throw Object.assign(new Error('同步缓存文件结构不合法'), { code: 'STORE_CORRUPT' });
+      }
+      return { version: 1, entries: raw.entries };
+    },
+  });
+}
+
+async function loadSyncCache(configDir) {
   if (!configDir) return null;
   try {
-    const parsed = JSON.parse(fs.readFileSync(syncCacheFile(configDir), 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || !parsed.entries || typeof parsed.entries !== 'object') return { version: 1, entries: {} };
-    return { version: 1, entries: parsed.entries };
+    return await syncCacheStore(configDir).read();
   } catch {
     return { version: 1, entries: {} };
   }
 }
 
-function saveSyncCache(configDir, cache) {
+async function saveSyncCacheEntry(configDir, key, entry) {
   if (!configDir) return;
   try {
-    const file = syncCacheFile(configDir);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const temp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, `${JSON.stringify(cache, null, 2)}\n`, 'utf8');
-    fs.renameSync(temp, file);
+    await syncCacheStore(configDir).update((current) => {
+      current.entries[key] = entry;
+      return current;
+    });
   } catch { /* cache is best-effort */ }
 }
 
+function workspaceTargetSignature(workspace) {
+  const remote = workspace.remote || {};
+  return [
+    workspace.id, remote.kind || '', remote.host || '', remote.container || '',
+    remote.user || '', remote.port || '', remote.identityFile || '',
+  ].join('\u0000');
+}
+
 function syncCacheKey(workspace, localPath, remotePath) {
-  return crypto.createHash('sha256').update(`${workspace.id}\u0000${localPath}\u0000${remotePath}`).digest('hex').slice(0, 32);
+  return crypto.createHash('sha256')
+    .update(`${workspaceTargetSignature(workspace)}\u0000${localPath}\u0000${remotePath}`)
+    .digest('hex').slice(0, 32);
+}
+
+function markerPathFor(workspace, remotePath) {
+  const remote = workspace.remote || {};
+  const target = [remote.kind || '', remote.host || '', remote.container || '', remote.user || '', remote.port || '', remote.identityFile || ''].join('\u0000');
+  const destinationKey = crypto.createHash('sha256')
+    .update(`${target}\u0000${remotePath}`)
+    .digest('hex').slice(0, 32);
+  return `/tmp/.agentsplit-sync-${destinationKey}.marker`;
+}
+
+async function readRemoteMarker(workspace, remotePath, markerPath, env) {
+  const script = [
+    `[ -d ${shellQuote(remotePath)} ] || exit 0`,
+    `cat -- ${shellQuote(markerPath)} 2>/dev/null || true`,
+  ].join(' && ');
+  const result = await runRemote(workspace.remote, script, {
+    env, timeout: 10000, maxBuffer: 4096,
+  });
+  return result.ok ? String(result.stdout || '').trim().slice(0, 128) : '';
 }
 
 async function buildArchive(localPath, { source = 'auto', env } = {}) {
@@ -201,7 +257,7 @@ async function buildArchive(localPath, { source = 'auto', env } = {}) {
     throw createProtocolError('REMOTE_SYNC_NOT_GIT', '所选本地目录不是 Git 仓库，无法使用 git 归档', 400);
   }
   if (git.isRepo && !git.dirty && !wantsWorktree) {
-    const archive = await captureBinary('git', ['-C', localPath, 'archive', '--format=tar.gz', 'HEAD'], { env });
+    const archive = await captureBinary('git', ['-C', localPath, 'archive', '--format=tar.gz', git.commit], { env });
     return { archive, source: 'git', commit: git.commit, dirty: false };
   }
   const excludes = WORKTREE_EXCLUDES.map((pattern) => `--exclude=${pattern}`);
@@ -209,19 +265,48 @@ async function buildArchive(localPath, { source = 'auto', env } = {}) {
   return { archive, source: 'worktree', commit: git.isRepo ? git.commit : null, dirty: git.isRepo ? git.dirty : true };
 }
 
-function buildRemoteSyncScript(remotePath, { extract = true, deletes = [] } = {}) {
-  const parts = [
-    `mkdir -p -- ${shellQuote(remotePath)}`,
-    `command -v tar >/dev/null 2>&1 || { printf '%s\\n' 'remote tar not found' >&2; exit 127; }`,
-  ];
-  if (extract) parts.push(`tar -xzf - -C ${shellQuote(remotePath)}`);
+const SAFE_RM_FUNCTION = `ag_safe_rm() {
+  for _p in "$@"; do
+    _a=\${_p%/*}
+    [ "$_a" = "$_p" ] && _a=.
+    while [ "$_a" != "." ] && [ "$_a" != "/" ]; do
+      [ ! -L "$_a" ] || return 1
+      _n=\${_a%/*}
+      [ "$_n" = "$_a" ] && break
+      _a=\${_n:-.}
+    done
+    rm -f -- "$_p" || return 1
+  done
+}`;
+
+function buildRemoteSyncScript(remotePath, { extract = true, deletes = [], markerPath = '', markerId = '' } = {}) {
+  const parts = [];
+  if (markerPath) parts.push(`rm -f -- ${shellQuote(markerPath)}`);
+  parts.push(`mkdir -p -- ${shellQuote(remotePath)}`);
+  parts.push(`command -v tar >/dev/null 2>&1 || { printf '%s\\n' 'remote tar not found' >&2; exit 127; }`);
+  let prefix = '';
   if (deletes.length) {
-    const safeDeletes = deletes.map(safeRelativeSyncPath).filter(Boolean).slice(0, 500);
-    if (safeDeletes.length) {
-      parts.push(`cd -- ${shellQuote(remotePath)} && rm -f -- ${safeDeletes.map(shellQuote).join(' ')}`);
+    const safeDeletes = deletes.map(safeRelativeSyncPath).filter(Boolean);
+    if (safeDeletes.length === deletes.length) {
+      prefix = `${SAFE_RM_FUNCTION}\n`;
+      parts.push(`cd -- ${shellQuote(remotePath)} && ag_safe_rm ${safeDeletes.map(shellQuote).join(' ')}`);
+      const parentDirs = new Set();
+      for (const file of safeDeletes) {
+        let dir = path.posix.dirname(file);
+        while (dir && dir !== '.' && dir !== '/') {
+          parentDirs.add(dir);
+          dir = path.posix.dirname(dir);
+        }
+      }
+      if (parentDirs.size) {
+        const ordered = [...parentDirs].sort((a, b) => b.split('/').length - a.split('/').length || b.localeCompare(a));
+        parts.push(`cd -- ${shellQuote(remotePath)} && { rmdir -- ${ordered.map(shellQuote).join(' ')} 2>/dev/null || true; }`);
+      }
     }
   }
-  return parts.join(' && ');
+  if (extract) parts.push(`tar -xzf - -C ${shellQuote(remotePath)}`);
+  if (markerPath && markerId) parts.push(`printf '%s\\n' ${shellQuote(markerId)} > ${shellQuote(markerPath)}`);
+  return `${prefix}${parts.join(' && ')}`;
 }
 
 function updateActivityFailure(workspace, result, error) {
@@ -296,9 +381,18 @@ export async function syncRemoteWorkspace({
       throw createProtocolError('REMOTE_SYNC_NOT_GIT', '所选本地目录不是 Git 仓库，无法使用 git 归档', 400);
     }
     let mode = git.isRepo && !git.dirty && !wantsWorktree ? 'git' : 'worktree';
-    const cache = loadSyncCache(configDir);
+    const cache = await loadSyncCache(configDir);
     const key = syncCacheKey(workspace, resolvedLocal, resolvedRemote);
-    const previous = cache?.entries?.[key] || null;
+    const markerPath = markerPathFor(workspace, resolvedRemote);
+    let previous = cache?.entries?.[key] || null;
+    if (incremental === true && previous) {
+      if (!previous.marker) {
+        previous = null;
+      } else {
+        const remoteMarker = await readRemoteMarker(workspace, resolvedRemote, markerPath, env);
+        if (remoteMarker !== previous.marker) previous = null;
+      }
+    }
     let archive = null;
     let commit = git.isRepo ? git.commit : null;
     let dirty = mode === 'worktree' ? (git.isRepo ? git.dirty : true) : false;
@@ -307,6 +401,7 @@ export async function syncRemoteWorkspace({
     let incrementalUsed = false;
     let manifest = null;
     let skipped = false;
+    let pendingDeletes = [];
 
     if (incremental === true && previous) {
       if (mode === 'git' && previous.mode === 'git' && previous.commit && git.commit) {
@@ -315,13 +410,15 @@ export async function syncRemoteWorkspace({
         } else {
           try {
             const diff = await gitDiffChanged(resolvedLocal, previous.commit, git.commit);
-            if (diff.changed.length <= MAX_INCREMENTAL_CHANGED) {
-              changedFiles = diff.changed;
-              deletedFiles = diff.deleted;
+            changedFiles = diff.changed;
+            deletedFiles = diff.deleted;
+            if (diff.changed.length <= MAX_INCREMENTAL_CHANGED && diff.deleted.length <= MAX_INCREMENTAL_DELETED) {
               archive = changedFiles.length
-                ? await captureBinary('git', ['-C', resolvedLocal, 'archive', '--format=tar.gz', 'HEAD', '--', ...changedFiles], { env })
+                ? await captureBinary('git', ['-C', resolvedLocal, 'archive', '--format=tar.gz', git.commit, '--', ...changedFiles], { env })
                 : Buffer.alloc(0);
               incrementalUsed = true;
+            } else {
+              pendingDeletes = diff.deleted;
             }
           } catch {
             incrementalUsed = false;
@@ -336,12 +433,18 @@ export async function syncRemoteWorkspace({
           deletedFiles = diff.deleted;
           if (!changedFiles.length && !deletedFiles.length) {
             skipped = true;
-          } else if (changedFiles.length <= MAX_INCREMENTAL_CHANGED) {
+          } else if (changedFiles.length <= MAX_INCREMENTAL_CHANGED && deletedFiles.length <= MAX_INCREMENTAL_DELETED) {
             const safeChanged = changedFiles.map(safeRelativeSyncPath).filter(Boolean);
-            archive = safeChanged.length
-              ? await captureBinary('tar', ['-czf', '-', '-C', resolvedLocal, ...safeChanged], { env })
-              : Buffer.alloc(0);
-            incrementalUsed = true;
+            if (safeChanged.length === changedFiles.length) {
+              archive = safeChanged.length
+                ? await captureBinary('tar', ['-czf', '-', '-C', resolvedLocal, '--', ...safeChanged], { env })
+                : Buffer.alloc(0);
+              incrementalUsed = true;
+            } else {
+              pendingDeletes = diff.deleted;
+            }
+          } else {
+            pendingDeletes = diff.deleted;
           }
         }
       }
@@ -383,8 +486,21 @@ export async function syncRemoteWorkspace({
       if (mode === 'worktree' && !manifest) manifest = collectManifest(resolvedLocal);
     }
     if (archive.length > MAX_ARCHIVE_BYTES) throw archiveTooLargeError();
-    const deletes = incrementalUsed ? deletedFiles.map(safeRelativeSyncPath).filter(Boolean) : [];
-    const script = buildRemoteSyncScript(resolvedRemote, { extract: archive.length > 0, deletes });
+    const requestedDeletes = incrementalUsed ? deletedFiles : pendingDeletes;
+    const deletes = requestedDeletes.map(safeRelativeSyncPath).filter(Boolean);
+    if (deletes.length !== requestedDeletes.length) {
+      throw createProtocolError('REMOTE_SYNC_INVALID_PATH', '增量同步包含无法安全表示的远端路径，已取消本次同步', 400);
+    }
+    if (deletes.length > MAX_INCREMENTAL_DELETED) {
+      throw createProtocolError('REMOTE_SYNC_DELETE_LIMIT', `增量同步删除文件超过 ${MAX_INCREMENTAL_DELETED} 个上限，请先清理远端目录或使用完整同步`, 400);
+    }
+    const markerId = crypto.randomBytes(12).toString('hex');
+    const script = buildRemoteSyncScript(resolvedRemote, {
+      extract: archive.length > 0, deletes, markerPath, markerId,
+    });
+    if (script.length > MAX_REMOTE_SYNC_SCRIPT_CHARS) {
+      throw createProtocolError('REMOTE_SYNC_COMMAND_TOO_LONG', '远端同步脚本超过安全长度上限，请减少变更数量后重试', 400);
+    }
     const result = await runRemote(workspace.remote, script, {
       env,
       input: archive,
@@ -403,7 +519,7 @@ export async function syncRemoteWorkspace({
       commit,
       dirty,
       changedFiles: incrementalUsed ? changedFiles.length : null,
-      deletedFiles: incrementalUsed ? deletedFiles.length : null,
+      deletedFiles: incrementalUsed || pendingDeletes.length ? deletes.length : null,
       archiveBytes: archive.length,
       durationMs,
       queueWaitMs: lease.queuedMs,
@@ -427,11 +543,11 @@ export async function syncRemoteWorkspace({
         commit: mode === 'git' ? commit : (git.isRepo ? git.commit : null),
         localPath: resolvedLocal,
         remotePath: resolvedRemote,
+        marker: markerId,
         updatedAt: Date.now(),
       };
       if (mode === 'worktree' && manifest) nextEntry.manifest = manifest;
-      cache.entries[key] = nextEntry;
-      saveSyncCache(configDir, cache);
+      await saveSyncCacheEntry(configDir, key, nextEntry);
     }
     return base;
   } catch (error) {
@@ -440,6 +556,36 @@ export async function syncRemoteWorkspace({
   } finally {
     lease.release();
   }
+}
+
+function validateExtractedTree(root) {
+  const stack = [''];
+  let files = 0;
+  let bytes = 0;
+  while (stack.length) {
+    const relDir = stack.pop();
+    const entries = fs.readdirSync(path.join(root, relDir), { withFileTypes: true });
+    for (const entry of entries) {
+      const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) {
+        throw createProtocolError('REMOTE_ARCHIVE_UNSAFE', `远端归档包含符号链接：${rel.slice(0, 120)}`, 400);
+      }
+      if (entry.isDirectory()) {
+        stack.push(rel);
+        continue;
+      }
+      if (!entry.isFile()) {
+        throw createProtocolError('REMOTE_ARCHIVE_UNSAFE', `远端归档包含不支持的条目类型：${rel.slice(0, 120)}`, 400);
+      }
+      files += 1;
+      const stat = fs.lstatSync(path.join(root, rel));
+      bytes += stat.size;
+      if (files > MAX_FETCH_FILES || bytes > MAX_FETCH_EXTRACTED_BYTES) {
+        throw createProtocolError('REMOTE_FETCH_TOO_LARGE', '远端归档展开后超过大小或文件数上限', 413);
+      }
+    }
+  }
+  return { files, bytes };
 }
 
 /** Pull a remote directory snapshot back to a local directory via tar, with path validation. */
@@ -456,6 +602,7 @@ export async function fetchRemoteArtifact({
   const activity = beginRemoteActivity(workspace.id, { kind: 'fetch', role: workspace.role });
   const started = Date.now();
   let tempDir = null;
+  let stageDir = null;
   try {
     const script = [
       `command -v tar >/dev/null 2>&1 || { printf '%s\\n' 'remote tar not found' >&2; exit 127; }`,
@@ -485,8 +632,17 @@ export async function fetchRemoteArtifact({
         throw createProtocolError('REMOTE_ARCHIVE_UNSAFE', `远端归档包含不安全路径：${entry.slice(0, 120)}`, 400);
       }
     }
-    await runCommandCapture('tar', ['-xzf', archiveFile, '-C', resolvedLocal], { env, timeoutMs: 60000, maxBuffer: 2 * 1024 * 1024 });
-    const fileCount = entries.filter((entry) => !entry.endsWith('/')).length;
+    const verbose = await runCommandCapture('tar', ['-tvzf', archiveFile], { env, timeoutMs: 60000, maxBuffer: 8 * 1024 * 1024 });
+    const typedEntries = String(verbose.stdout || '').split(/\r?\n/).filter(Boolean);
+    const unsafeEntry = typedEntries.find((line) => !/^[-d]/.test(line));
+    if (unsafeEntry) {
+      throw createProtocolError('REMOTE_ARCHIVE_UNSAFE', `远端归档包含链接或特殊条目：${unsafeEntry.slice(0, 120)}`, 400);
+    }
+    stageDir = fs.mkdtempSync(path.join(path.dirname(resolvedLocal), '.agentsplit-fetch-'));
+    await runCommandCapture('tar', ['-xzf', archiveFile, '-C', stageDir], { env, timeoutMs: 60000, maxBuffer: 2 * 1024 * 1024 });
+    const extracted = validateExtractedTree(stageDir);
+    fs.cpSync(stageDir, resolvedLocal, { recursive: true, force: true });
+    const fileCount = extracted.files;
     finishRemoteActivity(workspace.id, activity.id, { ok: true, exitCode: 0 });
     return {
       ok: true, workspace: describeRemoteWorkspace(workspace), remotePath: resolvedRemote, localPath: resolvedLocal,
@@ -498,6 +654,9 @@ export async function fetchRemoteArtifact({
   } finally {
     if (tempDir) {
       try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+    if (stageDir) {
+      try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
     lease.release();
   }

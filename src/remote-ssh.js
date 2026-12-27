@@ -50,7 +50,7 @@ export function classifyRemoteFailure(result) {
   if (result?.timedOut) return { kind: 'timeout', message: failureText(result) || 'remote command timed out' };
   if (result?.tooLarge) return { kind: 'output_limit', message: failureText(result) || 'remote output limit exceeded' };
   const text = failureText(result);
-  if (/permission denied|authentication failed|too many authentication failures|no supported authentication/i.test(text)) {
+  if (/(?:ssh:\s*)?permission denied\s*\(|permission denied,\s*please try again|authentication failed|too many authentication failures|no supported authentication/i.test(text)) {
     return { kind: 'auth', message: text };
   }
   if (/host key verification failed|remote host identification has changed/i.test(text)) {

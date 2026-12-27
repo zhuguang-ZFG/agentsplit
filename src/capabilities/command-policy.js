@@ -1,10 +1,13 @@
+import path from 'node:path';
 import { createProtocolError } from '../protocol.js';
 
 const CATASTROPHIC_PATTERNS = [
-  [/(?:^|[\s;&|])rm\s+(?:-[a-zA-Z]+\s+)*(?:\/(?:\s|$|[;&|])|~\/?(?:\s|$)|"?\$HOME"?\/?(?:\s|$))/i, '删除根目录或用户主目录'],
-  [/\bmkfs(?:\.[a-z0-9]+)?\b/i, '格式化文件系统'],
+  [/(?:^|[\r\n;&|]|\s)rm\s+(?:-[^\s;|&]+\s+)*(?:--\s+)*(?:"|')?(?:\/(?:\*|\.\.?)?|~(?:\/(?:\*|\.\.?)?)?|\$HOME(?:\/(?:\*|\.\.?)?)?)(?:"|')?(?:\s|$|[;&|])/i, '删除根目录或用户主目录'],
+  [/(?:^|[\r\n;&|]|\s)rm\s+(?:-[^\s;|&]+\s+)*(?:--\s+)*(?:"|')?\/(?:etc|usr|bin|sbin|boot|dev|proc|sys|lib|lib64|var|root)(?:"|')?\/?(?:\s|$|[;&|])/i, '删除受保护的系统目录'],
+  [/(?:^|[\r\n;&|]|\s)rm\s+(?:-[^\s;|&]+\s+)*(?:--\s+)*(?:"|')?\/root\/\.ssh(?:\/[^\s;|&]*)?(?:"|')?(?:\s|$|[;&|])/i, '删除 SSH 密钥目录'],
+  [/(?:^|[\r\n;&|])\s*(?:sudo\s+)?mkfs(?:\.[a-z0-9]+)?\b/i, '格式化文件系统'],
   [/\bdd\s+[^\n]*\bof=\/dev\//i, '直接写入块设备'],
-  [/\b(?:shutdown|reboot|poweroff|halt)\b/i, '关闭或重启主机'],
+  [/(?:^|[\r\n;&|])\s*(?:sudo\s+)?(?:shutdown|reboot|poweroff|halt)\b/i, '关闭或重启主机'],
   [/:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/, 'fork bomb'],
   [/\b(?:curl|wget)\b[^|\n]*\|\s*(?:sh|bash|zsh|powershell|pwsh)\b/i, '管道执行远程脚本'],
   [/\bchmod\s+-R\s+777\s+\/(?:\s|$)/i, '递归修改根目录权限'],
@@ -38,8 +41,9 @@ export function assertCommandAllowed(command, { allowDangerous = false } = {}) {
 
 function normalizedRemotePath(value) {
   const raw = String(value || '').trim().replace(/\\/g, '/');
-  const normalized = raw.replace(/\/+/g, '/');
-  return normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized;
+  if (!raw) return '';
+  const normalized = path.posix.normalize(raw).replace(/\/+$/, '');
+  return normalized || '/';
 }
 
 export function isProtectedRemotePath(value) {

@@ -178,12 +178,24 @@ export async function start({ manager, configDir, env = process.env, defaultCwd,
       async checkBudget({ projectPath }) {
         return checkProjectBudget({ configDir, projectPath, env, log: logger });
       },
-      async remoteWorker({ workspaceId, role, name, command, cwd, remotePath, timeoutMs, queueTimeoutMs, sync, projectPath, ruleId, ruleName }) {
+      async remoteWorker({ workspaceId, role, name, command, cwd, remotePath, timeoutMs, queueTimeoutMs, sync, projectPath, causationDepth, ruleId, ruleName }) {
+        if (sync === true && !projectPath) {
+          throw createProtocolError('INVALID_ARGUMENTS', '远程 worker 的 sync=true 需要 projectPath', 400);
+        }
         const result = await remoteWorkerRun({
           configDir, env,
           workspaceId, role, name, command, cwd, remotePath, timeoutMs, queueTimeoutMs,
+          ...(Number.isInteger(causationDepth) && causationDepth > 0 ? { causationDepth } : {}),
           ...(sync && projectPath ? { localPath: projectPath, source: 'auto', incremental: true } : {}),
         });
+        if (result?.ok === false) {
+          throw createProtocolError(
+            'REMOTE_WORKER_FAILED',
+            result.error || (result.phase === 'sync' ? '远程 worker 同步失败' : '远程 worker 启动失败'),
+            502,
+            { result },
+          );
+        }
         return { ...result, ruleId, ruleName };
       },
       async runScript({ projectPath, command, ruleId, ruleName }) {

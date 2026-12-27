@@ -29,11 +29,24 @@ function hostToRemote(host) {
   };
 }
 
+function sshTarget(remote) {
+  const user = remote?.user ? `${remote.user}@` : '';
+  return `${user}${remote?.host || ''}`;
+}
+
+function quoteIdentityPath(file) {
+  const text = String(file || '');
+  if (!/[\s'"$`]/.test(text)) return text;
+  const windowsPath = /^[A-Za-z]:[\\/]/.test(text) || text.startsWith('\\\\');
+  if (windowsPath) return `"${text.replace(/"/g, '\\"')}"`;
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
 function sshCommand(remote) {
   const parts = ['ssh'];
   if (remote?.port) parts.push('-p', String(remote.port));
-  if (remote?.identityFile) parts.push('-i', `"${remote.identityFile}"`);
-  parts.push(targetLabel(remote));
+  if (remote?.identityFile) parts.push('-i', quoteIdentityPath(remote.identityFile));
+  parts.push(sshTarget(remote));
   return parts.join(' ');
 }
 
@@ -185,6 +198,7 @@ export function openRemoteNodes(ctx) {
       let activity = [];
       let busy = false;
       let probing = false;
+      let loadSeq = 0;
 
       const setError = (message = '') => {
         errorEl.textContent = message;
@@ -281,10 +295,11 @@ export function openRemoteNodes(ctx) {
                 Number.isInteger(entry.status) ? `HTTP ${entry.status}` : '',
                 entry.durationMs != null ? `${entry.durationMs}ms` : '',
               ].filter(Boolean);
+              const operationFailed = entry.result === 'error' || entry.result === 'denied' || /\bok=false\b/.test(String(entry.summary || ''));
               return `<article class="rn-card">
                 <div class="rn-card-head">
                   <div class="rn-card-title"><strong>${esc(label)}</strong><span>${esc(meta.join(' · '))}</span></div>
-                  <span class="rn-badge">${entry.result === 'ok' ? '成功' : entry.result === 'error' ? '失败' : '调用'}</span>
+                  <span class="rn-badge">${operationFailed ? '失败' : entry.result === 'ok' ? '成功' : '调用'}</span>
                 </div>
               </article>`;
             }).join('')
@@ -292,6 +307,7 @@ export function openRemoteNodes(ctx) {
       }
 
       async function loadAll() {
+        const seq = ++loadSeq;
         setError('');
         try {
           const [wsData, settingsData, auditData] = await Promise.all([
@@ -299,7 +315,7 @@ export function openRemoteNodes(ctx) {
             apiFetch('/api/settings', { timeoutMs: 15000 }),
             apiFetch('/api/audit?limit=100', { timeoutMs: 15000 }).catch(() => ({ entries: [] })),
           ]);
-          if (!modal.isConnected) return;
+          if (!modal.isConnected || seq !== loadSeq) return;
           workspaces = (Array.isArray(wsData?.workspaces) ? wsData.workspaces : []).filter((item) => item?.remote?.kind === 'ssh');
           hosts = Array.isArray(settingsData?.settings?.sshHosts) ? settingsData.settings.sshHosts : [];
           activity = (Array.isArray(auditData?.entries) ? auditData.entries : [])
@@ -307,7 +323,7 @@ export function openRemoteNodes(ctx) {
             .slice(0, 8);
           render();
         } catch (error) {
-          if (!modal.isConnected) return;
+          if (!modal.isConnected || seq !== loadSeq) return;
           workspaces = [];
           hosts = [];
           activity = [];
@@ -381,6 +397,7 @@ export function openRemoteNodes(ctx) {
           try {
             await apiFetch(`/api/remote-workspaces?id=${encodeURIComponent(workspace.id)}`, { method: 'DELETE', timeoutMs: 15000 });
             if (!modal.isConnected) return;
+            loadSeq += 1;
             await loadAll();
             showToast?.({ tone: 'success', title: '已删除远程工作区' });
           } catch (error) {
@@ -418,6 +435,7 @@ export function openRemoteNodes(ctx) {
           try {
             const data = await apiFetch('/api/remote-workspaces', { method: 'POST', body: { name: host.name || undefined, remote: hostToRemote(host) }, timeoutMs: 15000 });
             if (!modal.isConnected) return;
+            loadSeq += 1;
             workspaces = (Array.isArray(data?.workspaces) ? data.workspaces : []).filter((item) => item?.remote?.kind === 'ssh');
             render();
             showToast?.({ tone: 'success', title: '已保存为远程工作区' });
@@ -436,6 +454,7 @@ export function openRemoteNodes(ctx) {
           try {
             const next = hosts.filter((item) => item.id !== host.id);
             const saved = await ctx.saveSettings?.({ sshHosts: next });
+            loadSeq += 1;
             if (saved?.sshHosts) hosts = saved.sshHosts;
             else hosts = next;
             if (modal.isConnected) render();
@@ -475,6 +494,7 @@ export function openRemoteNodes(ctx) {
             timeoutMs: 15000,
           });
           if (!modal.isConnected) return;
+          loadSeq += 1;
           workspaces = (Array.isArray(data?.workspaces) ? data.workspaces : []).filter((item) => item?.remote?.kind === 'ssh');
           addForm.reset();
           addCardEl.open = false;
@@ -494,7 +514,7 @@ export function openRemoteNodes(ctx) {
         probeAllBtn.disabled = true;
         setError('');
         try {
-          const data = await apiFetch('/api/remote-probe', { timeoutMs: 45000 });
+          const data = await apiFetch('/api/remote-probe', { timeoutMs: 180000 });
           if (!modal.isConnected) return;
           await loadAll();
           showToast?.({ tone: 'success', title: `已探测 ${Array.isArray(data?.results) ? data.results.length : 0} 个节点` });
@@ -535,7 +555,11 @@ export function openRemoteNodes(ctx) {
             title: `节点同步完成：新增 ${data.imported}，更新 ${data.updated}，未变 ${data.unchanged}${data.skipped?.length ? `，跳过 ${data.skipped.length}` : ''}`,
           });
         } catch (error) {
-          if (modal.isConnected) setError(error?.message || '同步节点配置失败');
+          if (modal.isConnected) {
+            const message = error?.message || '同步节点配置失败';
+            await loadAll().catch(() => {});
+            if (modal.isConnected) setError(message);
+          }
         } finally {
           busy = false;
           if (submit?.isConnected) submit.disabled = false;

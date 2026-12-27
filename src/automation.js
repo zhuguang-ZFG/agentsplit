@@ -364,8 +364,12 @@ export async function createAutomationService(options = {}) {
 
   async function executeRemoteWorker(action, context) {
     const remoteWorker = requireCallback('remoteWorker', action.type);
+    const eventDepth = Number.isInteger(context.event?.causationDepth) ? context.event.causationDepth : 0;
+    if (context.event?.type === 'remote.job.failed' && eventDepth >= 1) {
+      throw automationError(409, '远程失败补救链已达到上限，拒绝再次启动 worker', 'AUTOMATION_CAUSATION_LIMIT', { causationDepth: eventDepth });
+    }
     const projectPath = action.projectPath ? await assertRuntimeScope(action.projectPath, 'actions.projectPath') : '';
-    return remoteWorker({
+    const result = await remoteWorker({
       workspaceId: action.workspaceId,
       role: action.role,
       name: action.name,
@@ -376,10 +380,20 @@ export async function createAutomationService(options = {}) {
       queueTimeoutMs: action.queueTimeoutMs,
       sync: action.sync === true,
       projectPath,
+      causationDepth: context.event?.type === 'remote.job.failed' ? eventDepth + 1 : 0,
       ruleId: context.ruleId,
       ruleName: context.rule.name,
       event: context.event,
     });
+    if (result && typeof result === 'object' && result.ok === false) {
+      throw automationError(
+        502,
+        result.error || (result.phase === 'sync' ? '远程 worker 同步失败' : '远程 worker 启动失败'),
+        'AUTOMATION_REMOTE_WORKER_FAILED',
+        { result },
+      );
+    }
+    return result;
   }
 
   async function executeAction(action, context) {

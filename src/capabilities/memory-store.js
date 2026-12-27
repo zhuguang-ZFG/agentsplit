@@ -63,6 +63,8 @@ export async function rememberMemory({ configDir, projectPath = '', scope = 'pro
     throw createProtocolError('INVALID_ARGUMENTS', '记忆 scope 只能是 project 或 global');
   }
   const normalizedKind = KINDS.has(kind) ? kind : 'fact';
+  const confidenceValue = confidence === undefined || confidence === null || confidence === '' ? 1 : Number(confidence);
+  const normalizedConfidence = Number.isFinite(confidenceValue) ? Math.max(0, Math.min(1, confidenceValue)) : 1;
   const key = clean.toLowerCase();
   const store = makeStore(configDir, projectPath, scope);
   const entry = await store.update((current) => {
@@ -71,7 +73,13 @@ export async function rememberMemory({ configDir, projectPath = '', scope = 'pro
     const existingIndex = alive.findIndex((item) => item.text.toLowerCase() === key);
     let nextEntry;
     if (existingIndex >= 0) {
-      nextEntry = { ...alive[existingIndex], confidence: Math.min(1, Math.max(alive[existingIndex].confidence || 1, confidence)), updatedAt: new Date(now).toISOString() };
+      const existingConfidence = Number.isFinite(Number(alive[existingIndex].confidence)) ? Number(alive[existingIndex].confidence) : 1;
+      nextEntry = {
+        ...alive[existingIndex],
+        confidence: Math.min(1, Math.max(0, Math.max(existingConfidence, normalizedConfidence))),
+        updatedAt: new Date(now).toISOString(),
+        expiresAt: ttlMs > 0 ? now + Number(ttlMs) : 0,
+      };
       if (source) nextEntry.source = source;
       alive[existingIndex] = nextEntry;
     } else {
@@ -79,7 +87,7 @@ export async function rememberMemory({ configDir, projectPath = '', scope = 'pro
         id: `m_${crypto.randomBytes(6).toString('hex')}`,
         kind: normalizedKind,
         text: clean,
-        confidence: Math.max(0, Math.min(1, Number(confidence) || 1)),
+        confidence: normalizedConfidence,
         createdAt: new Date(now).toISOString(),
         updatedAt: new Date(now).toISOString(),
         expiresAt: ttlMs > 0 ? now + Number(ttlMs) : 0,

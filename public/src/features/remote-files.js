@@ -25,6 +25,13 @@ function formatForwards(remote) {
     : `${rule.type} ${rule.bind}:${rule.port}:${rule.host}:${rule.targetPort}`).join('\n');
 }
 
+function remoteTargetSignature(remote) {
+  return JSON.stringify([
+    remote?.kind || '', remote?.host || '', remote?.user || '', remote?.port || null,
+    remote?.identityFile || '', remote?.cwd || '', remote?.container || '',
+  ]);
+}
+
 /** Resolve which SSH workspace stays selected after a workspace-list reload. */
 export function resolveWorkspaceSelection({ workspaces = [], selectedAtStart = '', selectedNow = '', keepId = '' } = {}) {
   const exists = (id) => Boolean(id) && workspaces.some((item) => item.id === id);
@@ -105,6 +112,7 @@ export async function openRemoteFiles(context, options = {}) {
       const setError = (msg = '') => { error.textContent = msg; error.hidden = !msg; };
       let workspaces = [];
       let currentPath = '';
+      let selectedTargetSig = '';
       let readSeq = 0;
       let listSeq = 0;
       let searchSeq = 0;
@@ -146,12 +154,15 @@ export async function openRemoteFiles(context, options = {}) {
           workspaces = list;
           $('#rf-workspace').innerHTML = list.map((item) => `<option value="${esc(item.id)}">${esc(item.name)} · ${esc(item.remote.host)}</option>`).join('') || '<option value="">没有 SSH 工作区</option>';
           $('#rf-workspace').value = targetId;
-          // Switching to another workspace (for example right after creating
-          // one) must not leave the previous workspace's content loadable/savable.
-          if (selectionChanged) resetEditor();
           const ws = workspace();
-          if (!userChanged || selectionChanged) $('#rf-forwards').value = ws ? formatForwards(ws.remote) : '';
-          if (ws && (!userChanged || selectionChanged)) {
+          const nextTargetSig = ws ? remoteTargetSignature(ws.remote) : '';
+          const targetChanged = nextTargetSig !== selectedTargetSig;
+          selectedTargetSig = nextTargetSig;
+          // Switching workspaces or retargeting the selected ID must not leave
+          // the previous target's content loadable/savable.
+          if (selectionChanged || targetChanged) resetEditor();
+          if (!userChanged || selectionChanged || targetChanged) $('#rf-forwards').value = ws ? formatForwards(ws.remote) : '';
+          if (ws && (!userChanged || selectionChanged || targetChanged)) {
             currentPath = ws.remote.cwd || '/';
             $('#rf-path-input').value = currentPath;
             await loadList();
@@ -244,6 +255,7 @@ export async function openRemoteFiles(context, options = {}) {
       });
       $('#rf-workspace').onchange = async () => {
         const ws = workspace();
+        selectedTargetSig = ws ? remoteTargetSignature(ws.remote) : '';
         resetEditor();
         $('#rf-forwards').value = ws ? formatForwards(ws.remote) : '';
         if (ws) { currentPath = ws.remote.cwd || '/'; $('#rf-path-input').value = currentPath; await loadList(); }
@@ -268,7 +280,20 @@ export async function openRemoteFiles(context, options = {}) {
           syncEditor('draft');
         }
         const saveSeq = readSeq;
-        const body = { workspaceId: ws.id, file, content: contentEl.value };
+        const body = {
+          workspaceId: ws.id,
+          file,
+          content: contentEl.value,
+          expectedRemote: {
+            kind: ws.remote.kind || '',
+            host: ws.remote.host || '',
+            user: ws.remote.user || '',
+            port: ws.remote.port || null,
+            identityFile: ws.remote.identityFile || '',
+            cwd: ws.remote.cwd || '',
+            container: ws.remote.container || '',
+          },
+        };
         if (loaded?.sha256) body.expectedHash = loaded.sha256;
         setError('');
         try {

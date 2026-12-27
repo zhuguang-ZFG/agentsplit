@@ -15,6 +15,23 @@ function tail(value, max = 3000) {
   return text.length > max ? `…${text.slice(-max)}` : text;
 }
 
+const destinationLocks = new Map();
+
+async function withDestinationLock(key, task) {
+  const previous = destinationLocks.get(key) || Promise.resolve();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const tailPromise = previous.then(() => gate);
+  destinationLocks.set(key, tailPromise);
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (destinationLocks.get(key) === tailPromise) destinationLocks.delete(key);
+  }
+}
+
 async function verifyRemoteStep({ goal, stepDef, stepState, runRecord, env, configDir, timeoutMs }) {
   if (!configDir) return { ok: false, mode: 'remote', checks: [], error: '未配置数据目录，无法加载远程节点' };
   const commands = stepDef?.acceptance?.commands || [];
@@ -25,6 +42,11 @@ async function verifyRemoteStep({ goal, stepDef, stepState, runRecord, env, conf
   const selection = await selectRemoteWorkspace(workspaces, selector, { env, autoProbe: true });
   const workspace = selection.workspace;
   const remotePath = stepDef.remotePath || workspace.remoteProjectPath || `/tmp/agentsplit-runs/${runRecord.id}/${stepState.id}`;
+  const destinationKey = [
+    workspace.remote?.kind || '', workspace.remote?.host || workspace.remote?.container || '',
+    workspace.remote?.user || '', remotePath,
+  ].join('\u0000');
+  return withDestinationLock(destinationKey, async () => {
   const started = Date.now();
   const sync = await syncRemoteWorkspace({
     configDir, env, workspace, localPath: goal.projectPath, remotePath,
@@ -77,6 +99,7 @@ async function verifyRemoteStep({ goal, stepDef, stepState, runRecord, env, conf
     durationMs: Date.now() - started,
     checks,
   };
+  });
 }
 
 /** Resolve and run machine verification for one autonomous run step. */

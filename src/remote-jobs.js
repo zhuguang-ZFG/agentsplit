@@ -46,7 +46,7 @@ export function cleanRemoteJobId(value) {
 
 function writeJobFile(file, job) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
+  const temp = `${file}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
   fs.writeFileSync(temp, `${JSON.stringify(job, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(temp, file);
 }
@@ -241,7 +241,7 @@ function readTailSync(file, maxBytes = 8192) {
  * incremental polling via getRemoteJobLog.
  */
 export async function startRemoteJob({
-  configDir, env, workspace, command, cwd, timeoutMs, queueTimeoutMs, signal,
+  configDir, env, workspace, command, cwd, timeoutMs, queueTimeoutMs, signal, onSettled, causationDepth,
 }) {
   const lease = await acquireRemoteSlot(workspace.id, workspace.maxConcurrent || 1, { queueTimeoutMs, signal });
   const jobId = `rj_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
@@ -269,6 +269,7 @@ export async function startRemoteJob({
       finishRemoteActivity(workspace.id, activity.id, { ok: false, background: true, jobId, error: error?.message || String(error) });
     }
     lease.release();
+    try { onSettled?.(); } catch { /* best effort */ }
   };
   try {
     const prepared = prepareRemoteExecution(workspace, { command, cwd, env });
@@ -295,6 +296,7 @@ export async function startRemoteJob({
       timeoutMs,
       background: true,
       outputLimitBytes: MAX_JOB_OUTPUT_BYTES,
+      ...(Number.isInteger(causationDepth) && causationDepth >= 0 ? { causationDepth } : {}),
     };
     writeJobFile(files.meta, job);
     stdoutStream = fs.createWriteStream(files.stdout);
@@ -388,8 +390,14 @@ export async function startRemoteJob({
             setRemoteHealth(workspace.id, { status: 'unhealthy', error: stderrTail || failure.message, failureKind: failure.kind });
           }
         }
-        try { writeJobFile(files.meta, finalJob); } catch { /* best effort */ }
-        if (!finalJob.ok) {
+        let metaPersisted = false;
+        for (let attempt = 0; attempt < 2 && !metaPersisted; attempt += 1) {
+          try {
+            writeJobFile(files.meta, finalJob);
+            metaPersisted = true;
+          } catch { /* best effort; retry once */ }
+        }
+        if (!finalJob.ok && metaPersisted) {
           void emitProactiveEvent({
             type: 'remote.job.failed',
             id: `job:${jobId}:${finalJob.status}`,
@@ -398,6 +406,7 @@ export async function startRemoteJob({
             jobId,
             status: finalJob.status,
             command: finalJob.commandPreview || '',
+            ...(Number.isInteger(finalJob.causationDepth) ? { causationDepth: finalJob.causationDepth } : {}),
             payload: { exitCode: finalJob.exitCode, failureKind: finalJob.failureKind || 'exit', error: finalJob.error || '', durationMs: finalJob.durationMs },
           });
         }
@@ -410,10 +419,12 @@ export async function startRemoteJob({
         });
       } finally {
         lease.release();
+        try { onSettled?.(); } catch { /* best effort */ }
       }
     }).catch((failure) => {
       completeActivity({ ok: false, exitCode: null, error: failure?.message || String(failure) });
       lease.release();
+      try { onSettled?.(); } catch { /* best effort */ }
     });
   };
 

@@ -10,6 +10,7 @@ function optionalString(value, max = 200) {
 }
 
 function limitOf(value, fallback, max = 200) {
+  if (value === undefined || value === null || value === '') return fallback;
   const parsed = Number(value);
   return Number.isInteger(parsed) ? Math.max(1, Math.min(max, parsed)) : fallback;
 }
@@ -104,9 +105,9 @@ export const routes = [
       model: body?.model,
       role: body?.role || 'executor',
       taskType: body?.taskType || 'general',
-      ok: body?.ok === true,
+      ok: body?.ok,
       durationMs: body?.durationMs,
-      escalated: body?.escalated === true,
+      escalated: body?.escalated === true || body?.escalate === true,
     }),
   },
 ];

@@ -332,6 +332,9 @@ function normalizeAction(raw, index) {
     const name = optionalText(raw.name, 80, `${label}.name`, 'AUTOMATION_INVALID_ACTION');
     if (!workspaceId && !role && !name) throw invalid(`${label} 需要 workspaceId、role 或 name`, 'AUTOMATION_INVALID_ACTION');
     const projectPath = raw.projectPath ? requireAbsolutePath(raw.projectPath, `${label}.projectPath`) : '';
+    if (raw.sync === true && !projectPath) {
+      throw invalid(`${label}.projectPath 在 sync=true 时必填`, 'AUTOMATION_INVALID_ACTION');
+    }
     const remotePath = raw.remotePath ? String(raw.remotePath).trim().slice(0, 1024) : '';
     if (remotePath && !remotePath.startsWith('/')) throw invalid(`${label}.remotePath 必须是远端绝对路径`, 'AUTOMATION_INVALID_ACTION');
     const cwd = raw.cwd ? String(raw.cwd).trim().slice(0, 4096) : '';
@@ -405,6 +408,13 @@ export function normalizeEvent(raw) {
     for (const key of ['workspaceId', 'role', 'jobId', 'status', 'command', 'repo', 'sha']) {
       if (raw[key] !== undefined && raw[key] !== '') event[key] = singleLine(raw[key], key === 'command' ? 500 : 200, `event.${key}`, 'AUTOMATION_INVALID_EVENT');
     }
+    if (raw.causationDepth !== undefined) {
+      const depth = Number(raw.causationDepth);
+      if (!Number.isInteger(depth) || depth < 0 || depth > 10) {
+        throw invalid('event.causationDepth 必须是 0–10 的整数', 'AUTOMATION_INVALID_EVENT');
+      }
+      event.causationDepth = depth;
+    }
     if (raw.path !== undefined && raw.path !== '') event.path = normalizeRelativePath(raw.path, 'event.path');
     if (type === 'verify.failed' && !event.projectPath) throw invalid('verify.failed 事件需要 projectPath', 'AUTOMATION_INVALID_EVENT');
     return event;
@@ -452,6 +462,7 @@ export function eventKey(event) {
   else if (event.type === 'task.completed') raw = `task:${event.taskId}:${event.finishedAt || ''}`;
   else if (event.type === 'pr.updated') raw = `pr:${event.projectPath || event.repo}:${event.prNumber}:${event.headSha || event.updatedAt || ''}`;
   else if (event.type === 'project.file.changed') raw = `file:${event.projectPath}:${event.path}:${event.hash || event.mtimeMs || ''}`;
+  else if (event.type === 'ci.failed') raw = `ci:${event.repo || ''}:${event.sha || ''}:${event.status || ''}:${event.projectPath || ''}:${event.workspaceId || ''}:${event.role || ''}`;
   else raw = `${event.type}:${event.projectPath || ''}:${event.workspaceId || ''}:${event.role || ''}:${event.jobId || ''}:${event.status || ''}:${event.path || ''}`;
   if (raw.length <= 512) return raw;
   return `h:${crypto.createHash('sha256').update(raw).digest('hex')}`;

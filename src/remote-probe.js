@@ -15,6 +15,7 @@ printf 'cpus=%s\\n' "$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/nul
 printf 'load=%s\\n' "$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)"
 printf 'disk=%s\\n' "$(df -Pk / 2>/dev/null | awk 'NR==2 {print $4, $2}')"
 for c in ${PROBE_TOOLS.join(' ')}; do p=$(command -v "$c" 2>/dev/null) && printf 'cap.%s=%s\\n' "$c" "$p"; done
+true
 `;
 
 function parseProbeOutput(stdout) {

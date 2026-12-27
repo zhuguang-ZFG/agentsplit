@@ -230,6 +230,20 @@ export const routes = [
     method: 'POST', path: '/api/remote-files/write',
     handler: async ({ body, configDir, env }) => {
       const { workspace, root } = await workspaceFor(configDir, body?.workspaceId || '');
+      if (body?.expectedRemote && typeof body.expectedRemote === 'object') {
+        const current = workspace.remote || {};
+        const mismatch = ['kind', 'host', 'user', 'port', 'identityFile', 'cwd', 'container'].some((key) => {
+          if (key === 'port') {
+            const expectedPort = body.expectedRemote.port ? Number(body.expectedRemote.port) : null;
+            const currentPort = current.port ? Number(current.port) : null;
+            return expectedPort !== currentPort;
+          }
+          return String(body.expectedRemote[key] || '') !== String(current[key] || '');
+        });
+        if (mismatch) {
+          throw createProtocolError('REMOTE_TARGET_CHANGED', '远程工作区目标已变更，请刷新后重新读取文件再保存', 409);
+        }
+      }
       const file = workspacePath(body?.file, root, { required: true, allowRoot: false, label: '远端文件' });
       if (typeof body?.content !== 'string') throw createProtocolError('INVALID_ARGUMENTS', '缺少文件内容', 400);
       if (Buffer.byteLength(body.content, 'utf8') > MAX_WRITE_BYTES) throw createProtocolError('INVALID_ARGUMENTS', '远端写入超过 2 MB 上限', 413);

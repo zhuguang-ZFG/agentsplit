@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import { createProtocolError } from './protocol.js';
+import { createJsonStore } from './store/json-store.js';
 import { familyOf, readModelPolicy } from './agents/model-policy.js';
-import { routeRoleModel } from './capabilities/router.js';
+import { modelEnvFor, modelLaunchArgs, routeRoleModel } from './capabilities/router.js';
 
 const MAX_OUTCOMES = 500;
 const ROLES = new Set(['planner', 'executor', 'reviewer', 'summarizer']);
@@ -12,26 +12,31 @@ function outcomeFile(configDir) {
   return path.join(configDir, 'agents', 'model-outcomes.json');
 }
 
-function readOutcomes(configDir) {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(outcomeFile(configDir), 'utf8'));
-    if (!parsed || !Array.isArray(parsed.outcomes)) return [];
-    return parsed.outcomes.filter((item) => item && typeof item.model === 'string');
-  } catch {
-    return [];
-  }
+function outcomeStore(configDir) {
+  return createJsonStore({
+    file: outcomeFile(configDir),
+    version: 1,
+    defaults: { version: 1, outcomes: [] },
+    validate(raw) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.outcomes)) {
+        throw Object.assign(new Error('模型结果文件结构不合法'), { code: 'STORE_CORRUPT' });
+      }
+      return {
+        version: 1,
+        outcomes: raw.outcomes.filter((item) => item && typeof item.model === 'string').slice(-MAX_OUTCOMES),
+      };
+    },
+  });
 }
 
-function writeOutcomes(configDir, outcomes) {
-  const file = outcomeFile(configDir);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify({ version: 1, outcomes: outcomes.slice(-MAX_OUTCOMES) }, null, 2)}\n`, 'utf8');
-  fs.renameSync(temp, file);
+async function readOutcomes(configDir) {
+  const data = await outcomeStore(configDir).read();
+  return data.outcomes;
 }
 
-export function recordModelOutcome({ configDir, model, role = 'executor', taskType = 'general', ok = false, durationMs = 0, escalated = false } = {}) {
+export async function recordModelOutcome({ configDir, model, role = 'executor', taskType = 'general', ok, durationMs = 0, escalated = false } = {}) {
   if (!configDir) throw createProtocolError('INVALID_ARGUMENTS', '未配置数据目录');
+  if (typeof ok !== 'boolean') throw createProtocolError('INVALID_ARGUMENTS', 'ok 必须是布尔值', 400);
   const id = String(model || '').trim().slice(0, 200);
   if (!id) throw createProtocolError('INVALID_ARGUMENTS', '缺少模型 model');
   const cleanRole = ROLES.has(role) ? role : 'executor';
@@ -41,13 +46,15 @@ export function recordModelOutcome({ configDir, model, role = 'executor', taskTy
     model: id,
     role: cleanRole,
     taskType: String(taskType || 'general').trim().slice(0, 80) || 'general',
-    ok: ok === true,
+    ok,
     durationMs: Math.max(0, Math.round(Number(durationMs) || 0)),
     escalated: escalated === true,
   };
-  const outcomes = readOutcomes(configDir);
-  outcomes.push(record);
-  writeOutcomes(configDir, outcomes);
+  await outcomeStore(configDir).update((current) => {
+    current.outcomes.push(record);
+    current.outcomes = current.outcomes.slice(-MAX_OUTCOMES);
+    return current;
+  });
   return { ok: true, outcome: record };
 }
 
@@ -78,7 +85,7 @@ export async function routeAdaptiveModel({
   const base = await routeRoleModel({ configDir, env, role: cleanRole, adapterId, executorModel, providers });
   if (!base.enabled) return { ...base, adaptive: { enabled: false, reason: 'policy-disabled' } };
   const policy = await readModelPolicy(configDir);
-  const outcomes = readOutcomes(configDir);
+  const outcomes = await readOutcomes(configDir);
   const stats = modelStats(outcomes);
   const excluded = new Set((Array.isArray(excludeModels) ? excludeModels : []).map((item) => String(item)));
   const candidates = [];
@@ -94,17 +101,30 @@ export async function routeAdaptiveModel({
     if (avgMs > 120000) score -= 10;
     if (escalate && index === 0 && (base.candidates || []).length > 1) score -= 40;
     if (difficulty === 'high' && index > 0) score += 8;
-    candidates.push({ ...candidate, family: familyOf(candidate.model), attempts: stat.attempts, successRate: stat.attempts ? Math.round(successRate * 1000) / 10 : null, avgMs: stat.attempts ? Math.round(avgMs) : null, score: Math.round(score * 10) / 10 });
+    candidates.push({
+      ...candidate,
+      family: familyOf(candidate.model),
+      attempts: stat.attempts,
+      policyRank: index,
+      successRate: stat.attempts ? Math.round(successRate * 1000) / 10 : null,
+      avgMs: stat.attempts ? Math.round(avgMs) : null,
+      score: Math.round(score * 10) / 10,
+    });
   }
   candidates.sort((a, b) => b.score - a.score);
   const chosen = candidates[0] || null;
   const policyRole = policy.roles?.[cleanRole] || {};
+  const launchArgs = modelLaunchArgs(adapterId, chosen?.model || '');
+  const launchEnv = modelEnvFor(adapterId, chosen?.model || '');
   return {
     ...base,
     model: chosen?.model || null,
     provider: chosen?.provider || null,
     family: chosen ? familyOf(chosen.model) : null,
     source: chosen ? 'adaptive' : 'none',
+    args: launchArgs,
+    env: launchEnv,
+    supported: Boolean(launchArgs.length || Object.keys(launchEnv).length),
     candidates,
     adaptive: {
       enabled: true,
@@ -116,7 +136,7 @@ export async function routeAdaptiveModel({
       selectedScore: chosen?.score ?? null,
       excluded: [...excluded],
       reasons: chosen
-        ? [`policyRank=${candidates.indexOf(chosen)}`, `history=${chosen.attempts ? `${Math.round(chosen.successRate)}%/${chosen.attempts}` : 'none'}`, escalate ? 'escalation=true' : 'escalation=false']
+        ? [`policyRank=${chosen.policyRank}`, `history=${chosen.attempts ? `${Math.round(chosen.successRate)}%/${chosen.attempts}` : 'none'}`, escalate ? 'escalation=true' : 'escalation=false']
         : ['no-candidates'],
     },
   };
