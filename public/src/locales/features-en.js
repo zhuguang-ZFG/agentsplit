@@ -855,6 +855,15 @@ const featureTranslations = {
   'Shell 运行中': 'Shell running',
   '已退出': 'Exited',
   '窗格': 'Panes',
+  '命令': 'Commands',
+  '工作台': 'Workbench',
+  '记忆': 'Memory',
+  'AI 快捷入口': 'AI quick actions',
+  '打开命令面板': 'Open command palette',
+  '打开 Agent 工作台': 'Open Agent Workbench',
+  '打开记忆与知识库': 'Open Memory & Knowledge',
+  '没有匹配的命令': 'No matching commands',
+  '试试「Agent」「工作台」「记忆」「GitHub」': 'Try "Agent", "Workbench", "Memory", or "GitHub"',
 };
 
 export default featureTranslations;

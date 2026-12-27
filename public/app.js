@@ -10283,7 +10283,7 @@ function openCommandPalette() {
         if (!modal.isConnected) return;
         if (!visible.length) {
           listEl.removeAttribute('role');
-          listEl.innerHTML = '<div class="command-empty" role="status">没有匹配的命令</div>';
+          listEl.innerHTML = '<div class="command-empty" role="status"><strong>没有匹配的命令</strong><span>试试「Agent」「工作台」「记忆」「GitHub」</span></div>';
           inputEl.setAttribute('aria-expanded', 'false');
           inputEl.removeAttribute('aria-activedescendant');
           return;
@@ -20775,6 +20775,40 @@ async function connectAndStart() {
   }
 }
 
+function installSidebarQuickActions() {
+  const foot = document.querySelector('.sidebar-foot');
+  if (!foot || foot.querySelector('.sidebar-quick-actions')) return;
+  const icons = {
+    palette: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6"></path><path d="M12 19h8"></path></svg>',
+    workbench: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"></rect><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"></rect><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"></rect><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"></rect></svg>',
+    memory: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5v-15Z"></path><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5A2.5 2.5 0 0 1 4 20.5Z"></path></svg>',
+  };
+  const actions = [
+    { id: 'palette', label: '命令', title: '打开命令面板', icon: icons.palette, run: () => openCommandPalette() },
+    { id: 'workbench', label: '工作台', title: '打开 Agent 工作台', icon: icons.workbench, run: () => openWorkbenchHubModal() },
+    {
+      id: 'memory',
+      label: '记忆',
+      title: '打开记忆与知识库',
+      icon: icons.memory,
+      run: () => workbenchActions.find((item) => item.id === 'memory-center')?.run(),
+    },
+  ];
+  const row = document.createElement('div');
+  row.className = 'sidebar-quick-actions';
+  row.setAttribute('role', 'group');
+  row.setAttribute('aria-label', 'AI 快捷入口');
+  row.innerHTML = actions
+    .map((action) => `<button class="sidebar-quick-btn" type="button" data-quick-action="${action.id}" title="${esc(action.title)}" aria-label="${esc(action.title)}"><span class="sidebar-quick-glyph" aria-hidden="true">${action.icon}</span><span>${esc(action.label)}</span></button>`)
+    .join('');
+  row.addEventListener('click', (event) => {
+    const button = event.target?.closest?.('[data-quick-action]');
+    if (!button) return;
+    actions.find((action) => action.id === button.dataset.quickAction)?.run?.();
+  });
+  foot.prepend(row);
+}
+
 function bindGlobalListeners() {
   els.sidebarToggle.addEventListener('click', toggleSidebar);
   els.statusSummary.addEventListener('click', () => {
@@ -21424,6 +21458,7 @@ function init() {
   applyUiTheme();
   updateShortcutHints();
   updateConnPill();
+  installSidebarQuickActions();
   connectAndStart();
 }
 
