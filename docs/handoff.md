@@ -1,7 +1,7 @@
 # AgentSplit 交接文档
 
 > 最后更新：2026-12-28  
-> 分支：`main` · 当前基线提交：`2382bee fix: harden patch hunk search, plan serialization and process scanning`  
+> 分支：`main` · 当前基线提交：`7dd1f00 fix: harden remote sync, merge desk and security boundaries`  
 > 产品说明见 `README.md`；架构评审见 `docs/architecture-review-2026-12-26.md`；实现记录见 `docs/implementation-2026-12-26.md`。
 
 ## 1. 当前状态
@@ -17,9 +17,10 @@
   - `70a22c4`：两轮性能瓶颈与潜在 Bug 修复、回归测试与审查文档。
   - `de8e490`：交接文档更新，记录 `70a22c4` 构建与快捷方式。
   - `2382bee`：第三轮性能/Bug 修复、回归测试与审查文档，已推送 `origin/main` 并同步本机新构建。
-- 本机构建：`release/win-unpacked-0.1.35-2382bee/AgentSplit.exe`。
-- 桌面与开始菜单快捷方式均已指向上述构建（备份在 `release/shortcuts-backup-2026-12-28/`）；若当前仍有旧构建进程在运行，退出后重新打开即可切换。
-- 最近一次代码全量验证：`npm run check` 843 测（840 pass / 3 skipped / 0 fail）、`node --test tests/integration.test.js` 9/9、`npm run test:ui` passed；`2382bee` 构建隔离配置 smoke 启动 `/api/state` 返回版本 `0.1.35`。上次 `task_verify run` 指纹 `b5e92c7242db395d56d81302945d3bc028134c4563864275324aeca57f6adb0e` 对应 `d94dc96` 基线，后续未重跑。
+  - `7dd1f00`：第四轮深度代码审查修复（MCP 注入路径校验、Merge Desk 路径逃逸与冲突上限、验收命令过滤、只读令牌脱敏、增量同步内容指纹、计划依赖/空 scope 校验、补丁尾换行、代码索引截断标记、共享远程 destination 锁、知识库更新串行化），已推送 `origin/main` 并同步本机新构建。
+- 本机构建：`release/win-unpacked-0.1.35-7dd1f00/AgentSplit.exe`。
+- 桌面与开始菜单快捷方式均已指向上述构建（备份在 `release/shortcuts-backup-2026-12-28/Desktop-AgentSplit-7dd1f00.lnk` 与 `StartMenu-AgentSplit-7dd1f00.lnk`）；若当前仍有旧构建进程（`0a2c72e`）在运行，退出后重新打开即可切换。
+- 最近一次代码全量验证：`task_verify run` **passed**（`agentsplit-check` exit 0，fingerprint `d53a33a61e2436c18f52d48db44825f366c47d9c187f0e50f3494d4d5519ca5d`）、`node --test tests/integration.test.js` 9/9、多批定向回归测试通过；`7dd1f00` 构建 `app.asar` 17 个抽查文件与 HEAD 一致，隔离配置 smoke 启动 `/api/state` 返回版本 `0.1.35` 且 `configDir` 指向临时目录。未改动测试、runner 输入或验证策略；`npm run test:ui` 本轮未运行。
 
 ### 2026-12-28 回归基线
 
@@ -45,6 +46,12 @@
 
 - `apply-patch.js` 单遍 hunk 定位（消除高重复文件 `Math.min(...matches)` 崩溃与大数组）并在读取前拒绝 >2MB 目标文件；`plan-validator.js` 自动串行化维护祖先/后代传递闭包，避免 40 步计划产生 780 条冗余依赖；`pane-manager.js` 进程树 BFS 改游标；`embit.js` 异步会话目录 stat 有界并发 8。
 - 新增 `tests/perf-bugfix-round3.test.js`（5 个回归测试）；`npm run check` 843 测（840 pass / 3 skipped / 0 fail）、`tests/integration.test.js` 9/9、`npm run test:ui` 通过。详见 `docs/perf-bugfix-2026-12-28-round3.md`。
+
+### 2026-12-28 第四轮深度代码审查与修复
+
+- 安全边界：MCP 注入恢复记录限制在配置注入目录并校验目标哈希绑定；Merge Desk 解决冲突拒绝 symlink/junction 父目录、强制 `expectedHash` 并支持超过 80 条冲突的定向解决；验收/自动化命令过滤拦截多行、命令替换、包装器与内联破坏性命令；只读令牌读取 `/api/settings` 时脱敏 Webhook URL。
+- 正确性与并发：增量同步改用完整 stat 身份 + 稳定性窗口 + 流式 SHA-256，避免毫秒时间戳碰撞漏传；计划校验强制执行单步依赖上限 30 并将空 scope 视为 `.` 参与重叠/禁改校验；`apply_patch` 保留末尾上下文行的无换行标记；代码索引超限/读取失败正确标记 `truncated`；远程同步/worker/验收共享 destination 锁；知识库更新在文件锁内完成 compare-and-swap。
+- 验证：`task_verify run` passed（`d53a33a61e2436c18f52d48db44825f366c47d9c187f0e50f3494d4d5519ca5d`）；`tests/integration.test.js` 9/9；定向回归批次全部通过；未修改测试或策略文件。
 
 ## 2. 已完成能力
 
@@ -121,11 +128,12 @@
 - 新构建 `release/win-unpacked-0.1.35-0a2c72e` 已用隔离配置启动 smoke test，daemon 正常启动且 `/api/state` 返回版本 `0.1.35`；临时目录与测试进程已清理。
 - 2026-12-28 两轮修复打包后：`release/win-unpacked-0.1.35-70a22c4` 的 `app.asar` 模块哈希与工作区一致，隔离 `AGENTSPLIT_HOME` + `--user-data-dir` smoke 启动 `/api/state` 返回版本 `0.1.35`，临时目录与进程已清理。
 - 第三轮修复 `2382bee`：`release/win-unpacked-0.1.35-2382bee` 的 `app.asar` 模块哈希与工作区一致，隔离 smoke 启动 `/api/state` 返回版本 `0.1.35`；`npm run check` 843 测（840 pass / 3 skipped / 0 fail）、`tests/integration.test.js` 9/9、`npm run test:ui` 通过；桌面与开始菜单快捷方式均已指向新构建，临时目录与进程已清理。
+- 第四轮修复 `7dd1f00`：`release/win-unpacked-0.1.35-7dd1f00` 的 `app.asar` 抽查 17 个核心模块与 HEAD 一致；隔离 smoke 启动 `/api/state` 返回版本 `0.1.35` 且 `configDir` 指向临时目录；`task_verify run` passed、`tests/integration.test.js` 9/9；桌面与开始菜单快捷方式已指向新构建（旧备份在 `tmp/shortcut-backup-7dd1f00/`，归档副本在 `release/shortcuts-backup-2026-12-28/`）；临时目录与进程已清理。
 - 新增 `tests/perf-bugfix-regressions.test.js` 与 `tests/perf-bugfix-round2.test.js` 回归测试；未修改 runner 输入或策略文件；未触碰 `.workbuddy-ai/` 项目数据（工作区记忆日志按惯例追加）。
 
 ## 5. 已知限制与建议下一步
 
-1. **GitNexus 索引维护**：索引仍停留在 `2939a8f`，落后于当前 HEAD `2382bee`；继续开发前需重跑 `gitnexus analyze --index-only` 刷新并确认 `gitnexus status` 与当前提交一致。默认 >512KB 文件会被跳过（如 `public/app.js`），需要完整覆盖时设置 `GITNEXUS_MAX_FILE_SIZE`。
+1. **GitNexus 索引维护**：索引仍停留在 `02c0ba8`，落后于当前 HEAD `7dd1f00`；继续开发前需重跑 `gitnexus analyze --index-only` 刷新并确认 `gitnexus status` 与当前提交一致。默认 >512KB 文件会被跳过（如 `public/app.js`），需要完整覆盖时设置 `GITNEXUS_MAX_FILE_SIZE`。
 2. **同步 marker 边界**：远端 `/tmp` marker 与目录存在性已校验，但若远端项目目录被清空重建而 `/tmp` marker 仍保留，仍可能误判无变化。可考虑目录内哨兵或远端内容摘要校验。
 3. **完整同步语义**：完整同步不删除远端多余未跟踪文件；如需镜像式同步需显式设计删除契约。
 4. **Remote Files OSC 52 交接**：从 Remote Nodes 切换到 Remote Files 时，队列中的 OSC 52 询问可能被快速关闭/替换；尚未处理。
