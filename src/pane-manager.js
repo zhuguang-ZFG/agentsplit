@@ -31,10 +31,10 @@ import { discoverProjectSessions, isPathInsideProject } from './sessions.js';
 import {
   findExternalSessionResume,
   findOpenCodeSessionResume,
-  readCodexSessionsAsync,
 } from './agent-sessions.js';
 import { embitNeedsInit, embitMagpieRuntimeEnv, readEmbitSessions, readEmbitSessionsAsync } from './embit.js';
 import { KittyGraphicsBridge } from './kitty.js';
+import { codexSessionRef, samePaneDirectory, maybeTrackCodexSession, attachCodexReporter } from './agents/codex-session.js';
 import { HerdrChannel } from './herdr-channel.js';
 import { ensureAgentSplitExtension, hasAgentSplitExtension } from './omp-pi.js';
 import { prepareAgentMcpConfig, resolveAgentConfigDir, describeOpenCodeInjection } from './agent-mcp-config.js';
@@ -110,7 +110,6 @@ const PANE_STATE_LOCK_STALE_MS = 120000;
 const SESSION_TRACK_BASE_DELAY_MS = 1200;
 const SESSION_TRACK_MAX_DELAY_MS = 15000;
 const SESSION_TRACK_MAX_ATTEMPTS = 80;
-const CODEX_LAUNCH_GROUP_MS = 5000;
 
 function sessionTrackDelay(attempts) {
   const count = Math.max(0, Math.trunc(Number(attempts) || 0));
@@ -130,51 +129,6 @@ function processAlive(pid) {
   }
 }
 
-
-function codexSessionRef(pane) {
-  if (pane.requestedAdapterId !== 'codex') return null;
-  return [pane.agentSession, pane.resumeSession, pane.exitedSession].find(
-    (ref) => ref?.agent === 'codex' && cleanResumeId(ref),
-  ) || null;
-}
-
-// Tracking reads rollouts oldest first. Reserve one per unresolved earlier
-// launch in the same batch, using pane insertion order to break time ties.
-function selectCodexRollout(pane, panes, sessions, platform) {
-  const claimed = new Set();
-  const pending = [];
-  let cutoff = Infinity;
-  for (const other of panes) {
-    if (other.deleted) continue;
-    for (const ref of [other.agentSession, other.resumeSession, other.exitedSession]) {
-      if (ref?.agent === 'codex' && cleanResumeId(ref)) claimed.add(ref.id);
-    }
-    if (other.requestedAdapterId !== 'codex' || !samePaneDirectory(platform, other.cwd, pane.cwd)) continue;
-    const offset = other.startedAt - pane.startedAt;
-    // An idle pane can poll for minutes. A later batch owns its own files.
-    if (offset > CODEX_LAUNCH_GROUP_MS) cutoff = Math.min(cutoff, other.startedAt);
-    if (offset < -CODEX_LAUNCH_GROUP_MS || offset > 0 || !other.running || codexSessionRef(other)) continue;
-    if (other.codexSessionAttempts >= SESSION_TRACK_MAX_ATTEMPTS && !other.codexSessionCheckInFlight) continue;
-    pending.push(other);
-  }
-  pending.sort((a, b) => a.startedAt - b.startedAt);
-  let owner = 0;
-  for (const session of sessions) {
-    if (session.createdAt >= cutoff || !pending[owner]) break;
-    if (claimed.has(session.sessionId) || session.createdAt < pending[owner].startedAt) continue;
-    if (pending[owner] === pane) return session;
-    owner++;
-  }
-  return null;
-}
-
-function samePaneDirectory(platform, left, right) {
-  const normalize = (value) => {
-    const text = path.resolve(String(value || '')).replace(/\\/g, '/').replace(/\/+$/, '');
-    return platform === 'win32' ? text.toLowerCase() : text;
-  };
-  return normalize(left) === normalize(right);
-}
 
 function httpError(status, message, code) {
   const err = new Error(message);
@@ -1357,8 +1311,8 @@ export class PaneManager extends EventEmitter {
   }
 
   _schedulePersist() {
-    if (!this.paneStateFile || this.closed) return;
-    clearTimeout(this.persistTimer);
+    // Continuous terminal updates must not keep postponing the next disk write.
+    if (!this.paneStateFile || this.closed || this.persistTimer) return;
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
       this._savePersistedPanes();
@@ -1712,56 +1666,7 @@ export class PaneManager extends EventEmitter {
   }
 
   _maybeTrackCodexSession(pane) {
-    if (!pane || pane.deleted || !pane.running) return;
-    if (pane.requestedAdapterId !== 'codex') return;
-    if (codexSessionRef(pane)) return;
-    if (pane.codexSessionCheckInFlight) return;
-    const startedAt = Number(pane.startedAt) || 0;
-    if (!startedAt) return;
-    const now = Date.now();
-    const attempts = Number(pane.codexSessionAttempts) || 0;
-    if (attempts >= SESSION_TRACK_MAX_ATTEMPTS) return;
-    if (now - (Number(pane.lastCodexSessionCheck) || 0) < sessionTrackDelay(attempts)) return;
-    const token = {};
-    pane.lastCodexSessionCheck = now;
-    pane.codexSessionAttempts = attempts + 1;
-    pane.codexSessionCheckInFlight = token;
-    const cwd = pane.cwd;
-    let sinceMs = startedAt;
-    for (const other of this.panes.values()) {
-      if (!other.running || other.deleted || other.requestedAdapterId !== 'codex' || codexSessionRef(other)) continue;
-      if (other.startedAt < startedAt - CODEX_LAUNCH_GROUP_MS || other.startedAt >= sinceMs) continue;
-      if (samePaneDirectory(this.platform, cwd, other.cwd)) sinceMs = other.startedAt;
-    }
-    return readCodexSessionsAsync(cwd, this.env, {
-      limit: MAX_TOTAL_PANES * 2,
-      sinceMs,
-      paneTracking: true,
-      now,
-    })
-      .then((sessions) => {
-        if (this.closed || pane.deleted || !pane.running) return;
-        if (Number(pane.startedAt) !== startedAt || pane.codexSessionCheckInFlight !== token) return;
-        if (codexSessionRef(pane) || !samePaneDirectory(this.platform, cwd, pane.cwd)) return;
-        const candidate = selectCodexRollout(pane, this.panes.values(), sessions, this.platform);
-        if (!candidate) return;
-        const id = cleanResumeId({ id: candidate.sessionId });
-        if (!id) return;
-        pane.agentSession = {
-          agent: 'codex',
-          id,
-          path: candidate.path || null,
-          source: 'codex:rollout',
-          updatedAt: now,
-        };
-        pane.resumeSession = null;
-        this._schedulePersist();
-        this._emitPane(pane);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (pane.codexSessionCheckInFlight === token) pane.codexSessionCheckInFlight = false;
-      });
+    return maybeTrackCodexSession(this, pane, SESSION_TRACK_MAX_ATTEMPTS, sessionTrackDelay);
   }
 
   _hasOtherEmbitPaneInDirectory(pane) {
@@ -1936,6 +1841,9 @@ export class PaneManager extends EventEmitter {
         childEnv.HERDR_ENV = '1';
         childEnv.HERDR_SOCKET_PATH = this.herdrBridge.envSocketValue;
         childEnv.HERDR_PANE_ID = pane.id;
+        if (adapter?.id === 'codex' && this.platform === 'win32') {
+          attachCodexReporter(childEnv, pane, this.runtime.configDir || resolveAgentConfigDir({ env: this.env }), this.logger);
+        }
       } else {
         delete childEnv.HERDR_ENV;
         delete childEnv.HERDR_SOCKET_PATH;
@@ -3229,8 +3137,16 @@ export class PaneManager extends EventEmitter {
     if (!pane || pane.deleted) return;
     const agent = String(params.agent || '').toLowerCase();
     if (agent && !this.runtime.catalog.byId.has(agent)) return;
+    if (params.reporter_id != null) {
+      if (!pane.running || !pane.codexReporterId || params.reporter_id !== pane.codexReporterId || agent !== 'codex') return;
+      if (typeof params.agent_session_id !== 'string' || !SESSION_ID_RE.test(params.agent_session_id)) return;
+      if (typeof params.seq !== 'string' || !/^[0-9]{1,20}$/.test(params.seq)) return;
+      const seq = BigInt(params.seq);
+      if (pane.codexReportSeq != null && seq <= pane.codexReportSeq) return;
+      pane.codexReportSeq = seq;
+    }
     this._applyHerdrSessionRef(pane, params);
-    if (pane.agentReport || pane.identity.agentId) this._emitPane(pane);
+    if (pane.agentReport || pane.identity.agentId || codexSessionRef(pane)) this._emitPane(pane);
   }
 
   _programStatusAgentId(app) {
@@ -3343,7 +3259,7 @@ export class PaneManager extends EventEmitter {
     const agent = typeof params.agent === 'string' && params.agent ? params.agent.toLowerCase() : previous.agent || null;
     pane.agentSession = {
       agent,
-      path: sessionPath || previous.path || null,
+      path: sessionPath || (agent === 'codex' && sessionId && sessionId !== previous.id ? null : previous.path) || null,
       id: sessionId || previous.id || null,
       source: typeof params.source === 'string' ? params.source.slice(0, 60) : previous.source || 'herdr',
       updatedAt: Date.now(),

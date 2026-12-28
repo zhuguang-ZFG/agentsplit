@@ -1,4 +1,8 @@
 import test from 'node:test';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { attachCodexReporter } from '../src/agents/codex-session.js';
+import { HerdrChannel } from '../src/herdr-channel.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -57,6 +61,77 @@ function createManager(env = {}) {
   });
   return { manager, claude, codex };
 }
+
+test('Codex session switch replaces the restored ID and path even before process detection', () => {
+  const { manager, codex } = createManager();
+  const pane = manager._newPaneRecord({ id: 'p3', cwd: process.cwd(), requestedAdapterId: 'codex' });
+  manager.panes.set(pane.id, pane);
+  pane.running = true;
+  pane.codexReporterId = 'current';
+  pane.resumeSession = { agent: 'codex', id: 'old', path: 'old.jsonl' };
+  manager._prepareAgentSession(pane, codex);
+  const report = (id, seq, reporter = 'current') => manager._onHerdrAgentSession({
+    pane_id: pane.id, reporter_id: reporter, agent: 'codex', agent_session_id: id, seq,
+  });
+  try {
+    let meta;
+    manager.on('pane', (value) => { meta = value; });
+    report('new', '639000000000000001');
+    report('latest', '639000000000000002');
+    report('late', '639000000000000001');
+    report('other', '639000000000000003', 'previous');
+    assert.equal(meta.agentSession.id, 'latest');
+    assert.equal(meta.agentSession.path, null);
+    assert.equal(pane.resumeSession, null);
+    const [saved] = manager._persistedPaneEntries();
+    assert.equal(saved.resumeSession.id, 'latest');
+    assert.ok(manager._launchCommandFor(codex, pane.cwd, saved).includes('resume ' + manager._quoteArg('latest')));
+  } finally { manager.close(); }
+});
+
+test('continuous pane updates share a pending save and persist the newest Codex ID', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-persist-'));
+  const paneStateFile = path.join(root, 'panes.json');
+  const manager = new PaneManager({ runtime: { catalog: { byId: new Map(), index: [] } }, paneStateFile, processScan: false, herdrBridge: false });
+  try {
+    const pane = manager._newPaneRecord({ id: 'p3', cwd: root, requestedAdapterId: 'codex' });
+    manager.panes.set(pane.id, pane);
+    pane.resumeSession = { agent: 'codex', id: 'old' };
+    manager._schedulePersist();
+    const pending = manager.persistTimer;
+    pane.agentSession = { agent: 'codex', id: 'new' };
+    manager._schedulePersist();
+    assert.equal(manager.persistTimer, pending);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(JSON.parse(fs.readFileSync(paneStateFile, 'utf8')).panes[0].resumeSession.id, 'new');
+  } finally {
+    manager.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Windows Codex reporter forwards Herdr SessionStart arguments to the pane socket', { skip: process.platform !== 'win32' }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit codex '));
+  const channel = new HerdrChannel();
+  try {
+    await channel.start();
+    const pane = {};
+    const env = { ...process.env, CODEX_HOME: root, HERDR_SOCKET_PATH: channel.envSocketValue, HERDR_PANE_ID: 'p3' };
+    fs.writeFileSync(path.join(root, 'herdr-agent-state.ps1'), '');
+    attachCodexReporter(env, pane, root);
+    let report;
+    channel.onAgentSession = (params) => { report = params; };
+    await promisify(execFile)('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', env.HERDR_BIN_PATH,
+      'pane', 'report-agent-session', 'p3', '--source', 'herdr:codex', '--agent', 'codex', '--seq', '639000000000000002',
+      '--agent-session-id', 'new-session', '--session-start-source', 'resume'], { env, windowsHide: true, timeout: 10000 });
+    assert.equal(report?.reporter_id, pane.codexReporterId);
+    assert.equal(report?.agent_session_id, 'new-session');
+    assert.equal(report?.seq, '639000000000000002');
+  } finally {
+    channel.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('readCodexSessions filters by cwd, creation window and reads only session_meta', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-codex-sessions-'));
