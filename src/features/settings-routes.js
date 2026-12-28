@@ -317,7 +317,13 @@ export const routes = [
   {
     method: 'GET',
     path: '/api/settings',
-    handler: async (ctx) => ({ settings: await readSettings(requirePath(ctx, 'settingsFile')) }),
+    handler: async (ctx) => {
+      const settings = await readSettings(requirePath(ctx, 'settingsFile'));
+      if (ctx.authScope === 'read') {
+        return { settings: { ...settings, webhookUrl: '' }, webhookUrlRedacted: Boolean(settings.webhookUrl) };
+      }
+      return { settings };
+    },
   },
   { method: 'PUT', path: '/api/settings', handler: updateSettings },
   { method: 'PATCH', path: '/api/settings', handler: updateSettings },

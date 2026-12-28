@@ -64,11 +64,37 @@ function parseObject(text, file) {
 }
 
 function recordDir(configDir) {
-  return path.join(configDir, 'agent-mcp', 'injections');
+  return path.join(path.resolve(String(configDir)), 'agent-mcp', 'injections');
 }
 
 function recordFileFor(configDir, targetFile) {
   return path.join(recordDir(configDir), `${sha1(targetFile)}.json`);
+}
+
+function cleanRecordFile(recordFile, configDir = '') {
+  if (typeof recordFile !== 'string' || !recordFile.trim()) {
+    throw createProtocolError('INVALID_ARGUMENTS', '缺少 MCP 注入记录路径', 400);
+  }
+  const resolved = path.resolve(recordFile.trim());
+  if (!/^[0-9a-f]{40}\.json$/i.test(path.basename(resolved))) {
+    throw createProtocolError('INVALID_ARGUMENTS', 'MCP 注入记录路径不合法', 400);
+  }
+  if (configDir) {
+    const dir = recordDir(configDir);
+    const rel = path.relative(dir, resolved);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel.includes(path.sep)) {
+      throw createProtocolError('INVALID_ARGUMENTS', 'MCP 注入记录不在配置目录内', 400);
+    }
+    try {
+      const stat = fs.lstatSync(resolved);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        throw createProtocolError('INVALID_ARGUMENTS', 'MCP 注入记录不是普通文件', 400);
+      }
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+  }
+  return resolved;
 }
 
 function readRecord(file) {
@@ -108,6 +134,7 @@ export function applyMcpInjection({
   }
   const target = injectionTargetFor(agentId, { adapter, cwd: cwd || projectPath, env });
   if (!target) return { active: false, skipped: true, reason: 'target-unavailable', agentId };
+  target.file = path.resolve(target.file);
   const existing = readTextCapped(target.file);
   if (existing.tooLarge) {
     return { active: false, skipped: true, reason: 'config-too-large', agentId, file: target.file };
@@ -170,13 +197,21 @@ function restoreRecordFile(file, { force = false } = {}) {
     removeRecord(file);
     return { restored: [], conflicts: [] };
   }
-  const current = readTextCapped(record.file);
+  const targetFile = record.file;
+  if (
+    !path.isAbsolute(targetFile)
+    || /[\x00-\x1f\x7f]/.test(targetFile)
+    || path.basename(file) !== `${sha1(targetFile)}.json`
+  ) {
+    throw createProtocolError('INVALID_ARGUMENTS', 'MCP 注入记录目标不合法', 400);
+  }
+  const current = readTextCapped(targetFile);
   if (!force && record.writtenHash && current.exists && hashText(current.text) !== record.writtenHash) {
     return { restored: [], conflicts: [{ file: record.file, reason: 'config-changed' }] };
   }
   try {
-    if (record.originalExists) writeFileAtomicSync(record.file, String(record.originalText ?? ''), { encoding: 'utf8' });
-    else fs.rmSync(record.file, { force: true });
+    if (record.originalExists) writeFileAtomicSync(targetFile, String(record.originalText ?? ''), { encoding: 'utf8' });
+    else fs.rmSync(targetFile, { force: true });
   } catch (err) {
     throw createProtocolError('MCP_INJECTION_RESTORE_FAILED', `还原 ${record.file} 失败：${err?.message || err}`, 500);
   }
@@ -190,12 +225,12 @@ function restoreRecordFile(file, { force = false } = {}) {
  * When multiple panes share the same target, only the last release restores.
  */
 export function restoreMcpInjection({ recordFile, configDir, force = false } = {}) {
-  let file = recordFile;
-  if (!file && configDir) {
+  if (!recordFile && configDir) {
     // Explicit restore-all from the API/UI overrides per-pane ownership.
     return restoreStaleInjections({ configDir, force, ignoreRefs: true });
   }
-  if (!file) return { restored: [], conflicts: [] };
+  if (!recordFile) return { restored: [], conflicts: [] };
+  const file = cleanRecordFile(recordFile, configDir);
   if (!force) {
     const count = activeInjectionRefs.get(file) || 0;
     if (count > 1) {

@@ -94,8 +94,16 @@ export function parseUnifiedDiff(diffText) {
       // the new file lacks one.
       if (hunk && hunk.lines.length) {
         const previous = hunk.lines[hunk.lines.length - 1];
-        if (previous.type === '+') hunk.newNoNewline = true;
-        else hunk.oldNoNewline = true;
+        if (previous.type === '+') {
+          hunk.newNoNewline = true;
+        } else if (previous.type === ' ') {
+          // A trailing context line exists on both sides, so the marker
+          // applies to both the old and new file.
+          hunk.oldNoNewline = true;
+          hunk.newNoNewline = true;
+        } else {
+          hunk.oldNoNewline = true;
+        }
       }
       continue;
     }

@@ -12,6 +12,7 @@ import { assertWritableRemoteProjectPath, isProtectedRemotePath } from './capabi
 import { assertRemoteExecutable, cleanCwd, describeRemoteWorkspace } from './remote-command.js';
 import { classifyRemoteFailure, runRemote, runRemoteBinary, shellQuote } from './remote-ssh.js';
 import {
+  acquireRemoteDestinationLock,
   acquireRemoteSlot,
   beginRemoteActivity,
   finishRemoteActivity,
@@ -23,6 +24,7 @@ const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
 const MAX_INCREMENTAL_FILES = 4000;
 const MAX_INCREMENTAL_CHANGED = 300;
 const MAX_INCREMENTAL_DELETED = 500;
+const MANIFEST_STABILITY_MS = 5000;
 const MAX_REMOTE_SYNC_SCRIPT_CHARS = 20000;
 const MAX_FETCH_FILES = 20000;
 const MAX_FETCH_EXTRACTED_BYTES = 256 * 1024 * 1024;
@@ -130,11 +132,29 @@ function safeRelativeSyncPath(file) {
   return normalized.replace(/^\.\//, '');
 }
 
+function hashManifestFile(file) {
+  const hash = crypto.createHash('sha256');
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  const fd = fs.openSync(file, 'r');
+  try {
+    for (;;) {
+      const bytes = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (!bytes) break;
+      hash.update(buffer.subarray(0, bytes));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
 function collectManifest(localPath, previousEntry = null) {
   const files = {};
   const stats = {};
   const previousFiles = previousEntry?.manifest && typeof previousEntry.manifest === 'object' ? previousEntry.manifest : null;
   const previousStats = previousEntry?.stats && typeof previousEntry.stats === 'object' ? previousEntry.stats : null;
+  const savedAt = Number(previousEntry?.updatedAt);
+  const reuseStable = Number.isFinite(savedAt) && savedAt > 0 && Date.now() - savedAt > MANIFEST_STABILITY_MS;
   let count = 0;
   const stack = [''];
   try {
@@ -160,18 +180,19 @@ function collectManifest(localPath, previousEntry = null) {
         const full = path.join(localPath, rel);
         const stat = fs.lstatSync(full);
         const mode = (stat.mode & 0o777).toString(8);
-        const statKey = `${mode}:${stat.size}:${Math.trunc(stat.mtimeMs)}`;
+        const statKey = `${mode}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`;
         stats[rel] = statKey;
-        if (previousStats?.[rel] === statKey && typeof previousFiles?.[rel] === 'string') {
-          // Unchanged file identity: reuse the previous hash instead of
-          // re-reading and hashing every file in the worktree.
+        const sameStat = previousStats?.[rel] === statKey && typeof previousFiles?.[rel] === 'string';
+        if (sameStat && reuseStable) {
+          // File timestamps can lag briefly on some filesystems (and are
+          // truncated by millisecond math), so only trust stat identity once
+          // the previous snapshot is older than the stability window.
           files[rel] = previousFiles[rel];
           continue;
         }
-        const hash = stat.size <= 2 * 1024 * 1024
-          ? crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')
-          : `stat:${stat.size}:${Math.trunc(stat.mtimeMs)}`;
-        files[rel] = `${mode}:${hash}`;
+        // A matching stat identity is only trusted after the stability window;
+        // inside it (or on any stat change) hash the actual content.
+        files[rel] = `${mode}:${hashManifestFile(full)}`;
       }
     }
     return { files, stats };
@@ -377,17 +398,20 @@ function cleanLocalOutputPath(value) {
 /** Sync a local project snapshot into a remote workspace directory via tar over SSH/Docker stdin. */
 export async function syncRemoteWorkspace({
   configDir, env, workspace, localPath, remotePath, source = 'auto', incremental = true,
-  queueTimeoutMs = 30000, signal,
+  queueTimeoutMs = 30000, signal, destinationLocked = false,
 }) {
   assertRemoteExecutable(workspace);
   const resolvedLocal = cleanLocalProjectPath(localPath);
   const fallbackRemote = workspace.remoteProjectPath || '';
   const resolvedRemote = cleanRemoteProjectPath(remotePath, { fallback: fallbackRemote });
   const archiveSource = cleanSyncSource(source);
-  const lease = await acquireRemoteSlot(workspace.id, workspace.maxConcurrent || 1, { queueTimeoutMs, signal });
-  const activity = beginRemoteActivity(workspace.id, { kind: 'sync', role: workspace.role });
+  const releaseDestination = destinationLocked ? null : await acquireRemoteDestinationLock(workspace, resolvedRemote);
+  let lease = null;
+  let activity = null;
   const started = Date.now();
   try {
+    lease = await acquireRemoteSlot(workspace.id, workspace.maxConcurrent || 1, { queueTimeoutMs, signal });
+    activity = beginRemoteActivity(workspace.id, { kind: 'sync', role: workspace.role });
     const git = await gitInfo(resolvedLocal);
     const wantsWorktree = archiveSource === 'worktree' || (archiveSource !== 'auto' && archiveSource !== 'git');
     if (archiveSource === 'git' && !git.isRepo) {
@@ -572,10 +596,11 @@ export async function syncRemoteWorkspace({
     }
     return base;
   } catch (error) {
-    finishRemoteActivity(workspace.id, activity.id, { ok: false, exitCode: null, error: error?.message || String(error) });
+    if (activity) finishRemoteActivity(workspace.id, activity.id, { ok: false, exitCode: null, error: error?.message || String(error) });
     throw error;
   } finally {
-    lease.release();
+    lease?.release();
+    releaseDestination?.();
   }
 }
 

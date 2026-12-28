@@ -4,28 +4,11 @@ import { listRemoteWorkspaces } from './remote-workspaces.js';
 import { selectRemoteWorkspace } from './remote-workspace-select.js';
 import { probeRemoteWorkspace } from './remote-probe.js';
 import { cleanCommand, cleanCwd, cleanTimeout, cleanQueueTimeout, describeRemoteWorkspace, prepareRemoteExecution, MAX_BACKGROUND_TIMEOUT_MS } from './remote-command.js';
+import { acquireRemoteDestinationLock } from './remote-node-runtime.js';
 import { startRemoteJob, getRemoteJob, getRemoteJobLog, cancelRemoteJob, listRemoteJobs } from './remote-jobs.js';
-import { syncRemoteWorkspace, cleanSyncSource } from './remote-sync.js';
+import { syncRemoteWorkspace, cleanSyncSource, cleanRemoteProjectPath } from './remote-sync.js';
 
 export const REMOTE_WORKER_PROTOCOL = 'agentsplit-remote-worker/v1';
-
-const destinationLocks = new Map();
-
-async function acquireDestinationLock(key) {
-  const previous = destinationLocks.get(key) || Promise.resolve();
-  let releaseGate;
-  const gate = new Promise((resolve) => { releaseGate = resolve; });
-  const tail = previous.then(() => gate);
-  destinationLocks.set(key, tail);
-  await previous;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    releaseGate();
-    if (destinationLocks.get(key) === tail) destinationLocks.delete(key);
-  };
-}
 
 async function loadAndSelect(configDir, selector, env) {
   if (!configDir) throw createProtocolError('INVALID_ARGUMENTS', '未配置数据目录');
@@ -65,22 +48,17 @@ export async function remoteWorkerRun({ configDir, env, localPath, remotePath, s
   let sync = null;
   let cwd = requestedCwd;
   let releaseDestination = null;
+  let destinationPath = '';
   if (localPath) {
-    const destinationPath = remotePath || workspace.remoteProjectPath || '';
-    const destinationKey = [
-      workspace.remote?.kind || '',
-      workspace.remote?.host || workspace.remote?.container || '',
-      workspace.remote?.user || '',
-      destinationPath,
-    ].join('\u0000');
-    releaseDestination = await acquireDestinationLock(destinationKey);
+    destinationPath = cleanRemoteProjectPath(remotePath, { fallback: workspace.remoteProjectPath || '' });
+    releaseDestination = await acquireRemoteDestinationLock(workspace, destinationPath);
   }
   let handedOff = false;
   try {
     if (localPath) {
       sync = await syncRemoteWorkspace({
-        configDir, env, workspace, localPath, remotePath, source: cleanSyncSource(source),
-        incremental: incremental !== false, queueTimeoutMs,
+        configDir, env, workspace, localPath, remotePath: destinationPath, source: cleanSyncSource(source),
+        incremental: incremental !== false, queueTimeoutMs, destinationLocked: true,
       });
       if (!sync.ok) return { ok: false, protocol: REMOTE_WORKER_PROTOCOL, phase: 'sync', sync };
       if (!cwd) cwd = sync.remotePath;

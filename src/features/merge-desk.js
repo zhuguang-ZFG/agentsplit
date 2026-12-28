@@ -3,8 +3,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { resolveCommandInvocation, runCommandCapture } from '../command-launch.js';
-import { writeFileAtomic } from '../file-store.js';
-import { openVerifiedRegularFile } from '../project-files.js';
+import { serializeFileMutation, writeFileAtomic } from '../file-store.js';
+import { isRealPathInside, openVerifiedRegularFile } from '../project-files.js';
 import { createProtocolError } from '../protocol.js';
 import { runVerification, suggestVerifyCommands } from '../capabilities/verify.js';
 
@@ -102,6 +102,14 @@ async function listConflictFiles(root, env) {
   return { files: all.slice(0, MAX_CONFLICTS), total: all.length };
 }
 
+async function isConflictFile(root, file, env) {
+  const result = await gitText(root, ['diff', '--name-only', '--diff-filter=U', '-z', '--', file], {
+    env: { ...(env || {}), GIT_LITERAL_PATHSPECS: '1' },
+  });
+  if (!result.ok) throw createProtocolError('GIT_FAILED', `无法校验冲突状态：${result.stderr || result.error?.message || ''}`, 502);
+  return result.stdout.split('\0').includes(file);
+}
+
 function decodeStageBuffer(buffer, truncated) {
   if (buffer.includes(0)) return { exists: true, content: '', binary: true, truncated: false };
   let bytes = buffer;
@@ -194,6 +202,59 @@ async function hashHandle(handle) {
   return { hash: hash.digest('hex'), binary };
 }
 
+async function resolveSafeWorkingTarget(rootReal, file, { createParents = false } = {}) {
+  const segments = file.split('/');
+  const name = segments.pop();
+  let current = rootReal;
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    const next = path.join(current, segment);
+    let stat = null;
+    try {
+      stat = await fs.lstat(next);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    if (!stat) {
+      if (!createParents) {
+        current = path.join(current, segment, ...segments.slice(index + 1));
+        return { target: path.join(current, name), parent: current };
+      }
+      try {
+        await fs.mkdir(next);
+      } catch (err) {
+        if (err?.code !== 'EEXIST') throw err;
+      }
+      stat = await fs.lstat(next);
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw createProtocolError('INVALID_ARGUMENTS', `冲突文件路径包含符号链接或非目录：${file}`, 400);
+    }
+    const real = await fs.realpath(next);
+    if (!isRealPathInside(rootReal, real)) {
+      throw createProtocolError('INVALID_ARGUMENTS', `冲突文件路径越出仓库：${file}`, 400);
+    }
+    current = real;
+  }
+  const target = path.join(current, name);
+  let stat = null;
+  try {
+    stat = await fs.lstat(target);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  if (stat) {
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw createProtocolError('INVALID_ARGUMENTS', `冲突文件不是普通文件：${file}`, 400);
+    }
+    const real = await fs.realpath(target);
+    if (!isRealPathInside(rootReal, real)) {
+      throw createProtocolError('INVALID_ARGUMENTS', `冲突文件路径越出仓库：${file}`, 400);
+    }
+  }
+  return { target, parent: current };
+}
+
 async function readWorking(root, file, rootReal = '') {
   const abs = path.join(root, file);
   let opened;
@@ -260,28 +321,35 @@ export const routes = [
       const { root } = await resolveWorktree(body.path, defaultCwd);
       const rootReal = await fs.realpath(root).catch(() => root);
       const file = cleanRelativeFile(body.file);
-      const conflicts = await listConflictFiles(root, env);
-      if (!conflicts.files.includes(file)) throw createProtocolError('NOT_CONFLICTED', `文件当前没有未解决冲突：${file}`, 409);
-      const abs = path.join(root, file);
-      const current = await readWorking(root, file, rootReal);
-      if (typeof body.expectedHash === 'string' && body.expectedHash !== current.hash) {
-        throw createProtocolError('FILE_CHANGED', '冲突文件已被其他窗口修改，请刷新后重试', 409);
+      if (!(await isConflictFile(root, file, env))) {
+        throw createProtocolError('NOT_CONFLICTED', `文件当前没有未解决冲突：${file}`, 409);
       }
-      if (body.delete === true) {
-        let removed = await gitText(root, ['rm', '-f', '--', file], { env });
-        if (!removed.ok) removed = await gitText(root, ['rm', '-f', '--cached', '--ignore-unmatch', '--', file], { env });
-        if (!removed.ok) {
-          throw createProtocolError('GIT_FAILED', `移除冲突文件失败：${removed.stderr || removed.error?.message || ''}`, 502);
+      if (typeof body.expectedHash !== 'string') {
+        throw createProtocolError('INVALID_ARGUMENTS', '缺少 expectedHash，请刷新冲突文件后重试', 400);
+      }
+      const lockTarget = (await resolveSafeWorkingTarget(rootReal, file)).target;
+      await serializeFileMutation(lockTarget, async () => {
+        const current = await readWorking(root, file, rootReal);
+        if (body.expectedHash !== current.hash) {
+          throw createProtocolError('FILE_CHANGED', '冲突文件已被其他窗口修改，请刷新后重试', 409);
         }
-        try { await fs.rm(abs, { force: true }); } catch { /* already removed */ }
-      } else {
-        if (typeof body.content !== 'string') throw createProtocolError('INVALID_ARGUMENTS', '请提供解决后的文件内容', 400);
-        if (Buffer.byteLength(body.content, 'utf8') > 2 * 1024 * 1024) throw createProtocolError('INVALID_ARGUMENTS', '解决结果超过 2 MB 上限', 400);
-        await fs.mkdir(path.dirname(abs), { recursive: true });
-        await writeFileAtomic(abs, body.content, { encoding: 'utf8' });
-        const staged = await gitText(root, ['add', '--', file], { env });
-        if (!staged.ok) throw createProtocolError('GIT_FAILED', `暂存解决结果失败：${staged.stderr || staged.error?.message || ''}`, 502);
-      }
+        if (body.delete === true) {
+          const { target } = await resolveSafeWorkingTarget(rootReal, file);
+          let removed = await gitText(root, ['rm', '-f', '--', file], { env });
+          if (!removed.ok) removed = await gitText(root, ['rm', '-f', '--cached', '--ignore-unmatch', '--', file], { env });
+          if (!removed.ok) {
+            throw createProtocolError('GIT_FAILED', `移除冲突文件失败：${removed.stderr || removed.error?.message || ''}`, 502);
+          }
+          try { await fs.rm(target, { force: true }); } catch { /* already removed */ }
+        } else {
+          if (typeof body.content !== 'string') throw createProtocolError('INVALID_ARGUMENTS', '请提供解决后的文件内容', 400);
+          if (Buffer.byteLength(body.content, 'utf8') > 2 * 1024 * 1024) throw createProtocolError('INVALID_ARGUMENTS', '解决结果超过 2 MB 上限', 400);
+          const { target } = await resolveSafeWorkingTarget(rootReal, file, { createParents: true });
+          await writeFileAtomic(target, body.content, { encoding: 'utf8' });
+          const staged = await gitText(root, ['add', '--', file], { env });
+          if (!staged.ok) throw createProtocolError('GIT_FAILED', `暂存解决结果失败：${staged.stderr || staged.error?.message || ''}`, 502);
+        }
+      });
       const remaining = await listConflictFiles(root, env);
       return {
         ok: true, file, remaining: remaining.files, conflictCount: remaining.total,

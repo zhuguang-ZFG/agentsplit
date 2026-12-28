@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { normalizeNotificationPayload } from './notification.js';
 import { resolveProjectScript } from './project-scripts.js';
-import { assertSafeVerifyCommand } from './capabilities/verify.js';
+import { assertSafeVerifyCommand, findUnsafeShellCommand } from './capabilities/verify.js';
 import { budgetExceededMessage, budgetIndeterminateMessage } from './project-budgets.js';
 import {
   ACTION_TYPES,
@@ -260,6 +260,10 @@ export async function createAutomationService(options = {}) {
       if (pattern.test(value)) {
         throw automationError(403, `${label} 包含不允许的破坏性操作`, 'AUTOMATION_COMMAND_FORBIDDEN', { command: value.slice(0, 200) });
       }
+    }
+    const unsafe = findUnsafeShellCommand(value, { allowMultiline: true });
+    if (unsafe) {
+      throw automationError(403, `${label} 包含不允许的破坏性操作：${unsafe}`, 'AUTOMATION_COMMAND_FORBIDDEN', { command: value.slice(0, 200) });
     }
   }
 

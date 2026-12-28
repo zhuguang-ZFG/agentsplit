@@ -3,6 +3,7 @@ import { createProtocolError } from '../protocol.js';
 const RISKS = new Set(['low', 'medium', 'high']);
 const REVIEWS = new Set(['none', 'independent']);
 const ISOLATIONS = new Set(['shared', 'worktree']);
+export const MAX_STEP_DEPS = 30;
 
 function singleLine(text, max = 5200) {
   return String(text || '').replace(/[\s\u00a0]+/g, ' ').trim().slice(0, max);
@@ -40,7 +41,7 @@ export function normalizeStep(input, index) {
     title,
     spec: spec || title,
     prompt,
-    deps: [...new Set(stringList(input.deps, 30, 60))],
+    deps: [...new Set(stringList(input.deps, MAX_STEP_DEPS, 60))],
     scope: {
       paths: stringList(input.scope?.paths, 50, 300),
       forbidden: stringList(input.scope?.forbidden, 50, 300),

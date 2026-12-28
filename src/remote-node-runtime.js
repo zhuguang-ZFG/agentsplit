@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import { createProtocolError } from './protocol.js';
 
 const MAX_CONCURRENT_LIMIT = 16;
@@ -6,6 +7,42 @@ const DEFAULT_MAX_CONCURRENT = 1;
 export const REMOTE_HEALTH_TTL_MS = 60000;
 const MAX_RECENT = 20;
 const states = new Map();
+const destinationLocks = new Map();
+
+export function remoteDestinationKey(workspace, remotePath) {
+  const remote = workspace?.remote || {};
+  const rawPath = String(remotePath || '').trim();
+  const normalizedPath = rawPath.startsWith('/')
+    ? (path.posix.normalize(rawPath).replace(/\/+$/, '') || '/')
+    : rawPath;
+  return [
+    remote.kind || '',
+    remote.host || '',
+    remote.container || '',
+    remote.port != null ? String(remote.port) : '',
+    remote.user || '',
+    remote.identityFile || '',
+    normalizedPath,
+  ].join('\u0000');
+}
+
+/** Serialize mutations to one remote checkout across sync, worker jobs and verification. */
+export async function acquireRemoteDestinationLock(workspace, remotePath) {
+  const key = remoteDestinationKey(workspace, remotePath);
+  const previous = destinationLocks.get(key) || Promise.resolve();
+  let releaseGate;
+  const gate = new Promise((resolve) => { releaseGate = resolve; });
+  const tail = previous.then(() => gate);
+  destinationLocks.set(key, tail);
+  await previous;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    releaseGate();
+    if (destinationLocks.get(key) === tail) destinationLocks.delete(key);
+  };
+}
 
 function normalizeLimit(value) {
   const parsed = Number(value);

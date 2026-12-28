@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createProtocolError } from '../protocol.js';
-import { writeFileAtomic } from '../file-store.js';
+import { serializeFileMutation, writeFileAtomic } from '../file-store.js';
 
 // Personal Markdown knowledge base under <configDir>/knowledge (or
 // AGENTSPLIT_KNOWLEDGE_DIR). Agent-facing search/read helpers are read-only;
@@ -584,16 +584,19 @@ export async function updateKnowledgeDocument({ configDir, env = process.env, kn
   } catch {
     throw createProtocolError('NOT_FOUND', '知识文档不存在', 404);
   }
-  const { target, stat } = await resolveExistingWriteTarget(rootReal, cleaned, { create: false });
-  if (!stat) throw createProtocolError('NOT_FOUND', '知识文档不存在', 404);
-  if (stat.size > MAX_FILE_BYTES) throw createProtocolError('INVALID_ARGUMENTS', `知识文档超过 ${Math.round(MAX_FILE_BYTES / 1024)}KB，未读取`);
-  const raw = await fs.readFile(target);
-  const currentHash = crypto.createHash('sha256').update(raw).digest('hex');
-  if (currentHash !== hash.toLowerCase()) {
-    throw createProtocolError('KNOWLEDGE_CONFLICT', '知识文档已被其他窗口修改，请刷新后重试', 409);
-  }
-  await writeFileAtomic(target, text, { mode: 0o600 });
-  return readKnowledgeDocument({ configDir, env, knowledgeDir: rootReal, relPath: cleaned });
+  const lockTarget = path.join(rootReal, ...cleaned.split('/'));
+  return serializeFileMutation(lockTarget, async () => {
+    const { target, stat } = await resolveExistingWriteTarget(rootReal, cleaned, { create: false });
+    if (!stat) throw createProtocolError('NOT_FOUND', '知识文档不存在', 404);
+    if (stat.size > MAX_FILE_BYTES) throw createProtocolError('INVALID_ARGUMENTS', `知识文档超过 ${Math.round(MAX_FILE_BYTES / 1024)}KB，未读取`);
+    const raw = await fs.readFile(target);
+    const currentHash = crypto.createHash('sha256').update(raw).digest('hex');
+    if (currentHash !== hash.toLowerCase()) {
+      throw createProtocolError('KNOWLEDGE_CONFLICT', '知识文档已被其他窗口修改，请刷新后重试', 409);
+    }
+    await writeFileAtomic(target, text, { mode: 0o600 });
+    return readKnowledgeDocument({ configDir, env, knowledgeDir: rootReal, relPath: cleaned });
+  });
 }
 
 export async function deleteKnowledgeDocument({ configDir, env = process.env, knowledgeDir, relPath } = {}) {

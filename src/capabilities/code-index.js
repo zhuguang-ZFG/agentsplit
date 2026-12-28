@@ -244,7 +244,9 @@ export function buildCodeIndex(rootInput, { force = false } = {}) {
   const files = new Map();
   const reverse = new Map();
   let totalBytes = 0;
+  let truncated = false;
   const walked = walkSources(root);
+  truncated = walked.truncated;
   const probe = { knownFiles: new Set(walked.files), results: new Map() };
   for (const rel of walked.files) {
     const filePath = path.join(root, rel);
@@ -255,8 +257,15 @@ export function buildCodeIndex(rootInput, { force = false } = {}) {
       const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
       fd = fs.openSync(filePath, flags);
       stat = fs.fstatSync(fd);
-      if (!stat.isFile() || stat.size > MAX_FILE_BYTES) continue;
-      if (totalBytes + stat.size > 32 * 1024 * 1024) break;
+      if (!stat.isFile()) continue;
+      if (stat.size > MAX_FILE_BYTES) {
+        truncated = true;
+        continue;
+      }
+      if (totalBytes + stat.size > 32 * 1024 * 1024) {
+        truncated = true;
+        break;
+      }
       const buffer = Buffer.alloc(stat.size);
       let offset = 0;
       while (offset < stat.size) {
@@ -266,6 +275,7 @@ export function buildCodeIndex(rootInput, { force = false } = {}) {
       }
       text = buffer.subarray(0, offset).toString('utf8');
     } catch {
+      truncated = true;
       continue;
     } finally {
       if (fd !== null) {
@@ -290,7 +300,7 @@ export function buildCodeIndex(rootInput, { force = false } = {}) {
     files,
     reverse,
     totalBytes,
-    truncated: walked.truncated,
+    truncated,
     examinedEntries: walked.examined,
   };
   if (index.totalBytes <= MAX_CACHE_BYTES) {

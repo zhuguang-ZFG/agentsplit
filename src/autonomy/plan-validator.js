@@ -1,5 +1,5 @@
 import { assertSafeVerifyCommand } from '../capabilities/verify.js';
-import { topologicalOrder } from './plan-schema.js';
+import { MAX_STEP_DEPS, topologicalOrder } from './plan-schema.js';
 
 function normalizeRelPath(value) {
   const text = String(value || '').replace(/\\/g, '/').trim();
@@ -22,6 +22,9 @@ export function validatePlan(plan, options = {}) {
 
   const ids = new Set(steps.map((step) => step.id));
   for (const step of steps) {
+    if (step.deps.length > MAX_STEP_DEPS) {
+      errors.push({ code: 'DEPENDENCY_LIMIT', stepId: step.id, message: `步骤「${step.title}」依赖数量 ${step.deps.length} 超过上限 ${MAX_STEP_DEPS}` });
+    }
     for (const dep of step.deps) {
       if (!ids.has(dep)) errors.push({ code: 'MISSING_DEP', stepId: step.id, message: `步骤 ${step.id} 依赖不存在的步骤 ${dep}` });
       if (dep === step.id) errors.push({ code: 'SELF_DEP', stepId: step.id, message: `步骤 ${step.id} 不能依赖自身` });
@@ -69,18 +72,27 @@ export function validatePlan(plan, options = {}) {
         errors.push({ code: 'UNSAFE_COMMAND', stepId: step.id, message: `验收命令不安全：${err.message}` });
       }
     }
-    if (!step.scope.paths.length) warnings.push(`步骤「${step.title}」未限制修改范围（scope.paths 为空），默认整个工程`);
     const cleanPaths = [];
-    for (const rawPath of step.scope.paths) {
-      const p = normalizeRelPath(rawPath);
-      if (p === null) {
-        errors.push({ code: 'INVALID_PATH', stepId: step.id, message: `路径必须为工程内相对路径：${rawPath}` });
-        continue;
-      }
-      cleanPaths.push(p);
+    if (!step.scope.paths.length) {
+      warnings.push(`步骤「${step.title}」未限制修改范围（scope.paths 为空），默认整个工程`);
+      cleanPaths.push('.');
       for (const forbidden of forbiddenPaths) {
-        if (pathsOverlap(p, forbidden)) {
-          errors.push({ code: 'FORBIDDEN_PATH', stepId: step.id, message: `路径 ${p} 命中目标禁止修改的范围 ${forbidden}` });
+        if (pathsOverlap('.', forbidden)) {
+          errors.push({ code: 'FORBIDDEN_PATH', stepId: step.id, message: `步骤「${step.title}」默认整个工程，命中禁止修改的范围 ${forbidden}` });
+        }
+      }
+    } else {
+      for (const rawPath of step.scope.paths) {
+        const p = normalizeRelPath(rawPath);
+        if (p === null) {
+          errors.push({ code: 'INVALID_PATH', stepId: step.id, message: `路径必须为工程内相对路径：${rawPath}` });
+          continue;
+        }
+        cleanPaths.push(p);
+        for (const forbidden of forbiddenPaths) {
+          if (pathsOverlap(p, forbidden)) {
+            errors.push({ code: 'FORBIDDEN_PATH', stepId: step.id, message: `路径 ${p} 命中目标禁止修改的范围 ${forbidden}` });
+          }
         }
       }
     }
@@ -119,13 +131,28 @@ export function validatePlan(plan, options = {}) {
   }
 
   if (extraDeps.length) {
+    const additionsByStep = new Map();
+    for (const item of extraDeps) {
+      const list = additionsByStep.get(item.stepId) || [];
+      list.push(item.dep);
+      additionsByStep.set(item.stepId, list);
+    }
     adjusted = {
       ...plan,
       steps: steps.map((step) => {
-        const additions = extraDeps.filter((item) => item.stepId === step.id).map((item) => item.dep);
-        return additions.length ? { ...step, deps: [...new Set([...step.deps, ...additions])] } : step;
+        const additions = additionsByStep.get(step.id);
+        return additions?.length ? { ...step, deps: [...new Set([...step.deps, ...additions])] } : step;
       }),
     };
+    for (const step of adjusted.steps) {
+      if (step.deps.length > MAX_STEP_DEPS) {
+        errors.push({
+          code: 'DEPENDENCY_LIMIT',
+          stepId: step.id,
+          message: `自动串行化后步骤「${step.title}」依赖数量 ${step.deps.length} 超过上限 ${MAX_STEP_DEPS}`,
+        });
+      }
+    }
     warnings.push(`已自动串行化 ${extraDeps.length} 组修改范围重叠的并行步骤`);
   }
 

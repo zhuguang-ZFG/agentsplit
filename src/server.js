@@ -982,10 +982,10 @@ export async function startServer(options = {}) {
         }
         // Route tables match and decode params from the raw (still encoded)
         // path exactly once; legacy handlers use the already-decoded pathname.
-        if (await extendedRouteTable.handle({ pathname: rawPathname, decodedPathname: pathname, method, url, req, res, env, manager, configDir: runtime.configDir, defaultCwd: manager.defaultCwd, readJsonBody, sendJson, getOrchestrator })) return;
+        if (await extendedRouteTable.handle({ pathname: rawPathname, decodedPathname: pathname, method, url, req, res, env, manager, configDir: runtime.configDir, defaultCwd: manager.defaultCwd, readJsonBody, sendJson, getOrchestrator, authScope: scope })) return;
         if (await featureRouteTable.handle({
           pathname: rawPathname, decodedPathname: pathname, method, url, req, res, env, manager, configDir: runtime.configDir,
-          defaultCwd: manager.defaultCwd, readJsonBody, sendJson, getOrchestrator,
+          defaultCwd: manager.defaultCwd, readJsonBody, sendJson, getOrchestrator, authScope: scope,
           run: options.gitRun || options.githubRun,
           githubRun: options.githubRun, caches: githubCaches,
           runtime, settingsFile, snippetsFile, templateFile, logRing, version: VERSION,
