@@ -27,6 +27,7 @@ export function start({
   let initialTimer = null;
   let intervalTimer = null;
 
+  let offset = 0;
   const projects = () => {
     const values = [defaultCwd, manager?.defaultCwd];
     for (const pane of manager?.listPanes?.() || []) {
@@ -41,7 +42,11 @@ export function start({
       seen.add(key);
       list.push(value);
     }
-    return list.slice(0, 6);
+    if (list.length <= 6) return list;
+    offset %= list.length;
+    const batch = list.concat(list).slice(offset, offset + 6);
+    offset = (offset + 6) % list.length;
+    return batch;
   };
 
   const tick = async () => {

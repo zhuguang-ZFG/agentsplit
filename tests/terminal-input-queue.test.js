@@ -56,18 +56,18 @@ test('TerminalInputQueue retains unsent chunks after a failed send', () => {
   assert.deepEqual(retried, ['def', 'g']);
 });
 
-test('TerminalInputQueue trims oldest input beyond the bound and reports dropped chars', () => {
+test('TerminalInputQueue rejects the entire unsent batch beyond the bound and reports dropped chars', () => {
   const queue = new TerminalInputQueue({ maxChars: 5 });
   const first = queue.enqueue('p1', 'abc');
   assert.equal(first.dropped, 0);
   const second = queue.enqueue('p1', 'defgh');
-  assert.equal(second.dropped, 3);
-  assert.equal(queue.pending('p1'), 5);
+  assert.equal(second.dropped, 8);
+  assert.equal(queue.pending('p1'), 0);
   let out = '';
   queue.drain('p1', (chunk) => {
     out += chunk;
     return true;
   });
-  assert.equal(out, 'defgh');
+  assert.equal(out, '');
   assert.equal(queue.chars, 0);
 });

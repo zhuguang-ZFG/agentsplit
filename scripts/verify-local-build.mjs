@@ -11,7 +11,7 @@ assert.equal(metadata.buildCommit, commit);
 assert.ok(Number.isFinite(Date.parse(metadata.builtAt)));
 assert.equal(metadata.version, JSON.parse(git('show', 'HEAD:package.json')).version);
 const files = git('ls-files', '-z', '--', 'bin', 'electron', 'src', 'public', 'manifests').split('\0')
-  .filter((file) => /\.(js|mjs|cjs|html|css|json)$/.test(file));
+  .filter((file) => /\.(js|mjs|cjs|html|css|json|ps1|toml)$/.test(file));
 for (const file of files) {
   const packed = extractFile(archive, path.normalize(file)).toString().replaceAll('\r\n', '\n');
   const source = git('show', commit + ':' + file).replaceAll('\r\n', '\n');

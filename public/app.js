@@ -1037,13 +1037,21 @@ function syncCodexSessionChange(prev, meta) {
 
 function persistProjectWorkspaceNow(projectPath = state.projectPath, { allowEmpty = false } = {}) {
   if (!state.ready || !projectPath) return Promise.resolve(null);
-  if (restoringProjectWorkspaces.has(normalizeProjectKey(projectPath))) return Promise.resolve(null);
+  const key = normalizeProjectKey(projectPath);
+  if (restoringProjectWorkspaces.has(key) || pendingRestore(key)) return Promise.resolve(null);
   const payload = projectWorkspacePayload(projectPath);
   // Switching to a project whose panes are not running must not overwrite a
   // saved snapshot with an empty layout before the user can restore it.
   // Explicitly closing the last pane does clear the snapshot (allowEmpty).
   if (!payload.panes.length && !allowEmpty) return Promise.resolve(null);
-  const request = () => apiFetch('/api/project/workspace', { method: 'PUT', body: payload }).catch(() => null);
+  const request = () => {
+    if (restoringProjectWorkspaces.has(key) || pendingRestore(key)) return null;
+    return apiFetch('/api/project/workspace', { method: 'PUT', body: payload }).catch((error) => {
+      showToast({ tone: 'warning', title: '工程快照保存失败', text: error.message, actionLabel: '重试',
+        onAction: () => persistProjectWorkspaceNow(projectPath, { allowEmpty }) });
+      return null;
+    });
+  };
   // Keep PUTs in call order so an earlier snapshot cannot land after a newer one.
   const result = workspaceSyncQueue.then(request, request);
   workspaceSyncQueue = result.then(() => undefined, () => undefined);
@@ -1127,7 +1135,7 @@ async function hydrateProjectWorkspace(target) {
   if (normalizeProjectKey(state.projectPath) !== wantedKey) return workspace;
   const savedPanes = Array.isArray(workspace.panes) ? workspace.panes : [];
   const livePanes = activePanes();
-  if (savedPanes.length && livePanes.length === 0) {
+  if (savedPanes.length && (livePanes.length === 0 || pendingRestore(wantedKey))) {
     showToast({
       tone: 'info',
       title: '发现已保存的工程窗格',
@@ -1193,25 +1201,60 @@ async function closeWorkspacePane(paneId) {
   if (state.panes.has(paneId)) removePaneLocally(paneId);
 }
 
+// Store only the descriptor-to-live mapping. The full snapshot stays on the server.
+function pendingRestore(key, value) {
+  const storageKey = 'agentsplit.pendingRestore.' + key;
+  const cache = state.pendingRestores ??= new Map();
+  if (value !== undefined) {
+    if (value) cache.set(key, value);
+    else cache.delete(key);
+    try {
+      if (value) localStorage.setItem(storageKey, JSON.stringify(value));
+      else localStorage.removeItem(storageKey);
+    } catch { /* in-memory protection still applies */ }
+  }
+  if (cache.has(key)) return cache.get(key);
+  try { return JSON.parse(localStorage.getItem(storageKey)); } catch { return null; }
+}
+
 async function restoreProjectWorkspacePanesNow(workspace, targetPath) {
   if (!workspace || !Array.isArray(workspace.panes) || !workspace.panes.length) {
     showToast({ tone: 'info', title: '没有可恢复的窗格', text: '当前工程尚未保存窗格快照，先打开窗格后会自动保存。' });
     return false;
   }
-  const targetPanes = Array.from(state.panes.values()).filter((pane) => paneBelongsToProject(pane, targetPath));
-  const busyPane = targetPanes.find((pane) => pane.agent);
-  if (busyPane && !window.confirm('恢复该工程的窗格会关闭当前工程的所有窗格，运行中的 Agent 会话可能结束。继续？')) {
+  const key = normalizeProjectKey(targetPath);
+  const previous = pendingRestore(key);
+  const idMap = new Map();
+  const ids = new Set();
+  for (const item of workspace.panes) {
+    if (!item?.id || ids.has(item.id) || typeof item.cwd !== 'string' || !item.cwd.trim()) {
+      throw new Error('快照中的窗格标识或目录无效。');
+    }
+    ids.add(item.id);
+  }
+  if (previous && previous.version === workspace.updatedAt && Array.isArray(previous.entries)) {
+    for (const [id, live] of previous.entries) {
+      const pane = state.panes.get(live);
+      if (ids.has(id) && pane && pane.running !== false && paneBelongsToProject(pane, targetPath)) idMap.set(id, live);
+    }
+  }
+  const retained = new Set(idMap.values());
+  const targetPanes = Array.from(state.panes.values()).filter((pane) => !retained.has(pane.id) && paneBelongsToProject(pane, targetPath));
+  const closing = targetPanes.map(p => (p.title || p.id) + (p.commandRunning ? '（命令执行中）' : p.running ? '（运行中）' : ''));
+  const sessions = workspace.panes.filter(p => !idMap.has(p.id) && p.resumeSession?.agent === 'codex' && p.resumeSession.id);
+  const warnings = [];
+  if (closing.length) warnings.push('全部恢复成功后将关闭以下窗格及其中的进程：\n' + closing.join('\n'));
+  if (sessions.length) warnings.push('保存的 Codex 会话可能已切换，请核对 ID。取消后可从会话列表选择。\n' +
+    sessions.map(p => [p.title || p.id, p.resumeSession.id, p.resumeSession.source || '来源未知'].join(' · ')).join('\n'));
+  if (warnings.length && !window.confirm(warnings.join('\n\n') + '\n继续恢复？')) {
     return false;
   }
-  for (const pane of targetPanes) {
-    requireCurrentProject(targetPath);
-    await closeWorkspacePane(pane.id);
-  }
-  const idMap = new Map();
-  const spawned = [];
+  const checkpoint = () => pendingRestore(key, { version: workspace.updatedAt, entries: [...idMap] });
+  checkpoint();
   let failed = 0;
   let firstError = '';
   for (const descriptor of workspace.panes) {
+    if (idMap.has(descriptor.id)) continue;
     requireCurrentProject(targetPath);
     try {
       const { pane } = await apiFetch('/api/panes', {
@@ -1227,8 +1270,9 @@ async function restoreProjectWorkspacePanesNow(workspace, targetPath) {
           remote: descriptor.remote || undefined,
         },
       });
+      if (!pane?.id || pane.running === false) throw new Error('窗格未能启动');
       idMap.set(descriptor.id, pane.id);
-      spawned.push(pane);
+      checkpoint();
       if (!state.panes.has(pane.id)) upsertPane(pane);
     } catch (err) {
       failed++;
@@ -1236,11 +1280,20 @@ async function restoreProjectWorkspacePanesNow(workspace, targetPath) {
     }
   }
   requireCurrentProject(targetPath);
-  if (!spawned.length) {
-    showToast({ tone: 'error', title: '恢复工程窗格失败', text: firstError || '保存的窗格无法启动' });
+  if (failed) {
+    showToast({ tone: 'warning', title: '恢复未完成，已保留原窗格和完整快照',
+      text: failed + ' 个窗格失败：' + firstError + '。也可从命令面板选择“接受当前窗格布局”。', actionLabel: '重试失败项',
+      onAction: () => restoreProjectWorkspacePanes(workspace, targetPath) });
     return false;
   }
-  const liveIds = spawned.map((pane) => pane.id);
+  const liveIds = [...idMap.values()];
+  for (const pane of targetPanes) {
+    requireCurrentProject(targetPath);
+    if (liveIds.some(id => !state.panes.has(id) || state.panes.get(id).running === false)) throw new Error('新窗格已退出，停止关闭原窗格。');
+    if (state.panes.get(pane.id)?.processGeneration !== pane.processGeneration) throw new Error('原窗格进程已变更，请重新确认。');
+    await closeWorkspacePane(pane.id);
+  }
+  requireCurrentProject(targetPath);
   const mapped = mapLayoutPaneIds(workspace.layout, idMap);
   state.layout = mapped ? reconcileLayout(mapped, activePaneIds()) : reconcileLayout(null, activePaneIds());
   state.focusedPaneId =
@@ -1251,11 +1304,12 @@ async function restoreProjectWorkspacePanesNow(workspace, targetPath) {
   renderWorkspace();
   if (state.focusedPaneId) focusTerminal(state.focusedPaneId);
   savePrefsNow();
+  pendingRestore(key, null);
   scheduleWorkspaceSync();
   showToast({
-    tone: failed ? 'warning' : 'success',
+    tone: 'success',
     title: '已恢复工程窗格',
-    text: failed ? `已启动 ${spawned.length} 个窗格，${failed} 个失败：${firstError}` : `${spawned.length} 个窗格已恢复并映射到保存的布局`,
+    text: liveIds.length + ' 个窗格已恢复并映射到保存的布局',
   });
   return true;
 }
@@ -4304,6 +4358,7 @@ function clearPendingForPane(paneId) {
   state.pendingData.delete(paneId);
   state.pendingReplay.delete(paneId);
   inputQueue.delete(paneId);
+  overflowedInputs.delete(paneId);
 }
 
 function handleTerminalKey(view, event) {
@@ -4866,25 +4921,34 @@ async function pasteIntoPane(paneId) {
   focusTerminal(paneId);
 }
 
+let inputSnapshotReady = false;
+const overflowedInputs = new Set();
+
 function notifyPendingInput(dropped = 0) {
   const now = Date.now();
-  if (now - pendingInputNoticeAt < 3000) return;
+  if (!dropped && now - pendingInputNoticeAt < 3000) return;
   pendingInputNoticeAt = now;
   showToast({
     tone: dropped > 0 ? 'warning' : 'info',
     title: dropped > 0 ? '离线输入超出上限' : '连接未就绪，输入已暂存',
     text:
       dropped > 0
-        ? `已丢弃最早的 ${dropped} 个字符；重连后发送剩余输入。`
+        ? `已取消本窗格全部待发输入，请重连后检查命令行并重新输入。`
         : `重连完成后会自动发送已暂存的 ${inputQueue.chars} 个字符。`,
     timeout: 3000,
   });
 }
 
 function flushPendingInput(paneId) {
-  if (!socket || state.wsState !== 'open' || !inputQueue.pending(paneId)) return false;
+  if (!inputSnapshotReady || !socket || state.wsState !== 'open' || !inputQueue.pending(paneId)) return false;
+  const pane = state.panes.get(paneId);
+  if (!pane?.running || !pane.processGeneration || inputQueue.owners.get(paneId) !== pane.processGeneration) {
+    inputQueue.delete(paneId);
+    showToast({ tone: 'warning', title: '终端进程已变更', text: '已取消该窗格的离线输入。' });
+    return false;
+  }
   const result = inputQueue.drain(paneId, (chunk) =>
-    socket.send({ type: 'input', paneId, data: chunk }),
+    socket.send({ type: 'input', paneId, data: chunk, processGeneration: pane.processGeneration }),
   );
   if (result.failed && result.sent > 0) notifyPendingInput();
   return !result.failed;
@@ -4898,17 +4962,21 @@ const lockedInputNoticeAt = new Map();
 
 function sendTerminalInput(paneId, data) {
   if (!paneId || typeof data !== 'string' || !data) return;
-  if (!socket || state.wsState !== 'open' || inputQueue.pending(paneId) > 0) {
-    const queued = inputQueue.enqueue(paneId, data);
+  if (overflowedInputs.has(paneId)) return;
+  const processGeneration = state.panes.get(paneId)?.processGeneration;
+  if (!inputSnapshotReady || !socket || state.wsState !== 'open' || inputQueue.pending(paneId) > 0) {
+    const queued = inputQueue.enqueue(paneId, data, processGeneration);
+    if (queued.dropped) overflowedInputs.add(paneId);
     if (queued.dropped > 0 || !socket || state.wsState !== 'open') notifyPendingInput(queued.dropped);
     flushPendingInput(paneId);
     return;
   }
   const chunks = splitTerminalInput(data, TERMINAL_INPUT_CHUNK_CHARS);
   for (let index = 0; index < chunks.length; index += 1) {
-    if (socket.send({ type: 'input', paneId, data: chunks[index] })) continue;
+    if (socket.send({ type: 'input', paneId, data: chunks[index], processGeneration })) continue;
     const remaining = chunks.slice(index).join('');
-    const queued = inputQueue.enqueue(paneId, remaining);
+    const queued = inputQueue.enqueue(paneId, remaining, processGeneration);
+    if (queued.dropped) overflowedInputs.add(paneId);
     notifyPendingInput(queued.dropped);
     break;
   }
@@ -6004,8 +6072,13 @@ function renderSidebar() {
         const source = meta.agent ? `${SOURCE_TEXT[meta.agent.source] || '自动'}识别` : meta.shell?.label || 'Shell';
         const active = meta.id === state.focusedPaneId;
         const isMax = state.maximizedPaneId === meta.id;
-        const sessionRef = meta.agentSession?.id || meta.agentSession?.path || '';
-        const rowTitle = [meta.cwd, status.hint, sessionRef ? `会话：${sessionRef}` : '', '点击切换窗格'].filter(Boolean).join('\n');
+        const session = meta.agentSession || meta.resumeSession;
+        const sessionRef = session?.id || session?.path || '';
+        const tracking = meta.codexTracking;
+        const detail = tracking ? [session?.source || '来源未知',
+          { reported: '已收到钩子上报', waiting: '等待钩子上报', unavailable: '钩子不可用' }[tracking.reporter],
+          tracking.updatedAt ? '最近记录 ' + formatLocalTimestamp(tracking.updatedAt) : '尚未确认'].join(' · ') : '';
+        const rowTitle = [meta.cwd, status.hint, detail, sessionRef ? `会话：${sessionRef}` : '', '点击切换窗格'].filter(Boolean).join('\n');
         return `
           <div class="agent-row ${meta.agent ? `st-${meta.status}` : ''} ${active ? 'is-active' : ''} ${isMax ? 'is-maximized' : ''}" data-pane-id="${esc(meta.id)}">
             <button class="row-select" type="button" title="${esc(rowTitle)}"${active ? ' aria-current="true"' : ''}>
@@ -9716,6 +9789,22 @@ function buildPaletteCommands() {
       keywords: 'restore workspace project panes 恢复 工程 窗格 工作区',
       run: () => restoreCurrentProjectWorkspace(),
     },
+    ...(pendingRestore(normalizeProjectKey(state.projectPath)) ? [{
+      id: 'accept-partial-restore',
+      title: '接受当前窗格布局',
+      hint: '结束未完成的恢复，用当前工程的所有窗格覆盖原快照',
+      keywords: 'accept partial restore 接受 当前 窗格 布局',
+      run: async () => {
+        const target = state.projectPath;
+        const key = normalizeProjectKey(target);
+        const checkpoint = pendingRestore(key);
+        if (!checkpoint || restoringProjectWorkspaces.has(key)) return;
+        if (!window.confirm('将用当前工程的 ' + activePaneIds().length + ' 个窗格覆盖完整快照，放弃未恢复项。继续？')) return;
+        pendingRestore(key, null);
+        const saved = await persistProjectWorkspaceNow(target, { allowEmpty: true });
+        if (!saved && !pendingRestore(key)) pendingRestore(key, checkpoint);
+      },
+    }] : []),
     {
       id: 'quick-open',
       title: '快速打开工程文件…',
@@ -20499,6 +20588,7 @@ function startSocket() {
       }
     },
     onStateChange: (wsState) => {
+      if (wsState !== 'open') inputSnapshotReady = false;
       state.wsState = wsState;
       updateConnPill();
     },
@@ -20544,6 +20634,8 @@ function handleSocketMessage(message) {
       reconnectToastShown = false;
       applySnapshot(message.panes || []);
       sendAttach();
+      inputSnapshotReady = true;
+      overflowedInputs.clear();
       flushAllPendingInput();
       requestAnimationFrame(() => fitAll({ forceResize: true }));
       scheduleSessionsRefresh(300);

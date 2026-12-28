@@ -37,6 +37,7 @@ export class TerminalInputQueue {
     this.maxChunkChars = Math.max(1, Math.trunc(Number(maxChunkChars) || DEFAULT_INPUT_CHUNK_CHARS));
     this.panes = new Map();
     this.chars = 0;
+    this.owners = new Map();
   }
 
   pending(paneId) {
@@ -47,22 +48,19 @@ export class TerminalInputQueue {
     return Array.from(this.panes.keys());
   }
 
-  enqueue(paneId, data) {
+  enqueue(paneId, data, owner = '') {
     const text = typeof data === 'string' ? data : '';
     if (!paneId || !text) return { queued: 0, dropped: 0, pending: this.pending(paneId) };
     const current = this.panes.get(paneId) || '';
-    let combined = current + text;
-    let dropped = 0;
-    if (combined.length > this.maxChars) {
-      dropped = combined.length - this.maxChars;
-      const low = combined.charCodeAt(dropped);
-      const high = combined.charCodeAt(dropped - 1);
-      if (high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff) dropped += 1;
-      combined = combined.slice(dropped);
+    if (current.length + text.length > this.maxChars || (current && this.owners.get(paneId) !== owner)) {
+      this.delete(paneId);
+      return { queued: 0, dropped: current.length + text.length, pending: 0 };
     }
+    this.owners.set(paneId, owner);
+    const combined = current + text;
     this.chars += combined.length - current.length;
     this.panes.set(paneId, combined);
-    return { queued: combined.length - current.length, dropped, pending: combined.length };
+    return { queued: text.length, dropped: 0, pending: combined.length };
   }
 
   /** Send queued chunks in order; stop at the first chunk the transport rejects. */
@@ -85,7 +83,7 @@ export class TerminalInputQueue {
     }
     const rest = pending.slice(offset);
     if (rest) this.panes.set(paneId, rest);
-    else this.panes.delete(paneId);
+    else { this.panes.delete(paneId); this.owners.delete(paneId); }
     this.chars = Math.max(0, this.chars - offset);
     return { sent: offset, remaining: rest.length, failed: rest.length > 0 };
   }
@@ -94,12 +92,14 @@ export class TerminalInputQueue {
     const current = this.panes.get(paneId);
     if (current === undefined) return false;
     this.panes.delete(paneId);
+    this.owners.delete(paneId);
     this.chars = Math.max(0, this.chars - current.length);
     return true;
   }
 
   clear() {
     this.panes.clear();
+    this.owners.clear();
     this.chars = 0;
   }
 }

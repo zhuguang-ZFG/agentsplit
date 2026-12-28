@@ -105,10 +105,10 @@ for (const size of [1, 2, 3, 128 * 1024]) {
 
 test('terminal queue drops complete Unicode code points at its capacity boundary', () => {
   const queue = new TerminalInputQueue({ maxChars: 4, maxChunkChars: 1 });
-  assert.deepEqual(queue.enqueue('p', 'x😀abc'), { queued: 3, dropped: 3, pending: 3 });
+  assert.deepEqual(queue.enqueue('p', 'x😀abc'), { queued: 0, dropped: 6, pending: 0 });
   const chunks = [];
   queue.drain('p', chunk => chunks.push(chunk));
-  assert.equal(wireText(chunks), 'abc');
+  assert.equal(wireText(chunks), '');
   assert.equal(queue.chars, 0);
   const tiny = new TerminalInputQueue({ maxChars: 1 });
   assert.equal(tiny.enqueue('p', '😀').pending, 0);

@@ -437,12 +437,15 @@ export async function syncRemoteWorkspace({
   const fallbackRemote = workspace.remoteProjectPath || '';
   const resolvedRemote = cleanRemoteProjectPath(remotePath, { fallback: fallbackRemote });
   const archiveSource = cleanSyncSource(source);
-  const releaseDestination = destinationLocked ? null : await acquireRemoteDestinationLock(workspace, resolvedRemote);
+  const queuedAt = Date.now();
+  const releaseDestination = destinationLocked ? null : await acquireRemoteDestinationLock(workspace, resolvedRemote, { queueTimeoutMs, signal });
+  const lockWaitMs = Date.now() - queuedAt;
   let lease = null;
   let activity = null;
   const started = Date.now();
   try {
-    lease = await acquireRemoteSlot(workspace.id, workspace.maxConcurrent || 1, { queueTimeoutMs, signal });
+    lease = await acquireRemoteSlot(workspace.id, workspace.maxConcurrent || 1, { queueTimeoutMs: Math.max(0, queueTimeoutMs - lockWaitMs), signal });
+    lease.queuedMs += lockWaitMs;
     activity = beginRemoteActivity(workspace.id, { kind: 'sync', role: workspace.role });
     const git = await gitInfo(resolvedLocal);
     const wantsWorktree = archiveSource === 'worktree' || (archiveSource !== 'auto' && archiveSource !== 'git');

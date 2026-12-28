@@ -341,10 +341,14 @@ async function main() {
       `import('/src/terminal-input-queue.js').then((m) => {
         if (typeof m.TerminalInputQueue !== 'function' || typeof m.splitTerminalInput !== 'function') return false;
         const q = new m.TerminalInputQueue({ maxChars: 5, maxChunkChars: 2 });
-        const queued = q.enqueue('p', 'abcdef');
+        q.enqueue('p', 'abc');
+        const queued = q.enqueue('p', 'de\\r');
         const sent = [];
         const drained = q.drain('p', (chunk) => { sent.push(chunk); return true; });
-        return queued.dropped === 1 && sent.join('') === 'bcdef' && drained.remaining === 0 && q.pending('p') === 0;
+        if (queued.dropped !== 6 || sent.length || drained.remaining || q.pending('p')) return false;
+        q.enqueue('p', 'valid');
+        q.drain('p', chunk => sent.push(chunk));
+        return sent.join('') === 'valid' && sent.length === 3;
       })`,
     );
     if (!moduleOk) throw new Error('client input queue module failed in browser');

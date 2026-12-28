@@ -172,7 +172,7 @@ function scoreEntry(entry, terms, queryLower, now) {
   }
   const ageDays = Math.max(0, (now - Date.parse(entry.updatedAt || entry.createdAt || 0)) / 86400000);
   score += Math.max(0, 3 - ageDays / 30);
-  return score * (0.5 + (Number(entry.confidence) || 1) * 0.5);
+  return score * (0.5 + (Number.isFinite(entry.confidence) ? entry.confidence : 1) * 0.5);
 }
 
 export async function recallMemory({ configDir, projectPath = '', query = '', kind, limit = 20, now = Date.now() }) {

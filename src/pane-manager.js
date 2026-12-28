@@ -1896,6 +1896,7 @@ export class PaneManager extends EventEmitter {
     pane.exitCode = null;
     pane.exitedAt = 0;
     pane.startedAt = Date.now();
+    pane.processGeneration = crypto.randomUUID();
     pane.processInfo = null;
 
     // node-pty rethrows socket errors unless another listener is attached;
@@ -2338,9 +2339,10 @@ export class PaneManager extends EventEmitter {
 
   // ---------------------------------------------------------------- input / resize
 
-  write(paneId, data, { clientId = null } = {}) {
+  write(paneId, data, { clientId = null, processGeneration } = {}) {
     const pane = this.panes.get(paneId);
     if (!pane || pane.deleted || !pane.running || !pane.proc) return false;
+    if (processGeneration !== undefined && processGeneration !== pane.processGeneration) return false;
     if (pane.inputLocked) return false;
     if (typeof data !== 'string' || data.length === 0) return false;
     pane.lastInputAt = Date.now();
@@ -3599,6 +3601,12 @@ export class PaneManager extends EventEmitter {
       cols: pane.cols,
       rows: pane.rows,
       pid: pane.rootPid,
+      processGeneration: pane.processGeneration,
+      commandRunning: Boolean(pane.activeCommandMark?.startedAt),
+      ...(pane.requestedAdapterId === 'codex' ? { codexTracking: {
+        reporter: pane.codexReportSeq != null ? 'reported' : pane.codexReporterId ? 'waiting' : 'unavailable',
+        updatedAt: pane.agentSession?.updatedAt || null,
+      } } : {}),
       running: pane.running,
       exitCode: pane.exitCode,
       commandFailure: mark?.startedAt && mark.exitCode ? { exitCode: mark.exitCode, endedAt: mark.endedAt } : null,

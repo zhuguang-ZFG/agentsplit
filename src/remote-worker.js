@@ -47,24 +47,29 @@ export async function remoteWorkerRun({ configDir, env, localPath, remotePath, s
   prepareRemoteExecution(workspace, { command, cwd: requestedCwd, env });
   let sync = null;
   let cwd = requestedCwd;
+  const signal = input.signal;
+  let remainingMs = queueTimeoutMs;
   let releaseDestination = null;
   let destinationPath = '';
   if (localPath) {
     destinationPath = cleanRemoteProjectPath(remotePath, { fallback: workspace.remoteProjectPath || '' });
-    releaseDestination = await acquireRemoteDestinationLock(workspace, destinationPath);
+    const queuedAt = Date.now();
+    releaseDestination = await acquireRemoteDestinationLock(workspace, destinationPath, { queueTimeoutMs, signal });
+    remainingMs = Math.max(0, queueTimeoutMs - (Date.now() - queuedAt));
   }
   let handedOff = false;
   try {
     if (localPath) {
       sync = await syncRemoteWorkspace({
         configDir, env, workspace, localPath, remotePath: destinationPath, source: cleanSyncSource(source),
-        incremental: incremental !== false, queueTimeoutMs, destinationLocked: true,
+        incremental: incremental !== false, queueTimeoutMs: remainingMs, signal, destinationLocked: true,
       });
       if (!sync.ok) return { ok: false, protocol: REMOTE_WORKER_PROTOCOL, phase: 'sync', sync };
+      remainingMs = Math.max(0, remainingMs - (sync.queueWaitMs || 0));
       if (!cwd) cwd = sync.remotePath;
     }
     const started = await startRemoteJob({
-      configDir, env, workspace, command, cwd, timeoutMs, queueTimeoutMs,
+      configDir, env, workspace, command, cwd, timeoutMs, queueTimeoutMs: remainingMs, signal,
       ...(Number.isInteger(input.causationDepth) && input.causationDepth > 0 ? { causationDepth: input.causationDepth } : {}),
       ...(releaseDestination ? { onSettled: releaseDestination } : {}),
     });

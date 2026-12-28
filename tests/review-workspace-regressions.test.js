@@ -64,9 +64,47 @@ test('restore completes normally and clears its operation guard', async () => {
   });
   state.panes.set('a1',{id:'a1',projectPath:'A'});
   assert.equal(await ctx.restoreProjectWorkspacePanes(saved,'A'),true);
-  assert.equal(calls[0].options.method,'DELETE'); assert.equal(calls[1].options.body.projectPath,'A');
+  assert.equal(calls[0].options.body.projectPath,'A'); assert.equal(calls[1].options.method,'DELETE');
   assert.ok(state.panes.has('a2')); assert.equal(state.layout.paneId,'a2');
   assert.equal(ctx.restoringProjectWorkspaces.size,0);
+});
+
+test('ordinary shell cancellation and failed launches leave the original pane intact', async () => {
+  const calls = [];
+  const { ctx, state } = workspaceContext(async (url, options) => {
+    calls.push(options.method);
+    throw new Error('spawn failed');
+  });
+  state.panes.set('a1', { id: 'a1', projectPath: 'A', running: true });
+  ctx.window.confirm = () => false;
+  assert.equal(await ctx.restoreProjectWorkspacePanes(saved, 'A'), false);
+  assert.deepEqual(calls, []);
+  ctx.window.confirm = () => true;
+  assert.equal(await ctx.restoreProjectWorkspacePanes(saved, 'A'), false);
+  assert.deepEqual(calls, ['POST']);
+  assert.ok(state.panes.has('a1'));
+});
+
+test('partial restore survives reload, blocks autosave and retries only missing panes', async () => {
+  const calls = [];
+  const storage = new Map();
+  const { ctx, state } = workspaceContext(async (url, options) => {
+    calls.push(options.method);
+    if (calls.length === 2) throw new Error('spawn failed');
+    return { pane: { id: 'live' + calls.length, projectPath: 'A' } };
+  });
+  Object.assign(ctx, { workspaceSyncQueue: Promise.resolve(), projectWorkspacePayload: () => saved,
+    localStorage: { getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k) } });
+  vm.runInContext(section('function persistProjectWorkspaceNow(', 'function scheduleWorkspaceSync('), ctx);
+  state.ready = true;
+  const snapshot = { ...saved, updatedAt: 123, panes: [...saved.panes, { id: 'second', cwd: 'A' }] };
+  assert.equal(await ctx.restoreProjectWorkspacePanes(snapshot, 'A'), false);
+  delete state.pendingRestores;
+  await ctx.persistProjectWorkspaceNow('A', { allowEmpty: true });
+  assert.equal(await ctx.restoreProjectWorkspacePanes(snapshot, 'A'), true);
+  await ctx.persistProjectWorkspaceNow('A');
+  assert.deepEqual(calls, ['POST','POST','POST','PUT']);
+  assert.equal(storage.size, 0);
 });
 
 test('restore forwards the saved remote target when recreating a pane', async () => {
@@ -154,10 +192,10 @@ test('workspace snapshots are not overwritten by intermediate restore states', a
 });
 
 test('restore stops on non-404 close errors and keeps the pane visible', async () => {
-  const calls=[];const {ctx,state}=workspaceContext(async (url,options)=> {calls.push(options.method);throw Object.assign(new Error('unavailable'),{status:503});});
+  const calls=[];const {ctx,state}=workspaceContext(async (url,options)=> {calls.push(options.method);if (options.method === 'POST') return {pane:{id:'a2',projectPath:'A'}};throw Object.assign(new Error('unavailable'),{status:503});});
   state.panes.set('a1',{id:'a1',projectPath:'A'});
   assert.equal(await ctx.restoreProjectWorkspacePanes(saved,'A'),false);
-  assert.deepEqual(calls,['DELETE']); assert.ok(state.panes.has('a1'));
+  assert.deepEqual(calls,['POST','DELETE']); assert.ok(state.panes.has('a1'));
 });
 
 test('template replacement keeps failed closes visible and treats only 404 as already closed', async () => {

@@ -60,7 +60,7 @@ async function openAutomationModal(context) {
             <label class="au-field">规则名称<input class="text-input" id="au-rule-name" maxlength="120" placeholder="例如：每日上午检查" /></label>
             <label class="au-field">触发器<select class="text-input" id="au-trigger-type"><option value="schedule">定时 schedule</option><option value="event">事件 event</option></select></label>
             <label class="au-field" id="au-cron-field">cron 表达式<input class="text-input" id="au-cron" placeholder="0 9 * * 1-5" value="0 9 * * *" /></label>
-            <label class="au-field" id="au-event-field" hidden>事件类型<select class="text-input" id="au-event"><option value="task.completed">task.completed · 任务完成</option><option value="project.file.changed">project.file.changed · 文件变更</option><option value="pr.updated">pr.updated · PR 更新</option></select></label>
+            <label class="au-field" id="au-event-field" hidden>事件类型<select class="text-input" id="au-event"><option value="task.completed">task.completed · 任务完成</option><option value="project.file.changed">project.file.changed · 文件变更</option><option value="pr.updated">pr.updated · PR 更新（每轮最多 12 个工程，每工程前 20 条开放 PR）</option></select></label>
             <label class="au-field" id="au-filter-project-field" hidden>限定工程路径（可选）<input class="text-input" id="au-filter-project" placeholder="留空表示任意工程" /></label>
             <label class="au-field">动作<select class="text-input" id="au-action-type">${Object.entries(ACTION_LABELS).map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select></label>
             <div class="is-wide au-form-grid" id="au-action-fields"></div>

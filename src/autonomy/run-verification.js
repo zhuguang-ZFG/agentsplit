@@ -29,12 +29,14 @@ async function verifyRemoteStep({ goal, stepDef, stepState, runRecord, env, conf
     stepDef.remotePath || workspace.remoteProjectPath || `/tmp/agentsplit-runs/${runRecord.id}/${stepState.id}`,
     { fallback: workspace.remoteProjectPath || '' },
   );
+  const queuedAt = Date.now();
   const releaseDestination = await acquireRemoteDestinationLock(workspace, remotePath);
+  let queueTimeoutMs = Math.max(0, 30000 - (Date.now() - queuedAt));
   try {
   const started = Date.now();
   const sync = await syncRemoteWorkspace({
     configDir, env, workspace, localPath: goal.projectPath, remotePath,
-    source: stepDef.remoteSource || 'auto', incremental: true, destinationLocked: true,
+    source: stepDef.remoteSource || 'auto', incremental: true, queueTimeoutMs, destinationLocked: true,
   });
   if (!sync.ok) {
     return {
@@ -43,10 +45,12 @@ async function verifyRemoteStep({ goal, stepDef, stepState, runRecord, env, conf
       durationMs: Date.now() - started,
     };
   }
+  queueTimeoutMs = Math.max(0, queueTimeoutMs - (sync.queueWaitMs || 0));
   const checks = [];
   for (const command of commands) {
     const checkStarted = Date.now();
-    const lease = await acquireRemoteSlot(workspace.id, workspace.maxConcurrent || 1, { queueTimeoutMs: 30000 });
+    const lease = await acquireRemoteSlot(workspace.id, workspace.maxConcurrent || 1, { queueTimeoutMs });
+    queueTimeoutMs = Math.max(0, queueTimeoutMs - lease.queuedMs);
     const activity = beginRemoteActivity(workspace.id, { kind: 'verify', role: workspace.role });
     try {
       const prepared = prepareRemoteExecution(workspace, { command, cwd: remotePath, env });

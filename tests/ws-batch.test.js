@@ -5,6 +5,9 @@ import headless from '@xterm/headless';
 import WebSocket from 'ws';
 import { startServer } from '../src/server.js';
 import { PaneManager } from '../src/pane-manager.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { loadRuntime } from '../src/config.js';
 
 const { Terminal: HeadlessTerminal } = headless;
@@ -38,10 +41,13 @@ async function waitForMessage(events, predicate, timeoutMs = 3000, label = 'mess
   }
 }
 
-test('WebSocket output is batched in order and attach flushes without duplicates', { timeout: 20000 }, async () => {
-  const runtime = loadRuntime({ env: process.env });
+test('WebSocket output is batched in order and attach flushes without duplicates', { timeout: 20000 }, async (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-batch-'));
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }));
+  const env = { ...process.env, AGENTSPLIT_HOME: configDir };
+  const runtime = loadRuntime({ env });
   const manager = new PaneManager({
-    runtime,
+    runtime, env,
     processScan: false,
     herdrBridge: false,
     logger: { warn() {} },
@@ -67,7 +73,7 @@ test('WebSocket output is batched in order and attach flushes without duplicates
     initialPane: false,
     processScan: false,
     outputBatchMs: 40,
-    env: { ...process.env },
+    env, configDir,
   });
   const ws1Events = [];
   const wsUrl = `${handle.baseUrl.replace(/^http/, 'ws')}/ws`;
@@ -129,10 +135,13 @@ test('WebSocket output is batched in order and attach flushes without duplicates
   }
 });
 
-test('broadcast terminates slow WebSocket clients instead of queueing unbounded output', { timeout: 10000 }, async () => {
-  const runtime = loadRuntime({ env: process.env });
+test('broadcast terminates slow WebSocket clients instead of queueing unbounded output', { timeout: 10000 }, async (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-batch-'));
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }));
+  const env = { ...process.env, AGENTSPLIT_HOME: configDir };
+  const runtime = loadRuntime({ env });
   const manager = new PaneManager({
-    runtime,
+    runtime, env,
     processScan: false,
     herdrBridge: false,
     logger: { warn() {} },
@@ -143,7 +152,7 @@ test('broadcast terminates slow WebSocket clients instead of queueing unbounded 
     port: 0,
     initialPane: false,
     processScan: false,
-    env: { ...process.env },
+    env, configDir,
   });
   try {
     const fake = new EventEmitter();

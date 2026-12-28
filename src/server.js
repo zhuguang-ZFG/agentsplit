@@ -1358,7 +1358,7 @@ export async function startServer(options = {}) {
         ws.lastPaneId = msg.paneId;
         ws.lastInputAt = Date.now();
         broadcastPresence();
-        if (!manager.write(msg.paneId, msg.data, { clientId: ws.clientId })) {
+        if (!manager.write(msg.paneId, msg.data, { clientId: ws.clientId, processGeneration: msg.processGeneration })) {
           send({ type: 'input-rejected', paneId: msg.paneId, locked: manager.isInputLocked?.(msg.paneId) === true });
         }
         return;

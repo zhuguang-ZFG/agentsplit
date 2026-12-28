@@ -1033,18 +1033,17 @@ export async function createAutomationService(options = {}) {
       const stamp = headSha || updatedAt || String(item.state || '').slice(0, 100);
       next.set(key, { number, repo, projectPath, headSha, updatedAt, stamp });
     }
-    const previous = prBaseline;
-    const wasPrimed = prPrimed;
+    const baselineOnly = new Set(result?.baselineOnly || []);
     const changes = [];
-    if (wasPrimed) {
+    if (prPrimed) {
       for (const [key, entry] of next) {
-        const old = previous.get(key);
+        if (baselineOnly.has(entry.projectPath)) continue;
+        const old = prBaseline.get(key);
         if (!old || old.stamp !== entry.stamp) changes.push(entry);
       }
     }
     prBaseline = next;
     prPrimed = true;
-    if (!wasPrimed) return;
     for (const entry of changes) {
       if (epoch !== stopEpoch) return;
       const event = { type: 'pr.updated', prNumber: entry.number };

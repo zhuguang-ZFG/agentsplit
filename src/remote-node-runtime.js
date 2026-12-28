@@ -26,22 +26,21 @@ export function remoteDestinationKey(workspace, remotePath) {
   ].join('\u0000');
 }
 
-/** Serialize mutations to one remote checkout across sync, worker jobs and verification. */
-export async function acquireRemoteDestinationLock(workspace, remotePath) {
+/** Serialize writers with the same bounded, cancellable FIFO as execution slots. */
+export async function acquireRemoteDestinationLock(workspace, remotePath, options = {}) {
   const key = remoteDestinationKey(workspace, remotePath);
-  const previous = destinationLocks.get(key) || Promise.resolve();
-  let releaseGate;
-  const gate = new Promise((resolve) => { releaseGate = resolve; });
-  const tail = previous.then(() => gate);
-  destinationLocks.set(key, tail);
-  await previous;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    releaseGate();
-    if (destinationLocks.get(key) === tail) destinationLocks.delete(key);
+  const state = destinationLocks.get(key) || { active: 0, limit: 1, queue: [] };
+  destinationLocks.set(key, state);
+  const prune = () => {
+    if (!state.active && !state.queue.length && destinationLocks.get(key) === state) destinationLocks.delete(key);
   };
+  try {
+    const lease = await acquireLease(workspace.id, state, 1, options);
+    return () => { lease.release(); prune(); };
+  } catch (error) {
+    prune();
+    throw error;
+  }
 }
 
 function normalizeLimit(value) {
@@ -83,19 +82,20 @@ function busyError(workspaceId, state) {
 function drainQueue(state) {
   while (state.active < state.limit && state.queue.length) {
     const entry = state.queue.shift();
+    if (entry.expired()) continue;
     state.active += 1;
     entry.resolve();
   }
 }
 
-function makeLease(workspaceId, state, queuedMs) {
+function makeLease(state, queuedMs) {
   let released = false;
   return {
     queuedMs,
     release() {
       if (released) return;
       released = true;
-      if (!states.has(workspaceId)) return;
+      // A lease only affects the exact queue that issued it.
       state.active = Math.max(0, state.active - 1);
       drainQueue(state);
     },
@@ -107,8 +107,13 @@ function makeLease(workspaceId, state, queuedMs) {
  * finally path (or when a background job settles). Waiting requests are FIFO
  * and bounded by queueTimeoutMs so an agent never hangs indefinitely.
  */
-export async function acquireRemoteSlot(workspaceId, maxConcurrent, { queueTimeoutMs = 30000, signal } = {}) {
-  const state = stateFor(workspaceId);
+export function acquireRemoteSlot(workspaceId, maxConcurrent, options) {
+  return acquireLease(workspaceId, stateFor(workspaceId), maxConcurrent, options);
+}
+
+async function acquireLease(workspaceId, state, maxConcurrent, { queueTimeoutMs = 30000, signal } = {}) {
+  const cancelled = () => createProtocolError('CANCELLED', '等待远程节点时已取消', 408);
+  if (signal?.aborted) throw cancelled();
   const nextLimit = normalizeLimit(maxConcurrent);
   if (nextLimit > state.limit) {
     state.limit = nextLimit;
@@ -119,7 +124,7 @@ export async function acquireRemoteSlot(workspaceId, maxConcurrent, { queueTimeo
   }
   if (state.active < state.limit) {
     state.active += 1;
-    return makeLease(workspaceId, state, 0);
+    return makeLease(state, 0);
   }
   const waitMs = Math.max(0, Math.min(600000, Number.isFinite(Number(queueTimeoutMs)) ? Number(queueTimeoutMs) : 30000));
   if (waitMs === 0) throw busyError(workspaceId, state);
@@ -149,11 +154,18 @@ export async function acquireRemoteSlot(workspaceId, maxConcurrent, { queueTimeo
       }
       signal.addEventListener('abort', onAbort, { once: true });
     }
+    entry.expired = () => {
+      if (signal?.aborted) onAbort();
+      else if (Date.now() - queuedAt >= waitMs) entry.reject(busyError(workspaceId, state));
+      return settled;
+    };
     entry.resolve = () => done(resolve);
     entry.reject = (error) => done(() => reject(error));
     state.queue.push(entry);
   });
-  return makeLease(workspaceId, state, Date.now() - queuedAt);
+  const lease = makeLease(state, Date.now() - queuedAt);
+  if (signal?.aborted) { lease.release(); throw cancelled(); }
+  return lease;
 }
 
 export function beginRemoteActivity(workspaceId, meta = {}) {
@@ -237,7 +249,6 @@ export function setRemoteHealth(workspaceId, health = {}) {
 export function remoteRuntimeStatus(workspace) {
   const state = stateFor(workspace.id);
   const limit = normalizeLimit(workspace.maxConcurrent);
-  state.limit = limit;
   return {
     busy: state.active >= limit,
     active: state.active,
@@ -263,7 +274,7 @@ export function decorateRemoteWorkspaces(workspaces) {
 }
 
 export function resetRemoteRuntime() {
-  for (const state of states.values()) {
+  for (const state of [...states.values(), ...destinationLocks.values()]) {
     for (const entry of state.queue.splice(0)) {
       try { entry.reject(createProtocolError('CANCELLED', '远程节点运行时已重置', 408)); } catch { /* ignore */ }
     }

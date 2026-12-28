@@ -125,7 +125,7 @@ function extractSymbols(rel, text) {
     scan(/^\s*(?:export\s+)?(?:public\s+|private\s+|protected\s+|static\s+)*(?:class|interface|struct|enum|trait|record)\s+([A-Za-z_]\w*)/, 'type');
     scan(/^\s*(?:public\s+|private\s+|protected\s+|static\s+|virtual\s+|async\s+)*[A-Za-z_][\w:<>*&\[\]]*\s+([A-Za-z_]\w*)\s*\([^;]*\)\s*(?:\{|$)/, 'function');
   }
-  return symbols.slice(0, 500);
+  return { symbols: symbols.slice(0, 500), symbolsTruncated: symbols.length > 500 };
 }
 
 function probeProjectFile(root, rel, probe = null) {
@@ -286,9 +286,10 @@ export function buildCodeIndex(rootInput, { force = false } = {}) {
     // below; otherwise a tree full of binary files could blow past the budget.
     totalBytes += stat.size;
     if (text.includes('\u0000')) continue;
-    const symbols = extractSymbols(rel, text);
+    const { symbols, symbolsTruncated } = extractSymbols(rel, text);
+    if (symbolsTruncated) truncated = true;
     const imports = extractImports(root, rel, text, probe);
-    files.set(rel, { rel, text, size: stat.size, mtimeMs: stat.mtimeMs, symbols, imports });
+    files.set(rel, { rel, text, size: stat.size, mtimeMs: stat.mtimeMs, symbols, symbolsTruncated, imports });
     for (const dep of imports.resolved) {
       if (!reverse.has(dep)) reverse.set(dep, new Set());
       reverse.get(dep).add(rel);
@@ -330,10 +331,14 @@ function requireFile(index, file) {
   return index.files.get(rel);
 }
 
+function coverage(index, resultsTruncated = false) {
+  return { indexTruncated: index.truncated, resultsTruncated, truncated: index.truncated || resultsTruncated };
+}
+
 export function codeOutline(root, file) {
   const index = buildCodeIndex(root);
   const entry = requireFile(index, file);
-  return { file: entry.rel, symbols: entry.symbols, imports: entry.imports };
+  return { ...coverage(index), symbolsTruncated: entry.symbolsTruncated, file: entry.rel, symbols: entry.symbols, imports: entry.imports };
 }
 
 export function searchSymbols(root, query, { kind = '', limit = 40 } = {}) {
@@ -355,7 +360,7 @@ export function searchSymbols(root, query, { kind = '', limit = 40 } = {}) {
     }
   }
   results.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file) || a.line - b.line);
-  return { query: term, kind: kind || null, results: results.slice(0, cap), truncated: results.length > cap };
+  return { query: term, kind: kind || null, results: results.slice(0, cap), ...coverage(index, results.length > cap) };
 }
 
 function escapeRegex(value) {
@@ -382,7 +387,7 @@ export function findReferences(root, symbol, { limit = 80 } = {}) {
       results.push({ file: entry.rel, line: i + 1, text: lines[i].trim().slice(0, 240) });
     }
   }
-  return { symbol: term, results, truncated };
+  return { symbol: term, results, ...coverage(index, truncated) };
 }
 
 export function computeImpact(root, { file = '', symbol = '', depth = 2 } = {}) {
@@ -392,6 +397,7 @@ export function computeImpact(root, { file = '', symbol = '', depth = 2 } = {}) 
   const seed = new Set();
   const reasons = new Map();
   let references = [];
+  let referencesTruncated = false;
   if (file) {
     const entry = requireFile(index, file);
     seed.add(entry.rel);
@@ -406,14 +412,14 @@ export function computeImpact(root, { file = '', symbol = '', depth = 2 } = {}) 
         defined.push(entry.rel);
       }
     }
+    const refs = findReferences(root, symbol, { limit: defined.length ? 80 : 200 });
+    references = refs.results;
+    referencesTruncated = refs.resultsTruncated || references.length > 80;
     if (!defined.length) {
-      references = findReferences(root, symbol, { limit: 200 }).results;
       for (const ref of references) {
         seed.add(ref.file);
         reasons.set(ref.file, `references ${symbol}`);
       }
-    } else {
-      references = findReferences(root, symbol, { limit: 80 }).results;
     }
   }
   if (!seed.size) throw createProtocolError('INVALID_ARGUMENTS', '请提供 file 或 symbol');
@@ -435,6 +441,7 @@ export function computeImpact(root, { file = '', symbol = '', depth = 2 } = {}) 
   }
   return {
     root: index.root,
+    ...coverage(index, referencesTruncated),
     seeds: [...seed].map((file) => ({ file, reason: reasons.get(file) || 'changed' })),
     affected,
     references: symbol ? references.slice(0, 80) : [],
@@ -469,7 +476,7 @@ export function searchCode(root, query, { limit = 20 } = {}) {
     if (best) matches.push({ file: entry.rel, line: best.line, text: best.text, score: best.score });
   }
   matches.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
-  return { query, tokens, results: matches.slice(0, cap), truncated: matches.length > cap };
+  return { query, tokens, results: matches.slice(0, cap), ...coverage(index, matches.length > cap) };
 }
 
 export function indexSummary(root) {
