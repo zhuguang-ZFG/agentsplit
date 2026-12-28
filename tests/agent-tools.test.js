@@ -1030,7 +1030,8 @@ test('pane screen/input endpoints, MCP stdio tools and CLI share the running ser
       initialPane: false,
       processScan: false,
       configDir,
-      env: { ...process.env, AGENTSPLIT_MAGPIE_AUTOSTART: '0' },
+      // Keep the real shell's first prompt independent of the user's PowerShell profile.
+      env: { ...process.env, AGENTSPLIT_MAGPIE_AUTOSTART: '0', AGENTSPLIT_SHELL_NO_PROFILE: '1' },
       logger: { warn() {}, error() {} },
     });
     writeWebSession(path.join(configDir, 'web-session.json'), {

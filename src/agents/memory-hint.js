@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { safeField } from '../capabilities/memory-store.js';
 
 const MAX_ENTRY_CHARS = 400;
 const LABELS = {
@@ -42,9 +43,12 @@ function readEntries(file, now) {
  * current project's memory file plus global entries, so one project's notes
  * never leak into another project's prompt.
  */
-export function buildProjectMemoryDigestSync({ configDir, projectPath = '', maxChars = 1200, now = Date.now() } = {}) {
+export function buildProjectMemoryDigestSync({ configDir, projectPath = '', maxChars = 1200, now = Date.now(), failedKeys } = {}) {
   if (!configDir) return '';
   const projectEntries = projectPath ? readEntries(projectFile(configDir, projectPath), now) : [];
+  for (const entry of projectEntries) {
+    if (entry.kind === 'failed-attempt' && entry.verification?.key) failedKeys?.add(entry.verification.key);
+  }
   const globalEntries = readEntries(path.join(configDir, 'memory', 'global.json'), now);
   const byId = new Map();
   for (const entry of [...projectEntries, ...globalEntries]) {
@@ -59,8 +63,9 @@ export function buildProjectMemoryDigestSync({ configDir, projectPath = '', maxC
   if (!entries.length) return '';
   const lines = ['## 项目记忆（来自 AgentSplit，可能过时，请结合代码核实）'];
   for (const entry of entries) {
-    const label = LABELS[entry.kind] || entry.kind || 'fact';
-    const text = entry.text.replace(/\s+/g, ' ').trim().slice(0, MAX_ENTRY_CHARS);
+    const label = Object.hasOwn(LABELS, entry.kind) ? LABELS[entry.kind] : LABELS.fact;
+    const text = safeField(entry.text, MAX_ENTRY_CHARS);
+    if (!text) continue;
     const line = `- [${label}] ${text}`;
     if (lines.join('\n').length + line.length + 1 > maxChars) break;
     lines.push(line);

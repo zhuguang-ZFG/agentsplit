@@ -492,9 +492,19 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     });
   }
 
-  const verifyStep = (runRecord, goal, stepDef, stepState) => verifyRunStep({
-    runRecord, goal, stepDef, stepState, bridge, verify, env, makeDecision, iso: () => iso(now), configDir,
-  });
+  async function verifyStep(runRecord, goal, stepDef, stepState, summary = '') {
+    const startedAt = performance.timeOrigin + performance.now();
+    const verification = await verifyRunStep({
+      runRecord, goal, stepDef, stepState, bridge, verify, env, makeDecision, iso: () => iso(now), configDir,
+    });
+    if (verification.result && goal?.projectPath) {
+      await recordVerificationExperience({
+        configDir, env, projectPath: goal.projectPath, result: verification.result,
+        commands: stepDef?.acceptance?.commands, title: stepDef?.title, summary, startedAt,
+      }).catch(() => {});
+    }
+    return verification;
+  }
 
   async function handleStepFailure(runRecord, stepDef, stepState, reason, diagnostics = '') {
     const effects = [{ kind: 'event', type: 'step-failed', text: `步骤「${stepState.title}」未通过：${compactText(reason, 200)}` }];
@@ -641,9 +651,6 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     };
     if (job.kind === 'missing') return failed('关联任务已被删除');
     const verification = await verifyStep(job.runSnapshot, job.goalSnapshot, job.stepDef, job.stepState);
-    if (verification.result && job.goalSnapshot?.projectPath) {
-      await recordVerificationExperience({ configDir, projectPath: job.goalSnapshot.projectPath, result: verification.result, commands: job.stepDef?.acceptance?.commands }).catch(() => {});
-    }
     if (verification.passed) return { kind: 'passed', verification };
     if (verification.effects) return { kind: 'effects', effects: verification.effects };
     const checks = verification.result?.checks || [];
@@ -924,7 +931,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     const plan = (goal.plans || []).find((item) => item.revision === runRecord.planRevision) || currentPlan(goal);
     const stepDef = plan?.steps.find((item) => item.id === step.id);
     if (status === 'done') {
-      const verification = await verifyStep(runRecord, goal, stepDef, { ...step, status: 'done' });
+      const verification = await verifyStep(runRecord, goal, stepDef, { ...step, status: 'done' }, summary);
       if (verification.passed) {
         effects.push({ kind: 'step', stepId: step.id, patch: { status: 'done', verification: verification.result || { ok: true } } }, { kind: 'event', type: 'step-done', text: `步骤「${step.title}」验收通过` });
         await markTaskDone(bridge, step.taskId);

@@ -1,5 +1,6 @@
 import os from 'node:os';
-import { isAvailableAgent } from '../../public/src/comparison-target.js';
+import { isAvailableAgent, comparisonTarget, matchesTarget } from '../../public/src/comparison-target.js';
+import { enrichDispatch } from '../capabilities/task-context.js';
 import { resolveWorkingDirectory } from '../shell.js';
 import { readSettings } from '../settings.js';
 import { resolveMagpieUrl, resolveMagpieApiKey } from '../magpie.js';
@@ -244,9 +245,9 @@ export const routes = [
   },
   {
     method: 'POST', path: '/api/panes/:id/input',
-    handler: async ({ params, body, manager }) => {
+    handler: async ({ params, body, manager, configDir, env }) => {
       const paneId = params.id;
-      const data = typeof body?.data === 'string' ? body.data : '';
+      let data = typeof body?.data === 'string' ? body.data : '';
       if (!data.length || data.length > MAX_PANE_INPUT_CHARS) {
         throw routeError(400, `输入内容须为 1–${MAX_PANE_INPUT_CHARS} 字符`);
       }
@@ -257,6 +258,15 @@ export const routes = [
       let claimToken = null;
       if (body?.requireIdleAgent === true) {
         if (!isAvailableAgent(meta)) throw routeError(409, '窗格当前不可委派（忙碌、已锁定或已被其他委派占用）', 'PANE_NOT_READY');
+        const projectPath = meta.projectPath || meta.cwd;
+        if (body.submit === true && !meta.remote && projectPath && data.length < 6000 && !/[\r\n]/.test(data)) {
+          const target = comparisonTarget(meta);
+          [data] = await enrichDispatch(configDir, env, [{ projectPath }], [{ prompt: data }]);
+          const live = manager.getMeta(paneId);
+          if (!isAvailableAgent(live) || live.remote || !matchesTarget(live, target)) {
+            throw routeError(409, '检索期间委派目标已变化，请重新选择', 'PANE_NOT_READY');
+          }
+        }
         claimToken = manager.claimIdleAgent(paneId, { ttlMs: body?.claimTtlMs, issueToken: true });
         if (typeof claimToken !== 'string' || !claimToken) throw routeError(409, '窗格已被其他委派占用', 'PANE_BUSY');
       }

@@ -29,7 +29,7 @@ export function buildStepPrompt(goal, step, runId, runRecord = null) {
     completed.length ? `已完成步骤：${completed.join('；')}。` : '',
     notes.length ? `运行上下文（已确认事实/决定）：${notes.join('；')}。` : '',
     humanNote ? `人工决策/补充要求（务必遵守）：${humanNote}。` : '',
-    `完成后请调用 MCP 工具 report_step_result 汇报结果（runId=${runId}，stepId=${step.id}，status=done 或 blocked），或确保测试通过后结束本步骤。`,
+    `完成后请调用 MCP 工具 report_step_result 汇报结果（runId=${runId}，stepId=${step.id}，status=done 或 blocked），或确保测试通过后结束本步骤。summary 中简述关键决策、遇到的问题和解决办法，不要包含密钥或原始日志。`,
   ].filter(Boolean).join(' ');
   return compactText(handoff, 5500);
 }

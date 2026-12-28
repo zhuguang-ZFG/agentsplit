@@ -2,6 +2,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { createJsonStore } from '../store/json-store.js';
 import { createProtocolError } from '../protocol.js';
+import { sanitizeAuditText } from '../audit.js';
 
 const MAX_ENTRIES = 500;
 const MAX_TEXT = 2000;
@@ -20,6 +21,13 @@ const SECRET_PATTERNS = [
 
 export function containsSecret(text) {
   return SECRET_PATTERNS.some((pattern) => pattern.test(String(text || '')));
+}
+
+export function safeField(value, limit = Infinity) {
+  const text = String(value || '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim();
+  if (containsSecret(text) || /(?:--?(?:password|token|secret|api[-_]?key)\s+|:\/\/[^\s/]+:[^\s/]+@)/i.test(text)) return '';
+  if (sanitizeAuditText(text, Infinity) !== text || text.includes('[redacted]')) return '';
+  return text.slice(0, limit);
 }
 
 function projectKey(projectPath) {
@@ -51,8 +59,8 @@ function normalizeText(value) {
   return String(value || '').replace(/\s+/g, ' ').trim();
 }
 
-export async function rememberMemory({ configDir, projectPath = '', scope = 'project', kind = 'fact', text, source, confidence = 1, ttlMs = 0, now = Date.now() }) {
-  const clean = normalizeText(text);
+export async function rememberMemory({ configDir, projectPath = '', scope = 'project', kind = 'fact', text, source, confidence = 1, ttlMs = 0, now = Date.now(), verification }) {
+  const clean = verification ? String(text || '').trim() : normalizeText(text);
   if (!clean || clean.length > MAX_TEXT) {
     throw createProtocolError('INVALID_ARGUMENTS', `记忆内容须为 1–${MAX_TEXT} 字符`);
   }
@@ -70,7 +78,9 @@ export async function rememberMemory({ configDir, projectPath = '', scope = 'pro
   const entry = await store.update((current) => {
     const cutoff = now;
     const alive = current.entries.filter((item) => !item.expiresAt || item.expiresAt > cutoff);
-    const existingIndex = alive.findIndex((item) => item.text.toLowerCase() === key);
+    const existingIndex = alive.findIndex((item) => verification
+      ? item.verification?.key === verification.key
+      : !item.verification && item.text.toLowerCase() === key);
     let nextEntry;
     if (existingIndex >= 0) {
       const existingConfidence = Number.isFinite(Number(alive[existingIndex].confidence)) ? Number(alive[existingIndex].confidence) : 1;
@@ -96,13 +106,61 @@ export async function rememberMemory({ configDir, projectPath = '', scope = 'pro
       };
       alive.push(nextEntry);
     }
+    if (verification) {
+      // A subsequent failure invalidates the pending success for these same checks.
+      const previous = nextEntry.verification;
+      if (previous?.startedAt > verification.startedAt) {
+        throw createProtocolError('INVALID_ARGUMENTS', '已记录更新的验收结果', 409);
+      }
+      nextEntry.verification = { ...verification };
+      if (previous?.resolved) {
+        nextEntry.verification.resolved = previous.resolved;
+        delete nextEntry.verification.candidate;
+      }
+      if (normalizedKind === 'failed-attempt') {
+        nextEntry.verification.failures = (previous?.failures || 0) + 1;
+      } else if (nextEntry.verification.candidate) {
+        const draft = nextEntry.verification.candidate;
+        const prior = previous?.candidate;
+        const retries = previous?.failures || prior?.retries;
+        if (retries) {
+          draft.retries = retries;
+          draft.content += `\n此前同组验收曾失败 ${retries} 次，本次复验通过。\n`;
+        }
+        // A background recheck supplies no report. Keep the human-visible snapshot
+        // unless its content changed or the publishing policy changed.
+        if (prior && Boolean(prior.auto) === draft.auto && prior.relPath === draft.relPath &&
+            (prior.content === draft.content || (prior.hasReport && !draft.hasReport))) {
+          nextEntry.verification.candidate = prior;
+        }
+      }
+      Object.assign(nextEntry, { text: clean, kind: normalizedKind, confidence: normalizedConfidence });
+    }
     const sorted = [...alive].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, MAX_ENTRIES);
     current.entries = sorted;
     current.projectPath = scope === 'global' ? '' : String(projectPath || '');
     return current;
   });
-  const saved = entry.entries.find((item) => item.text.toLowerCase() === key);
+  const saved = entry.entries.find((item) => verification
+    ? item.verification?.key === verification.key
+    : !item.verification && item.text.toLowerCase() === key);
   return { entry: saved, count: entry.entries.length };
+}
+
+export async function resolveMemoryCandidate({ configDir, projectPath, id, revision, publish }) {
+  const resolved = publish ? 'published' : 'dismissed';
+  await makeStore(configDir, projectPath, 'project').update(async (current) => {
+    const entry = current.entries.find((item) => item.id === id);
+    const candidate = entry?.verification?.candidate;
+    if (!candidate || candidate.revision !== revision || (entry.expiresAt && entry.expiresAt <= Date.now())) {
+      throw createProtocolError('INVALID_ARGUMENTS', '候选笔记已变化或已处理，请刷新记忆', 409);
+    }
+    if (publish) await publish(candidate);
+    delete entry.verification.candidate;
+    entry.verification.resolved = resolved;
+    return current;
+  });
+  return { resolved };
 }
 
 function scoreEntry(entry, terms, queryLower, now) {
@@ -138,7 +196,11 @@ export async function recallMemory({ configDir, projectPath = '', query = '', ki
   const results = [...combined.values()]
     .sort((a, b) => b.score - a.score || String(b.entry.updatedAt).localeCompare(String(a.entry.updatedAt)))
     .slice(0, take);
-  return { entries: results.map((item) => ({ ...item.entry, score: Math.round(item.score * 10) / 10 })) };
+  return { entries: results.map((item) => {
+    const entry = { ...item.entry, score: Math.round(item.score * 10) / 10 };
+    delete entry.verification;
+    return entry;
+  }) };
 }
 
 export async function listMemoryEntries({ configDir, projectPath = '', now = Date.now() } = {}) {

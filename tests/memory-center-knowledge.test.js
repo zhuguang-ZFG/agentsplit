@@ -7,8 +7,9 @@ import {
   rememberMemory, recallMemory, listMemoryEntries, deleteMemory, buildMemoryDigest,
 } from '../src/capabilities/memory-store.js';
 import { buildProjectMemoryDigestSync } from '../src/agents/memory-hint.js';
+import { recordVerificationExperience } from '../src/capabilities/experience.js';
 import {
-  searchKnowledge, readKnowledgeDocument,
+  searchKnowledge, readKnowledgeDocument, buildKnowledgeDigestSync,
   createKnowledgeDocument, updateKnowledgeDocument, renameKnowledgeDocument, deleteKnowledgeDocument,
 } from '../src/capabilities/knowledge-base.js';
 import { EXTRA_MCP_TOOLS } from '../src/mcp-extra-tools.js';
@@ -118,6 +119,53 @@ test('memory manager lists project/global entries, deletes by scope and keeps la
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('launch index reads only enough recent valid headers and keeps the reference warning', (t) => {
+  const knowledgeDir = tempDir('ag-kb-index-');
+  t.after(() => fs.rmSync(knowledgeDir, { recursive: true, force: true }));
+  const notes = ['# Old', '# Recent', '# Latest', 'invalid\0data'];
+  notes.forEach((body, index) => {
+    const file = path.join(knowledgeDir, index + '.md');
+    fs.writeFileSync(file, body);
+    fs.utimesSync(file, 100000 + index * 10, 100000 + index * 10);
+  });
+  const opened = [];
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (path.dirname(file) === knowledgeDir) opened.push(path.basename(file));
+    return open(file, ...args);
+  });
+  const digest = buildKnowledgeDigestSync({ knowledgeDir, maxDocs: 2 });
+  assert.deepEqual(opened, ['3.md', '2.md', '1.md']);
+  assert.match(digest, /Latest.*Recent/s);
+  assert.doesNotMatch(digest, /Old|invalid/);
+  assert.match(digest, /仅作参考数据/);
+  assert.ok(buildKnowledgeDigestSync({ knowledgeDir, maxChars: 120 }).length <= 120);
+  for (let i = 4; i < 120; i++) {
+    fs.writeFileSync(path.join(knowledgeDir, i + '.md'), '# Note ' + i);
+  }
+  opened.length = 0;
+  const defaultIndex = buildKnowledgeDigestSync({ knowledgeDir });
+  assert.equal(opened.length, 8);
+  assert.equal(defaultIndex.match(/^- Note /gm)?.length, 8);
+});
+
+test('knowledge search finds explicit summaries across fields and pages', async (t) => {
+  const knowledgeDir = tempDir('ag-kb-summary-');
+  t.after(() => fs.rmSync(knowledgeDir, { recursive: true, force: true }));
+  for (const field of ['summary', 'description']) {
+    fs.writeFileSync(path.join(knowledgeDir, field + '.md'),
+      ['---', 'title: Release', field + ': 灰度发布 Runbook', '---', 'Unrelated body'].join('\n'));
+  }
+  const options = { knowledgeDir, query: 'release 灰度发布 RUNBOOK', limit: 1, sort: 'path' };
+  const first = await searchKnowledge(options);
+  assert.equal(first.matched, 2);
+  assert.equal(first.documents[0].snippet, '灰度发布 Runbook');
+  const second = await searchKnowledge({ ...options, offset: first.nextOffset });
+  assert.equal(second.documents[0].path, 'summary.md');
+  assert.equal(second.hasMore, false);
+  assert.equal((await searchKnowledge({ ...options, query: '灰度发布 missing' })).matched, 0);
 });
 
 test('knowledge base searches read-only Markdown, filters tags/scope and rejects path escapes', async () => {
@@ -314,6 +362,19 @@ test('knowledge REST routes allow UI writes, keep MCP callers read-only, and exp
       autonomyIntervalMs: 600000,
     });
     const baseUrl = handle.baseUrl;
+
+    const { entry } = await recordVerificationExperience({
+      configDir, env: {}, projectPath: root, result: { ok: true, checks: [{ command: 'npm test', ok: true, exitCode: 0 }] },
+    });
+    const reviewPath = '/api/memory/entries/' + entry.id + '/review';
+    const candidate = entry.verification.candidate;
+    const review = { method: 'POST', body: { projectPath: root, revision: candidate.revision, action: 'publish' } };
+    assert.equal((await api(baseUrl, reviewPath, { ...review, client: 'mcp' })).status, 403);
+    assert.equal((await api(baseUrl, reviewPath, { ...review, token: 'read-token' })).status, 403);
+    assert.equal(fs.existsSync(path.join(kb, candidate.relPath)), false);
+    assert.equal((await api(baseUrl, reviewPath, review)).status, 200);
+    assert.equal(fs.readFileSync(path.join(kb, candidate.relPath), 'utf8'), candidate.content);
+    assert.equal((await api(baseUrl, reviewPath, review)).status, 409);
 
     const created = await api(baseUrl, '/api/knowledge/doc', {
       method: 'POST', body: { path: 'notes/ui.md', content: '---\ntitle: UI Note\ntags: [ui]\n---\nCreated from the UI.\n' },

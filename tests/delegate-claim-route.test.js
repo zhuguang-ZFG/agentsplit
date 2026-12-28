@@ -20,7 +20,9 @@ async function postJson(baseUrl, pathname, body) {
 test('delegation input claim is atomic and blocks concurrent delegate_prompt callers', { timeout: 30000 }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-delegate-claim-'));
   const configDir = path.join(root, 'config');
-  const env = { ...process.env, AGENTSPLIT_MAGPIE_AUTOSTART: '0' };
+  const env = { ...process.env, AGENTSPLIT_MAGPIE_AUTOSTART: '0', AGENTSPLIT_TASK_RECALL: '1', AGENTSPLIT_KNOWLEDGE_DIR: path.join(root, 'notes') };
+  fs.mkdirSync(env.AGENTSPLIT_KNOWLEDGE_DIR);
+  fs.writeFileSync(path.join(env.AGENTSPLIT_KNOWLEDGE_DIR, 'reference.md'), '# Third manual');
   const runtime = loadRuntime({ env, configDir });
   if (!runtime.catalog.byId.has('claude')) {
     runtime.catalog.byId.set('claude', { id: 'claude', name: 'Claude', glyph: 'C', color: '#fff', command: 'claude', executablePath: '/bin/claude' });
@@ -82,7 +84,7 @@ test('delegation input claim is atomic and blocks concurrent delegate_prompt cal
       data: 'third prompt', submit: true, requireIdleAgent: true,
     });
     assert.equal(third.status, 200);
-    assert.equal(written.at(-1), 'third prompt\r');
+    assert.match(written.at(-1), /^third prompt .*reference\.md.*\r$/);
 
     // Two concurrent delegate_prompt calls: exactly one writes and the other is rejected.
     manager._setStatus(pane, 'working', 'program-status', null, true);

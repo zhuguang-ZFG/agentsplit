@@ -157,8 +157,9 @@ export function codexProfileToml(spec) {
  */
 export function projectHintFile({ spec, configDir, cliPath, projectPath, env = process.env }) {
   const root = resolveAgentConfigDir({ env, configDir });
-  const digest = buildProjectMemoryDigestSync({ configDir: root, projectPath });
-  const knowledgeDigest = buildKnowledgeDigestSync({ configDir: root, env });
+  const failedKeys = new Set();
+  const digest = buildProjectMemoryDigestSync({ configDir: root, projectPath, failedKeys });
+  const knowledgeDigest = buildKnowledgeDigestSync({ configDir: root, env, projectPath, failedKeys });
   const hash = crypto.createHash('sha256').update(String(projectPath || '')).digest('hex').slice(0, 16);
   const file = path.join(root, 'agent-mcp', 'hints', hash, 'tools-hint.md');
   writeIfChanged(file, toolHintText(spec, { cliPath, digest, knowledgeDigest }));

@@ -123,7 +123,7 @@ test('mergeRef merges branches, guards dirty trees/expectedHead and aborts on co
   }
 });
 
-test('todo tasks with an allocated worktree remain dispatchable through preview/assign', async (t) => {
+for (const action of ['assign', 'send']) test('allocated worktree dispatch through preview/' + action, async (t) => {
   const root = makeTempDir();
   try {
     let repo;
@@ -134,12 +134,15 @@ test('todo tasks with an allocated worktree remain dispatchable through preview/
       return;
     }
     const configDir = path.join(root, 'config');
-    const env = { ...process.env };
+    const env = { ...process.env, AGENTSPLIT_KNOWLEDGE_DIR: path.join(root, 'knowledge'), AGENTSPLIT_TASK_RECALL: '1' };
+    fs.mkdirSync(env.AGENTSPLIT_KNOWLEDGE_DIR);
+    fs.writeFileSync(path.join(env.AGENTSPLIT_KNOWLEDGE_DIR, 'workflow.md'), '# Worktree notes');
+    const writes = [];
     const panes = [];
     const manager = {
       listPanes: () => panes,
       getMeta: (id) => panes.find((pane) => pane.id === id) || null,
-      write: () => true,
+      write: (id, text) => writes.push({ id, text }),
     };
     const request = taskRequest(configDir, manager, env);
 
@@ -192,12 +195,15 @@ test('todo tasks with an allocated worktree remain dispatchable through preview/
     assert.equal(preview.data.plan[0].branch, 'feat/wt-autonomy');
 
     const assigned = await request('/api/tasks/dispatch', 'POST', {
-      action: 'assign',
+      action,
       revision,
-      items: [preview.data.plan[0]],
+      items: [{ ...preview.data.plan[0], prompt: 'Inspect Worktree' }],
     });
     assert.equal(assigned.status, 200);
-    assert.equal(assigned.data.deliveries[taskId], 'assigned');
+    assert.equal(assigned.data.deliveries[taskId], action === 'send' ? 'written' : 'assigned');
+    assert.equal(writes.length, action === 'send' ? 1 : 0);
+    if (action === 'send') assert.match(writes[0].text, /^Inspect Worktree .*workflow\.md.*\r$/);
+    assert.doesNotMatch(fs.readFileSync(path.join(configDir, 'task-board.json'), 'utf8'), /workflow\.md/);
     const board = await request('/api/tasks');
     const task = board.data.tasks.find((item) => item.id === taskId);
     assert.equal(task.status, 'in_progress');

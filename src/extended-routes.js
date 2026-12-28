@@ -6,7 +6,7 @@ import { applyUnifiedPatch } from './capabilities/apply-patch.js';
 import { runVerification, suggestVerifyCommands } from './capabilities/verify.js';
 import { getDiagnostics, afterWrite } from './capabilities/diagnostics.js';
 import { rememberMemory, recallMemory, listMemoryEntries, deleteMemory } from './capabilities/memory-store.js';
-import { recordVerificationExperience } from './capabilities/experience.js';
+import { recordVerificationExperience, reviewExperience } from './capabilities/experience.js';
 import { emitProactiveEvent } from './proactive-events.js';
 import {
   searchKnowledge, readKnowledgeDocument,
@@ -37,14 +37,15 @@ export function buildExtendedRoutes() {
         providers: Object.fromEntries(LLM_PLANNER_PROVIDERS.map((name) => [name, all[name] || { available: false }])),
       };
     } },
-    { method: 'POST', path: '/api/verify', handler: async ({ body, defaultCwd, configDir }) => {
+    { method: 'POST', path: '/api/verify', handler: async ({ body, defaultCwd, configDir, env }) => {
       const cwd = resolveWorkingDirectory(body.path || body.cwd, defaultCwd);
       const explicitCommands = Array.isArray(body.commands) && body.commands.length > 0;
       const commands = explicitCommands ? body.commands : await suggestVerifyCommands(cwd);
+      const startedAt = performance.timeOrigin + performance.now();
       const result = await runVerification({ cwd, commands, timeoutMs: body.timeoutMs });
       const hasProjectChecks = explicitCommands || commands.some((command) => command !== 'node --version');
       if (configDir && body?.experience !== false && hasProjectChecks) {
-        await recordVerificationExperience({ configDir, projectPath: cwd, result, commands }).catch(() => {});
+        await recordVerificationExperience({ configDir, env, projectPath: cwd, result, commands, startedAt }).catch(() => {});
       }
       if (!result.ok) {
         const failed = (result.checks || []).find((item) => !item.ok);
@@ -113,6 +114,10 @@ export function buildExtendedRoutes() {
     { method: 'GET', path: '/api/memory/entries', handler: ({ query, configDir }) => listMemoryEntries({
       configDir, projectPath: query.get('projectPath') || '',
     }) },
+    { method: 'POST', path: '/api/memory/entries/:id/review', handler: ({ params, body, configDir, env, req }) => {
+      assertKnowledgeUiWrite(req);
+      return reviewExperience({ configDir, env, id: params.id, projectPath: body.projectPath, revision: body.revision, action: body.action });
+    } },
     { method: 'DELETE', path: '/api/memory/entries/:id', handler: ({ params, query, configDir }) => deleteMemory({
       configDir, projectPath: query.get('projectPath') || '', scope: query.get('scope') || 'project', id: params.id,
     }) },

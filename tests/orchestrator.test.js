@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createOrchestrator } from '../src/autonomy/orchestrator.js';
+import { listMemoryEntries } from '../src/capabilities/memory-store.js';
 
 function makeFakeTaskBoard() {
   let nextId = 1;
@@ -56,7 +57,7 @@ async function setupOrchestrator(options = {}) {
     verifyRunner: async ({ commands }) => ({ ok: verifyOk, cwd: projectPath, durationMs: 1, checks: commands.map((command) => ({ command, ok: verifyOk, exitCode: verifyOk ? 0 : 1 })) }),
     ...options,
   });
-  return { orchestrator, taskBoard, projectPath, setVerify: (value) => { verifyOk = value; } };
+  return { orchestrator, configDir, taskBoard, projectPath, setVerify: (value) => { verifyOk = value; } };
 }
 
 test('orchestrator A0: plan -> approve -> startRun auto-dispatches ready steps and advances DAG on verification', async () => {
@@ -95,7 +96,7 @@ test('orchestrator A0: plan -> approve -> startRun auto-dispatches ready steps a
 });
 
 test('orchestrator A1: report_step_result retries on failed verification then escalates and resumes via decision', async () => {
-  const { orchestrator, taskBoard, projectPath, setVerify } = await setupOrchestrator();
+  const { orchestrator, configDir, taskBoard, projectPath, setVerify } = await setupOrchestrator({ env: {} });
   setVerify(false);
   const goal = await orchestrator.createGoal({
     title: '修复 bug', projectPath, policy: { maxAttempts: 2, autoVerify: true },
@@ -110,6 +111,9 @@ test('orchestrator A1: report_step_result retries on failed verification then es
   const afterFirst = await orchestrator.reportStepResult(run.id, { stepId: 's1', status: 'done', summary: '改好了但没测过' });
   assert.equal(afterFirst.steps.s1.status, 'running');
   assert.equal(afterFirst.steps.s1.attempts, 2);
+  const failed = await listMemoryEntries({ configDir, projectPath });
+  assert.equal(failed.entries[0].kind, 'failed-attempt');
+  assert.equal(failed.entries[0].verification.candidate, undefined);
 
   // Second failure exhausts attempts -> escalation decision and blocked run.
   const afterSecond = await orchestrator.reportStepResult(run.id, { stepId: 's1', status: 'done', summary: '还是没过' });
@@ -128,6 +132,9 @@ test('orchestrator A1: report_step_result retries on failed verification then es
   const finalRun = await orchestrator.reportStepResult(run.id, { stepId: 's1', status: 'done', summary: '测试通过' });
   assert.equal(finalRun.steps.s1.status, 'done');
   assert.equal(finalRun.status, 'completed');
+  const verified = await listMemoryEntries({ configDir, projectPath });
+  assert.equal(verified.entries.length, 1);
+  assert.match(verified.entries[0].verification.candidate.content, /测试通过/);
   assert.ok(taskBoard.state.tasks[0]);
 });
 

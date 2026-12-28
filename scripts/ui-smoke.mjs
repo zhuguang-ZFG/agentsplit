@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { recordVerificationExperience } from '../src/capabilities/experience.js';
 import { createCdp, evaluate, freePort, wait, waitForEval, waitForTarget } from './lib/electron-cdp.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -215,6 +216,7 @@ async function main() {
     })()`);
     await waitForEval(cdp, "!!document.querySelector('[data-mc-move-doc]')", Boolean, 5000, 'saved knowledge document');
     if (fs.readFileSync(path.join(temp, 'knowledge', 'smoke.md'), 'utf8') !== 'smoke-draft-created-edited') throw Error('wrong saved Markdown');
+    fs.writeFileSync(path.join(temp, 'knowledge', 'other.md'), 'Second document');
     await waitForEval(cdp, `(() => {
       document.querySelector('[data-mc-move-doc]')?.click();
       return !!document.querySelector('#mc-doc-new-path');
@@ -229,6 +231,59 @@ async function main() {
     })()`);
     await waitForEval(cdp, "!!document.querySelector('[data-mc-move-doc]')", Boolean, 5000, 'moved knowledge document');
     if (fs.readFileSync(path.join(temp, 'knowledge', 'renamed.md'), 'utf8') !== 'smoke-draft-created-edited') throw Error('wrong moved Markdown');
+    await waitForEval(cdp, "!!document.querySelector('[data-mc-doc=\"other.md\"]')", Boolean, 5000, 'second document');
+    await evaluate(cdp, `(() => {
+      window.fetch = async (url, options) => {
+        const response = await window.__kbFetch(url, options);
+        if (options?.method === 'DELETE' && url.startsWith('/api/knowledge/doc?')) {
+          await new Promise(resolve => { window.__finishDelete = resolve; });
+        }
+        return response;
+      };
+      window.confirm = () => true;
+      document.querySelector('[data-mc-delete-doc]').click();
+      window.confirm = window.__kbConfirm;
+    })()`);
+    await waitForEval(cdp, '!!window.__finishDelete', Boolean, 5000, 'pending delete');
+    await evaluate(cdp, "document.querySelector('[data-mc-doc=\"other.md\"]').click()");
+    const otherPreview = "document.querySelector('#mc-kb-doc').textContent.includes('Second document')";
+    await waitForEval(cdp, otherPreview, Boolean, 4000, 'switch during delete');
+    await evaluate(cdp, 'window.fetch = window.__kbFetch; window.__finishDelete()');
+    await waitForEval(cdp, "document.querySelector('#mc-kb-count').textContent === '1 / 1'", Boolean, 4000, 'delete refreshed');
+    if (!await evaluate(cdp, otherPreview)) throw Error('delete cleared newer selection');
+    await evaluate(cdp, `(() => {
+      window.fetch = async (url, options) => {
+        const response = await window.__kbFetch(url, options);
+        if (url.startsWith('/api/knowledge/doc?')) {
+          await new Promise(resolve => { window.__finishRead = resolve; });
+        }
+        return response;
+      };
+      document.querySelector('[data-mc-doc]').click();
+    })()`);
+    await waitForEval(cdp, '!!window.__finishRead', Boolean, 5000, 'pending preview');
+    await evaluate(cdp, `(() => {
+      document.querySelector('#mc-kb-query').value = 'no-matching-document';
+      document.querySelector('#mc-kb-refresh').click();
+    })()`);
+    await waitForEval(cdp, "document.querySelector('#mc-kb-count').textContent === '0 / 1'", Boolean, 4000, 'filtered pending preview');
+    const emptyPreview = "document.querySelector('#mc-kb-doc strong')?.textContent === '选择左侧文档预览'";
+    if (!await evaluate(cdp, emptyPreview)) throw Error('filtered preview still loading');
+    await evaluate(cdp, 'window.fetch = window.__kbFetch; window.__finishRead()');
+    const learned = await recordVerificationExperience({
+      configDir: childEnv.AGENTSPLIT_HOME, env: {}, projectPath: ROOT,
+      result: { ok: true, checks: [{ command: 'npm test', ok: true, exitCode: 0 }] },
+    });
+    await evaluate(cdp, "document.querySelector('#mc-tab-memory').click()");
+    await waitForEval(cdp, "!!document.querySelector('.mc-candidate')", Boolean, 5000, 'review learned command');
+    await evaluate(cdp, `(() => {
+      document.querySelector('.mc-candidate summary').click();
+      if (!document.querySelector('.mc-candidate pre').textContent.includes('npm test')) throw Error('missing command');
+      document.querySelector('[data-mc-review=publish]').click();
+    })()`);
+    await waitForEval(cdp, "!document.querySelector('.mc-candidate')", Boolean, 5000, 'publish learned command');
+    const candidate = learned.entry.verification.candidate;
+    if (fs.readFileSync(path.join(childEnv.AGENTSPLIT_KNOWLEDGE_DIR, candidate.relPath), 'utf8') !== candidate.content) throw Error('wrong learned content');
     await evaluate(cdp, "document.querySelector('.modal [data-modal-close]').click()");
     await waitForEval(cdp, "!document.querySelector('.modal')", Boolean, 4000, 'close project handoff');
     await evaluate(

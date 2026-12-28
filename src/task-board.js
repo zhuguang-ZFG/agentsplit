@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { addWorktree, listWorktrees } from './worktrees.js';
 import { createJsonStore } from './store/json-store.js';
+import { enrichDispatch } from './capabilities/task-context.js';
 import { workspaceKey } from './project-workspaces.js';
 import { isPathInsideProject } from './sessions.js';
 import { comparisonTarget, isAvailableAgent, matchesTarget } from '../public/src/comparison-target.js';
@@ -531,6 +532,7 @@ async function dispatchTasks(data, body, manager, git, file, configDir) {
     throw error;
   }
 
+  const prompts = sending ? await enrichDispatch(configDir, git.env, selected, items) : [];
   const now = new Date().toISOString();
   const batchId = crypto.randomUUID();
   const assignments = plan.map(({ id, target }) => {
@@ -560,8 +562,9 @@ async function dispatchTasks(data, body, manager, git, file, configDir) {
     const index = assignments[i];
     const task = data.tasks[index];
     if (sending) {
+      const prompt = manager.getMeta(entry.target.id)?.remote ? items[i].prompt : prompts[i];
       const delivery = !batchReady || !live(entry) ? 'skipped'
-        : manager.write(entry.target.id, `${items[i].prompt}\r`) ? 'written' : 'failed';
+        : manager.write(entry.target.id, prompt + '\r') ? 'written' : 'failed';
       if (delivery === 'written') result.sent.push(entry.id);
       task.dispatch.delivery = delivery;
       if (delivery !== 'written') {
