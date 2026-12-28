@@ -38,7 +38,7 @@ async function main() {
   const child = spawn(
     electronPath,
     [
-      ...(packaged ? ['--cwd', ROOT] : [ROOT]),
+      ...(packaged ? [`--cwd=${ROOT}`] : [ROOT]),
       `--remote-debugging-port=${port}`,
       `--user-data-dir=${path.join(temp, 'userdata')}`,
       '--disable-gpu',

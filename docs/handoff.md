@@ -1,7 +1,7 @@
 # AgentSplit 交接文档
 
 > 最后更新：2026-12-28  
-> 分支：`main` · 当前代码基线：`6e71938`（知识库移动、合并草稿、同步恢复、队列重试与任务依赖）
+> 分支：`main` · 当前运行时代码基线：`6c36849`（工程交接、知识库历史、远程恢复和窗格协作提示）
 > 产品说明见 `README.md`；架构评审见 `docs/architecture-review-2026-12-26.md`；实现记录见 `docs/implementation-2026-12-26.md`。
 
 ## 1. 当前状态
@@ -23,7 +23,15 @@
   - `373aa46`：Git 和工作树同步分批删除，中断后可重试。人工决策确认看板任务已删除后，重试会重建任务，跳过会清理引用。长投递键使用摘要并兼容旧记录。知识库移动按顺序锁定源和目标，回滚时保留外部修改。合并面板在异步保存期间保留其他文件的选择和草稿。
   - `ce4d896`：记录上一轮构建与快捷方式。
   - `6e71938`：知识库移动时保留外部修改和原路径的新文件。合并面板只锁定正在保存的编辑器，刷新失败后可重试。同步在清单缺失或上传中断后可恢复。队列读取规则失败时最多尝试三次，任务重试会恢复下游依赖并保留其他依赖。
-- 本机使用未签名构建 `release/win-unpacked-0.1.35-6e71938/AgentSplit.exe`。已核对 `app.asar` 中本轮改动的 5 个运行时文件及 `electron/main.js`、`public/app.js`，均与 `6e71938` 一致。
+  - `6c36849`：工程交接摘要、知识库历史、远端导入预览与作业恢复、窗格任务推荐和同文件编辑提醒。后续提交修正打包版 UI 测试参数并记录交接，运行时代码不变。
+- 本地 Agent 窗格从终端画面末尾 32 行识别剩余额度和近期编辑路径。支持明确的百分比和 Editing、Edited、Update、Write、Edit 等格式。OSC 7501 上报按字段优先，提示两分钟过期。仅对同目录、正在工作的本地 Agent 提示同文件冲突。未显示且未上报时数据未知，提示不能证明实际文件锁或账户余额。
+- 已确认上轮 `tmp/r8all.log` 885 通过、3 跳过、0 失败，集成 9/9。补充自动识别后，独立配置下 `npm run check` 886 通过、3 跳过、0 失败（两项 POSIX、缺少 zsh/fish），集成 9/9。日志见 `tmp/close-check.log` 和 `tmp/close-int.log`。
+- 本机未签名构建 `release/win-unpacked-0.1.35-6c36849/AgentSplit.exe`。构建元数据及 251 个运行时文件核对通过。首次快速打开测试因工作目录参数错误失败，改为 `--cwd=<仓库路径>` 后隔离 UI 冒烟通过，含工程交接、知识库草稿、快速打开和断线重连。测试脚本单独通过 ESLint 和语法检查。
+- 桌面与开始菜单快捷方式已回读核对目标、工作目录和图标。旧目标 `6e71938` 的两个快捷方式备份在 `tmp/local-shortcuts/20261228-191401-741-6c36849/`。`scripts/update-local.ps1 -Rollback` 恢复最近一次备份。旧实例 `7e54edb` 仍在运行，保存工作并完全退出后从新快捷方式启动。
+
+### 历史验证（`6e71938`）
+
+- 当时使用未签名构建 `release/win-unpacked-0.1.35-6e71938/AgentSplit.exe`。已核对 `app.asar` 中本轮改动的 5 个运行时文件及 `electron/main.js`、`public/app.js`，均与 `6e71938` 一致。
 - 桌面和开始菜单快捷方式的目标、工作目录和图标已更新并回读核对。原 `373aa46` 快捷方式分别备份为 `tmp/shortcut-backup-6e71938/0-AgentSplit.lnk` 和同目录的 `1-AgentSplit.lnk`。旧实例 `7e54edb` 仍在运行，保存工作并完全退出后从新快捷方式启动。
 - 本轮在独立 `AGENTSPLIT_HOME` 下复跑 `recovery-boundaries` 和 `orchestrator-boundaries`，25/25 通过。已有 `tmp/round7-final-check.log` 记录 877 通过、3 跳过、0 失败，`tmp/round7-final-integration.log` 记录 9/9 通过。
 
@@ -166,5 +174,5 @@
 2. **修改中**：先用 `rg`/源码和 GitNexus 图结果交叉确认调用链；不修改测试、runner 输入、策略文件；每批修改完成后再跑检查，不在编辑中途反复跑全量测试。
 3. **提交前**：运行 `task_verify run`（或在无源码改动时确认前一次通过 fingerprint 未变）；有代码改动时同时跑相关定向测试；不弱化断言、不跳过失败测试。
 4. **里程碑回归**：`npm run check` → `node --test tests/integration.test.js` → `npm run test:ui`；验证 VPS/远程链路时优先使用隔离的 `/tmp/...` 路径与临时 `AGENTSPLIT_HOME`，结束后清理远端和本地临时目录。
-5. **打包发布**：`npm run pack` → 重命名 `release/win-unpacked-0.1.35-<sha7>` → 校验 `app.asar` 包含目标模块 → 隔离配置 smoke 启动 → 更新桌面与开始菜单快捷方式。
+5. **本机打包**：提交运行时代码后执行 `scripts/update-local.ps1`，自动写入构建信息、校验归档、隔离启动并备份和切换快捷方式。加 `-BuildOnly` 可跳过快捷方式切换。
 6. **收尾**：更新 `docs/handoff.md`，记录基线提交、验证 fingerprint、构建位置与剩余风险；提交并推送（若 GitHub 直连超时，可使用可达 GitHub IP 的临时 `http.curloptResolve` + `schannel` 参数，不改全局 Git 配置）。
