@@ -157,6 +157,7 @@ export function openMemoryCenter(ctx, options = {}) {
   const projectDir = String(ctx.projectPath || '').trim();
   let activeTab = options.tab === 'knowledge' ? 'knowledge' : 'memory';
   let kbSearchTimer = null;
+  let canDiscard = () => true;
 
   const html = `
     ${modalHeader('记忆与知识库', '管理项目/全局记忆，并浏览或编辑 Markdown 个人知识库（Agent 只读检索）')}
@@ -262,6 +263,7 @@ export function openMemoryCenter(ctx, options = {}) {
 
   openModal({
     html,
+    onBeforeClose: () => canDiscard(),
     onMount(modal) {
       const $ = (selector) => modal.querySelector(selector);
       const errorEl = $('#mc-error');
@@ -492,6 +494,18 @@ export function openMemoryCenter(ctx, options = {}) {
       let kbSeq = 0;
       let kbDocSeq = 0;
       let kbEditor = null;
+      canDiscard = () => {
+        if (!kbEditor) return true;
+        if (kbBusy) {
+          setError('知识库正在写入，请稍后再试');
+          return false;
+        }
+        const { mode, path, content } = kbEditor;
+        const changed = mode === 'move'
+          ? $('#mc-doc-new-path').value !== path
+          : $('#mc-doc-path').value !== path || $('#mc-doc-editor').value !== content.replace(/\r\n?/g, '\n');
+        return !changed || window.confirm('知识库有未保存的修改，确定放弃？');
+      };
       let kbState = {
         knowledgeDir: '',
         exists: false,
@@ -821,93 +835,62 @@ export function openMemoryCenter(ctx, options = {}) {
       async function saveKnowledgeEditor(event) {
         event?.preventDefault();
         if (kbBusy || !kbEditor) return;
-        const mode = kbEditor.mode;
-        const pathInput = kbDocEl.querySelector('#mc-doc-path');
-        const newPathInput = kbDocEl.querySelector('#mc-doc-new-path');
-        const contentInput = kbDocEl.querySelector('#mc-doc-editor');
-        const saveButton = kbDocEl.querySelector('[data-mc-save-doc]');
-        if (mode === 'move') {
-          const newPath = String(newPathInput?.value || '').trim();
-          if (!newPath) {
-            setError('请输入新路径');
-            newPathInput?.focus();
-            return;
-          }
-          if (newPath === kbEditor.path) {
-            setError('新路径与原路径相同');
-            newPathInput?.focus();
-            return;
-          }
-          kbBusy = true;
-          if (saveButton) saveButton.disabled = true;
-          setError('');
-          try {
-            const moved = await apiFetch('/api/knowledge/doc/move', {
-              method: 'POST',
-              body: { path: kbEditor.path, newPath, expectedHash: kbEditor.hash },
-              timeoutMs: 15000,
-            });
-            if (!modal.isConnected) return;
-            kbEditor = null;
-            clearTimeout(kbSearchTimer);
-            kbQueryEl.value = '';
-            kbScopeEl.value = '';
-            kbTagEl.value = '';
-            kbFolderEl.value = '';
-            kbState.selectedPath = newPath;
-            kbState.doc = moved?.path === newPath ? moved : null;
-            showToast?.({ tone: 'success', title: '知识文档已移动' });
-            await loadKnowledge();
-            if (modal.isConnected) await openKnowledgeDoc(newPath);
-          } catch (error) {
-            if (modal.isConnected) setError(error?.message || '移动知识文档失败');
-          } finally {
-            kbBusy = false;
-            const button = kbDocEl.querySelector('[data-mc-save-doc]');
-            if (button?.isConnected) button.disabled = false;
-          }
-          return;
-        }
-        const relPath = mode === 'edit' ? kbEditor.path : String(pathInput?.value || '').trim();
-        const content = String(contentInput?.value ?? '');
-        kbEditor.content = content;
-        if (!relPath) {
-          setError('请输入文档路径');
-          pathInput?.focus();
+        const { mode, path, hash } = kbEditor;
+        const moving = mode === 'move';
+        const pathInput = $(moving ? '#mc-doc-new-path' : '#mc-doc-path');
+        const relPath = pathInput.value.trim();
+        const area = $('#mc-doc-editor');
+        const content = area?.value;
+        if (!relPath || (moving && relPath === path)) {
+          setError(!relPath ? (moving ? '请输入新路径' : '请输入文档路径') : '新路径与原路径相同');
+          pathInput.focus();
           return;
         }
         kbBusy = true;
-        if (saveButton) saveButton.disabled = true;
+        pathInput.readOnly = true;
+        $('[data-mc-save-doc]').disabled = true;
+        $('[data-mc-cancel-doc]').disabled = true;
         setError('');
         try {
-          if (mode === 'create') {
-            await apiFetch('/api/knowledge/doc', { method: 'POST', body: { path: relPath, content }, timeoutMs: 15000 });
-          } else {
-            await apiFetch('/api/knowledge/doc', {
-              method: 'PUT',
-              body: { path: relPath, content, expectedHash: kbEditor.hash, keepHistory: kbDocEl.querySelector('[data-history]')?.checked },
-              timeoutMs: 15000,
-            });
-          }
+          const saved = await apiFetch(moving ? '/api/knowledge/doc/move' : '/api/knowledge/doc', {
+            method: mode === 'edit' ? 'PUT' : 'POST',
+            body: moving ? { path, newPath: relPath, expectedHash: hash }
+              : mode === 'create' ? { path: relPath, content }
+                : { path, content, expectedHash: hash, keepHistory: $('[data-history]')?.checked },
+            timeoutMs: 15000,
+          });
           if (!modal.isConnected) return;
+          kbState.selectedPath = saved.path;
+          kbState.doc = saved;
+          // Only the submitted snapshot was saved. Subsequent edits use its new hash.
+          if (area && area.value !== content) {
+            kbEditor = { mode: 'edit', path: saved.path, hash: saved.hash, content };
+            if (mode === 'create') {
+              const { value, selectionStart, selectionEnd } = area;
+              renderKnowledgeDoc();
+              const next = $('#mc-doc-editor');
+              next.value = value;
+              next.focus();
+              next.setSelectionRange(selectionStart, selectionEnd);
+            }
+            showToast?.({ tone: 'success', title: '已保存提交的版本，后续修改仍需保存' });
+            void loadKnowledge();
+            return;
+          }
           kbEditor = null;
+          renderKnowledgeDoc();
           clearTimeout(kbSearchTimer);
-          kbQueryEl.value = '';
-          kbScopeEl.value = '';
-          kbTagEl.value = '';
-          kbFolderEl.value = '';
+          kbQueryEl.value = kbScopeEl.value = kbTagEl.value = kbFolderEl.value = '';
           kbSortEl.value = 'auto';
-          kbState.selectedPath = relPath;
-          kbState.doc = null;
-          showToast?.({ tone: 'success', title: '知识文档已保存' });
+          showToast?.({ tone: 'success', title: moving ? '知识文档已移动' : '知识文档已保存' });
           await loadKnowledge();
-          if (modal.isConnected) await openKnowledgeDoc(relPath);
+          if (modal.isConnected && !kbState.selectedPath) await openKnowledgeDoc(saved.path);
         } catch (error) {
-          if (modal.isConnected) setError(error?.message || '保存知识文档失败');
+          if (modal.isConnected) setError(error?.message || (moving ? '移动知识文档失败' : '保存知识文档失败'));
         } finally {
           kbBusy = false;
-          const button = kbDocEl.querySelector('[data-mc-save-doc]');
-          if (button?.isConnected) button.disabled = false;
+          pathInput.readOnly = mode === 'edit';
+          for (const button of kbDocEl.querySelectorAll('[data-mc-save-doc], [data-mc-cancel-doc]')) button.disabled = false;
         }
       }
 
@@ -1061,6 +1044,7 @@ export function openMemoryCenter(ctx, options = {}) {
         if (!target?.closest) return;
         const cancel = target.closest('[data-mc-cancel-doc]');
         if (cancel) {
+          if (!canDiscard()) return;
           if (kbEditor?.mode === 'create' && kbEditor.previous) {
             kbState.selectedPath = kbEditor.previous.selectedPath || '';
             kbState.doc = kbEditor.previous.doc || null;

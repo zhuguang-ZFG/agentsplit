@@ -25,6 +25,7 @@ async function main() {
     APPDATA: appData,
     LOCALAPPDATA: localAppData,
     AGENTSPLIT_HOME: path.join(temp, 'config'),
+    AGENTSPLIT_KNOWLEDGE_DIR: path.join(temp, 'knowledge'),
     AGENTSPLIT_NO_DAEMON: '1',
     AGENTSPLIT_MAGPIE_AUTOSTART: '0',
     AGENTSPLIT_PROCESS_SCAN: '0',
@@ -134,27 +135,101 @@ async function main() {
     await wait(150);
     const closed = await evaluate(cdp, `document.querySelectorAll('.modal').length`);
     if (closed !== 0) throw new Error(`Escape did not close modal: ${closed}`);
-    await evaluate(cdp, `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'P', ctrlKey: true, shiftKey: true, bubbles: true }))`);
-    await waitForEval(cdp, "!!document.querySelector('#command-input')", Boolean, 4000, 'palette for project center');
-    await evaluate(cdp, `(() => {
-      const input = document.querySelector('#command-input');
-      input.value = '工程概览与续作';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      document.querySelector('[data-command-index="0"]').click();
-    })()`);
-    await waitForEval(cdp, "document.querySelector('.modal [data-note]')?.value", (value) => value?.includes('待继续'), 16000, 'project handoff');
+    const openHandoff = async () => {
+      await evaluate(cdp, `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'P', ctrlKey: true, shiftKey: true, bubbles: true }))`);
+      await waitForEval(cdp, "!!document.querySelector('#command-input')", Boolean, 4000, 'palette for project center');
+      await evaluate(cdp, `(() => {
+        const input = document.querySelector('#command-input');
+        input.value = '工程概览与续作';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('[data-command-index="0"]').click();
+      })()`);
+      await waitForEval(cdp, "document.querySelector('.modal [data-note]')?.value", (value) => value?.includes('待继续'), 16000, 'project handoff');
+    };
+    await openHandoff();
     await evaluate(cdp, `(() => {
       const area = document.querySelector('.modal [data-note]');
       area.value = 'smoke-draft';
       area.dispatchEvent(new Event('input', { bubbles: true }));
       document.querySelector('.modal [data-save]').click();
-      area.value = '';
+      document.querySelector('.modal [data-refresh]').click();
+    })()`);
+    await waitForEval(cdp, "!document.querySelector('.modal [data-refresh]').disabled", Boolean, 16000, 'refresh handoff');
+    await evaluate(cdp, `(() => {
+      if (document.querySelector('[data-note]').value !== 'smoke-draft') throw Error('refresh replaced saved draft');
+      document.querySelector('[data-tool=memory-center]').click();
+      if (!document.querySelector('#mc-tab-knowledge.is-active')) throw Error('wrong knowledge tab');
+      document.querySelector('.modal [data-modal-close]').click();
+    })()`);
+    await openHandoff();
+    await evaluate(cdp, `(() => {
+      const area = document.querySelector('.modal [data-note]');
       document.querySelector('.modal [data-load]').click();
       if (area.value !== 'smoke-draft') throw Error('restore failed');
       document.querySelector('.modal [data-knowledge]').click();
     })()`);
-    await waitForEval(cdp, "document.querySelector('#mc-doc-editor')?.value", (value) => value === 'smoke-draft', 4000, 'knowledge draft');
-    await evaluate(cdp, "document.querySelector('[data-mc-cancel-doc]').click(); document.querySelector('.modal [data-modal-close]').click()");
+    await waitForEval(cdp, "document.querySelector('#mc-doc-editor')?.value", (v) => v === 'smoke-draft', 4000, 'knowledge draft');
+    await evaluate(cdp, `(() => {
+      const $ = s => document.querySelector(s);
+      window.__kbConfirm = window.confirm;
+      window.__kbPrompts = 0;
+      window.confirm = () => { window.__kbPrompts++; return false; };
+      $('.modal [data-modal-close]').click();
+      $('[data-mc-cancel-doc]').click();
+      if (window.__kbPrompts !== 2 || $('#mc-doc-editor')?.value !== 'smoke-draft') throw Error('unguarded draft');
+      $('#mc-doc-path').value = 'smoke.md';
+      window.__kbFetch = window.fetch;
+      window.fetch = async (url, options) => {
+        const response = await window.__kbFetch(url, options);
+        if (url === '/api/knowledge/doc' && ['POST', 'PUT'].includes(options?.method)) {
+          await new Promise(resolve => { window.__finishKB = resolve; });
+        }
+        return response;
+      };
+    })()`);
+    for (const suffix of ['-created', '-edited']) {
+      await evaluate(cdp, "document.querySelector('[data-mc-save-doc]').click()");
+      await waitForEval(cdp, '!!window.__finishKB', Boolean, 6000, 'pending knowledge save');
+      await evaluate(cdp, `(() => {
+        const area = document.querySelector('#mc-doc-editor');
+        area.value += '${suffix}';
+        area.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('.modal [data-modal-close]').click();
+        if (!area.isConnected || window.__kbPrompts !== 2) throw Error('closed during save');
+        window.__finishKB(); delete window.__finishKB;
+      })()`);
+      await waitForEval(cdp, "document.querySelector('[data-mc-save-doc]')?.disabled === false", Boolean, 4000, 'knowledge save completed');
+      const value = await evaluate(cdp, "document.querySelector('#mc-doc-editor').value");
+      if (!value.endsWith(suffix)) throw Error('lost typing during save');
+    }
+    await evaluate(cdp, `(() => {
+      window.fetch = (url, options) => url === '/api/knowledge/doc' && options?.method === 'PUT'
+        ? Promise.reject(Error('simulated offline save')) : window.__kbFetch(url, options);
+      document.querySelector('[data-mc-save-doc]').click();
+    })()`);
+    await waitForEval(cdp, "document.querySelector('#mc-error')?.hidden === false && !document.querySelector('[data-mc-save-doc]')?.disabled", Boolean, 4000, 'failed save recovery');
+    await evaluate(cdp, `(() => {
+      window.fetch = window.__kbFetch;
+      if (document.querySelector('#mc-doc-editor')?.value !== 'smoke-draft-created-edited') throw Error('failed save lost draft');
+      document.querySelector('[data-mc-save-doc]').click();
+    })()`);
+    await waitForEval(cdp, "!!document.querySelector('[data-mc-move-doc]')", Boolean, 5000, 'saved knowledge document');
+    if (fs.readFileSync(path.join(temp, 'knowledge', 'smoke.md'), 'utf8') !== 'smoke-draft-created-edited') throw Error('wrong saved Markdown');
+    await waitForEval(cdp, `(() => {
+      document.querySelector('[data-mc-move-doc]')?.click();
+      return !!document.querySelector('#mc-doc-new-path');
+    })()`, Boolean, 4000, 'rename knowledge document');
+    await evaluate(cdp, `(() => {
+      const input = document.querySelector('#mc-doc-new-path');
+      input.value = 'renamed.md';
+      document.querySelector('[data-mc-cancel-doc]').click();
+      if (!input.isConnected || window.__kbPrompts !== 3) throw Error('unguarded rename');
+      window.confirm = window.__kbConfirm;
+      document.querySelector('[data-mc-save-doc]').click();
+    })()`);
+    await waitForEval(cdp, "!!document.querySelector('[data-mc-move-doc]')", Boolean, 5000, 'moved knowledge document');
+    if (fs.readFileSync(path.join(temp, 'knowledge', 'renamed.md'), 'utf8') !== 'smoke-draft-created-edited') throw Error('wrong moved Markdown');
+    await evaluate(cdp, "document.querySelector('.modal [data-modal-close]').click()");
     await waitForEval(cdp, "!document.querySelector('.modal')", Boolean, 4000, 'close project handoff');
     await evaluate(
       cdp,

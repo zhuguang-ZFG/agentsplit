@@ -10,6 +10,7 @@ export function openProjectCenter(ctx, commands) {
   const controller = new AbortController();
   let timer;
   let dirty = false;
+  let useSummary = true;
   const links = [['autonomy-goals', '自主目标'], ['tasks', '任务看板'], ['task-dispatch', '调度'], ['task-monitor', '执行监控'], ['session-history', '恢复会话'],
     ['worktree-risks', '文件冲突'], ['checkpoints', '快照与恢复'], ['session-usage', '预算'], ['memory-center', '知识库']];
   ctx.openModal({
@@ -82,14 +83,14 @@ export function openProjectCenter(ctx, commands) {
           if (!board.value) throw board.reason;
           const tasks = board.value.tasks.filter((t) => ctx.sameProject(t.projectPath) || (t.worktreePath && ctx.sameProject(t.worktreePath)));
           brief = projectBrief(tasks, git.value?.changes, ctx.getProjectPanes());
-          if (!dirty) note.value = brief.summary;
+          if (useSummary) note.value = brief.summary;
           revision = board.value.revision;
           el('tasks').innerHTML = '<h3>任务时间线与依赖 · 最近 100 项</h3>' + brief.rows.slice(0, 100).map(taskCard).join('');
           message('已刷新 · ' + tasks.length + ' 项任务' + (git.value ? '' : ' · Git 变更不可用'));
         } catch (error) { message(error.message); }
         finally { el('refresh').disabled = false; }
       }
-      note.oninput = () => { dirty = true; };
+      note.oninput = () => { useSummary = false; dirty = true; };
       modal.addEventListener('click', async (event) => {
         const button = event.target.closest('button');
         if (!button || !current()) return;
@@ -101,9 +102,10 @@ export function openProjectCenter(ctx, commands) {
             try { openMemoryCenter(ctx, { tab: 'knowledge', draft: note.value }); }
             finally { dirty = wasDirty; }
           }
-          if (data.tool) commands.find((cmd) => cmd.id === data.tool)?.run();
+          if (data.tool === 'memory-center') openMemoryCenter(ctx, { tab: 'knowledge' });
+          else if (data.tool) commands.find((cmd) => cmd.id === data.tool)?.run();
           if ('refresh' in data) await refresh();
-          if ('save' in data) { localStorage.setItem(key, note.value); dirty = false; message('已保存到本机'); }
+          if ('save' in data) { localStorage.setItem(key, note.value); useSummary = false; dirty = false; message('已保存到本机'); }
           if ('clear' in data && window.confirm('删除此工程已保存的草稿？')) { localStorage.removeItem(key); message('已删除本地草稿'); }
           if ('copy' in data) { await navigator.clipboard.writeText(note.value); message('已复制'); }
           if ('search' in data) openMemoryCenter(ctx, { tab: 'knowledge', query: brief.rows[Number(data.search)].task.title });
@@ -125,7 +127,8 @@ export function openProjectCenter(ctx, commands) {
             if (content === null) return message('此工程暂无保存的草稿');
             if (dirty && !window.confirm('替换未保存的草稿？')) return;
             note.value = content;
-            dirty = true;
+            useSummary = false;
+            dirty = 'learn' in data;
             note.focus();
           }
         } catch (error) { message(error.message); }
