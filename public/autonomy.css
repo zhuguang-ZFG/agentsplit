@@ -215,6 +215,13 @@
 .au-step-title { font-weight: 600; font-size: 13px; color: var(--text); }
 .au-step-spec { font-size: 12px; color: var(--text-dim); margin: 4px 0; overflow-wrap: anywhere; }
 .au-step-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--text-faint); }
+.au-action-list { display: flex; flex-direction: column; gap: 10px; }
+.au-action-card .au-step-head select { width: auto; min-width: 180px; }
+.au-action-remove { margin-left: auto; }
+.au-event-source-info { margin-top: 10px; }
+.au-event-source-info summary { cursor: pointer; }
+.au-event-source-row { padding-top: 8px; margin-top: 8px; border-top: 1px solid var(--border); }
+.au-event-source-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .au-code {
   font-family: var(--font-mono);
   font-size: 11px;

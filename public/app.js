@@ -1044,18 +1044,44 @@ function persistProjectWorkspaceNow(projectPath = state.projectPath, { allowEmpt
   // saved snapshot with an empty layout before the user can restore it.
   // Explicitly closing the last pane does clear the snapshot (allowEmpty).
   if (!payload.panes.length && !allowEmpty) return Promise.resolve(null);
-  const request = () => {
-    if (restoringProjectWorkspaces.has(key) || pendingRestore(key)) return null;
-    return apiFetch('/api/project/workspace', { method: 'PUT', body: payload }).catch((error) => {
-      showToast({ tone: 'warning', title: '工程快照保存失败', text: error.message, actionLabel: '重试',
-        onAction: () => persistProjectWorkspaceNow(projectPath, { allowEmpty }) });
+  // Coalesce queued snapshots per project while another write is in flight.
+  // The latest snapshot wins, and every caller awaits that shared write.
+  const queued = (persistProjectWorkspaceNow.queued ??= new Map());
+  const pendingJob = queued.get(key);
+  if (pendingJob) {
+    pendingJob.payload = payload;
+    pendingJob.allowEmpty = allowEmpty;
+    return pendingJob.promise;
+  }
+  let resolveJob;
+  const job = {
+    payload,
+    allowEmpty,
+    promise: new Promise((resolve) => { resolveJob = resolve; }),
+  };
+  job.resolve = resolveJob;
+  queued.set(key, job);
+  const request = async () => {
+    if (queued.get(key) === job) queued.delete(key);
+    if (restoringProjectWorkspaces.has(key) || pendingRestore(key)) {
+      job.resolve(null);
       return null;
-    });
+    }
+    try {
+      const result = await apiFetch('/api/project/workspace', { method: 'PUT', body: job.payload });
+      job.resolve(result);
+      return result;
+    } catch (error) {
+      showToast({ tone: 'warning', title: '工程快照保存失败', text: error.message, actionLabel: '重试',
+        onAction: () => persistProjectWorkspaceNow(projectPath, { allowEmpty: job.allowEmpty }) });
+      job.resolve(null);
+      return null;
+    }
   };
   // Keep PUTs in call order so an earlier snapshot cannot land after a newer one.
   const result = workspaceSyncQueue.then(request, request);
   workspaceSyncQueue = result.then(() => undefined, () => undefined);
-  return result;
+  return job.promise;
 }
 
 function scheduleWorkspaceSync() {
