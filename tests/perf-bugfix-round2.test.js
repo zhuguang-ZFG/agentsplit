@@ -7,6 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { normalizePlan, topologicalOrder } from '../src/autonomy/plan-schema.js';
 import { validatePlan } from '../src/autonomy/plan-validator.js';
 import { routes as mergeDeskRoutes } from '../src/features/merge-desk.js';
+import { gitDiffChanged } from '../src/remote-sync.js';
+import { commands as mergeCommands } from '../public/src/features/merge-desk.js';
 import { detectPaneModel, probeAgents } from '../src/agent-probe.js';
 import { cleanupReplanTasks, releaseRunTasks } from '../src/autonomy/replan-tasks.js';
 
@@ -80,6 +82,123 @@ test('validatePlan auto-serializes overlapping parallel scopes without O(n^2) lo
   const direct = validatePlan(plan);
   assert.equal(direct.ok, false);
   assert.ok(direct.errors.some((item) => item.code === 'PARALLEL_SCOPE_CONFLICT'));
+});
+
+test('incremental Git sync scopes changes and deletions to the archived subdirectory', async (t) => {
+  const root = tempDir(t, 'agentsplit-sync-subdir-');
+  const sub = path.join(root, 'project');
+  fs.mkdirSync(sub);
+  git(root, ['init', '-q']);
+  for (const file of ['outside.txt', 'project/old.txt', 'project/outside.txt']) {
+    fs.writeFileSync(path.join(root, file), 'base');
+  }
+  git(root, ['add', '.']);
+  git(root, ['commit', '-qm', 'base']);
+  fs.unlinkSync(path.join(root, 'outside.txt'));
+  fs.unlinkSync(path.join(sub, 'old.txt'));
+  fs.writeFileSync(path.join(sub, '[new].txt'), 'added');
+  git(root, ['add', '-A']);
+  git(root, ['commit', '-qm', 'update']);
+  assert.deepEqual(await gitDiffChanged(sub, 'HEAD~1', 'HEAD'), {
+    changed: ['[new].txt'], deleted: ['old.txt'],
+  });
+});
+
+test('merge desk cannot save placeholder or partial previews as file contents', async () => {
+  const controls = {};
+  const querySelector = (id) => (controls[id] ??= { value: '' });
+  const text = { exists: true, content: 'complete' };
+  const binary = { exists: true, binary: true, content: '' };
+  const partial = { exists: true, truncated: true, content: 'prefix' };
+  const conflicts = [
+    { file: 'large', base: text, working: partial, ours: partial, theirs: text },
+    { file: 'binary', base: text, working: binary, ours: binary, theirs: { exists: false } },
+    { file: 'empty', base: text, working: { exists: true, content: '' }, ours: text, theirs: text },
+  ];
+  querySelector('#md-file').value = 'large';
+  await mergeCommands(() => ({
+    openModal: ({ onMount }) => onMount({ querySelector }), modalHeader: () => '', esc: String,
+    apiFetch: async () => ({ conflicts }),
+  }))[0].run();
+  assert.equal(controls['#md-save'].disabled, true);
+  assert.equal(controls['#md-use-ours'].disabled, true);
+  assert.equal(controls['#md-use-both'].disabled, true);
+  controls['#md-use-theirs'].onclick();
+  assert.equal(controls['#md-working'].value, 'complete');
+  assert.equal(controls['#md-save'].disabled, false);
+  controls['#md-file'].value = 'binary';
+  controls['#md-file'].onchange();
+  assert.equal(controls['#md-save'].disabled, true);
+  assert.equal(controls['#md-use-theirs'].disabled, true);
+  controls['#md-file'].value = 'empty';
+  controls['#md-file'].onchange();
+  assert.equal(controls['#md-save'].disabled, false);
+  assert.equal(controls['#md-working'].placeholder, '');
+});
+
+test('merge desk ignores stale workspace responses and clears old actions on path edits', async () => {
+  const controls = {};
+  const querySelector = (id) => (controls[id] ??= { value: '' });
+  const requests = [];
+  const text = { exists: true, content: 'complete' };
+  const conflicts = [{ file: 'same', base: text, working: text, ours: text, theirs: text }];
+  querySelector('#md-file').value = 'same';
+  await mergeCommands(() => ({
+    openModal: ({ onMount }) => onMount({ querySelector }), modalHeader: () => '', esc: String,
+    apiFetch: () => new Promise((resolve) => requests.push(resolve)),
+  }))[0].run();
+  controls['#md-path'].value = 'new';
+  controls['#md-path'].oninput();
+  const refresh = controls['#md-refresh'].onclick();
+  requests[1]({ path: 'new', conflicts, operation: 'merge', conflictCount: 1 });
+  await refresh;
+  requests[0]({ path: 'old', conflicts: [] });
+  await Promise.resolve();
+  assert.match(controls['#md-summary'].textContent, /new$/);
+  assert.equal(controls['#md-save'].disabled, false);
+  assert.equal(controls['#md-continue'].disabled, true);
+  controls['#md-path'].value = 'another';
+  controls['#md-path'].oninput();
+  for (const id of ['#md-save', '#md-delete', '#md-abort', '#md-continue']) assert.equal(controls[id].disabled, true);
+  assert.equal(controls['#md-working'].value, '');
+});
+
+test('merge-desk resolves only the exact selected Git filename', async (t) => {
+  const root = tempDir(t, 'agentsplit-merge-names-');
+  git(root, ['init', '-q']);
+  const names = ['[a].txt', 'a.txt', ' a.txt', '[ab].txt', 'legacy.txt'];
+  function commitFiles(label) {
+    for (const name of names) fs.writeFileSync(path.join(root, name), label + '\n');
+    fs.writeFileSync(path.join(root, 'legacy.txt'), Buffer.from(label + '\xff\n', 'latin1'));
+    git(root, ['add', '.']);
+    git(root, ['commit', '-qm', label]);
+  }
+  commitFiles('base');
+  git(root, ['checkout', '-qb', 'side']);
+  commitFiles('side');
+  git(root, ['checkout', '-q', '-']);
+  commitFiles('main');
+  assert.throws(() => git(root, ['merge', 'side']));
+  const status = await route('GET', '/api/merge-desk/status')({ query: new URLSearchParams(), defaultCwd: root });
+  assert.equal(status.conflictCount, names.length);
+  const legacy = status.conflicts.find((item) => item.file === 'legacy.txt');
+  for (const side of [legacy.base, legacy.ours, legacy.theirs, legacy.working]) {
+    assert.equal(side.binary, true);
+    assert.equal(side.content, '');
+  }
+  const resolve = route('POST', '/api/merge-desk/resolve');
+  const deletion = status.conflicts.find((item) => item.file === '[ab].txt');
+  const removed = await resolve({ body: { file: deletion.file, expectedHash: deletion.hash, delete: true }, defaultCwd: root });
+  assert.ok(removed.remaining.includes('a.txt'));
+  assert.ok(fs.existsSync(path.join(root, 'a.txt')));
+  assert.ok(!fs.existsSync(path.join(root, deletion.file)));
+  for (const file of ['[a].txt', ' a.txt']) {
+    const expectedHash = status.conflicts.find((item) => item.file === file).hash;
+    const result = await resolve({ body: { file, expectedHash, content: 'done' }, defaultCwd: root });
+    assert.ok(result.remaining.includes('a.txt'));
+    assert.ok(!result.remaining.includes(file));
+    assert.equal(fs.readFileSync(path.join(root, file), 'utf8'), 'done');
+  }
 });
 
 test('merge-desk status/resolve streams large conflict stages and reports true conflict counts', async (t) => {

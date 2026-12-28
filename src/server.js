@@ -18,7 +18,7 @@ import { createExtendedRouteTable } from './extended-routes.js';
 import { createFeatureRouteTable, startFeatureRuntime } from './features/runtime.js';
 import { createOrchestrator } from './autonomy/orchestrator.js';
 import { probeAgents } from './agent-probe.js';
-import { appendAudit } from './audit.js';
+import { appendAudit, flushAudit } from './audit.js';
 import { attentionEvent } from '../public/src/attention-event.js';
 import { openFileLocation } from './open-file.js';
 import { createMagpieManager } from './magpie.js';
@@ -1571,7 +1571,7 @@ export async function startServer(options = {}) {
       let serverClosed = false;
       let cleanupDone = false;
       const maybeResolve = () => {
-        if (serverClosed && cleanupDone) resolve();
+        if (serverClosed && cleanupDone) resolve(flushAudit(runtime.configDir));
       };
       cleanupPromise.then(() => {
         cleanupDone = true;

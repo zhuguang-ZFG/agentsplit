@@ -9,12 +9,13 @@ import {
 import { buildProjectMemoryDigestSync } from '../src/agents/memory-hint.js';
 import {
   searchKnowledge, readKnowledgeDocument,
-  createKnowledgeDocument, updateKnowledgeDocument, deleteKnowledgeDocument,
+  createKnowledgeDocument, updateKnowledgeDocument, renameKnowledgeDocument, deleteKnowledgeDocument,
 } from '../src/capabilities/knowledge-base.js';
 import { EXTRA_MCP_TOOLS } from '../src/mcp-extra-tools.js';
 import { MCP_TOOLS } from '../src/agent-mcp.js';
 import { isToolAllowedForProfile } from '../src/capabilities/profiles.js';
 import { startServer } from '../src/server.js';
+import { renderMarkdownDocument } from '../public/src/memory-center.js';
 
 function tempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -164,6 +165,36 @@ test('knowledge base searches read-only Markdown, filters tags/scope and rejects
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('knowledge metadata ignores fenced examples and preserves literal hashes', async (t) => {
+  const knowledgeDir = tempDir('agentsplit-kb-markdown-');
+  t.after(() => fs.rmSync(knowledgeDir, { recursive: true, force: true }));
+  const content = ['~~~~md', '# Example', 'sample', '~~~', '## Nested', '~~~~', '# C#', 'Real summary'].join('\n');
+  const doc = await createKnowledgeDocument({ knowledgeDir, relPath: 'guide.md', content });
+  assert.equal(doc.title, 'C#');
+  assert.equal(doc.summary, 'Real summary');
+  assert.deepEqual(doc.headings, [{ level: 1, text: 'C#' }]);
+  assert.equal(doc.content, content);
+  const html = renderMarkdownDocument(content);
+  assert.ok(html.includes('## Nested</code>'));
+  assert.ok(html.includes('>C#</h1>'));
+  assert.doesNotMatch(html, /<h2/);
+  const results = await searchKnowledge({ knowledgeDir, query: 'sample' });
+  assert.equal(results.documents[0].title, 'C#');
+});
+
+test('knowledge create and move reject destinations excluded from the index', async (t) => {
+  const knowledgeDir = tempDir('agentsplit-kb-destination-');
+  t.after(() => fs.rmSync(knowledgeDir, { recursive: true, force: true }));
+  const source = { knowledgeDir, relPath: 'a/b/c/d/e/f/doc.md', content: 'original' };
+  const doc = await createKnowledgeDocument(source);
+  for (const newPath of ['a/node_modules/doc.md', 'a/b/c/d/e/f/g/doc.md']) {
+    await assert.rejects(createKnowledgeDocument({ ...source, relPath: newPath }), { code: 'INVALID_ARGUMENTS' });
+    await assert.rejects(renameKnowledgeDocument({ ...source, newPath, expectedHash: doc.hash }), { code: 'INVALID_ARGUMENTS' });
+    assert.equal(fs.existsSync(path.join(knowledgeDir, newPath)), false);
+  }
+  assert.equal((await searchKnowledge({ knowledgeDir })).documents[0].path, source.relPath);
 });
 
 test('knowledge document writes enforce path safety, existence, and optimistic version hashes', async () => {

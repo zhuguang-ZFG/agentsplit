@@ -174,7 +174,7 @@ const featureTranslations = {
   '验证通过': 'Verification passed',
   '验证未通过': 'Verification failed',
   '验证失败': 'Verification failed',
-  '二进制文件；可直接选择 Ours/Theirs 后保存，或删除文件': 'Binary file; pick Ours/Theirs and save, or delete the file',
+  '无法完整显示工作文件，请选择可用的完整文本或在外部解决冲突': 'The working file cannot be shown in full. Choose a complete version or resolve the conflict externally.',
   '三方冲突解决台…': 'Merge conflict desk…',
   '查看 base/ours/theirs，选择或编辑解决方案，暂存后继续合并并在解决后运行验证': 'View base/ours/theirs, pick or edit the resolution, stage it, continue the merge, then verify',
 

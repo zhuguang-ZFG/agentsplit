@@ -55,7 +55,7 @@ function renderInlineMarkdown(value, esc) {
   return out.replace(/\u0000(\d+)\u0000/g, (_, index) => codeSpans[Number(index)] || '');
 }
 
-function renderMarkdownDocument(source, esc) {
+export function renderMarkdownDocument(source, esc = defaultEsc) {
   const lines = String(source || '').replace(/\r\n?/g, '\n').split('\n');
   const html = [];
   const isBlockStart = (line) => /^(#{1,6})\s+/.test(line)
@@ -72,10 +72,9 @@ function renderMarkdownDocument(source, esc) {
     }
     const fence = /^\s*(```+|~~~+)/.exec(line);
     if (fence) {
-      const marker = fence[1][0];
       const code = [];
       index += 1;
-      const close = new RegExp(`^\\s*${marker}{3,}`);
+      const close = new RegExp(`^\\s*${fence[1][0]}{${fence[1].length},}\\s*$`);
       while (index < lines.length && !close.test(lines[index])) {
         code.push(lines[index]);
         index += 1;
@@ -84,7 +83,7 @@ function renderMarkdownDocument(source, esc) {
       html.push(`<pre class="mc-md-code"><code>${esc(code.join('\n'))}</code></pre>`);
       continue;
     }
-    const heading = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    const heading = /^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line);
     if (heading) {
       const level = heading[1].length;
       html.push(`<h${level} class="mc-md-h${level}">${renderInlineMarkdown(heading[2], esc)}</h${level}>`);

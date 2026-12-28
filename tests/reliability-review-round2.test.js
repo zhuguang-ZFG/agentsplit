@@ -235,6 +235,114 @@ test('replan cleanup failure emits a warning instead of silently ignoring it', a
   assert.match(warnings[0], /删除失败且归档失败/);
 });
 
+function automationFixture(t, notify, options = {}) {
+  const configDir = temp('ag-automation-race-');
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }));
+  return createAutomationService({ configDir, autoStart: false, callbacks: { notify }, ...options });
+}
+
+const scheduledNotification = {
+  name: 'scheduled', enabled: true, trigger: { type: 'schedule', cron: '* * * * *' },
+  actions: [{ type: 'notify', title: 'test' }],
+};
+const createdAt = new Date('2026-01-01T00:00:00Z');
+const dueAt = new Date('2026-01-01T00:01:00Z');
+
+test('overlapping ticks execute each due occurrence only once', async (t) => {
+  const entered = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  const calls = [];
+  const service = await automationFixture(t, async ({ ruleId }) => {
+    calls.push(ruleId);
+    if (calls.length === 1) {
+      entered.resolve();
+      await gate.promise;
+    }
+  });
+  for (const name of ['one', 'two']) await service.createRule({ ...scheduledNotification, name }, { now: createdAt });
+  const first = service.tick(dueAt);
+  await entered.promise;
+  try {
+    await service.tick(dueAt);
+  } finally {
+    gate.resolve();
+    await first;
+  }
+  assert.equal(new Set(calls).size, 2);
+  assert.equal(calls.length, 2);
+});
+
+test('a finishing run preserves the next time computed by a concurrent schedule edit', async (t) => {
+  let edited;
+  const service = await automationFixture(t, async ({ ruleId }) => {
+    edited = await service.updateRule(ruleId, { trigger: { type: 'schedule', cron: '*/15 * * * *' } }, { now: dueAt });
+  });
+  const rule = await service.createRule(scheduledNotification, { now: createdAt });
+  const result = await service.tick(dueAt);
+  assert.equal(result.ran[0].status, 'ok');
+  const current = await service.getRule(rule.id);
+  assert.equal(current.stats.runs, 1);
+  assert.equal(current.nextRunAt, edited.nextRunAt);
+});
+
+test('event delivery checks the latest filters after a rule edit', async (t) => {
+  const calls = [];
+  const service = await automationFixture(t, ({ ruleId }) => calls.push(ruleId));
+  const trigger = { type: 'event', event: 'task.completed' };
+  const rule = await service.createRule({ ...scheduledNotification, trigger });
+  const claim = service.store.claimDelivery;
+  service.store.claimDelivery = async (...args) => {
+    const result = await claim(...args);
+    await service.updateRule(rule.id, { trigger: { ...trigger, filters: { taskId: 'other' } } });
+    return result;
+  };
+  const result = await service.ingestEvent({ type: 'task.completed', taskId: 'original' });
+  assert.equal(result.results[0].status, 'skipped');
+  assert.deepEqual(calls, []);
+});
+
+test('restarting with an unchanged board still detects the first completed task', async (t) => {
+  const calls = [];
+  const timers = new Map();
+  const service = await automationFixture(t, ({ event }) => calls.push(event.taskId), {
+    taskPollMs: 1000, tickMs: 60000,
+    setIntervalFn(fn, ms) { timers.set(ms, fn); return ms; },
+    clearIntervalFn(ms) { timers.delete(ms); },
+  });
+  const board = path.join(service.configDir, 'task-board.json');
+  const writeTask = (status) => fs.writeFileSync(board, JSON.stringify({ tasks: [{ id: 'task1', status }] }));
+  await service.createRule({ ...scheduledNotification, trigger: { type: 'event', event: 'task.completed' } });
+  writeTask('in_progress');
+  await service.start();
+  await service.stop();
+  await service.start();
+  writeTask('done');
+  await timers.get(1000)();
+  await service.stop();
+  assert.deepEqual(calls, ['task1']);
+});
+
+test('stop during startup catch-up prevents later rules and timer registration', async (t) => {
+  const entered = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  let calls = 0;
+  let timers = 0;
+  const service = await automationFixture(t, async () => {
+    calls += 1;
+    entered.resolve();
+    await gate.promise;
+  }, { setIntervalFn: () => ++timers, clearIntervalFn: () => {} });
+  for (const name of ['one', 'two']) await service.createRule({ ...scheduledNotification, name }, { now: createdAt });
+  const starting = service.start({ now: dueAt });
+  await entered.promise;
+  const stopping = service.stop();
+  gate.resolve();
+  await Promise.all([starting, stopping]);
+  assert.equal(timers, 0);
+  assert.equal(calls, 1);
+  assert.equal((await service.status()).running, false);
+});
+
 test('automation preserves strict FIFO order including events arriving during drain', async () => {
   const root = temp('ag-r2-fifo-');
   const project = path.join(root, 'project');
@@ -279,9 +387,7 @@ test('automation preserves strict FIFO order including events arriving during dr
     // Arrives while e2 has been popped but is still awaiting the rule lookup.
     await service.ingestEvent({ type: 'project.file.changed', projectPath: project, path: 'e3', mtimeMs: 3 });
     releaseRead();
-    const deadline = Date.now() + 4000;
-    while (executed.length < 3 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await service.whenIdle();
     assert.deepEqual(executed, ['e1', 'e2', 'e3']);
     assert.equal((await service.status()).pendingEvents, 0);
   } finally {
@@ -334,9 +440,7 @@ test('automation processes queued events after a rule update changes the queue e
     await service.updateRule(rule.id, { name: 'epoch-renamed' });
     await service.ingestEvent({ type: 'project.file.changed', projectPath: project, path: 'e3', mtimeMs: 3 });
     releaseRead();
-    const deadline = Date.now() + 4000;
-    while (!executed.includes('e3') && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await service.whenIdle();
     assert.ok(executed.includes('e1'));
     assert.ok(executed.includes('e3'));
     assert.equal((await service.status()).pendingEvents, 0);

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createOrchestrator } from '../src/autonomy/orchestrator.js';
+import { setProactiveEventSink } from '../src/proactive-events.js';
 
 function makeTaskBoard({ failSendOnce = false, failDone = false } = {}) {
   let nextId = 0;
@@ -21,7 +22,9 @@ function makeTaskBoard({ failSendOnce = false, failDone = false } = {}) {
     if (method === 'PATCH' && taskMatch) {
       const task = state.tasks.find((item) => item.id === decodeURIComponent(taskMatch[1]));
       if (!task) throw Object.assign(new Error('task missing'), { status: 404, code: 'TASK_NOT_FOUND' });
-      if (failDone && body.status === 'done') throw Object.assign(new Error('revision conflict'), { status: 409, code: 'TASK_REVISION' });
+      if ((failDone && body.status === 'done') || (state.failReset && body.status === 'todo')) {
+        throw Object.assign(new Error('revision conflict'), { status: 409, code: 'TASK_REVISION' });
+      }
       if (body.allocateWorktree) {
         task.branch = body.allocateWorktree.branch;
         task.worktreePath = path.join(path.dirname(task.projectPath), '.worktrees', task.branch.replaceAll('/', '-'));
@@ -69,7 +72,7 @@ async function setup(options = {}) {
   const orchestrator = createOrchestrator({
     configDir,
     taskBoard,
-    verifyRunner: async ({ commands }) => ({ ok: true, checks: commands.map((command) => ({ command, ok: true, exitCode: 0 })) }),
+    verifyRunner: options.verifyRunner || (async ({ commands }) => ({ ok: true, checks: commands.map((command) => ({ command, ok: true, exitCode: 0 })) })),
   });
   const goal = await orchestrator.createGoal({
     title: '边界验证', projectPath,
@@ -132,6 +135,96 @@ test('board completion failure does not mark a run step complete', async () => {
   const after = await orchestrator.getRun(run.id);
   assert.equal(after.steps.s1.status, 'running');
   assert.equal(after.status, 'running');
+});
+
+test('a late failed verification cannot reset a cancelled task or trigger automation', async (t) => {
+  const events = [];
+  setProactiveEventSink((event) => events.push(event.type));
+  t.after(() => setProactiveEventSink(null));
+  const entered = Promise.withResolvers();
+  const verification = Promise.withResolvers();
+  const { orchestrator, taskBoard, goal } = await setup({ verifyRunner: () => {
+    entered.resolve();
+    return verification.promise;
+  } });
+  const run = await orchestrator.startRun(goal.id);
+  taskBoard.state.tasks[0].status = 'done';
+  const checking = orchestrator.reconcileRun(run.id);
+  await entered.promise;
+  try {
+    await orchestrator.runAction(run.id, 'cancel');
+  } finally {
+    verification.resolve({ ok: false, checks: [{ command: 'npm test', exitCode: 1 }] });
+  }
+  assert.equal((await checking).status, 'cancelled');
+  assert.equal(taskBoard.state.tasks[0].status, 'done');
+  assert.deepEqual(events, []);
+  assert.equal(taskBoard.state.sent.length, 1);
+});
+
+test('a current failed verification still retries once and emits one automation event', async (t) => {
+  const events = [];
+  setProactiveEventSink((event) => events.push(event.type));
+  t.after(() => setProactiveEventSink(null));
+  const { orchestrator, taskBoard, goal } = await setup({
+    verifyRunner: async () => ({ ok: false, checks: [{ command: 'npm test', exitCode: 1 }] }),
+  });
+  const run = await orchestrator.startRun(goal.id);
+  taskBoard.state.tasks[0].status = 'done';
+  const retried = await orchestrator.reconcileRun(run.id);
+  assert.equal(retried.steps.s1.attempts, 2);
+  assert.equal(taskBoard.state.sent.length, 2);
+  assert.deepEqual(events, ['verify.failed']);
+});
+
+test('a rejected task reset leaves the retry decision open for another attempt', async () => {
+  const { orchestrator, taskBoard, goal } = await setup();
+  const run = await orchestrator.startRun(goal.id);
+  await orchestrator.reportStepResult(run.id, { stepId: 's1', status: 'blocked' });
+  const [decision] = await orchestrator.listDecisions({ status: 'open' });
+  taskBoard.state.failReset = true;
+  await assert.rejects(orchestrator.answerDecision(decision.id, { optionId: 'retry' }), { code: 'TASK_REVISION' });
+  const blocked = await orchestrator.getRun(run.id);
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(blocked.steps.s1.status, 'escalated');
+  assert.equal((await orchestrator.listDecisions({ status: 'open' }))[0].id, decision.id);
+  taskBoard.state.failReset = false;
+  await orchestrator.answerDecision(decision.id, { optionId: 'retry' });
+  assert.equal(taskBoard.state.sent.length, 2);
+});
+
+test('starting or resuming a blocked run cannot bypass an unanswered decision', async () => {
+  const { orchestrator, goal } = await setup();
+  const run = await orchestrator.startRun(goal.id);
+  await orchestrator.escalateRun(run.id, { question: 'Proceed?' });
+  await assert.rejects(orchestrator.runAction(run.id, 'resume'), { code: 'RUN_CONFLICT', status: 409 });
+  assert.equal((await orchestrator.getRun(run.id)).status, 'blocked');
+  assert.equal((await orchestrator.startRun(goal.id)).id, run.id);
+});
+
+test('answering one decision keeps the run blocked until the last answer', async () => {
+  const { orchestrator, goal, taskBoard } = await setup();
+  const run = await orchestrator.startRun(goal.id);
+  await orchestrator.reportStepResult(run.id, { stepId: 's1', status: 'blocked' });
+  await orchestrator.escalateRun(run.id, { question: 'Proceed?' });
+  const open = await orchestrator.listDecisions({ status: 'open' });
+  await orchestrator.answerDecision(open.find((item) => item.stepId === 's1').id, { optionId: 'retry' });
+  assert.equal((await orchestrator.reconcileRun(run.id)).status, 'blocked');
+  assert.equal(taskBoard.state.sent.length, 1);
+  await orchestrator.answerDecision(open.find((item) => !item.stepId).id, { optionId: 'retry' });
+  assert.equal(taskBoard.state.sent.length, 2);
+});
+
+test('cancel by decision closes the remaining questions for the same run', async () => {
+  const { orchestrator, goal } = await setup();
+  const run = await orchestrator.startRun(goal.id);
+  await orchestrator.escalateRun(run.id, { question: 'First?' });
+  await orchestrator.escalateRun(run.id, { question: 'Second?' });
+  const [decision] = await orchestrator.listDecisions({ status: 'open' });
+  await orchestrator.answerDecision(decision.id, { optionId: 'cancel' });
+  assert.equal((await orchestrator.listDecisions({ status: 'open' })).length, 0);
+  assert.equal((await orchestrator.getRun(run.id)).status, 'cancelled');
+  assert.equal((await orchestrator.getGoal(goal.id)).activeRunId, '');
 });
 
 test('concurrent start requests reuse one active run', async () => {

@@ -104,10 +104,10 @@ async function gitInfo(localPath) {
   }
 }
 
-async function gitDiffChanged(localPath, fromCommit, toCommit) {
+export async function gitDiffChanged(localPath, fromCommit, toCommit) {
   const { stdout } = await execFileAsync(
     'git',
-    ['-C', localPath, 'diff', '--name-status', '--no-renames', '-z', fromCommit, toCommit],
+    ['-C', localPath, 'diff', '--relative', '--name-status', '--no-renames', '-z', fromCommit, toCommit, '--', '.'],
     { encoding: 'utf8', windowsHide: true, timeout: 15000, maxBuffer: 8 * 1024 * 1024 },
   );
   const parts = stdout.split('\0').filter(Boolean);
@@ -115,7 +115,7 @@ async function gitDiffChanged(localPath, fromCommit, toCommit) {
   const deleted = [];
   for (let i = 0; i + 1 < parts.length; i += 2) {
     const status = parts[i];
-    const file = parts[i + 1].replace(/\\/g, '/');
+    const file = parts[i + 1]; // Git already uses '/' separators, including on Windows.
     if (!safeRelativeSyncPath(file)) continue;
     if (status === 'D') deleted.push(file);
     else changed.push(file);
@@ -452,7 +452,7 @@ export async function syncRemoteWorkspace({
             deletedFiles = diff.deleted;
             if (diff.changed.length <= MAX_INCREMENTAL_CHANGED && diff.deleted.length <= MAX_INCREMENTAL_DELETED) {
               archive = changedFiles.length
-                ? await captureBinary('git', ['-C', resolvedLocal, 'archive', '--format=tar.gz', git.commit, '--', ...changedFiles], { env })
+                ? await captureBinary('git', ['-C', resolvedLocal, '--literal-pathspecs', 'archive', '--format=tar.gz', git.commit, '--', ...changedFiles], { env })
                 : Buffer.alloc(0);
               incrementalUsed = true;
             } else {

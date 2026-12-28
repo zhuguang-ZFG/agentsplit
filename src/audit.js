@@ -49,6 +49,11 @@ export function auditFilePath(configDir) {
   return path.join(path.resolve(String(configDir)), AUDIT_FILE);
 }
 
+/** Wait for writes already queued for this configuration directory. */
+export async function flushAudit(configDir) {
+  if (configDir) await writeQueues.get(auditFilePath(configDir));
+}
+
 /** Build one normalized audit record; never includes request/response bodies. */
 export function normalizeAuditEntry(entry = {}) {
   const nowMs = Number.isFinite(Number(entry.ms)) && Number(entry.ms) > 0 ? Math.trunc(Number(entry.ms)) : Date.now();

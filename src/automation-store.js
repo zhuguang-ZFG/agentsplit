@@ -658,7 +658,7 @@ export function createAutomationStore({
     return updated;
   }
 
-  async function recordRun(run, { nextRunAt } = {}) {
+  async function recordRun(run, { nextRunAt, expectedNextRunAt } = {}) {
     await store.update((data) => {
       data.runs.push(run);
       if (data.runs.length > runLimit) data.runs = data.runs.slice(-runLimit);
@@ -673,7 +673,10 @@ export function createAutomationStore({
         else if (run.status === 'skipped') stats.skipped = (Number(stats.skipped) || 0) + 1;
         else stats.failed = (Number(stats.failed) || 0) + 1;
         rule.stats = stats;
-        if (nextRunAt !== undefined) rule.nextRunAt = nextRunAt === null ? null : toIso(nextRunAt);
+        // A concurrent edit owns its new schedule, even when the old run succeeds.
+        if (nextRunAt !== undefined && (expectedNextRunAt === undefined || rule.nextRunAt === expectedNextRunAt)) {
+          rule.nextRunAt = nextRunAt === null ? null : toIso(nextRunAt);
+        }
       }
       data.revision += 1;
       return data;

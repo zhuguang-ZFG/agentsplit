@@ -160,6 +160,11 @@ test('missing pane returns immediately from the wait endpoint and stays consiste
     assert.equal(missingSince.data.changed, false);
     const wrongMethod = await fetch(`${handle.baseUrl}/api/panes/nope/wait`, { method: 'POST' });
     assert.equal(wrongMethod.status, 405);
+    await handle.close();
+    handle = null;
+    const audit = fs.readFileSync(path.join(configDir, 'audit.jsonl'), 'utf8').trim().split('\n');
+    assert.ok(audit.map((line) => JSON.parse(line)).some((entry) =>
+      entry.route === '/api/panes/nope/wait' && entry.method === 'POST' && entry.status === 405));
   } finally {
     if (handle) await handle.close();
     manager.close();

@@ -372,7 +372,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     let goal = findGoal(data, goalId);
     if (goal.activeRunId) {
       const existing = data.runs.find((item) => item.id === goal.activeRunId);
-      if (existing && ['running', 'paused'].includes(existing.status)) return getRun(existing.id);
+      if (existing && ['running', 'paused', 'blocked'].includes(existing.status)) return getRun(existing.id);
     }
     if (goal.status !== 'approved') {
       if (options.autoApprove && goal.status === 'planned') {
@@ -432,6 +432,20 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     }
     const merged = mergeReplanIntoRun({ runRecord, currentPlanSteps: plan.steps, proposedSteps: result.steps, failedStepId });
     return { result, merged, plan, goal, runRecord };
+  }
+
+  function cancelRun(data, runRecord) {
+    runRecord.status = 'cancelled';
+    runRecord.endedAt = iso(now);
+    for (const step of Object.values(runRecord.steps)) {
+      if (step.status !== 'done') step.status = 'cancelled';
+    }
+    for (const decision of data.decisions) {
+      if (decision.runId === runRecord.id && decision.status === 'open') decision.status = 'superseded';
+    }
+    const goal = findGoal(data, runRecord.goalId);
+    goal.status = 'cancelled';
+    goal.activeRunId = '';
   }
 
   async function releaseCancelledRunTasks(runId, runRecord) {
@@ -625,10 +639,15 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
   }
 
   async function runStepWork(job) {
-    if (job.kind === 'missing') {
-      const failure = await handleStepFailure(job.runSnapshot, job.stepDef, job.stepState, '关联任务已被删除');
+    const failed = async (reason, diagnostics = '') => {
+      // Replanning may be slow. Only defer retries that mutate the board until the run lock is held.
+      if (job.stepState.taskId && job.stepState.attempts < job.runSnapshot.policy.maxAttempts) {
+        return { kind: 'retry', reason, diagnostics };
+      }
+      const failure = await handleStepFailure(job.runSnapshot, job.stepDef, job.stepState, reason, diagnostics);
       return { kind: 'failure', failure };
-    }
+    };
+    if (job.kind === 'missing') return failed('关联任务已被删除');
     const verification = await verifyStep(job.runSnapshot, job.goalSnapshot, job.stepDef, job.stepState);
     if (verification.result && job.goalSnapshot?.projectPath) {
       await recordVerificationExperience({ configDir, projectPath: job.goalSnapshot.projectPath, result: verification.result, commands: job.stepDef?.acceptance?.commands }).catch(() => {});
@@ -647,11 +666,8 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
       }
     }
     const diagnostics = diagnosis ? summarizeForPrompt(diagnosis) : '';
-    const failure = await handleStepFailure(job.runSnapshot, job.stepDef, job.stepState, diagnostics ? `${reason}; ${diagnostics}` : reason, diagnostics);
-    if (job.goalSnapshot?.projectPath) {
-      emitVerifyFailure({ projectPath: job.goalSnapshot.projectPath, result: verification.result, checks });
-    }
-    return { kind: 'failure', failure };
+    const outcome = await failed(diagnostics ? reason + '; ' + diagnostics : reason, diagnostics);
+    return { ...outcome, result: verification.result };
   }
 
   async function applyStepOutcome(runId, job, outcome) {
@@ -660,7 +676,10 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
       const runRecord = findRun(data, runId);
       if (runRecord.status !== 'running' || runRecord.planRevision !== job.planRevision) return { applied: false, replanned: false };
       const step = runRecord.steps[job.stepId];
-      if (!step || step.status !== 'running') return { applied: false, replanned: false };
+      if (!step || step.status !== 'running' || step.taskId !== job.stepState.taskId || step.attempts !== job.stepState.attempts
+        || step.dispatchedAt !== job.stepState.dispatchedAt || runRecord.replans !== job.runSnapshot.replans) {
+        return { applied: false, replanned: false };
+      }
       if (outcome.kind === 'passed') {
         await applyEffects(runId, [
           {
@@ -678,9 +697,13 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
         await applyEffects(runId, outcome.effects);
         return { applied: true, replanned: false };
       }
-      await applyEffects(runId, outcome.failure.effects || []);
-      if (outcome.failure.autoReplan) {
-        const replanned = await applyAutoReplan(runId, outcome.failure.autoReplan);
+      const failure = outcome.kind === 'retry'
+        ? await handleStepFailure(runRecord, job.stepDef, step, outcome.reason, outcome.diagnostics)
+        : outcome.failure;
+      if (outcome.result) emitVerifyFailure({ projectPath: job.goalSnapshot.projectPath, result: outcome.result });
+      await applyEffects(runId, failure.effects || []);
+      if (failure.autoReplan) {
+        const replanned = await applyAutoReplan(runId, failure.autoReplan);
         return { applied: true, replanned };
       }
       return { applied: true, replanned: false };
@@ -979,9 +1002,9 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     if (!option) throw createProtocolError('INVALID_ARGUMENTS', `未知选项：${optionId}`);
     const effectType = option.effect || 'retry';
     if (effectType === 'apply_replan') return answerReplanDecision(decision, option, optionId, body);
-    if (effectType === 'skip' && decision.stepId) {
-      await markTaskDone(bridge, findRun(data, decision.runId).steps[decision.stepId]?.taskId);
-    }
+    const taskId = run.steps[decision.stepId]?.taskId;
+    if (effectType === 'skip' && taskId) await markTaskDone(bridge, taskId);
+    if (effectType === 'retry' && taskId) await resetTaskToTodo(bridge, taskId);
 
     await applyToStore((current) => {
       const target = current.decisions.find((item) => item.id === decisionId);
@@ -989,17 +1012,10 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
       target.answer = { optionId, effect: effectType, text: compactText(body.text, 500), actor: body.actor || 'user', at: iso(now) };
       const runRecord = findRun(current, decision.runId);
       if (effectType === 'cancel') {
-        runRecord.status = 'cancelled';
-        runRecord.endedAt = iso(now);
-        for (const step of Object.values(runRecord.steps)) {
-          if (step.status !== 'done') step.status = 'cancelled';
-        }
-        const goal = findGoal(current, runRecord.goalId);
-        goal.status = 'cancelled';
-        goal.activeRunId = '';
+        cancelRun(current, runRecord);
         pushEvent(runRecord, 'decision', `人工决定：${option.label}（${target.answer.text || '无补充'}）`);
       } else {
-        runRecord.status = 'running';
+        runRecord.status = current.decisions.some((d) => d.runId === runRecord.id && d.status === 'open') ? 'blocked' : 'running';
         if (decision.stepId && runRecord.steps[decision.stepId]) {
           const step = runRecord.steps[decision.stepId];
           if (effectType === 'skip') {
@@ -1023,16 +1039,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
 
     const updatedRun = findRun(await store.read(), decision.runId);
     if (effectType === 'cancel') await releaseCancelledRunTasks(decision.runId, updatedRun);
-    if (effectType === 'retry' && decision.stepId) {
-      const runRecord = updatedRun;
-      if (runRecord.steps[decision.stepId]?.taskId) {
-        await resetTaskToTodo(bridge, runRecord.steps[decision.stepId].taskId).catch(() => {});
-      }
-    }
-    if (effectType !== 'cancel') {
-      const openForRun = (await store.read()).decisions.filter((d) => d.runId === decision.runId && d.status === 'open').length;
-      if (!openForRun) await reconcileRun(decision.runId);
-    }
+    if (updatedRun.status === 'running') await reconcileRun(decision.runId);
     return getDecision(decisionId);
   }
 
@@ -1066,20 +1073,13 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
           runRecord.status = 'paused';
           pushEvent(runRecord, 'paused', '人工暂停（不再派发新步骤，运行中的 Agent 不强制终止）');
         } else if (action === 'resume' && ['paused', 'blocked'].includes(runRecord.status)) {
+          if (data.decisions.some((d) => d.runId === runId && d.status === 'open')) {
+            throw createProtocolError('RUN_CONFLICT', '请先在决策收件箱处理该运行的待决问题', 409);
+          }
           runRecord.status = 'running';
           pushEvent(runRecord, 'resumed', '继续运行');
         } else if (action === 'cancel' && !['cancelled', 'completed'].includes(runRecord.status)) {
-          runRecord.status = 'cancelled';
-          runRecord.endedAt = iso(now);
-          for (const step of Object.values(runRecord.steps)) {
-            if (step.status !== 'done') step.status = 'cancelled';
-          }
-          for (const decision of data.decisions) {
-            if (decision.runId === runId && decision.status === 'open') decision.status = 'superseded';
-          }
-          const goal = findGoal(data, runRecord.goalId);
-          goal.status = 'cancelled';
-          goal.activeRunId = '';
+          cancelRun(data, runRecord);
           pushEvent(runRecord, 'cancelled', '运行已终止');
           cancelledRun = structuredClone(runRecord);
         }

@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { normalizeNotificationPayload } from './notification.js';
+import { describeEventSources, summarizeResult } from './automation-reporting.js';
 import { resolveProjectScript } from './project-scripts.js';
 import { assertSafeVerifyCommand, findUnsafeShellCommand } from './capabilities/verify.js';
 import { budgetExceededMessage, budgetIndeterminateMessage } from './project-budgets.js';
@@ -63,55 +64,7 @@ function insideRoot(root, target) {
   return value === base || value.startsWith(`${base}${path.sep}`);
 }
 
-function summarizeResult(result) {
-  if (result === undefined || result === null) return null;
-  if (typeof result !== 'object') return { value: String(result).slice(0, 200) };
-  const summary = {};
-  for (const key of ['id', 'taskId', 'ok', 'exitCode', 'timedOut', 'durationMs', 'status', 'sent', 'deliveries', 'warning']) {
-    const value = result[key];
-    if (value === undefined) continue;
-    if (typeof value === 'string') summary[key] = value.slice(0, 500);
-    else if (Array.isArray(value)) summary[key] = value.slice(0, 10).map((item) => (typeof item === 'string' ? item.slice(0, 100) : item));
-    else summary[key] = value;
-  }
-  return Object.keys(summary).length ? summary : { ok: true };
-}
-
-export function describeEventSources({ taskWatch = false, fileWatch = false, prWatch = false } = {}) {
-  return [
-    {
-      type: 'task.completed',
-      label: '任务完成',
-      automatic: taskWatch,
-      mode: taskWatch ? 'watch' : 'explicit',
-      reason: taskWatch
-        ? '内置轮询 task-board.json，检测任务状态迁移到 done'
-        : '未启用任务看板轮询；仅接受显式 ingestEvent',
-    },
-    {
-      type: 'project.file.changed',
-      label: '工程文件变更',
-      automatic: fileWatch,
-      mode: fileWatch ? 'watch' : 'explicit',
-      reason: fileWatch
-        ? '内置 fs.watch 监听规则引用的工程目录，忽略 node_modules/.git 等噪声目录'
-        : '未启用文件监听；仅接受显式 ingestEvent',
-    },
-   {
-     type: 'pr.updated',
-     label: 'PR 更新',
-     automatic: prWatch,
-     mode: prWatch ? 'poll' : 'explicit',
-     reason: prWatch
-       ? '内置轮询注入的 listPullRequests 回调'
-       : '未提供 listPullRequests 回调；仅接受显式 ingestEvent',
-   },
-   { type: 'verify.failed', label: '验证失败', automatic: true, mode: 'hook', reason: '验证接口与自主运行步骤失败时由宿主注入' },
-   { type: 'remote.job.failed', label: '远程作业失败', automatic: true, mode: 'hook', reason: '后台远程作业失败、超时或取消时由宿主注入' },
-   { type: 'remote.node.unhealthy', label: '远程节点不可用', automatic: true, mode: 'hook', reason: '健康探测失败时由宿主注入（5 分钟去重）' },
-   { type: 'ci.failed', label: 'CI 失败', automatic: false, mode: 'explicit', reason: '由外部 webhook / 显式 ingestEvent 注入' },
- ];
-}
+export { describeEventSources };
 
 /**
  * Create and (by default) start the local automation service.
@@ -171,6 +124,8 @@ export async function createAutomationService(options = {}) {
   const store = createAutomationStore({ configDir, ruleLimit, runLimit, deliveryLimit });
 
   let running = false;
+  // Invalidate pending automatic work on stop, including across a quick restart.
+  let stopEpoch = 0;
   let startedAt = '';
   let lastTickAt = '';
   let schedulerTimer = null;
@@ -189,7 +144,7 @@ export async function createAutomationService(options = {}) {
   const eventQueues = new Map(); // ruleId -> [{ deliveryKey, ruleId, event }]
   const queuedDeliveries = new Set();
   const queueEpochs = new Map();
-  const drainingRules = new Set();
+  const drainingRules = new Map(); // ruleId -> completion of the entire queue drain
 
   function resolveNow(value) {
     if (value === undefined || value === null) return now();
@@ -430,6 +385,7 @@ export async function createAutomationService(options = {}) {
   }
 
   async function runRuleInternal(ruleId, { trigger = 'manual', event, now: at } = {}) {
+    const epoch = stopEpoch;
     if (activeRules.has(ruleId)) {
       return { ok: false, status: 'skipped', reason: 'already-running', run: null };
     }
@@ -437,6 +393,9 @@ export async function createAutomationService(options = {}) {
     const atMs = atDate.getTime();
     const task = (async () => {
       const record = await store.getRule(ruleId);
+      if (trigger !== 'manual' && epoch !== stopEpoch) {
+        return { ok: false, status: 'skipped', reason: 'stopped', run: null };
+      }
       if (!record) throw automationError(404, `自动化规则不存在：${ruleId}`, 'AUTOMATION_RULE_NOT_FOUND');
       if (trigger !== 'manual' && record.enabled !== true) {
         return { ok: false, status: 'skipped', reason: 'disabled', run: null };
@@ -455,7 +414,11 @@ export async function createAutomationService(options = {}) {
       if (trigger === 'schedule' && rule.trigger.type !== 'schedule') {
         return { ok: false, status: 'skipped', reason: 'trigger-mismatch', run: null };
       }
-      if (trigger === 'event' && rule.trigger.type !== 'event') {
+      // Another tick may have advanced the schedule while earlier rules ran.
+      if (trigger === 'schedule' && !(Date.parse(record.nextRunAt) <= atMs)) {
+        return { ok: false, status: 'skipped', reason: 'not-due', run: null };
+      }
+      if (trigger === 'event' && !eventMatchesRule(rule, event)) {
         return { ok: false, status: 'skipped', reason: 'trigger-mismatch', run: null };
       }
       const run = {
@@ -506,7 +469,7 @@ export async function createAutomationService(options = {}) {
         nextRunAt = next ? next.toISOString() : null;
       }
       try {
-        await store.recordRun(run, { nextRunAt });
+        await store.recordRun(run, { nextRunAt, expectedNextRunAt: record.nextRunAt });
       } catch (error) {
         warn(`运行记录写入失败：${ruleId}`, error);
         run.warning = `运行已完成，但记录写入失败：${error?.message || error}`;
@@ -586,7 +549,8 @@ export async function createAutomationService(options = {}) {
 
   async function drainEventQueue(ruleId) {
     if (drainingRules.has(ruleId) || activeRules.has(ruleId)) return;
-    drainingRules.add(ruleId);
+    const drained = Promise.withResolvers();
+    drainingRules.set(ruleId, drained.promise);
     const epoch = queueEpochs.get(ruleId) || 0;
     try {
       while ((queueEpochs.get(ruleId) || 0) === epoch) {
@@ -627,6 +591,7 @@ export async function createAutomationService(options = {}) {
       }
     } finally {
       drainingRules.delete(ruleId);
+      drained.resolve();
       if (!activeRules.has(ruleId) && (eventQueues.get(ruleId)?.length || 0) > 0) {
         void drainEventQueue(ruleId);
       }
@@ -636,7 +601,7 @@ export async function createAutomationService(options = {}) {
   async function cancelQueuedEvents(ruleId, reason) {
     const ids = ruleId
       ? [ruleId]
-      : [...new Set([...eventQueues.keys(), ...drainingRules])];
+      : [...new Set([...eventQueues.keys(), ...drainingRules.keys()])];
     for (const id of ids) queueEpochs.set(id, (queueEpochs.get(id) || 0) + 1);
     const entries = [];
     if (ruleId) {
@@ -654,6 +619,7 @@ export async function createAutomationService(options = {}) {
   }
 
   async function tick(at) {
+    const epoch = stopEpoch;
     const atDate = resolveNow(at);
     const atMs = atDate.getTime();
     lastTickAt = atDate.toISOString();
@@ -687,6 +653,7 @@ export async function createAutomationService(options = {}) {
     }
     due.sort((left, right) => left.at - right.at || left.id.localeCompare(right.id));
     for (const item of due) {
+      if (epoch !== stopEpoch) break;
       let outcome;
       try {
         outcome = await runRuleInternal(item.id, { trigger: 'schedule', now: atDate });
@@ -701,6 +668,7 @@ export async function createAutomationService(options = {}) {
   }
 
   async function ingestEvent(rawEvent, { now: at } = {}) {
+    const epoch = stopEpoch;
     const event = normalizeEvent(rawEvent);
     const atDate = resolveNow(at);
     const atMs = atDate.getTime();
@@ -709,6 +677,7 @@ export async function createAutomationService(options = {}) {
     const matched = rules.filter((rule) => rule.enabled === true && eventMatchesRule(rule, event));
     const results = [];
     for (const rule of matched) {
+      if (epoch !== stopEpoch) break;
       const deliveryKey = `${rule.id}|${event.type}|${key}`;
       let claim;
       try {
@@ -726,6 +695,11 @@ export async function createAutomationService(options = {}) {
       if (!claim.claimed) {
         results.push({ ruleId: rule.id, ruleName: rule.name, duplicate: true, reason: claim.reason, entry: claim.entry });
         continue;
+      }
+      if (epoch !== stopEpoch) {
+        await writeDeliveryStatus(deliveryKey, 'interrupted', atMs, '自动化服务已停止');
+        results.push({ ruleId: rule.id, ruleName: rule.name, ok: false, status: 'interrupted', reason: 'stopped' });
+        break;
       }
       if (activeRules.has(rule.id) || drainingRules.has(rule.id) || (eventQueues.get(rule.id)?.length || 0) > 0) {
         results.push(queueBusyEvent(rule, deliveryKey, event));
@@ -801,9 +775,10 @@ export async function createAutomationService(options = {}) {
   }
 
   async function whenIdle() {
-    const pending = [...activeRules.values()];
-    if (!pending.length) return;
-    await Promise.allSettled(pending);
+    // Completing one action may start a drain, which can hand off to a new queue.
+    while (activeRules.size || drainingRules.size) {
+      await Promise.allSettled([...activeRules.values(), ...drainingRules.values()]);
+    }
   }
 
   function stopTaskWatcher() {
@@ -812,6 +787,7 @@ export async function createAutomationService(options = {}) {
       taskTimer = null;
     }
     taskPrimed = false;
+    taskBoardSignature = '';
     taskBaseline = new Map();
   }
 
@@ -853,6 +829,7 @@ export async function createAutomationService(options = {}) {
   }
 
   async function emitFileEvent(root, relative) {
+    const epoch = stopEpoch;
     if (!running || !hasEventRule('project.file.changed')) return;
     const absolute = path.resolve(root, relative);
     if (!insideRoot(root, absolute)) return;
@@ -862,7 +839,7 @@ export async function createAutomationService(options = {}) {
     } catch {
       stat = null;
     }
-    if (stat?.isDirectory()) return;
+    if (epoch !== stopEpoch || stat?.isDirectory()) return;
     const event = {
       type: 'project.file.changed',
       projectPath: root,
@@ -928,6 +905,7 @@ export async function createAutomationService(options = {}) {
 
   async function pollTaskBoard() {
     if (!running) return;
+    const epoch = stopEpoch;
     const file = path.join(configDir, 'task-board.json');
     let stat;
     try {
@@ -963,6 +941,7 @@ export async function createAutomationService(options = {}) {
     } catch {
       return;
     }
+    if (epoch !== stopEpoch) return;
     taskBoardSignature = signature;
     const tasks = Array.isArray(parsed?.tasks) ? parsed.tasks : [];
     const next = new Map();
@@ -979,6 +958,7 @@ export async function createAutomationService(options = {}) {
     taskPrimed = true;
     if (!wasPrimed) return;
     for (const task of completed) {
+      if (epoch !== stopEpoch) return;
       const event = {
         type: 'task.completed',
         taskId: task.id,
@@ -1010,13 +990,14 @@ export async function createAutomationService(options = {}) {
     if (!taskPrimed && !taskPriming) void primeTaskBoard();
     if (taskTimer) return;
     taskTimer = setIntervalFn(() => {
-      pollTaskBoard().catch((error) => warn('任务看板轮询失败', error));
+      return pollTaskBoard().catch((error) => warn('任务看板轮询失败', error));
     }, taskIntervalMs);
     taskTimer.unref?.();
   }
 
   async function pollPullRequests() {
     if (!running) return;
+    const epoch = stopEpoch;
     const listPullRequests = cbs.listPullRequests;
     if (typeof listPullRequests !== 'function') return;
     let result;
@@ -1026,6 +1007,7 @@ export async function createAutomationService(options = {}) {
       warn('PR 轮询失败', error);
       return;
     }
+    if (epoch !== stopEpoch) return;
     const items = Array.isArray(result) ? result : Array.isArray(result?.prs) ? result.prs : [];
     const next = new Map();
     for (const item of items) {
@@ -1053,6 +1035,7 @@ export async function createAutomationService(options = {}) {
     prPrimed = true;
     if (!wasPrimed) return;
     for (const entry of changes) {
+      if (epoch !== stopEpoch) return;
       const event = { type: 'pr.updated', prNumber: entry.number };
       if (entry.projectPath) event.projectPath = entry.projectPath;
       if (entry.repo) event.repo = entry.repo;
@@ -1086,6 +1069,7 @@ export async function createAutomationService(options = {}) {
 
   async function start({ now: at, catchUp = true } = {}) {
     if (running) return status();
+    const epoch = stopEpoch;
     const started = resolveNow(at);
     running = true;
     startedAt = started.toISOString();
@@ -1097,6 +1081,7 @@ export async function createAutomationService(options = {}) {
     await refreshRules();
     if (taskWatch && hasEventRule('task.completed')) await primeTaskBoard();
     if (prWatch && typeof cbs.listPullRequests === 'function' && hasEventRule('pr.updated')) await primePullRequests();
+    if (epoch !== stopEpoch) return status();
     syncFileWatchers();
     syncTaskWatcher();
     syncPrWatcher();
@@ -1107,7 +1092,9 @@ export async function createAutomationService(options = {}) {
         warn('启动补跑失败', error);
       }
     }
+    if (epoch !== stopEpoch) return status();
     schedulerTimer = setIntervalFn(() => {
+      if (epoch !== stopEpoch) return;
       tick().catch((error) => warn('定时调度失败', error));
     }, intervalMs);
     schedulerTimer.unref?.();
@@ -1115,6 +1102,7 @@ export async function createAutomationService(options = {}) {
   }
 
   async function stop() {
+    stopEpoch += 1;
     running = false;
     if (schedulerTimer) {
       clearIntervalFn(schedulerTimer);

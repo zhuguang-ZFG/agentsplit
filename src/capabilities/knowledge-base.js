@@ -102,39 +102,45 @@ function normalizeTags(meta) {
   return tags;
 }
 
-function deriveTitle(meta, body, relPath) {
+function deriveTitle(meta, lines, relPath) {
   const explicit = cleanScalar(meta.title);
   if (explicit) return explicit.slice(0, 200);
-  const heading = /^#\s+(.+)$/m.exec(body);
-  if (heading) return cleanScalar(heading[1].replace(/[*_`~]/g, '')).slice(0, 200);
+  const heading = lines.find((line) => /^#\s+\S/.test(line));
+  if (heading) return cleanScalar(heading.replace(/^#\s+/, '').replace(/\s+#+\s*$/, '').replace(/[*_`~]/g, '')).slice(0, 200);
   return path.posix.basename(relPath).replace(/\.(md|markdown)$/i, '').slice(0, 200) || relPath;
 }
 
-function deriveSummary(meta, body) {
+function deriveSummary(meta, lines) {
   const explicit = cleanScalar(meta.summary || meta.description);
   if (explicit) return explicit.slice(0, 260);
-  const lines = body.split('\n').map((line) => line.trim()).filter(Boolean);
-  for (const line of lines) {
-    if (line.startsWith('#') || line.startsWith('```')) continue;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
     const text = cleanScalar(line.replace(/^[-*+]\s+/, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'));
     if (text) return text.slice(0, 260);
   }
   return '';
 }
 
-function extractHeadings(body) {
-  const headings = [];
+function proseLines(body) {
+  const lines = [];
   let fence = '';
   for (const line of String(body || '').split('\n')) {
     const fenceMatch = /^\s*(```+|~~~+)/.exec(line);
     if (fenceMatch) {
-      const marker = fenceMatch[1][0];
-      if (!fence) fence = marker;
-      else if (fence === marker) fence = '';
+      if (!fence) fence = fenceMatch[1];
+      else if (fenceMatch[1].startsWith(fence) && !line.slice(fenceMatch[0].length).trim()) fence = '';
       continue;
     }
-    if (fence) continue;
-    const match = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (!fence) lines.push(line);
+  }
+  return lines;
+}
+
+function extractHeadings(lines) {
+  const headings = [];
+  for (const line of lines) {
+    const match = /^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line);
     if (!match) continue;
     const text = cleanScalar(match[2].replace(/[*_`~]/g, ''));
     if (!text) continue;
@@ -160,12 +166,13 @@ function folderOf(relPath) {
 function parseMarkdownDocument(raw, relPath, mtimeMs, size) {
   if (typeof raw !== 'string' || raw.includes('\0')) return null;
   const { meta, body } = parseFrontmatter(raw);
-  const title = deriveTitle(meta, body, relPath);
+  const lines = proseLines(body);
+  const title = deriveTitle(meta, lines, relPath);
   const tags = normalizeTags(meta);
   const scope = cleanScalar(meta.scope).slice(0, 80) || 'personal';
   const updatedMeta = cleanScalar(meta.updatedat || meta.updated || meta.date);
   const updatedAt = updatedMeta || new Date(mtimeMs).toISOString();
-  const summary = deriveSummary(meta, body);
+  const summary = deriveSummary(meta, lines);
   const summaryExplicit = Boolean(cleanScalar(meta.summary || meta.description));
   const content = body.replace(/\s+$/, '');
   return {
@@ -179,7 +186,7 @@ function parseMarkdownDocument(raw, relPath, mtimeMs, size) {
     mtimeMs,
     size,
     folder: folderOf(relPath),
-    headings: extractHeadings(body),
+    headings: extractHeadings(lines),
     wordCount: countWords(content),
     charCount: content.length,
     content,
@@ -303,6 +310,13 @@ function normalizeWritePath(value) {
     if (WINDOWS_RESERVED_NAME.test(segment.split('.')[0])) return '';
   }
   return cleaned;
+}
+
+function validateDestination(cleaned) {
+  const directories = cleaned.split('/').slice(0, -1);
+  if (directories.length > DEFAULT_MAX_DEPTH || directories.some((name) => SKIP_DIRECTORIES.has(name))) {
+    throw createProtocolError('INVALID_ARGUMENTS', '目标目录超出知识库扫描深度或已被排除');
+  }
 }
 
 function normalizeWriteContent(value) {
@@ -693,6 +707,7 @@ export async function readKnowledgeDocument({
 export async function createKnowledgeDocument({ configDir, env = process.env, knowledgeDir, relPath, content } = {}) {
   const cleaned = normalizeWritePath(relPath);
   if (!cleaned) throw createProtocolError('INVALID_ARGUMENTS', '知识文档路径无效（需为 .md/.markdown 相对路径，且不能指向隐藏项或上级目录）');
+  validateDestination(cleaned);
   const text = normalizeWriteContent(content);
   const root = resolveKnowledgeDir({ configDir, env, knowledgeDir });
   const rootReal = await ensureWritableRoot(root);
@@ -745,6 +760,7 @@ export async function renameKnowledgeDocument({ configDir, env = process.env, kn
   if (!cleaned || !targetPath) {
     throw createProtocolError('INVALID_ARGUMENTS', '知识文档路径无效（需为 .md/.markdown 相对路径，且不能指向隐藏项或上级目录）');
   }
+  validateDestination(targetPath);
   if (cleaned === targetPath) throw createProtocolError('INVALID_ARGUMENTS', '新路径与原路径相同');
   const hash = String(expectedHash || '').trim().toLowerCase();
   if (!HASH_PATTERN.test(hash)) throw createProtocolError('INVALID_ARGUMENTS', '缺少文档版本哈希 expectedHash');
