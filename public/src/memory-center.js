@@ -38,6 +38,112 @@ function formatTime(value) {
   }
 }
 
+function renderInlineMarkdown(value, esc) {
+  const codeSpans = [];
+  let out = esc(String(value || '')).replace(/`([^`]+)`/g, (_, code) => {
+    const token = `\u0000${codeSpans.length}\u0000`;
+    codeSpans.push(`<code>${code}</code>`);
+    return token;
+  });
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+  out = out.replace(/(^|[^\w*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+    if (!/^(?:https?:\/\/|\/(?!\/)|#|mailto:)/i.test(url)) return label;
+    return `<a href="${url}" target="_blank" rel="noreferrer">${label}</a>`;
+  });
+  return out.replace(/\u0000(\d+)\u0000/g, (_, index) => codeSpans[Number(index)] || '');
+}
+
+function renderMarkdownDocument(source, esc) {
+  const lines = String(source || '').replace(/\r\n?/g, '\n').split('\n');
+  const html = [];
+  const isBlockStart = (line) => /^(#{1,6})\s+/.test(line)
+    || /^\s*(```|~~~)/.test(line)
+    || /^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)
+    || /^\s*>/.test(line)
+    || /^\s*(?:[-*+]|\d+\.)\s+/.test(line);
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!line.trim()) {
+      index += 1;
+      continue;
+    }
+    const fence = /^\s*(```+|~~~+)/.exec(line);
+    if (fence) {
+      const marker = fence[1][0];
+      const code = [];
+      index += 1;
+      const close = new RegExp(`^\\s*${marker}{3,}`);
+      while (index < lines.length && !close.test(lines[index])) {
+        code.push(lines[index]);
+        index += 1;
+      }
+      if (index < lines.length) index += 1;
+      html.push(`<pre class="mc-md-code"><code>${esc(code.join('\n'))}</code></pre>`);
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      html.push(`<h${level} class="mc-md-h${level}">${renderInlineMarkdown(heading[2], esc)}</h${level}>`);
+      index += 1;
+      continue;
+    }
+    if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
+      html.push('<hr>');
+      index += 1;
+      continue;
+    }
+    if (/^\s*>/.test(line)) {
+      const quote = [];
+      while (index < lines.length && /^\s*>/.test(lines[index])) {
+        quote.push(lines[index].replace(/^\s*>\s?/, ''));
+        index += 1;
+      }
+      html.push(`<blockquote>${renderInlineMarkdown(quote.join(' '), esc)}</blockquote>`);
+      continue;
+    }
+    if (/^\s*(?:[-*+]|\d+\.)\s+/.test(line)) {
+      const ordered = /^\s*\d+\.\s+/.test(line);
+      const items = [];
+      while (index < lines.length) {
+        const item = /^\s*(?:[-*+]|\d+\.)\s+(.*)$/.exec(lines[index]);
+        if (!item) break;
+        items.push(`<li>${renderInlineMarkdown(item[1], esc)}</li>`);
+        index += 1;
+      }
+      const tag = ordered ? 'ol' : 'ul';
+      html.push(`<${tag}>${items.join('')}</${tag}>`);
+      continue;
+    }
+    const paragraph = [];
+    while (index < lines.length && lines[index].trim() && !isBlockStart(lines[index])) {
+      paragraph.push(lines[index]);
+      index += 1;
+    }
+    if (!paragraph.length) {
+      paragraph.push(lines[index]);
+      index += 1;
+    }
+    html.push(`<p>${renderInlineMarkdown(paragraph.join('\n'), esc).replace(/\n/g, '<br>')}</p>`);
+  }
+  return html.join('');
+}
+
+function knowledgeMarkdownText(doc) {
+  if (!doc || typeof doc !== 'object') return '';
+  return typeof doc.markdown === 'string' ? doc.markdown : String(doc.content || '');
+}
+
+function knowledgeImportName(name) {
+  const base = String(name || '').split(/[\\/]/).pop() || 'note.md';
+  let clean = base.replace(/[<>:"|?*\u0000-\u001f]/g, '-').replace(/^\.+/, '').replace(/[. ]+$/, '');
+  if (!/\.(md|markdown)$/i.test(clean)) clean += '.md';
+  return clean || 'note.md';
+}
+
 function kindOptionsHtml(includeAll = false) {
   const all = includeAll ? '<option value="all">全部类型</option>' : '';
   return `${all}${KIND_OPTIONS.map((item) => `<option value="${item.id}">${item.label}</option>`).join('')}`;
@@ -112,17 +218,35 @@ export function openMemoryCenter(ctx, options = {}) {
           </div>
           <div class="mc-kb-actions">
             <button class="btn btn-primary btn-mini" type="button" id="mc-kb-new">新建文档</button>
+            <button class="btn btn-ghost btn-mini" type="button" id="mc-kb-import">导入 Markdown</button>
+            <input id="mc-kb-import-input" type="file" accept=".md,.markdown,text/markdown" multiple hidden />
             <button class="btn btn-ghost btn-mini" type="button" id="mc-kb-copy">复制路径</button>
             <button class="btn btn-ghost btn-mini" type="button" id="mc-kb-open">打开目录</button>
             <button class="btn btn-ghost btn-mini" type="button" id="mc-kb-refresh">刷新</button>
           </div>
         </div>
-        <p class="mc-kb-note">将 Markdown 文件放入该目录，支持 frontmatter（title、tags、scope）。Agent 仅可通过 knowledge_search 只读检索；界面可新建、编辑和删除文档。</p>
+        <p class="mc-kb-note">将 Markdown 文件放入该目录，支持 frontmatter（title、tags、scope、summary）。Agent 可通过 knowledge_search 搜索并用 knowledge_read 阅读全文（只读）；界面可新建、编辑、移动、导入和删除文档。</p>
         <div class="mc-kb-toolbar">
           <div class="mc-search-wrap">
             <span class="mc-search-icon" aria-hidden="true">${ICONS.search}</span>
-            <input class="text-input" id="mc-kb-query" type="search" placeholder="搜索标题、标签或正文…" aria-label="搜索个人知识库" autocomplete="off" maxlength="300" />
+            <input class="text-input" id="mc-kb-query" type="search" placeholder="搜索标题、标签、目录或正文…" aria-label="搜索个人知识库" autocomplete="off" maxlength="300" />
           </div>
+          <select class="text-input mc-filter" id="mc-kb-scope" aria-label="按知识范围筛选">
+            <option value="">全部范围</option>
+          </select>
+          <select class="text-input mc-filter" id="mc-kb-tag" aria-label="按知识标签筛选">
+            <option value="">全部标签</option>
+          </select>
+          <select class="text-input mc-filter" id="mc-kb-folder" aria-label="按知识目录筛选">
+            <option value="">全部目录</option>
+          </select>
+          <select class="text-input mc-filter" id="mc-kb-sort" aria-label="知识排序方式">
+            <option value="auto">智能排序</option>
+            <option value="updated">最近更新</option>
+            <option value="title">标题</option>
+            <option value="path">路径</option>
+          </select>
+          <button class="btn btn-ghost btn-mini" type="button" id="mc-kb-clear">清空筛选</button>
           <span class="mc-count" id="mc-kb-count">0 / 0</span>
         </div>
         <div class="mc-kb-split">
@@ -132,7 +256,7 @@ export function openMemoryCenter(ctx, options = {}) {
       </section>
     </div>
     <div class="modal-foot">
-      <span class="window-hint">项目记忆会自动注入 Agent 启动提示；个人知识库对 Agent 只读</span>
+      <span class="window-hint">项目记忆与知识库索引会自动注入 Agent 启动提示；Agent 只读检索知识库</span>
       <span class="foot-spacer"></span>
       <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
     </div>`;
@@ -155,9 +279,16 @@ export function openMemoryCenter(ctx, options = {}) {
       const kbDirEl = $('#mc-kb-dir');
       const kbCountEl = $('#mc-kb-count');
       const kbQueryEl = $('#mc-kb-query');
+      const kbScopeEl = $('#mc-kb-scope');
+      const kbTagEl = $('#mc-kb-tag');
+      const kbFolderEl = $('#mc-kb-folder');
+      const kbSortEl = $('#mc-kb-sort');
+      const kbClearEl = $('#mc-kb-clear');
       const kbResultsEl = $('#mc-kb-results');
       const kbDocEl = $('#mc-kb-doc');
       const kbNewEl = $('#mc-kb-new');
+      const kbImportEl = $('#mc-kb-import');
+      const kbImportInputEl = $('#mc-kb-import-input');
       const kbCopyEl = $('#mc-kb-copy');
       const kbOpenEl = $('#mc-kb-open');
       const kbRefreshEl = $('#mc-kb-refresh');
@@ -357,6 +488,7 @@ export function openMemoryCenter(ctx, options = {}) {
 
       // ------------------------------------------------------------ knowledge tab
       let kbLoading = false;
+      let kbLoadingMore = false;
       let kbBusy = false;
       let kbSeq = 0;
       let kbDocSeq = 0;
@@ -367,7 +499,10 @@ export function openMemoryCenter(ctx, options = {}) {
         total: 0,
         matched: 0,
         docs: [],
+        facets: { tags: [], folders: [], scopes: [] },
         truncated: false,
+        hasMore: false,
+        nextOffset: null,
         selectedPath: '',
         doc: null,
         docLoading: false,
@@ -379,29 +514,85 @@ export function openMemoryCenter(ctx, options = {}) {
       }
       renderProjectPath();
 
+      function fillFacetSelect(select, items, allLabel, current, { skipRoot = false } = {}) {
+        if (!select) return;
+        const normalized = (Array.isArray(items) ? items : [])
+          .filter((item) => item && item.name && !(skipRoot && item.name === '(root)'))
+          .map((item) => ({ value: item.name, label: `${item.name} (${item.count})` }));
+        if (current && !normalized.some((item) => item.value === current)) {
+          normalized.unshift({ value: current, label: current });
+        }
+        select.innerHTML = [
+          `<option value="">${esc(allLabel)}</option>`,
+          ...normalized.map((item) => `<option value="${esc(item.value)}">${esc(item.label)}</option>`),
+        ].join('');
+        select.value = current || '';
+        select.disabled = normalized.length === 0;
+      }
+
+      function syncKnowledgeFilters() {
+        const facets = kbState.facets || {};
+        fillFacetSelect(kbScopeEl, facets.scopes, '全部范围', kbScopeEl.value);
+        fillFacetSelect(kbTagEl, facets.tags, '全部标签', kbTagEl.value);
+        fillFacetSelect(kbFolderEl, facets.folders, '全部目录', kbFolderEl.value, { skipRoot: true });
+      }
+
+      function renderOutline(doc) {
+        const headings = (Array.isArray(doc?.headings) ? doc.headings : [])
+          .filter((item) => item && item.text)
+          .slice(0, 60);
+        if (!headings.length) return '';
+        return `<details class="mc-doc-outline">
+          <summary>文档大纲（${headings.length}）</summary>
+          <div class="mc-doc-outline-list">${headings.map((item) => {
+            const level = Math.min(6, Math.max(1, Number(item.level) || 1));
+            return `<span class="mc-doc-outline-item mc-doc-outline-l${level}">${esc(item.text)}</span>`;
+          }).join('')}</div>
+        </details>`;
+      }
+
       function renderKnowledgeDoc() {
         if (kbEditor) {
-          const isEdit = kbEditor.mode === 'edit';
-          kbDocEl.innerHTML = `<form class="mc-doc-editor" id="mc-doc-form" novalidate>
-            <div class="mc-doc-editor-head">
-              <h3>${isEdit ? '编辑文档' : '新建文档'}</h3>
-              <span class="mc-muted">${isEdit ? '保存时会校验文档版本' : '支持 frontmatter：title、tags、scope'}</span>
-            </div>
-            <label class="mc-field" for="mc-doc-path">
+          const mode = kbEditor.mode;
+          const isMove = mode === 'move';
+          const isEdit = mode === 'edit';
+          const titleText = isMove ? '移动 / 重命名文档' : isEdit ? '编辑文档' : '新建文档';
+          const hintText = isMove
+            ? '内容与元数据保持不变，仅修改文档路径'
+            : isEdit ? '编辑原始 Markdown；保存时会校验版本并保留 frontmatter' : '支持 frontmatter：title、tags、scope、summary';
+          const pathForm = isMove
+            ? `<label class="mc-field" for="mc-doc-path">
+              <span>当前路径</span>
+              <input class="text-input" id="mc-doc-path" type="text" value="${esc(kbEditor.path || '')}" readonly />
+            </label>
+            <label class="mc-field" for="mc-doc-new-path">
+              <span>新路径</span>
+              <input class="text-input" id="mc-doc-new-path" type="text" maxlength="500" value="${esc(kbEditor.newPath || kbEditor.path || '')}" placeholder="例如 guides/deploy.md" autocomplete="off" spellcheck="false" />
+            </label>`
+            : `<label class="mc-field" for="mc-doc-path">
               <span>文档路径</span>
               <input class="text-input" id="mc-doc-path" type="text" maxlength="500" value="${esc(kbEditor.path || '')}" placeholder="例如 notes/terminal.md" autocomplete="off" spellcheck="false"${isEdit ? ' readonly' : ''} />
-            </label>
-            <label class="mc-field mc-field-grow" for="mc-doc-editor">
-              <span>文档内容</span>
-              <textarea class="text-input mc-doc-textarea" id="mc-doc-editor" rows="14" placeholder="支持 Markdown 与 frontmatter（title、tags、scope）" spellcheck="false"></textarea>
-            </label>
+            </label>`;
+          const bodyField = isMove
+            ? '<p class="mc-muted">移动不会修改 Markdown 内容；目标路径必须位于知识库目录内且不能覆盖已有文档。</p>'
+            : `<label class="mc-field mc-field-grow" for="mc-doc-editor">
+              <span>Markdown 内容</span>
+              <textarea class="text-input mc-doc-textarea" id="mc-doc-editor" rows="14" placeholder="支持 Markdown 与 frontmatter（title、tags、scope、summary）" spellcheck="false"></textarea>
+            </label>`;
+          kbDocEl.innerHTML = `<form class="mc-doc-editor" id="mc-doc-form" novalidate>
+            <div class="mc-doc-editor-head">
+              <h3>${titleText}</h3>
+              <span class="mc-muted">${hintText}</span>
+            </div>
+            ${pathForm}
+            ${bodyField}
             <div class="mc-doc-editor-actions">
-              <button class="btn btn-primary" type="submit" data-mc-save-doc${kbBusy ? ' disabled' : ''}>保存</button>
+              <button class="btn btn-primary" type="submit" data-mc-save-doc${kbBusy ? ' disabled' : ''}>${isMove ? '移动' : '保存'}</button>
               <button class="btn btn-ghost" type="button" data-mc-cancel-doc>取消</button>
             </div>
           </form>`;
           const area = kbDocEl.querySelector('#mc-doc-editor');
-          if (area) area.value = kbEditor.content ?? '';
+          if (area && !isMove) area.value = kbEditor.content ?? '';
           return;
         }
         if (kbState.docLoading) {
@@ -412,7 +603,7 @@ export function openMemoryCenter(ctx, options = {}) {
           kbDocEl.innerHTML = `<div class="mc-empty mc-empty-compact">
             <span class="mc-empty-icon" aria-hidden="true">${ICONS.doc}</span>
             <strong>选择左侧文档预览</strong>
-            <span class="mc-empty-text">预览模式；Agent 只能通过 knowledge_search 只读检索。</span>
+            <span class="mc-empty-text">预览模式；Agent 可通过 knowledge_search 搜索、knowledge_read 读取全文。</span>
           </div>`;
           return;
         }
@@ -422,11 +613,19 @@ export function openMemoryCenter(ctx, options = {}) {
         }
         const doc = kbState.doc;
         const tags = (doc.tags || []).map((tag) => `<span class="mc-tag">${esc(tag)}</span>`).join('');
+        const canEdit = !doc.truncated && typeof doc.markdown === 'string';
+        const metaBits = [];
+        if (doc.folder) metaBits.push(`<span>目录：${esc(doc.folder)}</span>`);
+        if (Number.isFinite(Number(doc.wordCount))) metaBits.push(`<span>${Number(doc.wordCount)} 词</span>`);
+        if (Number.isFinite(Number(doc.charCount))) metaBits.push(`<span>${Number(doc.charCount)} 字符</span>`);
         kbDocEl.innerHTML = `<header class="mc-doc-head">
             <div class="mc-doc-title-row">
               <h3 class="mc-doc-title">${esc(doc.title)}</h3>
               <div class="mc-doc-actions">
-                <button class="btn btn-ghost btn-mini" type="button" data-mc-edit-doc${doc.truncated ? ' disabled title="文档过长，无法在界面内编辑"' : ''}>编辑</button>
+                <button class="btn btn-ghost btn-mini" type="button" data-mc-edit-doc${canEdit ? '' : ' disabled title="文档过长，无法在界面内编辑"'}>编辑</button>
+                <button class="btn btn-ghost btn-mini" type="button" data-mc-move-doc>重命名</button>
+                <button class="btn btn-ghost btn-mini" type="button" data-mc-copy-doc>复制正文</button>
+                <button class="btn btn-ghost btn-mini" type="button" data-mc-export-doc>导出</button>
                 <button class="btn btn-ghost btn-mini mc-danger" type="button" data-mc-delete-doc>删除</button>
               </div>
             </div>
@@ -434,10 +633,13 @@ export function openMemoryCenter(ctx, options = {}) {
               <code>${esc(doc.path)}</code>
               ${doc.scope ? `<span class="mc-scope-pill" data-scope="personal">${esc(doc.scope)}</span>` : ''}
               ${doc.updatedAt ? `<time datetime="${esc(doc.updatedAt)}">${esc(formatTime(doc.updatedAt))}</time>` : ''}
+              ${metaBits.join('')}
             </div>
             ${tags ? `<div class="mc-doc-tags">${tags}</div>` : ''}
           </header>
-          <pre class="mc-doc-content">${esc(doc.content)}</pre>
+          ${doc.summaryExplicit && doc.summary ? `<p class="mc-doc-summary">${esc(doc.summary)}</p>` : ''}
+          ${renderOutline(doc)}
+          <div class="mc-doc-content mc-markdown">${renderMarkdownDocument(doc.content, esc)}</div>
           ${doc.truncated ? '<p class="mc-doc-truncated">文档较长，仅显示前一部分内容。</p>' : ''}`;
       }
 
@@ -461,11 +663,11 @@ export function openMemoryCenter(ctx, options = {}) {
           return;
         }
         if (!kbState.docs.length) {
-          const hasQuery = Boolean(kbQueryEl.value.trim());
+          const hasFilters = Boolean(kbQueryEl.value.trim() || kbScopeEl.value || kbTagEl.value || kbFolderEl.value);
           kbResultsEl.innerHTML = `<div class="mc-empty">
             <span class="mc-empty-icon" aria-hidden="true">${ICONS.book}</span>
-            <strong>${hasQuery ? '没有匹配的知识文档' : '知识库为空'}</strong>
-            <span class="mc-empty-text">${hasQuery ? '尝试更短的关键词，或清空搜索查看全部文档。' : '点击「新建文档」创建第一篇文档，或把 Markdown 文件放入该目录后点击刷新。'}</span>
+            <strong>${hasFilters ? '没有匹配的知识文档' : '知识库为空'}</strong>
+            <span class="mc-empty-text">${hasFilters ? '尝试更短的关键词，或清空筛选查看全部文档。' : '点击「新建文档」创建第一篇文档，或把 Markdown 文件放入该目录后点击刷新。'}</span>
           </div>`;
           return;
         }
@@ -482,29 +684,53 @@ export function openMemoryCenter(ctx, options = {}) {
             <span class="mc-kb-item-snippet">${esc(doc.snippet || doc.summary || '')}</span>
           </button>`;
         }).join('');
+        if (kbState.hasMore) {
+          kbResultsEl.insertAdjacentHTML('beforeend', `<button class="btn btn-ghost btn-mini mc-kb-more" type="button" data-mc-more${kbLoadingMore ? ' disabled' : ''}>${kbLoadingMore ? '加载中…' : '加载更多'}</button>`);
+        }
         if (kbState.truncated) {
-          kbResultsEl.insertAdjacentHTML('beforeend', '<p class="mc-kb-truncated">结果较多，仅显示前一部分；可使用关键词缩小范围。</p>');
+          kbResultsEl.insertAdjacentHTML('beforeend', `<p class="mc-kb-truncated">${kbState.hasMore ? '还有更多匹配文档；可加载更多或缩小筛选范围。' : '结果较多，仅显示前一部分；可使用关键词缩小范围。'}</p>`);
         }
       }
 
-      async function loadKnowledge() {
+      async function loadKnowledge({ append = false } = {}) {
+        if (append && (kbLoading || kbLoadingMore || !kbState.hasMore)) return;
         const seq = ++kbSeq;
-        kbLoading = true;
+        const offset = append ? Number(kbState.nextOffset ?? kbState.docs.length) : 0;
+        if (append) kbLoadingMore = true;
+        else {
+          kbLoading = true;
+          kbLoadingMore = false;
+        }
         setError('');
         renderKnowledge();
         try {
-          const params = new URLSearchParams({ limit: '200' });
+          const params = new URLSearchParams({ limit: '100', offset: String(offset) });
           const query = kbQueryEl.value.trim();
           if (query) params.set('q', query);
+          if (kbScopeEl.value) params.set('scope', kbScopeEl.value);
+          if (kbTagEl.value) params.set('tag', kbTagEl.value);
+          if (kbFolderEl.value) params.set('folder', kbFolderEl.value);
+          if (kbSortEl.value && kbSortEl.value !== 'auto') params.set('sort', kbSortEl.value);
           const data = await apiFetch(`/api/knowledge?${params.toString()}`, { timeoutMs: 15000 });
           if (seq !== kbSeq || !modal.isConnected) return;
+          const docs = Array.isArray(data?.documents) ? data.documents : [];
           kbState.knowledgeDir = String(data?.knowledgeDir || '');
           kbState.exists = Boolean(data?.exists);
           kbState.total = Number(data?.total) || 0;
           kbState.matched = Number(data?.matched) || 0;
-          kbState.docs = Array.isArray(data?.documents) ? data.documents : [];
+          kbState.facets = data?.facets && typeof data.facets === 'object'
+            ? data.facets
+            : { tags: [], folders: [], scopes: [] };
           kbState.truncated = Boolean(data?.truncated);
-          kbLoading = false;
+          kbState.hasMore = Boolean(data?.hasMore);
+          kbState.nextOffset = data?.nextOffset ?? null;
+          if (append) {
+            const seen = new Set(kbState.docs.map((doc) => doc.path));
+            kbState.docs = [...kbState.docs, ...docs.filter((doc) => doc && doc.path && !seen.has(doc.path))];
+          } else {
+            kbState.docs = docs;
+          }
+          syncKnowledgeFilters();
           if (kbState.selectedPath && !kbState.docs.some((doc) => doc.path === kbState.selectedPath)) {
             kbState.selectedPath = '';
             kbState.doc = null;
@@ -513,9 +739,22 @@ export function openMemoryCenter(ctx, options = {}) {
           if (!kbEditor) renderKnowledgeDoc();
         } catch (error) {
           if (seq !== kbSeq || !modal.isConnected) return;
-          kbLoading = false;
-          renderKnowledge();
+          if (!append) {
+            kbState.docs = [];
+            kbState.matched = 0;
+            kbState.hasMore = false;
+            kbState.nextOffset = null;
+          }
           setError(error?.message || '读取知识库失败');
+        } finally {
+          if (seq === kbSeq) {
+            kbLoading = false;
+            kbLoadingMore = false;
+            if (modal.isConnected) {
+              renderKnowledge();
+              if (!kbEditor) renderKnowledgeDoc();
+            }
+          }
         }
       }
 
@@ -534,6 +773,7 @@ export function openMemoryCenter(ctx, options = {}) {
           kbState.doc = data;
           kbState.docLoading = false;
           renderKnowledgeDoc();
+          kbDocEl.scrollTop = 0;
         } catch (error) {
           if (seq !== kbDocSeq || !modal.isConnected) return;
           kbState.docLoading = false;
@@ -546,9 +786,54 @@ export function openMemoryCenter(ctx, options = {}) {
       async function saveKnowledgeEditor(event) {
         event?.preventDefault();
         if (kbBusy || !kbEditor) return;
+        const mode = kbEditor.mode;
         const pathInput = kbDocEl.querySelector('#mc-doc-path');
+        const newPathInput = kbDocEl.querySelector('#mc-doc-new-path');
         const contentInput = kbDocEl.querySelector('#mc-doc-editor');
-        const relPath = kbEditor.mode === 'edit' ? kbEditor.path : String(pathInput?.value || '').trim();
+        const saveButton = kbDocEl.querySelector('[data-mc-save-doc]');
+        if (mode === 'move') {
+          const newPath = String(newPathInput?.value || '').trim();
+          if (!newPath) {
+            setError('请输入新路径');
+            newPathInput?.focus();
+            return;
+          }
+          if (newPath === kbEditor.path) {
+            setError('新路径与原路径相同');
+            newPathInput?.focus();
+            return;
+          }
+          kbBusy = true;
+          if (saveButton) saveButton.disabled = true;
+          setError('');
+          try {
+            const moved = await apiFetch('/api/knowledge/doc/move', {
+              method: 'POST',
+              body: { path: kbEditor.path, newPath, expectedHash: kbEditor.hash },
+              timeoutMs: 15000,
+            });
+            if (!modal.isConnected) return;
+            kbEditor = null;
+            clearTimeout(kbSearchTimer);
+            kbQueryEl.value = '';
+            kbScopeEl.value = '';
+            kbTagEl.value = '';
+            kbFolderEl.value = '';
+            kbState.selectedPath = newPath;
+            kbState.doc = moved?.path === newPath ? moved : null;
+            showToast?.({ tone: 'success', title: '知识文档已移动' });
+            await loadKnowledge();
+            if (modal.isConnected) await openKnowledgeDoc(newPath);
+          } catch (error) {
+            if (modal.isConnected) setError(error?.message || '移动知识文档失败');
+          } finally {
+            kbBusy = false;
+            const button = kbDocEl.querySelector('[data-mc-save-doc]');
+            if (button?.isConnected) button.disabled = false;
+          }
+          return;
+        }
+        const relPath = mode === 'edit' ? kbEditor.path : String(pathInput?.value || '').trim();
         const content = String(contentInput?.value ?? '');
         kbEditor.content = content;
         if (!relPath) {
@@ -556,12 +841,11 @@ export function openMemoryCenter(ctx, options = {}) {
           pathInput?.focus();
           return;
         }
-        const saveButton = kbDocEl.querySelector('[data-mc-save-doc]');
         kbBusy = true;
         if (saveButton) saveButton.disabled = true;
         setError('');
         try {
-          if (kbEditor.mode === 'create') {
+          if (mode === 'create') {
             await apiFetch('/api/knowledge/doc', { method: 'POST', body: { path: relPath, content }, timeoutMs: 15000 });
           } else {
             await apiFetch('/api/knowledge/doc', {
@@ -574,6 +858,10 @@ export function openMemoryCenter(ctx, options = {}) {
           kbEditor = null;
           clearTimeout(kbSearchTimer);
           kbQueryEl.value = '';
+          kbScopeEl.value = '';
+          kbTagEl.value = '';
+          kbFolderEl.value = '';
+          kbSortEl.value = 'auto';
           kbState.selectedPath = relPath;
           kbState.doc = null;
           showToast?.({ tone: 'success', title: '知识文档已保存' });
@@ -595,7 +883,9 @@ export function openMemoryCenter(ctx, options = {}) {
         kbBusy = true;
         setError('');
         try {
-          await apiFetch(`/api/knowledge/doc?path=${encodeURIComponent(doc.path)}`, { method: 'DELETE', timeoutMs: 15000 });
+          const params = new URLSearchParams({ path: doc.path });
+          if (doc.hash) params.set('expectedHash', doc.hash);
+          await apiFetch(`/api/knowledge/doc?${params.toString()}`, { method: 'DELETE', timeoutMs: 15000 });
           if (!modal.isConnected) return;
           kbState.selectedPath = '';
           kbState.doc = null;
@@ -609,11 +899,99 @@ export function openMemoryCenter(ctx, options = {}) {
         }
       }
 
+      async function importKnowledgeFiles(fileList) {
+        const files = Array.from(fileList || []).filter((file) => file && /\.(md|markdown)$/i.test(file.name || ''));
+        if (!files.length || kbBusy) return;
+        kbBusy = true;
+        setError('');
+        let imported = 0;
+        let failed = 0;
+        let lastError = '';
+        try {
+          for (const file of files) {
+            if (file.size > 256 * 1024) {
+              failed += 1;
+              lastError = lastError || `文件超过 256KB：${file.name}`;
+              continue;
+            }
+            let content;
+            try {
+              content = await file.text();
+            } catch {
+              failed += 1;
+              lastError = lastError || `无法读取文件：${file.name}`;
+              continue;
+            }
+            const baseName = knowledgeImportName(file.name);
+            let saved = false;
+            for (let attempt = 0; attempt < 20 && !saved; attempt += 1) {
+              const candidate = attempt === 0
+                ? baseName
+                : `${baseName.replace(/(\.(?:md|markdown))$/i, '')}-${attempt + 1}$1`;
+              try {
+                await apiFetch('/api/knowledge/doc', {
+                  method: 'POST',
+                  body: { path: candidate, content },
+                  timeoutMs: 15000,
+                });
+                saved = true;
+                imported += 1;
+              } catch (error) {
+                if (error?.code === 'KNOWLEDGE_EXISTS' || error?.status === 409) continue;
+                failed += 1;
+                lastError = error?.message || '导入知识文档失败';
+                break;
+              }
+            }
+            if (!saved && !lastError) {
+              failed += 1;
+              lastError = `无法为 ${file.name} 找到可用路径`;
+            }
+          }
+          if (!modal.isConnected) return;
+          if (imported) showToast?.({ tone: 'success', title: `已导入 ${imported} 篇文档` });
+          if (failed) setError(lastError || `有 ${failed} 篇文档未能导入`);
+          if (imported) {
+            clearTimeout(kbSearchTimer);
+            kbQueryEl.value = '';
+            kbScopeEl.value = '';
+            kbTagEl.value = '';
+            kbFolderEl.value = '';
+            await loadKnowledge();
+          }
+        } finally {
+          kbBusy = false;
+        }
+      }
+
       kbQueryEl.addEventListener('input', () => {
         clearTimeout(kbSearchTimer);
         kbSearchTimer = setTimeout(() => {
           if (modal.isConnected) loadKnowledge();
         }, 240);
+      });
+      for (const select of [kbScopeEl, kbTagEl, kbFolderEl, kbSortEl]) {
+        select?.addEventListener('change', () => {
+          if (!modal.isConnected) return;
+          loadKnowledge();
+        });
+      }
+      kbClearEl?.addEventListener('click', () => {
+        clearTimeout(kbSearchTimer);
+        kbQueryEl.value = '';
+        kbScopeEl.value = '';
+        kbTagEl.value = '';
+        kbFolderEl.value = '';
+        kbSortEl.value = 'auto';
+        if (modal.isConnected) loadKnowledge();
+      });
+      kbImportEl?.addEventListener('click', () => {
+        if (!kbBusy) kbImportInputEl?.click();
+      });
+      kbImportInputEl?.addEventListener('change', () => {
+        const files = Array.from(kbImportInputEl.files || []);
+        kbImportInputEl.value = '';
+        importKnowledgeFiles(files);
       });
       kbRefreshEl.addEventListener('click', () => loadKnowledge());
       kbNewEl.addEventListener('click', () => {
@@ -630,6 +1008,11 @@ export function openMemoryCenter(ctx, options = {}) {
         kbDocEl.querySelector('#mc-doc-path')?.focus();
       });
       kbResultsEl.addEventListener('click', (event) => {
+        const more = event.target.closest?.('[data-mc-more]');
+        if (more) {
+          loadKnowledge({ append: true });
+          return;
+        }
         const button = event.target.closest?.('[data-mc-doc]');
         if (!button) return;
         if (kbEditor) {
@@ -656,19 +1039,68 @@ export function openMemoryCenter(ctx, options = {}) {
         const edit = target.closest('[data-mc-edit-doc]');
         if (edit) {
           if (kbBusy || !kbState.doc) return;
-          if (kbState.doc.truncated) {
+          if (kbState.doc.truncated || typeof kbState.doc.markdown !== 'string') {
             setError('文档过长，无法在界面内编辑');
             return;
           }
-          kbEditor = { mode: 'edit', path: kbState.doc.path, content: kbState.doc.content || '', hash: kbState.doc.hash || '' };
+          kbEditor = {
+            mode: 'edit',
+            path: kbState.doc.path,
+            content: knowledgeMarkdownText(kbState.doc),
+            hash: kbState.doc.hash || '',
+          };
           setError('');
           renderKnowledgeDoc();
           kbDocEl.querySelector('#mc-doc-editor')?.focus();
           return;
         }
+        const move = target.closest('[data-mc-move-doc]');
+        if (move) {
+          if (kbBusy || !kbState.doc) return;
+          kbEditor = {
+            mode: 'move',
+            path: kbState.doc.path,
+            newPath: kbState.doc.path,
+            hash: kbState.doc.hash || '',
+          };
+          setError('');
+          renderKnowledgeDoc();
+          kbDocEl.querySelector('#mc-doc-new-path')?.focus();
+          return;
+        }
+        const copyDoc = target.closest('[data-mc-copy-doc]');
+        if (copyDoc) {
+          if (!kbState.doc) return;
+          navigator.clipboard.writeText(knowledgeMarkdownText(kbState.doc))
+            .then(() => showToast?.({ tone: 'success', title: '已复制知识文档 Markdown' }))
+            .catch(() => setError('复制文档失败'));
+          return;
+        }
+        const exportDoc = target.closest('[data-mc-export-doc]');
+        if (exportDoc) {
+          if (!kbState.doc) return;
+          try {
+            const blob = new Blob([knowledgeMarkdownText(kbState.doc)], { type: 'text/markdown;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = kbState.doc.path.split('/').pop() || 'note.md';
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          } catch {
+            setError('导出知识文档失败');
+          }
+          return;
+        }
         const remove = target.closest('[data-mc-delete-doc]');
         if (remove) {
           deleteKnowledgeDocumentUi();
+        }
+      });
+      kbDocEl.addEventListener('keydown', (event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && kbEditor) {
+          event.preventDefault();
+          saveKnowledgeEditor(event);
         }
       });
       kbDocEl.addEventListener('submit', (event) => {

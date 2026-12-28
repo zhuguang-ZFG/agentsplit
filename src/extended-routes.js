@@ -10,7 +10,7 @@ import { recordVerificationExperience } from './capabilities/experience.js';
 import { emitProactiveEvent } from './proactive-events.js';
 import {
   searchKnowledge, readKnowledgeDocument,
-  createKnowledgeDocument, updateKnowledgeDocument, deleteKnowledgeDocument,
+  createKnowledgeDocument, updateKnowledgeDocument, renameKnowledgeDocument, deleteKnowledgeDocument,
 } from './capabilities/knowledge-base.js';
 import { buildRepoMap } from './capabilities/repo-map.js';
 import { reviewDiff } from './autonomy/integration.js';
@@ -118,14 +118,22 @@ export function buildExtendedRoutes() {
     }) },
     { method: 'GET', path: '/api/knowledge', handler: ({ query, configDir, env }) => searchKnowledge({
       configDir, env, query: query.get('q') || '', tag: query.get('tag') || '',
-      scope: query.get('scope') || '', limit: query.get('limit') || 20,
+      scope: query.get('scope') || '', folder: query.get('folder') || '',
+      sort: query.get('sort') || 'auto', offset: query.get('offset') || 0,
+      limit: query.get('limit') || 20,
     }) },
     { method: 'GET', path: '/api/knowledge/doc', handler: ({ query, configDir, env }) => readKnowledgeDocument({
-      configDir, env, relPath: query.get('path') || '',
+      configDir, env, relPath: query.get('path') || '', maxChars: query.get('maxChars') || undefined,
     }) },
     { method: 'POST', path: '/api/knowledge/doc', handler: ({ body, configDir, env, req }) => {
       assertKnowledgeUiWrite(req);
       return createKnowledgeDocument({ configDir, env, relPath: body.path, content: body.content });
+    } },
+    { method: 'POST', path: '/api/knowledge/doc/move', handler: ({ body, configDir, env, req }) => {
+      assertKnowledgeUiWrite(req);
+      return renameKnowledgeDocument({
+        configDir, env, relPath: body.path, newPath: body.newPath, expectedHash: body.expectedHash,
+      });
     } },
     { method: 'PUT', path: '/api/knowledge/doc', handler: ({ body, configDir, env, req }) => {
       assertKnowledgeUiWrite(req);
@@ -133,7 +141,10 @@ export function buildExtendedRoutes() {
     } },
     { method: 'DELETE', path: '/api/knowledge/doc', handler: ({ query, configDir, env, req }) => {
       assertKnowledgeUiWrite(req);
-      return deleteKnowledgeDocument({ configDir, env, relPath: query.get('path') || '' });
+      return deleteKnowledgeDocument({
+        configDir, env, relPath: query.get('path') || '',
+        expectedHash: query.get('expectedHash') || query.get('hash') || '',
+      });
     } },
     { method: 'GET', path: '/api/repo-map', handler: ({ query, defaultCwd }) => {
       const root = resolveWorkingDirectory(query.get('path'), defaultCwd);

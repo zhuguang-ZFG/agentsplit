@@ -5,7 +5,7 @@ const CORE_TOOLS = [
   'list_panes', 'read_pane', 'send_input', 'wait_for_pane',
   'search_project', 'list_project_files', 'read_file', 'write_file',
   'run_script', 'list_scripts', 'remote_workspaces', 'remote_exec', 'remote_probe', 'remote_job', 'remote_sync', 'remote_worker', 'remote_fetch', 'code_intelligence', 'reflect', 'agent_collab', 'agent_metrics', 'model_route', 'git_status', 'git_diff', 'git_log', 'git_commit',
-  'verify', 'apply_patch', 'remember', 'recall', 'recall_sessions', 'knowledge_search', 'repo_map', 'get_diagnostics',
+  'verify', 'apply_patch', 'remember', 'recall', 'recall_sessions', 'knowledge_search', 'knowledge_read', 'repo_map', 'get_diagnostics',
 ];
 
 export const PROFILES = {
@@ -26,7 +26,7 @@ export const PROFILES = {
   reviewer: {
     description: 'Read-oriented review role: inspect diffs and record review findings.',
     readOnly: true,
-    tools: ['list_panes', 'read_pane', 'search_project', 'list_project_files', 'read_file', 'git_status', 'git_diff', 'git_log', 'git_branches', 'verify', 'get_diagnostics', 'code_intelligence', 'review_diff', 'record_task_review', 'list_task_findings', 'recall', 'recall_sessions', 'knowledge_search', 'list_checkpoints'],
+    tools: ['list_panes', 'read_pane', 'search_project', 'list_project_files', 'read_file', 'git_status', 'git_diff', 'git_log', 'git_branches', 'verify', 'get_diagnostics', 'code_intelligence', 'review_diff', 'record_task_review', 'list_task_findings', 'recall', 'recall_sessions', 'knowledge_search', 'knowledge_read', 'list_checkpoints'],
   },
   full: {
     description: 'All AgentSplit tools (default; preserves legacy behaviour).',

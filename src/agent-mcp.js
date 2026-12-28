@@ -2455,7 +2455,7 @@ const RETRY_SAFE_TOOLS = new Set([
   'session_history', 'session_detail', 'session_usage',
   'worktree_risks', 'merge_preflight',
   'list_checkpoints', 'checkpoint_diff',
-  'search_project', 'list_project_files', 'read_file', 'knowledge_search',
+  'search_project', 'list_project_files', 'read_file', 'knowledge_search', 'knowledge_read',
   'list_scripts', 'list_ports',
   'git_status', 'git_diff', 'git_log', 'git_branches',
   'list_project_sessions',
