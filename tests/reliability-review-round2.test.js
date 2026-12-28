@@ -285,6 +285,35 @@ test('a finishing run preserves the next time computed by a concurrent schedule 
   assert.equal(current.nextRunAt, edited.nextRunAt);
 });
 
+test('long delivery keys distinguish file versions and recognize legacy claims', async (t) => {
+  const configDir = temp('ag-long-delivery-');
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }));
+  let calls = 0;
+  const options = { configDir, autoStart: false, callbacks: { notify() { calls++; } } };
+  const service = await createAutomationService(options);
+  const type = 'project.file.changed';
+  const rule = await service.createRule({ ...scheduledNotification, trigger: { type: 'event', event: type } });
+  const projectPath = path.resolve('tmp');
+  const event = { type, projectPath, path: 'x'.repeat(490 - projectPath.length - 50) + '.md', hash: 'a'.repeat(40) };
+  const first = await service.ingestEvent(event);
+  const key = [rule.id, type, first.event.key].join('|');
+  assert.ok(key.length > 512);
+  const entry = await service.store.getDelivery(key);
+  assert.equal(entry.status, 'done');
+  await service.stop();
+  const file = path.join(configDir, 'automation.json');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  data.deliveries = { [key.slice(0, 512)]: entry };
+  fs.writeFileSync(file, JSON.stringify(data));
+  const restarted = await createAutomationService(options);
+  assert.equal((await restarted.ingestEvent(event)).results[0].duplicate, true);
+  const changed = { ...event, hash: 'a'.repeat(39) + 'b' };
+  assert.equal((await restarted.ingestEvent(changed)).results[0].status, 'ok');
+  assert.equal((await restarted.ingestEvent(changed)).results[0].duplicate, true);
+  assert.equal(calls, 2);
+  await restarted.stop();
+});
+
 test('event delivery checks the latest filters after a rule edit', async (t) => {
   const calls = [];
   const service = await automationFixture(t, ({ ruleId }) => calls.push(ruleId));

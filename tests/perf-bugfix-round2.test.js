@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { normalizePlan, topologicalOrder } from '../src/autonomy/plan-schema.js';
 import { validatePlan } from '../src/autonomy/plan-validator.js';
 import { routes as mergeDeskRoutes } from '../src/features/merge-desk.js';
-import { gitDiffChanged } from '../src/remote-sync.js';
+import { gitDiffChanged, syncRemoteWorkspace } from '../src/remote-sync.js';
 import { commands as mergeCommands } from '../public/src/features/merge-desk.js';
 import { detectPaneModel, probeAgents } from '../src/agent-probe.js';
 import { cleanupReplanTasks, releaseRunTasks } from '../src/autonomy/replan-tasks.js';
@@ -103,6 +103,86 @@ test('incremental Git sync scopes changes and deletions to the archived subdirec
     changed: ['[new].txt'], deleted: ['old.txt'],
   });
 });
+
+test('saving A keeps the selected file B and its unsaved draft across a refresh', async () => {
+  const controls = {};
+  const querySelector = (id) => (controls[id] ??= { value: '' });
+  const side = { exists: true, content: 'original' };
+  const conflicts = ['A', 'C', 'B'].map((file) => ({ file, hash: file, base: side, working: side, ours: side, theirs: side }));
+  const pending = Promise.withResolvers();
+  const select = querySelector('#md-file');
+  Object.defineProperty(select, 'innerHTML', { set(html) { this.value = html.includes('"A"') ? 'A' : 'C'; } });
+  await mergeCommands(() => ({
+    openModal: ({ onMount }) => onMount({ querySelector }), modalHeader: () => '', esc: String,
+    apiFetch: async (url) => url.endsWith('/resolve') ? pending.promise : { path: 'repo', conflicts },
+  }))[0].run();
+  const save = controls['#md-save'].onclick();
+  select.value = 'B';
+  select.onchange();
+  controls['#md-working'].value = 'draft';
+  conflicts.shift();
+  pending.resolve({ conflictCount: 2 });
+  await save;
+  assert.equal(select.value, 'B');
+  assert.equal(controls['#md-working'].value, 'draft');
+  select.value = 'C';
+  select.onchange();
+  assert.equal(controls['#md-working'].value, 'original');
+  select.value = 'B';
+  select.onchange();
+  assert.equal(controls['#md-working'].value, 'draft');
+});
+
+for (const source of ['git', 'worktree']) {
+  test(source + ' sync retries interrupted deletion batches before advancing its marker', async (t) => {
+    const configDir = tempDir(t, 'ag-sync-batches-');
+    const localPath = path.join(configDir, 'project');
+    fs.mkdirSync(localPath);
+    if (source === 'git') git(localPath, ['init', '-q']);
+    const files = Array.from({ length: 505 }, (_, i) => 'file-' + i + '-' + 'x'.repeat(36));
+    const commit = (label) => {
+      if (source !== 'git') return;
+      git(localPath, ['add', '-A']);
+      git(localPath, ['commit', '-qm', label]);
+    };
+    for (const file of [...files, 'keep']) fs.writeFileSync(path.join(localPath, file), 'data');
+    commit('initial');
+    const workspace = { id: 'batch-' + source, remote: { kind: 'ssh', host: 'example.invalid' } };
+    const options = { configDir, localPath, workspace, source, remotePath: '/home/test/project' };
+    let marker = '';
+    let batches = 0;
+    const deleted = new Set();
+    const execute = async (_, script, { input }) => {
+      if (script.includes('cat --')) return { ok: true, stdout: marker };
+      assert.ok(script.length <= 20000);
+      const markers = [...script.matchAll(/'(pending-[a-f0-9]+|[a-f0-9]{24})' >/g)].map((match) => match[1]);
+      if (script.includes('&& ag_safe_rm ')) {
+        assert.ok(markers[0].startsWith('pending-'));
+        marker = markers[0];
+        if (++batches === 2) return { ok: false, code: 1, stderr: 'simulated interruption' };
+        const names = [...script.matchAll(/'file-[^']+'/g)];
+        assert.ok(names.length <= 500);
+        for (const [name] of names) deleted.add(name.slice(1, -1));
+        if (markers.length === 1) assert.equal(input.length, 0);
+      }
+      marker = markers.at(-1);
+      return { ok: true };
+    };
+    assert.ok((await syncRemoteWorkspace(options, execute)).ok);
+    const initial = marker;
+    for (const file of files) fs.unlinkSync(path.join(localPath, file));
+    commit('remove');
+    assert.equal((await syncRemoteWorkspace(options, execute)).ok, false);
+    assert.equal(marker, 'pending-' + initial);
+    assert.equal(batches, 2);
+    const retry = await syncRemoteWorkspace(options, execute);
+    assert.equal(retry.deletedFiles, files.length);
+    assert.deepEqual(deleted, new Set(files));
+    assert.match(marker, /^[a-f0-9]{24}$/);
+    assert.notEqual(marker, initial);
+    assert.equal((await syncRemoteWorkspace(options, execute)).skipped, true);
+  });
+}
 
 test('merge desk cannot save placeholder or partial previews as file contents', async () => {
   const controls = {};

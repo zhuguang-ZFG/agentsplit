@@ -17,6 +17,49 @@ import { isToolAllowedForProfile } from '../src/capabilities/profiles.js';
 import { startServer } from '../src/server.js';
 import { renderMarkdownDocument } from '../public/src/memory-center.js';
 
+test('rename holds the destination lock until source cleanup finishes', { timeout: 10000 }, async (t) => {
+  const knowledgeDir = tempDir('ag-knowledge-lock-');
+  t.after(() => fs.rmSync(knowledgeDir, { recursive: true, force: true }));
+  const source = { knowledgeDir, relPath: 'z.md', content: 'original' };
+  const doc = await createKnowledgeDocument(source);
+  const copied = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const unlink = fs.promises.unlink;
+  t.mock.method(fs.promises, 'unlink', async (file) => {
+    if (path.basename(file) === source.relPath) {
+      copied.resolve();
+      await release.promise;
+    }
+    return unlink(file);
+  });
+  const move = renameKnowledgeDocument({ ...source, newPath: 'a.md', expectedHash: doc.hash });
+  await copied.promise;
+  const edit = updateKnowledgeDocument({ knowledgeDir, relPath: 'a.md', expectedHash: doc.hash, content: 'edited' });
+  try {
+    assert.equal(await Promise.race([edit.then(() => 'saved'), new Promise((r) => setTimeout(() => r('waiting'), 50))]), 'waiting');
+  } finally { release.resolve(); }
+  assert.equal((await move).hash, doc.hash);
+  await edit;
+  assert.equal(fs.readFileSync(path.join(knowledgeDir, 'a.md'), 'utf8'), 'edited');
+});
+
+test('rename rollback preserves a destination replaced by an external editor', async (t) => {
+  const knowledgeDir = tempDir('ag-knowledge-rollback-');
+  t.after(() => fs.rmSync(knowledgeDir, { recursive: true, force: true }));
+  const source = { knowledgeDir, relPath: 'source.md', content: 'original' };
+  const doc = await createKnowledgeDocument(source);
+  const target = path.join(knowledgeDir, 'target.md');
+  const unlink = fs.promises.unlink;
+  t.mock.method(fs.promises, 'unlink', async (file) => {
+    if (path.basename(file) !== source.relPath) return unlink(file);
+    fs.writeFileSync(target, 'modified');
+    throw new Error('source busy');
+  });
+  await assert.rejects(renameKnowledgeDocument({ ...source, newPath: 'target.md', expectedHash: doc.hash }), /source busy/);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'modified');
+  assert.equal(fs.readFileSync(path.join(knowledgeDir, source.relPath), 'utf8'), 'original');
+});
+
 function tempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }

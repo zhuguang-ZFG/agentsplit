@@ -771,8 +771,12 @@ export async function renameKnowledgeDocument({ configDir, env = process.env, kn
   } catch {
     throw createProtocolError('NOT_FOUND', '知识文档不存在', 404);
   }
-  const lockTarget = path.join(rootReal, ...cleaned.split('/'));
-  return serializeFileMutation(lockTarget, async () => {
+  // Acquire both names in the same order even for simultaneous A→B and B→A moves.
+  const [first, second] = [cleaned, targetPath].map((name) => {
+    const absolute = path.join(rootReal, ...name.split('/'));
+    return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+  }).sort();
+  return serializeFileMutation(first, () => serializeFileMutation(second, async () => {
     const { target: source, stat } = await resolveExistingWriteTarget(rootReal, cleaned, { create: false });
     if (!stat) throw createProtocolError('NOT_FOUND', '知识文档不存在', 404);
     if (stat.size > MAX_FILE_BYTES) {
@@ -791,14 +795,22 @@ export async function renameKnowledgeDocument({ configDir, env = process.env, kn
       if (error?.code === 'EEXIST') throw createProtocolError('KNOWLEDGE_EXISTS', '知识文档已存在', 409);
       throw error;
     }
+    const copied = await fs.lstat(destination.target);
     try {
       await fs.unlink(source);
     } catch (error) {
-      await fs.unlink(destination.target).catch(() => {});
+      // External editors do not share our locks. Preserve any changed replacement.
+      try {
+        const current = await fs.lstat(destination.target);
+        if (current.isFile() && current.dev === copied.dev && current.ino === copied.ino
+          && current.size === raw.length && (await fs.readFile(destination.target)).equals(raw)) {
+          await fs.unlink(destination.target);
+        }
+      } catch { /* preserve the original failure if rollback is uncertain */ }
       throw error;
     }
     return readKnowledgeDocument({ configDir, env, knowledgeDir: rootReal, relPath: targetPath });
-  });
+  }));
 }
 
 export async function deleteKnowledgeDocument({ configDir, env = process.env, knowledgeDir, relPath, expectedHash } = {}) {

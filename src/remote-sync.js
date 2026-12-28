@@ -273,15 +273,16 @@ function markerPathFor(workspace, remotePath) {
   return `/tmp/.agentsplit-sync-${destinationKey}.marker`;
 }
 
-async function readRemoteMarker(workspace, remotePath, markerPath, env) {
+async function readRemoteMarker(workspace, remotePath, markerPath, env, execute) {
   const script = [
     `[ -d ${shellQuote(remotePath)} ] || exit 0`,
     `cat -- ${shellQuote(markerPath)} 2>/dev/null || true`,
   ].join(' && ');
-  const result = await runRemote(workspace.remote, script, {
+  const result = await execute(workspace.remote, script, {
     env, timeout: 10000, maxBuffer: 4096,
   });
-  return result.ok ? String(result.stdout || '').trim().slice(0, 128) : '';
+  if (!result.ok) throw createProtocolError('REMOTE_SYNC_MARKER_FAILED', '无法读取远端同步标记，请重试', 502);
+  return String(result.stdout || '').trim().slice(0, 128);
 }
 
 async function buildArchive(localPath, { source = 'auto', env } = {}) {
@@ -313,9 +314,10 @@ const SAFE_RM_FUNCTION = `ag_safe_rm() {
   done
 }`;
 
-function buildRemoteSyncScript(remotePath, { extract = true, deletes = [], markerPath = '', markerId = '' } = {}) {
+function buildRemoteSyncScript(remotePath, { extract, deletes, markerPath, markerId, pending }) {
   const parts = [];
-  if (markerPath) parts.push(`rm -f -- ${shellQuote(markerPath)}`);
+  if (pending) parts.push("printf '%s\\n' " + shellQuote(pending) + ' > ' + shellQuote(markerPath));
+  else parts.push('rm -f -- ' + shellQuote(markerPath));
   parts.push(`mkdir -p -- ${shellQuote(remotePath)}`);
   parts.push(`command -v tar >/dev/null 2>&1 || { printf '%s\\n' 'remote tar not found' >&2; exit 127; }`);
   let prefix = '';
@@ -341,6 +343,30 @@ function buildRemoteSyncScript(remotePath, { extract = true, deletes = [], marke
   if (extract) parts.push(`tar -xzf - -C ${shellQuote(remotePath)}`);
   if (markerPath && markerId) parts.push(`printf '%s\\n' ${shellQuote(markerId)} > ${shellQuote(markerPath)}`);
   return `${prefix}${parts.join(' && ')}`;
+}
+
+// Validate all commands before touching the destination. Only the final batch
+// receives the archive and publishes the new marker.
+function syncScripts(remotePath, deletes, options) {
+  const scripts = [];
+  function append(batch, last) {
+    const script = buildRemoteSyncScript(remotePath, {
+      ...options, deletes: batch, extract: last && options.extract, markerId: last ? options.markerId : '',
+    });
+    if (script.length <= MAX_REMOTE_SYNC_SCRIPT_CHARS) {
+      scripts.push(script);
+      return;
+    }
+    if (batch.length < 2) throw createProtocolError('REMOTE_SYNC_COMMAND_TOO_LONG', '远端同步脚本超过安全长度上限', 400);
+    const middle = Math.floor(batch.length / 2);
+    append(batch.slice(0, middle), false);
+    append(batch.slice(middle), last);
+  }
+  for (let i = 0; i < Math.max(1, deletes.length); i += MAX_INCREMENTAL_DELETED) {
+    const end = i + MAX_INCREMENTAL_DELETED;
+    append(deletes.slice(i, end), end >= deletes.length);
+  }
+  return scripts;
 }
 
 function updateActivityFailure(workspace, result, error) {
@@ -399,7 +425,7 @@ function cleanLocalOutputPath(value) {
 export async function syncRemoteWorkspace({
   configDir, env, workspace, localPath, remotePath, source = 'auto', incremental = true,
   queueTimeoutMs = 30000, signal, destinationLocked = false,
-}) {
+}, execute = runRemote) {
   assertRemoteExecutable(workspace);
   const resolvedLocal = cleanLocalProjectPath(localPath);
   const fallbackRemote = workspace.remoteProjectPath || '';
@@ -422,12 +448,14 @@ export async function syncRemoteWorkspace({
     const key = syncCacheKey(workspace, resolvedLocal, resolvedRemote);
     const markerPath = markerPathFor(workspace, resolvedRemote);
     let previous = cache?.entries?.[key] || null;
+    let recovering = false;
     if (incremental === true && previous) {
       if (!previous.marker) {
         previous = null;
       } else {
-        const remoteMarker = await readRemoteMarker(workspace, resolvedRemote, markerPath, env);
-        if (remoteMarker !== previous.marker) previous = null;
+        const remoteMarker = await readRemoteMarker(workspace, resolvedRemote, markerPath, env, execute);
+        recovering = remoteMarker === 'pending-' + previous.marker;
+        if (!recovering && remoteMarker !== previous.marker) previous = null;
       }
     }
     let archive = null;
@@ -439,29 +467,24 @@ export async function syncRemoteWorkspace({
     let manifest = null;
     let manifestAttempted = false;
     let skipped = false;
-    let pendingDeletes = [];
 
     if (incremental === true && previous) {
       if (mode === 'git' && previous.mode === 'git' && previous.commit && git.commit) {
         if (previous.commit === git.commit) {
-          skipped = true;
+          skipped = !recovering;
         } else {
           try {
             const diff = await gitDiffChanged(resolvedLocal, previous.commit, git.commit);
             changedFiles = diff.changed;
             deletedFiles = diff.deleted;
-            if (diff.changed.length <= MAX_INCREMENTAL_CHANGED && diff.deleted.length <= MAX_INCREMENTAL_DELETED) {
+            if (!recovering && diff.changed.length <= MAX_INCREMENTAL_CHANGED) {
               archive = changedFiles.length
                 ? await captureBinary('git', ['-C', resolvedLocal, '--literal-pathspecs', 'archive', '--format=tar.gz', git.commit, '--', ...changedFiles], { env })
                 : Buffer.alloc(0);
               incrementalUsed = true;
-            } else {
-              // Full sync will still be uploaded; only carry deletions that fit
-              // the incremental delete budget so the fallback cannot fail on a
-              // delete-limit error after already building the full archive.
-              pendingDeletes = diff.deleted.length <= MAX_INCREMENTAL_DELETED ? diff.deleted : [];
             }
-          } catch {
+          } catch (error) {
+            if (recovering) throw error;
             incrementalUsed = false;
             archive = null;
           }
@@ -474,24 +497,23 @@ export async function syncRemoteWorkspace({
           changedFiles = diff.changed;
           deletedFiles = diff.deleted;
           if (!changedFiles.length && !deletedFiles.length) {
-            skipped = true;
-          } else if (changedFiles.length <= MAX_INCREMENTAL_CHANGED && deletedFiles.length <= MAX_INCREMENTAL_DELETED) {
+            skipped = !recovering;
+          } else if (!recovering && changedFiles.length <= MAX_INCREMENTAL_CHANGED) {
             const safeChanged = changedFiles.map(safeRelativeSyncPath).filter(Boolean);
             if (safeChanged.length === changedFiles.length) {
               archive = safeChanged.length
                 ? await captureBinary('tar', ['-czf', '-', '-C', resolvedLocal, '--', ...safeChanged], { env })
                 : Buffer.alloc(0);
               incrementalUsed = true;
-            } else {
-              pendingDeletes = diff.deleted.length <= MAX_INCREMENTAL_DELETED ? diff.deleted : [];
             }
-          } else {
-            pendingDeletes = diff.deleted.length <= MAX_INCREMENTAL_DELETED ? diff.deleted : [];
           }
         }
       }
     }
 
+    if (recovering && (mode !== previous.mode || (mode === 'worktree' && !manifest))) {
+      throw createProtocolError('REMOTE_SYNC_RECOVERY_FAILED', '上次同步未完成，请恢复原同步模式及可读取的项目清单后重试', 409);
+    }
     if (skipped) {
       const durationMs = Date.now() - started;
       finishRemoteActivity(workspace.id, activity.id, { ok: true, exitCode: 0 });
@@ -528,27 +550,23 @@ export async function syncRemoteWorkspace({
       if (mode === 'worktree' && !manifest && !manifestAttempted) manifest = collectManifest(resolvedLocal, previous);
     }
     if (archive.length > MAX_ARCHIVE_BYTES) throw archiveTooLargeError();
-    const requestedDeletes = incrementalUsed ? deletedFiles : pendingDeletes;
-    const deletes = requestedDeletes.map(safeRelativeSyncPath).filter(Boolean);
-    if (deletes.length !== requestedDeletes.length) {
+    const deletes = deletedFiles.map(safeRelativeSyncPath).filter(Boolean);
+    if (deletes.length !== deletedFiles.length) {
       throw createProtocolError('REMOTE_SYNC_INVALID_PATH', '增量同步包含无法安全表示的远端路径，已取消本次同步', 400);
     }
-    if (deletes.length > MAX_INCREMENTAL_DELETED) {
-      throw createProtocolError('REMOTE_SYNC_DELETE_LIMIT', `增量同步删除文件超过 ${MAX_INCREMENTAL_DELETED} 个上限，请先清理远端目录或使用完整同步`, 400);
-    }
     const markerId = crypto.randomBytes(12).toString('hex');
-    const script = buildRemoteSyncScript(resolvedRemote, {
-      extract: archive.length > 0, deletes, markerPath, markerId,
+    const scripts = syncScripts(resolvedRemote, deletes, {
+      extract: archive.length > 0, markerPath, markerId,
+      pending: incremental && previous && (deletes.length || recovering) ? 'pending-' + previous.marker : '',
     });
-    if (script.length > MAX_REMOTE_SYNC_SCRIPT_CHARS) {
-      throw createProtocolError('REMOTE_SYNC_COMMAND_TOO_LONG', '远端同步脚本超过安全长度上限，请减少变更数量后重试', 400);
+    let result;
+    for (const [index, script] of scripts.entries()) {
+      result = await execute(workspace.remote, script, {
+        env, input: index === scripts.length - 1 ? archive : Buffer.alloc(0),
+        timeout: REMOTE_EXTRACT_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024,
+      });
+      if (!result.ok) break;
     }
-    const result = await runRemote(workspace.remote, script, {
-      env,
-      input: archive,
-      timeout: REMOTE_EXTRACT_TIMEOUT_MS,
-      maxBuffer: 2 * 1024 * 1024,
-    });
     const durationMs = Date.now() - started;
     const base = {
       ok: Boolean(result.ok),
@@ -561,7 +579,7 @@ export async function syncRemoteWorkspace({
       commit,
       dirty,
       changedFiles: incrementalUsed ? changedFiles.length : null,
-      deletedFiles: incrementalUsed || pendingDeletes.length ? deletes.length : null,
+      deletedFiles: incrementalUsed || deletes.length ? deletes.length : null,
       archiveBytes: archive.length,
       durationMs,
       queueWaitMs: lease.queuedMs,

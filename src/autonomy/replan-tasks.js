@@ -98,7 +98,7 @@ async function retireReplacedTask(bridge, taskId, cache = null) {
   return `旧任务 ${taskId} 清理时版本冲突`;
 }
 
-function taskCreateBody(goal, stepDef, taskIds) {
+export function taskCreateBody(goal, stepDef, taskIds) {
   const acceptance = stepDef.acceptance || {};
   const body = {
     title: stepDef.title.slice(0, 300),
@@ -112,6 +112,39 @@ function taskCreateBody(goal, stepDef, taskIds) {
     body.branch = stepDef.branch || `agentsplit/${goal.id}/${stepDef.id}`;
   }
   return body;
+}
+
+// A human decision can outlive the board task. Only a confirmed absence permits
+// skipping the board write or creating a replacement. Revision errors still fail.
+export async function prepareDecisionTask({ bridge, goal, run, stepId, effect, ensureTaskWorktree }) {
+  const taskId = run.steps[stepId]?.taskId;
+  if (!taskId || !['skip', 'retry'].includes(effect)) return;
+  try {
+    if (effect === 'skip') await markTaskDone(bridge, taskId);
+    else await resetTaskToTodo(bridge, taskId);
+    return;
+  } catch (error) {
+    if (error?.code !== 'TASK_NOT_FOUND') throw error;
+    const board = await bridge('GET', '/api/tasks');
+    const existing = new Set(board.tasks.map((task) => task.id));
+    if (existing.has(taskId)) throw error;
+    if (effect === 'skip') return '';
+    const plan = goal.plans.find((item) => item.revision === run.planRevision);
+    const step = plan?.steps.find((item) => item.id === stepId);
+    if (!step) throw error;
+    const ids = Object.fromEntries(Object.entries(run.steps).filter(([, state]) => existing.has(state.taskId))
+      .map(([id, state]) => [id, state.taskId]));
+    const created = await bridge('POST', '/api/tasks', taskCreateBody(goal, step, ids));
+    const replacement = created?.task?.id;
+    if (!replacement) throw createProtocolError('TASK_CREATE_FAILED', '重建任务失败', 502);
+    try {
+      await ensureTaskWorktree(goal, step, replacement);
+      return replacement;
+    } catch (failure) {
+      await cleanupReplanTasks({ bridge, staleTaskIds: [replacement] });
+      throw failure;
+    }
+  }
 }
 
 /**

@@ -10,7 +10,7 @@ import { buildTemplatePlan } from './planner.js';
 import { createTaskBoardBridge } from './task-board-bridge.js';
 import { runReplan, mergeReplanIntoRun } from './replanner.js';
 import { buildStepPrompt as buildPrompt } from './prompt.js';
-import { resetTaskToTodo, markTaskDone, stageReplanTasks, cleanupReplanTasks, selectDispatchSteps, releaseRunTasks, buildReplanEffect } from './replan-tasks.js';
+import { resetTaskToTodo, markTaskDone, taskCreateBody, prepareDecisionTask, stageReplanTasks, cleanupReplanTasks, selectDispatchSteps, releaseRunTasks, buildReplanEffect } from './replan-tasks.js';
 import { buildPlannerRepoContext } from '../capabilities/repo-map.js';
 import { runVerification, suggestVerifyCommands } from '../capabilities/verify.js';
 import { integrateRun } from './integration.js';
@@ -313,15 +313,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
       const step = plan.steps.find((item) => item.id === stepId);
       let taskId = taskIds[stepId];
       if (!taskId) {
-        const body = {
-          title: step.title.slice(0, 300),
-          description: step.prompt.slice(0, 4000),
-          projectPath: goal.projectPath,
-          priority: step.risk === 'high' ? 'high' : 'normal',
-          acceptance: (step.acceptance.commands.join(' && ') || (step.acceptance.manualGate ? '人工确认' : '')).slice(0, 3900),
-          dependencies: step.deps.map((dep) => taskIds[dep]).filter(Boolean),
-        };
-        if (step.isolation === 'worktree') body.branch = step.branch || `agentsplit/${goal.id}/${step.id}`;
+        const body = taskCreateBody(goal, step, taskIds);
         const result = await bridge('POST', '/api/tasks', body);
         taskId = result.task.id;
         taskIds[stepId] = taskId;
@@ -1002,15 +994,21 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     if (!option) throw createProtocolError('INVALID_ARGUMENTS', `未知选项：${optionId}`);
     const effectType = option.effect || 'retry';
     if (effectType === 'apply_replan') return answerReplanDecision(decision, option, optionId, body);
-    const taskId = run.steps[decision.stepId]?.taskId;
-    if (effectType === 'skip' && taskId) await markTaskDone(bridge, taskId);
-    if (effectType === 'retry' && taskId) await resetTaskToTodo(bridge, taskId);
+    const replacement = await prepareDecisionTask({
+      bridge, goal: findGoal(data, run.goalId), run, stepId: decision.stepId, effect: effectType, ensureTaskWorktree,
+    });
 
     await applyToStore((current) => {
       const target = current.decisions.find((item) => item.id === decisionId);
       target.status = 'answered';
       target.answer = { optionId, effect: effectType, text: compactText(body.text, 500), actor: body.actor || 'user', at: iso(now) };
       const runRecord = findRun(current, decision.runId);
+      if (replacement !== undefined) {
+        const goal = findGoal(current, runRecord.goalId);
+        runRecord.steps[decision.stepId].taskId = replacement;
+        if (replacement) goal.taskIds[decision.stepId] = replacement;
+        else delete goal.taskIds[decision.stepId];
+      }
       if (effectType === 'cancel') {
         cancelRun(current, runRecord);
         pushEvent(runRecord, 'decision', `人工决定：${option.label}（${target.answer.text || '无补充'}）`);
@@ -1035,8 +1033,10 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
         runRecord.context = [...(runRecord.context || []), { text: `人工决定（${target.title.slice(0, 60)}）：${option.label}${target.answer.text ? ` — ${target.answer.text}` : ''}`.slice(0, 600), at: iso(now) }].slice(-40);
         pushEvent(runRecord, 'decision', `人工决定：${option.label}（${target.answer.text || '无补充'}）`);
       }
+    }).catch(async (error) => {
+      if (replacement) await cleanupReplanTasks({ bridge, staleTaskIds: [replacement] });
+      throw error;
     });
-
     const updatedRun = findRun(await store.read(), decision.runId);
     if (effectType === 'cancel') await releaseCancelledRunTasks(decision.runId, updatedRun);
     if (updatedRun.status === 'running') await reconcileRun(decision.runId);

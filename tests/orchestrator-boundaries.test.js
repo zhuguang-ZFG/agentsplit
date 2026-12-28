@@ -177,6 +177,32 @@ test('a current failed verification still retries once and emits one automation 
   assert.deepEqual(events, ['verify.failed']);
 });
 
+for (const optionId of ['retry', 'skip']) {
+  test('deleted task can be resolved by human ' + optionId, async () => {
+    const { orchestrator, taskBoard, goal } = await setup();
+    const run = await orchestrator.startRun(goal.id);
+    const [removed] = taskBoard.state.tasks.splice(0);
+    await orchestrator.reconcileRun(run.id);
+    const [decision] = await orchestrator.listDecisions({ status: 'open' });
+    await orchestrator.answerDecision(decision.id, { optionId });
+    const current = await orchestrator.getRun(run.id);
+    const updated = await orchestrator.getGoal(goal.id);
+    assert.equal((await orchestrator.listDecisions({ status: 'open' })).length, 0);
+    if (optionId === 'skip') {
+      assert.equal(current.status, 'completed');
+      assert.equal(updated.taskIds.s1, undefined);
+      assert.equal(taskBoard.state.tasks.length, 0);
+    } else {
+      const [replacement] = taskBoard.state.tasks;
+      assert.notEqual(replacement.id, removed.id);
+      assert.equal(replacement.acceptance, removed.acceptance);
+      assert.equal(current.steps.s1.taskId, replacement.id);
+      assert.equal(updated.taskIds.s1, replacement.id);
+      assert.equal(taskBoard.state.sent.at(-1).id, replacement.id);
+    }
+  });
+}
+
 test('a rejected task reset leaves the retry decision open for another attempt', async () => {
   const { orchestrator, taskBoard, goal } = await setup();
   const run = await orchestrator.startRun(goal.id);

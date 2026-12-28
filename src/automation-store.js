@@ -491,6 +491,11 @@ function toIso(value) {
   return Number.isNaN(date.getTime()) ? '' : date.toISOString();
 }
 
+function deliveryStorageKey(value) {
+  const key = String(value || '');
+  return key.length <= 512 ? key : 'delivery:' + crypto.createHash('sha256').update(key).digest('hex');
+}
+
 function normalizeStoredDelivery(key, raw) {
   if (!isPlainObject(raw)) return null;
   const status = DELIVERY_STATUSES.has(raw.status) ? raw.status : 'failed';
@@ -535,7 +540,11 @@ function normalizeEnvelope(data, { ruleLimit, runLimit, deliveryLimit }) {
   for (const [key, raw] of Object.entries(isPlainObject(source.deliveries) ? source.deliveries : {})) {
     if (!key || key.length > 512) continue;
     const entry = normalizeStoredDelivery(key, raw);
-    if (entry) deliveries[key] = entry;
+    if (!entry) continue;
+    // Older stores truncated the composite key but retained the full event key.
+    const full = [entry.ruleId, entry.eventType, entry.eventKey].join('|');
+    const legacy = key.length === 512 && full.length > 512 && full.startsWith(key);
+    deliveries[legacy ? deliveryStorageKey(full) : key] = entry;
   }
   const runs = (Array.isArray(source.runs) ? source.runs : []).filter(isPlainObject).slice(-runLimit);
   return {
@@ -698,7 +707,7 @@ export function createAutomationStore({
     now = Date.now(),
     claimTimeoutMs = 600000,
   } = {}) {
-    const cleanKey = String(key || '').slice(0, 512);
+    const cleanKey = deliveryStorageKey(key);
     if (!cleanKey) throw automationError(400, '投递键不能为空', 'AUTOMATION_INVALID_DELIVERY');
     let outcome = null;
     await store.update((data) => {
@@ -739,7 +748,7 @@ export function createAutomationStore({
   }
 
   async function finishDelivery(key, { status = 'done', now = Date.now(), error = '' } = {}) {
-    const cleanKey = String(key || '').slice(0, 512);
+    const cleanKey = deliveryStorageKey(key);
     let updated = null;
     await store.update((data) => {
       const entry = data.deliveries[cleanKey];
@@ -756,7 +765,7 @@ export function createAutomationStore({
 
   async function getDelivery(key) {
     const data = await store.read();
-    return data.deliveries[String(key || '').slice(0, 512)] || null;
+    return data.deliveries[deliveryStorageKey(key)] || null;
   }
 
   async function recoverInflight({ now = Date.now(), staleMs = 600000 } = {}) {

@@ -52,6 +52,14 @@ async function openMergeDesk(context) {
       const setError = (msg = '') => { error.textContent = msg; error.hidden = !msg; };
       let status = null;
       let revision = 0;
+      const drafts = new Map();
+      let displayed = null;
+      const rememberDraft = () => {
+        const editor = $('#md-working');
+        if (displayed && !editor.readOnly) {
+          drafts.set(displayed.file, { hash: displayed.hash, content: editor.value });
+        }
+      };
       const current = () => (status?.conflicts || []).find((item) => item.file === $('#md-file').value);
       const completeText = (side) => Boolean(side?.exists && !side.binary && !side.truncated);
       const setEditor = (content, editable) => {
@@ -71,7 +79,10 @@ async function openMergeDesk(context) {
         $('#md-use-theirs').disabled = !theirs;
         $('#md-use-both').disabled = !ours || !theirs;
         $('#md-delete').disabled = !item;
-        setEditor(item?.working.content, completeText(item?.working));
+        displayed = item;
+        const draft = drafts.get(item?.file);
+        if (draft && draft.hash === item.hash) setEditor(draft.content, true);
+        else setEditor(item?.working.content, completeText(item?.working));
         for (const id of ['#md-base', '#md-ours', '#md-theirs']) $(id).value = '';
         if (!item) {
           $('#md-working').placeholder = !status ? '' : status.operation ? '所有冲突已解决，可以点击「继续提交」' : '当前没有冲突';
@@ -83,6 +94,7 @@ async function openMergeDesk(context) {
       };
       const clearWorkspace = () => {
         revision++;
+        drafts.clear();
         status = null;
         $('#md-file').innerHTML = '';
         $('#md-summary').textContent = '';
@@ -96,9 +108,13 @@ async function openMergeDesk(context) {
         try {
           const next = await apiFetch(`/api/merge-desk/status?path=${encodeURIComponent($('#md-path').value.trim())}`);
           if (request !== revision) return;
+          rememberDraft();
+          const selected = displayed?.file;
           status = next;
           $('#md-summary').textContent = `${fmtStatus(status)} · ${status.path}`;
           $('#md-file').innerHTML = (status.conflicts || []).map((item) => `<option value="${esc(item.file)}">${esc(item.file)}${item.working.exists ? '' : '（已删除）'}</option>`).join('');
+          if (status.conflicts?.some((item) => item.file === selected)) $('#md-file').value = selected;
+          else if (selected) drafts.delete(selected);
           renderFile();
         } catch (err) {
           if (request === revision) setError(err?.message || '读取冲突状态失败');
@@ -129,6 +145,7 @@ async function openMergeDesk(context) {
           const result = await apiFetch('/api/merge-desk/action', { method: 'POST', body: { path: status.path, action: verb } });
           if (request !== revision) return;
           showToast?.({ tone: 'success', title: verb === 'abort' ? '已中止合并操作' : '已继续并完成操作' });
+          drafts.clear();
           status = result;
           $('#md-summary').textContent = `${fmtStatus(status)} · ${status.path}`;
           $('#md-file').innerHTML = (status.conflicts || []).map((item) => `<option value="${esc(item.file)}">${esc(item.file)}</option>`).join('');
@@ -138,7 +155,7 @@ async function openMergeDesk(context) {
         }
       };
       $('#md-path').oninput = clearWorkspace;
-      $('#md-file').onchange = renderFile;
+      $('#md-file').onchange = () => { rememberDraft(); renderFile(); };
       $('#md-refresh').onclick = load;
       for (const side of ['ours', 'theirs']) {
         $('#md-use-' + side).onclick = () => {
