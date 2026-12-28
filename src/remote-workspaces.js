@@ -207,7 +207,7 @@ export async function listRemoteWorkspaces(file, { log } = {}) {
 }
 
 /** Create or update a saved remote workspace; identical targets reuse one record. */
-export async function saveRemoteWorkspace(file, input, { log, now = Date.now() } = {}) {
+function prepareWorkspace(input, now) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw httpError(400, '远程工作区参数不合法', 'INVALID_WORKSPACE');
   }
@@ -223,8 +223,7 @@ export async function saveRemoteWorkspace(file, input, { log, now = Date.now() }
   const requestedLocalProjectPath = cleanPathField(input.localProjectPath, '本地项目路径');
   const requestedRemoteProjectPath = cleanPathField(input.remoteProjectPath, '远端项目路径', { posix: true });
   const requestedId = typeof input.id === 'string' && /^rw_[A-Za-z0-9_-]{1,80}$/.test(input.id) ? input.id : '';
-  let workspace;
-  const data = await mutateData(file, { log }, (current) => {
+  return (current) => {
     const signature = remoteSignature(remote);
     let existing = requestedId
       ? current.workspaces.find((item) => item.id === requestedId)
@@ -258,10 +257,34 @@ export async function saveRemoteWorkspace(file, input, { log, now = Date.now() }
       current.workspaces.push(existing);
     }
     current.revision += 1;
-    workspace = existing;
+    return existing;
+  };
+}
+
+export async function saveRemoteWorkspace(file, input, { log, now = Date.now() } = {}) {
+  const apply = prepareWorkspace(input, now);
+  let workspace;
+  const data = await mutateData(file, { log }, (current) => {
+    workspace = apply(current);
     return current;
   });
   return { revision: data.revision, workspace, workspaces: data.workspaces };
+}
+
+// Plan against an isolated snapshot. Publish only if no concurrent edit won.
+export async function planWorkspaceImport(file, { log, preview, expectedRevision }, plan) {
+  const snapshot = structuredClone(await readData(file, { log }));
+  const revision = snapshot.revision;
+  const conflict = () => httpError(409, '节点配置已更改，请重新预览', 'WORKSPACE_CHANGED');
+  if (expectedRevision !== undefined && expectedRevision !== revision) throw conflict();
+  const result = plan(snapshot.workspaces, (input) => prepareWorkspace(input, Date.now())(snapshot));
+  if (!preview && snapshot.revision !== revision) {
+    await mutateData(file, { log }, (current) => {
+      if (current.revision !== revision) throw conflict();
+      return snapshot;
+    });
+  }
+  return { ...result, revision, workspaces: snapshot.workspaces };
 }
 
 /** Delete one saved remote workspace by id. */

@@ -8,7 +8,8 @@ import { createCdp, evaluate, freePort, wait, waitForEval, waitForTarget } from 
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const electronModule = await import('electron');
-const electronPath = electronModule.default || electronModule;
+const packaged = process.argv[2];
+const electronPath = packaged || electronModule.default || electronModule;
 
 async function main() {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-ui-smoke-'));
@@ -33,10 +34,11 @@ async function main() {
   };
   delete childEnv.ELECTRON_RUN_AS_NODE;
   delete childEnv.NODE_OPTIONS;
-    const child = spawn(
+  const launchedAt = Date.now();
+  const child = spawn(
     electronPath,
     [
-      ROOT,
+      ...(packaged ? ['--cwd', ROOT] : [ROOT]),
       `--remote-debugging-port=${port}`,
       `--user-data-dir=${path.join(temp, 'userdata')}`,
       '--disable-gpu',
@@ -78,6 +80,7 @@ async function main() {
       await wait(200);
     }
     if (!ready) throw new Error(`UI did not finish booting${stderr ? `: ${stderr.split('\\n').slice(-4).join(' | ')}` : ''}`);
+    console.log('Boot to visible terminal (ms):', Date.now() - launchedAt);
     await wait(450);
     await evaluate(
       cdp,
@@ -131,6 +134,28 @@ async function main() {
     await wait(150);
     const closed = await evaluate(cdp, `document.querySelectorAll('.modal').length`);
     if (closed !== 0) throw new Error(`Escape did not close modal: ${closed}`);
+    await evaluate(cdp, `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'P', ctrlKey: true, shiftKey: true, bubbles: true }))`);
+    await waitForEval(cdp, "!!document.querySelector('#command-input')", Boolean, 4000, 'palette for project center');
+    await evaluate(cdp, `(() => {
+      const input = document.querySelector('#command-input');
+      input.value = '工程概览与续作';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('[data-command-index="0"]').click();
+    })()`);
+    await waitForEval(cdp, "document.querySelector('.modal [data-note]')?.value", (value) => value?.includes('待继续'), 16000, 'project handoff');
+    await evaluate(cdp, `(() => {
+      const area = document.querySelector('.modal [data-note]');
+      area.value = 'smoke-draft';
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('.modal [data-save]').click();
+      area.value = '';
+      document.querySelector('.modal [data-load]').click();
+      if (area.value !== 'smoke-draft') throw Error('restore failed');
+      document.querySelector('.modal [data-knowledge]').click();
+    })()`);
+    await waitForEval(cdp, "document.querySelector('#mc-doc-editor')?.value", (value) => value === 'smoke-draft', 4000, 'knowledge draft');
+    await evaluate(cdp, "document.querySelector('[data-mc-cancel-doc]').click(); document.querySelector('.modal [data-modal-close]').click()");
+    await waitForEval(cdp, "!document.querySelector('.modal')", Boolean, 4000, 'close project handoff');
     await evaluate(
       cdp,
       `(() => {
@@ -993,7 +1018,7 @@ async function main() {
     }
 
     if (cdp.errors.length) throw new Error(`page exceptions: ${cdp.errors.slice(0, 3).join(' | ')}`);
-    console.log(`UI smoke passed: boot, modal guard, Quick Open, client modules, workspace prefs, settings persistence, Magpie logs, snippets, live project panes, project switching, file editor guard, GitHub pagination/search/filter rollback, multiline paste, reconnect queue=${wentOffline ? 'verified' : 'offline-emulation-unavailable'}, no page exceptions.`);
+    console.log(`UI smoke passed: boot, modal guard, project handoff, knowledge draft, Quick Open, client modules, workspace prefs, settings persistence, Magpie logs, snippets, live project panes, project switching, file editor guard, GitHub pagination/search/filter rollback, multiline paste, reconnect queue=${wentOffline ? 'verified' : 'offline-emulation-unavailable'}, no page exceptions.`);
   } finally {
     try {
       cdp?.ws?.close();

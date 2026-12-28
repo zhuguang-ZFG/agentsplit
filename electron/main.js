@@ -1,3 +1,4 @@
+import { isPortableUnpacked, packagedBuild } from './build-info.js';
 import electron from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -406,25 +407,7 @@ function updateSupported() {
   return Boolean(app.isPackaged);
 }
 
-function isPortableUnpacked() {
-  if (process.platform !== 'win32' || !app.isPackaged) return false;
-  try {
-    const executable = path.resolve(process.execPath);
-    const execDir = path.dirname(executable);
-    const dir = execDir.toLowerCase();
-    const base = path.basename(dir);
-    if (
-      base === 'win-unpacked' ||
-      base.startsWith('win-unpacked-') ||
-      /[\\/]release[\\/]win-unpacked(?:-[^\\/]+)?([\\/]|$)/.test(dir)
-    ) {
-      return true;
-    }
-    return !fs.existsSync(path.join(execDir, 'Uninstall AgentSplit.exe'));
-  } catch {
-    return false;
-  }
-}
+const buildLabel = packagedBuild();
 
 function updateSnapshot() {
   const portable = isPortableUnpacked();
@@ -433,7 +416,7 @@ function updateSnapshot() {
     supported: updateSupported(),
     portable,
     installSupported: updateSupported() && !portable,
-    currentVersion: app.getVersion(),
+    currentVersion: app.getVersion(), buildLabel,
     autoCheck: process.env.AGENTSPLIT_DISABLE_UPDATE_CHECK !== '1',
   };
 }

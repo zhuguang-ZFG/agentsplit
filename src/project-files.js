@@ -231,22 +231,20 @@ export async function listProjectTree(projectPath, { dir = '', limit = MAX_ENTRI
       fileEntries.push({ absolute, relPath, name: dirent.name });
     }
   }
-  const fileSizes = await mapLimit(fileEntries, 32, async (item) => {
-    try {
-      return (await fsp.lstat(item.absolute)).size;
-    } catch {
-      return 0;
-    }
-  });
-  for (let index = 0; index < fileEntries.length; index += 1) {
-    const item = fileEntries[index];
-    entries.push({ name: item.name, path: item.relPath, type: 'file', size: fileSizes[index] });
+  // Directories sort first. Only stat files that will be returned on this page.
+  const { compare } = new Intl.Collator(undefined, { sensitivity: 'base' });
+  const byName = (a, b) => compare(a.name, b.name);
+  entries.sort(byName);
+  const truncated = entries.length + fileEntries.length > maxEntries;
+  if (entries.length < maxEntries) {
+    const page = fileEntries.sort(byName).slice(0, maxEntries - entries.length);
+    const files = await mapLimit(page, 32, async (item) => {
+      let size = 0;
+      try { size = (await fsp.lstat(item.absolute)).size; } catch { /* file disappeared */ }
+      return { name: item.name, path: item.relPath, type: 'file', size };
+    });
+    entries.push(...files);
   }
-  entries.sort((a, b) => {
-    if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
-    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-  });
-  const truncated = entries.length > maxEntries;
   return {
     projectPath: root,
     dir: relative,

@@ -1,9 +1,10 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createProtocolError } from './protocol.js';
 import { decorateRemoteWorkspaces } from './remote-node-runtime.js';
-import { listRemoteWorkspaces, saveRemoteWorkspace } from './remote-workspaces.js';
+import { planWorkspaceImport } from './remote-workspaces.js';
 
 const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -134,7 +135,7 @@ function defaultRemoteCwd(user) {
  * remote cwd, forwards and project mappings unless fields come from the catalog.
  */
 export async function importRemoteNodes({
-  configDir, filePath, sshConfigPath = '', homeDir = os.homedir(), log = console,
+  configDir, filePath, sshConfigPath = '', homeDir = os.homedir(), log = console, preview = false, expectedRevision, expectedSource,
 }) {
   if (typeof configDir !== 'string' || !configDir.trim()) {
     throw createProtocolError('INVALID_ARGUMENTS', '未配置数据目录，无法导入远程节点', 503);
@@ -142,84 +143,82 @@ export async function importRemoteNodes({
   const catalogPath = path.resolve(expandHome(filePath, homeDir));
   if (!path.isAbsolute(catalogPath)) throw createProtocolError('INVALID_ARGUMENTS', 'nodes.json 路径必须是绝对路径', 400);
   const sshPath = sshConfigPath ? path.resolve(expandHome(sshConfigPath, homeDir)) : path.join(homeDir, '.ssh', 'config');
-  const nodes = parseNodesCatalog(readTextFile(catalogPath, 'nodes.json'));
-  const sshHosts = parseSshConfig(readTextFile(sshPath, 'SSH 配置'), { homeDir });
+  const catalog = readTextFile(catalogPath, 'nodes.json');
+  const ssh = readTextFile(sshPath, 'SSH 配置');
+  const source = crypto.createHash('sha256').update(JSON.stringify([catalog, ssh])).digest('hex');
+  if (expectedSource !== undefined && source !== expectedSource) {
+    throw createProtocolError('IMPORT_CHANGED', '导入文件已更改，请重新预览', 409);
+  }
+  const nodes = parseNodesCatalog(catalog);
+  const sshHosts = parseSshConfig(ssh, { homeDir });
   const workspaceFile = path.join(configDir, 'remote-workspaces.json');
-  const { workspaces } = await listRemoteWorkspaces(workspaceFile, { log });
-  const skipped = [];
-  let imported = 0;
-  let updated = 0;
-  let unchanged = 0;
-  for (const node of nodes) {
-    const resolved = sshHosts.get(node.sshAlias.toLowerCase());
-    if (!resolved) {
-      skipped.push({ id: node.id, sshAlias: node.sshAlias, reason: 'SSH 配置中未找到该 Host 别名' });
-      continue;
-    }
-    if (!resolved.hostName) {
-      skipped.push({ id: node.id, sshAlias: node.sshAlias, reason: 'SSH 配置缺少 HostName' });
-      continue;
-    }
-    if (resolved.proxyJump || resolved.proxyCommand) {
-      skipped.push({ id: node.id, sshAlias: node.sshAlias, reason: 'SSH 配置使用了 ProxyJump / ProxyCommand，AgentSplit 远程目标暂不支持' });
-      continue;
-    }
-    const existing = findExistingWorkspace(workspaces, node, {
-      kind: 'ssh',
-      host: resolved.hostName,
-      user: resolved.user,
-      port: resolved.port,
-    });
-    const remote = {
-      kind: 'ssh',
-      host: resolved.hostName,
-      ...(resolved.user ? { user: resolved.user } : {}),
-      ...(resolved.port ? { port: resolved.port } : {}),
-      identityFile: resolved.identityFile || existing?.remote?.identityFile || '',
-      ...(existing?.remote?.cwd ? { cwd: existing.remote.cwd } : { cwd: defaultRemoteCwd(resolved.user) }),
-      ...(Array.isArray(existing?.remote?.forwards) && existing.remote.forwards.length ? { forwards: existing.remote.forwards } : {}),
-    };
-    const name = existing?.name || `${node.id} · ${node.role || 'ssh'}`;
-    if (existing) {
-      const sameRole = (existing.role || '') === (node.role || '');
-      const sameMax = (existing.maxConcurrent || 1) === node.maxConcurrent;
-      const sameRemote = sameTarget(existing, remote)
-        && (existing.remote?.cwd || '') === (remote.cwd || '')
-        && (existing.remote?.identityFile || '') === (remote.identityFile || '');
-      if (sameRole && sameMax && sameRemote) {
-        unchanged += 1;
+  const plan = await planWorkspaceImport(workspaceFile, { log, preview, expectedRevision }, (workspaces, save) => {
+    const skipped = [];
+    let imported = 0;
+    let updated = 0;
+    let unchanged = 0;
+    for (const node of nodes) {
+      const resolved = sshHosts.get(node.sshAlias.toLowerCase());
+      if (!resolved) {
+        skipped.push({ id: node.id, sshAlias: node.sshAlias, reason: 'SSH 配置中未找到该 Host 别名' });
         continue;
       }
-      const saved = await saveRemoteWorkspace(workspaceFile, {
-        id: existing.id,
-        name,
-        role: node.role || undefined,
-        maxConcurrent: node.maxConcurrent,
-        remote,
-      }, { log });
-      const index = workspaces.findIndex((item) => item.id === existing.id);
-      if (index >= 0) workspaces[index] = saved.workspace;
-      updated += 1;
-    } else {
-      const saved = await saveRemoteWorkspace(workspaceFile, {
-        name,
-        role: node.role || undefined,
-        maxConcurrent: node.maxConcurrent,
-        remote,
-      }, { log });
-      workspaces.push(saved.workspace);
-      imported += 1;
+      if (!resolved.hostName) {
+        skipped.push({ id: node.id, sshAlias: node.sshAlias, reason: 'SSH 配置缺少 HostName' });
+        continue;
+      }
+      if (resolved.proxyJump || resolved.proxyCommand) {
+        skipped.push({ id: node.id, sshAlias: node.sshAlias, reason: 'SSH 配置使用了 ProxyJump / ProxyCommand，AgentSplit 远程目标暂不支持' });
+        continue;
+      }
+      const existing = findExistingWorkspace(workspaces, node, {
+        kind: 'ssh',
+        host: resolved.hostName,
+        user: resolved.user,
+        port: resolved.port,
+      });
+      const remote = {
+        kind: 'ssh',
+        host: resolved.hostName,
+        ...(resolved.user ? { user: resolved.user } : {}),
+        ...(resolved.port ? { port: resolved.port } : {}),
+        identityFile: resolved.identityFile || existing?.remote?.identityFile || '',
+        ...(existing?.remote?.cwd ? { cwd: existing.remote.cwd } : { cwd: defaultRemoteCwd(resolved.user) }),
+        ...(Array.isArray(existing?.remote?.forwards) && existing.remote.forwards.length ? { forwards: existing.remote.forwards } : {}),
+      };
+      const name = existing?.name || `${node.id} · ${node.role || 'ssh'}`;
+      if (existing) {
+        const sameRole = (existing.role || '') === (node.role || '');
+        const sameMax = (existing.maxConcurrent || 1) === node.maxConcurrent;
+        const sameRemote = sameTarget(existing, remote)
+          && (existing.remote?.cwd || '') === (remote.cwd || '')
+          && (existing.remote?.identityFile || '') === (remote.identityFile || '');
+        if (sameRole && sameMax && sameRemote) {
+          unchanged += 1;
+          continue;
+        }
+        save({
+          id: existing.id,
+          name,
+          role: node.role || undefined,
+          maxConcurrent: node.maxConcurrent,
+          remote,
+        });
+        updated += 1;
+      } else {
+        save({
+          name,
+          role: node.role || undefined,
+          maxConcurrent: node.maxConcurrent,
+          remote,
+        });
+        imported += 1;
+      }
     }
-  }
-  const { workspaces: latest } = await listRemoteWorkspaces(workspaceFile, { log });
+    return { imported, updated, unchanged, skipped };
+  });
   return {
-    ok: true,
-    filePath: catalogPath,
-    sshConfigPath: sshPath,
-    imported,
-    updated,
-    unchanged,
-    skipped,
-    workspaces: decorateRemoteWorkspaces(latest),
+    ...plan, ok: true, preview, source, filePath: catalogPath, sshConfigPath: sshPath,
+    workspaces: decorateRemoteWorkspaces(plan.workspaces),
   };
 }

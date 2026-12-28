@@ -359,7 +359,6 @@ export function openRemoteNodes(ctx) {
         if (files) {
           const workspace = workspaces.find((item) => item.id === files.dataset.rnFiles);
           if (!workspace) return;
-          close({ restoreFocus: false });
           ctx.openRemoteFiles?.({ workspaceId: workspace.id });
           return;
         }
@@ -541,11 +540,15 @@ export function openRemoteNodes(ctx) {
         if (submit) submit.disabled = true;
         setError('');
         try {
-          const data = await apiFetch('/api/remote-import', {
-            method: 'POST',
-            body: { filePath, ...(sshConfigPath ? { sshConfigPath } : {}) },
-            timeoutMs: 30000,
+          const request = (options) => apiFetch('/api/remote-import', {
+            method: 'POST', body: { filePath, sshConfigPath, ...options }, timeoutMs: 30000,
           });
+          const plan = await request({ preview: true });
+          if (!modal.isConnected) return;
+          const details = plan.skipped.map((item) => item.id + ' · ' + item.reason).join('\n');
+          if (!window.confirm('新增 ' + plan.imported + '，更新 ' + plan.updated + '，未变 ' + plan.unchanged +
+            '，跳过 ' + plan.skipped.length + '。确认导入？\n' + details)) return;
+          const data = await request({ expectedRevision: plan.revision, expectedSource: plan.source });
           if (!modal.isConnected) return;
           await loadAll();
           importForm.reset();

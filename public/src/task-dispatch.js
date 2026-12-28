@@ -19,6 +19,7 @@ export function openTaskDispatch(ctx) {
           <div class="td-controls">
             <label>范围 <select class="text-input" id="td-scope"><option value="project">当前工程</option><option value="all">全部工程</option></select></label>
             <button type="button" class="btn" id="td-reload">刷新</button>
+            <button type="button" class="btn" id="td-auto">按优先级选取</button>
             <span id="td-count" role="status"></span>
           </div>
           <div id="td-list"></div>
@@ -126,6 +127,15 @@ export function openTaskDispatch(ctx) {
       $('edit').onclick = edit;
       $('reload').onclick = load;
       $('scope').onchange = renderList;
+      $('auto').onclick = () => {
+        const picked = [];
+        for (const box of list.querySelectorAll('input:not([data-unavailable])')) {
+          const path = directory(rows[Number(box.value)]);
+          box.checked = picked.length < 6 && !picked.some((other) => workspacesOverlap(other, path, ctx));
+          if (box.checked) picked.push(path);
+        }
+        sync();
+      };
       list.onchange = sync;
       preview.onclick = async () => {
         if (!ctx.isCurrentProject()) return error('工程已切换，请重新打开调度中心。');

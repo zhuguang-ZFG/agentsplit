@@ -10,7 +10,7 @@ import { recordVerificationExperience } from './capabilities/experience.js';
 import { emitProactiveEvent } from './proactive-events.js';
 import {
   searchKnowledge, readKnowledgeDocument,
-  createKnowledgeDocument, updateKnowledgeDocument, renameKnowledgeDocument, deleteKnowledgeDocument,
+  createKnowledgeDocument, knowledgeHistory, updateKnowledgeDocument, renameKnowledgeDocument, deleteKnowledgeDocument,
 } from './capabilities/knowledge-base.js';
 import { buildRepoMap } from './capabilities/repo-map.js';
 import { reviewDiff } from './autonomy/integration.js';
@@ -135,9 +135,13 @@ export function buildExtendedRoutes() {
         configDir, env, relPath: body.path, newPath: body.newPath, expectedHash: body.expectedHash,
       });
     } },
+    { method: 'POST', path: '/api/knowledge/history', handler: ({ body, configDir, env, req }) => {
+      assertKnowledgeUiWrite(req);
+      return knowledgeHistory({ configDir, env, relPath: body.path, clear: body.clear === true });
+    } },
     { method: 'PUT', path: '/api/knowledge/doc', handler: ({ body, configDir, env, req }) => {
       assertKnowledgeUiWrite(req);
-      return updateKnowledgeDocument({ configDir, env, relPath: body.path, content: body.content, expectedHash: body.expectedHash });
+      return updateKnowledgeDocument({ configDir, env, keepHistory: body.keepHistory === true, relPath: body.path, content: body.content, expectedHash: body.expectedHash });
     } },
     { method: 'DELETE', path: '/api/knowledge/doc', handler: ({ query, configDir, env, req }) => {
       assertKnowledgeUiWrite(req);

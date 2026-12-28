@@ -585,6 +585,7 @@ export function openMemoryCenter(ctx, options = {}) {
             </div>
             ${pathForm}
             ${bodyField}
+            ${isEdit ? '<label><input type="checkbox" data-history> 保存前备份到本机（按路径保留 5 版，移动或删除文档后仍保留）</label><div><button type="button" class="link-btn" data-versions>查看历史版本</button><div data-version-list></div></div>' : ''}
             <div class="mc-doc-editor-actions">
               <button class="btn btn-primary" type="submit" data-mc-save-doc${kbBusy ? ' disabled' : ''}>${isMove ? '移动' : '保存'}</button>
               <button class="btn btn-ghost" type="button" data-mc-cancel-doc>取消</button>
@@ -592,6 +593,36 @@ export function openMemoryCenter(ctx, options = {}) {
           </form>`;
           const area = kbDocEl.querySelector('#mc-doc-editor');
           if (area && !isMove) area.value = kbEditor.content ?? '';
+          const versionsButton = kbDocEl.querySelector('[data-versions]');
+          if (versionsButton) versionsButton.onclick = async () => {
+            const list = kbDocEl.querySelector('[data-version-list]');
+            const request = (clear) => apiFetch('/api/knowledge/history', { method: 'POST', body: { path: kbEditor.path, clear } });
+            versionsButton.disabled = true;
+            try {
+              const { versions } = await request(false);
+              if (!list.isConnected) return;
+              list.replaceChildren();
+              if (!versions.length) list.textContent = '暂无历史版本';
+              const action = (label, run) => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'btn btn-ghost';
+                button.textContent = label;
+                button.onclick = run;
+                list.append(button);
+              };
+              for (const version of versions) action('载入 ' + formatTime(version.at), () => {
+                if (kbBusy || !window.confirm('覆盖编辑区草稿？保存后才会修改文档。')) return;
+                area.value = version.markdown;
+                area.dispatchEvent(new Event('input', { bubbles: true }));
+              });
+              if (versions.length) action('清空历史', async () => {
+                if (!window.confirm('永久清空此路径的历史版本？')) return;
+                try { await request(true); list.replaceChildren(); } catch (error) { setError(error.message); }
+              });
+            } catch (error) { setError(error.message); }
+            finally { versionsButton.disabled = false; }
+          };
           return;
         }
         if (kbState.docLoading) {
@@ -670,12 +701,17 @@ export function openMemoryCenter(ctx, options = {}) {
           </div>`;
           return;
         }
+        const counts = new Map();
+        const key = (doc) => doc.title.trim().toLowerCase();
+        for (const doc of kbState.docs) counts.set(key(doc), (counts.get(key(doc)) || 0) + 1);
         kbResultsEl.innerHTML = kbState.docs.map((doc) => {
+          const hints = [counts.get(key(doc)) > 1 ? '同名，建议对比' : '',
+            Date.now() - Date.parse(doc.updatedAt) > 180 * 86400000 ? '半年未更新' : ''].filter(Boolean);
           const selected = doc.path === kbState.selectedPath;
           const tags = (doc.tags || []).slice(0, 4).map((tag) => `<span class="mc-tag">${esc(tag)}</span>`).join('');
           return `<button class="mc-kb-item${selected ? ' is-selected' : ''}" type="button" data-mc-doc="${esc(doc.path)}" aria-pressed="${selected}">
             <span class="mc-kb-item-head">
-              <strong>${esc(doc.title)}</strong>
+              <strong>${esc(doc.title)}</strong>${hints.length ? `<small>${hints.join(' · ')}</small>` : ''}
               ${doc.scope ? `<span class="mc-scope-pill" data-scope="personal">${esc(doc.scope)}</span>` : ''}
             </span>
             <span class="mc-kb-item-meta"><code>${esc(doc.path)}</code>${doc.updatedAt ? `<time datetime="${esc(doc.updatedAt)}">${esc(formatTime(doc.updatedAt))}</time>` : ''}</span>
@@ -849,7 +885,7 @@ export function openMemoryCenter(ctx, options = {}) {
           } else {
             await apiFetch('/api/knowledge/doc', {
               method: 'PUT',
-              body: { path: relPath, content, expectedHash: kbEditor.hash },
+              body: { path: relPath, content, expectedHash: kbEditor.hash, keepHistory: kbDocEl.querySelector('[data-history]')?.checked },
               timeoutMs: 15000,
             });
           }
@@ -1125,7 +1161,14 @@ export function openMemoryCenter(ctx, options = {}) {
       });
 
       renderKnowledgeDoc();
-      if (activeTab === 'knowledge') loadKnowledge();
+      if (activeTab === 'knowledge' && options.draft) {
+        kbNewEl.click();
+        const area = kbDocEl.querySelector('#mc-doc-editor');
+        if (area) { area.value = options.draft; area.dispatchEvent(new Event('input', { bubbles: true })); }
+      } else if (activeTab === 'knowledge') {
+        if (options.query) kbQueryEl.value = options.query;
+        loadKnowledge();
+      }
       else loadMemories();
     },
     onClose() {

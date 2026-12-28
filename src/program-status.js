@@ -125,7 +125,17 @@ export function parseProgramStatus(payload) {
     if (message === null) return null;
   }
 
+  // Optional advisory data only. Never use a report to grant access, send
+  // input, or open a path. Invalid hints leave the core report intact.
+  const hints = {};
+  for (const key of ['context', 'quota']) {
+    const value = fields.get(key);
+    if (value && PROGRESS_RE.test(value) && Number(value) <= 100) hints[key] = Number(value);
+  }
+  const file = decodeBase64Text(fields.get('file'), 684, 512)?.replaceAll('\\', '/');
+  if (file && !file.includes(':') && file.split('/').every((part) => part && part !== '.' && part !== '..')) hints.file = file;
   const report = {
+    ...(!id && Object.keys(hints).length ? { hints } : {}),
     type: 'report',
     state,
     app,
@@ -138,3 +148,38 @@ export function parseProgramStatus(payload) {
 }
 
 export const PROGRAM_STATUS_STATES = Object.freeze(Array.from(STATES));
+
+// Only recognize explicit UI lines. Re-evaluating an unchanged screen must
+// never renew a hint, nor should editing a file renew an old quota reading.
+export function screenHints(screen, previous, now = Date.now()) {
+  const found = {};
+  for (const row of screen.split('\n').slice(-32)) {
+    const line = row.trim().replace(/^[│•●⏺]\s*/, '').replace(/\s*│$/, '');
+    const quota = /^(?:quota remaining|remaining quota|剩余额度)\s*[:：]?\s*(\d{1,3})%$/i.exec(line)
+      || /^(?:5h|weekly) limit:\s*(?:\[[^\]]{1,40}\]\s*)?(\d{1,3})% left(?: \(resets [^)]*\))?$/i.exec(line);
+    if (quota && Number(quota[1]) <= 100) found.quota = Math.min(found.quota ?? 100, Number(quota[1]));
+    const edit = /^(?:(?:Editing|Edited|正在编辑)\s+([^\s()]+)(?: \(\+\d+ -\d+\))?|(?:Update|Write|Edit)\(([^()]+)\))$/i.exec(line);
+    const file = (edit?.[1] || edit?.[2])?.replaceAll('\\', '/').replace(/^\.\//, '');
+    if (file && file.length <= 512 && /^[\p{L}\p{N}_./@ -]+$/u.test(file) &&
+        file.split('/').every((p) => p.trim() && p !== '.' && p !== '..')) found.file = file;
+  }
+  const result = {};
+  for (const [key, value] of Object.entries(found)) {
+    result[key] = previous?.[key]?.value === value ? previous[key] : { value, updatedAt: now };
+  }
+  return Object.keys(result).length ? result : null;
+}
+
+export function programStatusMeta(status) {
+  if (!status) return null;
+  return {
+    state: status.rawState,
+    app: status.app || null,
+    kind: status.kind || null,
+    progress: status.progress,
+    title: status.title || null,
+    message: status.message || null,
+    updatedAt: status.receivedAt || 0,
+    ...(status.hints ? { hints: { ...status.hints } } : {}),
+  };
+}

@@ -255,13 +255,14 @@ export const routes = [
         throw createProtocolError('INVALID_ARGUMENTS', '缺少 nodes.json 路径 filePath', 400);
       }
       const result = await importRemoteNodes({
+        preview: body.preview === true, expectedRevision: body.expectedRevision, expectedSource: body.expectedSource,
         configDir: requireConfigDir(configDir),
         filePath: body.filePath,
         sshConfigPath: typeof body?.sshConfigPath === 'string' ? body.sshConfigPath : '',
       });
       setAudit(res, {
         target: `remote_import:${path.basename(result.filePath)}`,
-        summary: `remote_import imported=${result.imported} updated=${result.updated} unchanged=${result.unchanged} skipped=${result.skipped.length}`,
+        summary: `remote_import preview=${result.preview} imported=${result.imported} updated=${result.updated} unchanged=${result.unchanged} skipped=${result.skipped.length}`,
       });
       return result;
     },

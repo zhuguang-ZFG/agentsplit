@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { buildRemoteSpawnSpec, defaultRemoteTitle, describeRemoteTarget, normalizeRemoteTarget } from './remote-terminals.js';
 import { OscScanner, TERMINAL_COLOR_REPLIES } from './osc.js';
-import { PROGRAM_STATUS_QUERY_REPLY, PROGRAM_STATUS_CHILD_ID_RE } from './program-status.js';
+import { programStatusMeta, screenHints, PROGRAM_STATUS_QUERY_REPLY, PROGRAM_STATUS_CHILD_ID_RE } from './program-status.js';
 import { executableKey, resolveSpawnExecutable } from './catalog.js';
 import { detectState } from './manifest.js';
 import { selectForegroundAgent, detectAgentFromSignals, identifyProcess } from './identity.js';
@@ -2592,6 +2592,7 @@ export class PaneManager extends EventEmitter {
     pane.replayChars = 0;
     this._initAsciinemaRecorder(pane, { reset: true });
     pane.screen = '';
+    pane.screenHints = null;
     pane.terminalTitle = '';
     pane.progress = '';
     pane.processInfo = null;
@@ -3262,6 +3263,7 @@ export class PaneManager extends EventEmitter {
       return;
     }
     pane.programStatus = {
+      hints: report.hints,
       rawState,
       state,
       app,
@@ -3438,7 +3440,13 @@ export class PaneManager extends EventEmitter {
           pane.identity.agentId &&
           (!pane.programStatus.agentId || pane.programStatus.agentId === pane.identity.agentId),
       );
-      if (adapter?.manifestDef && !programActive) pane.screen = this._readScreen(pane);
+      if (adapter && !pane.remote) {
+        pane.screen = this._readScreen(pane);
+        pane.screenHints = screenHints(pane.screen, identityChanged ? null : pane.screenHints);
+      } else {
+        pane.screenHints = null;
+        if (adapter?.manifestDef && !programActive) pane.screen = this._readScreen(pane);
+      }
       if (programActive) {
         this._clearPendingIdle(pane);
         const ps = pane.programStatus;
@@ -3654,17 +3662,8 @@ export class PaneManager extends EventEmitter {
       statusRule: pane.statusRule,
       statusVisible: pane.statusVisible,
       statusMessage: pane.statusMessage || null,
-      programStatus: pane.programStatus
-        ? {
-            state: pane.programStatus.rawState,
-            app: pane.programStatus.app || null,
-            kind: pane.programStatus.kind || null,
-            progress: pane.programStatus.progress,
-            title: pane.programStatus.title || null,
-            message: pane.programStatus.message || null,
-            updatedAt: pane.programStatus.receivedAt || 0,
-          }
-        : null,
+      programStatus: programStatusMeta(pane.programStatus),
+      ...(pane.running && pane.screenHints ? { screenHints: pane.screenHints } : {}),
       programStatusChildren: this._programStatusChildrenMeta(pane),
       agentSession: pane.agentSession
         ? { agent: pane.agentSession.agent || null, path: pane.agentSession.path || null, id: pane.agentSession.id || null, source: pane.agentSession.source || null }

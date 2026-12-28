@@ -78,12 +78,29 @@ function stripConfigDir(job) {
   return rest;
 }
 
+// A locked metadata file must not turn a completed job into an interrupted
+// job on restart. Replay only the final snapshot, never the command.
+function readJobRecord(file, id) {
+  if (!fs.existsSync(file + '.pending')) return JSON.parse(fs.readFileSync(file, 'utf8'));
+  let pending;
+  try { pending = JSON.parse(fs.readFileSync(file + '.pending', 'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (pending?.id !== id || !['done', 'failed', 'cancelled', 'timeout'].includes(pending.status)) {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  }
+  try {
+    writeJobFile(file, pending);
+    fs.unlinkSync(file + '.pending');
+  } catch { return { ...pending, persistencePending: true }; }
+  return pending;
+}
+
 export function getRemoteJob(configDir, jobId) {
   const id = cleanRemoteJobId(jobId);
   const files = jobFiles(configDir, id);
   let parsed;
   try {
-    parsed = JSON.parse(fs.readFileSync(files.meta, 'utf8'));
+    parsed = readJobRecord(files.meta, id);
   } catch (error) {
     if (error?.code === 'ENOENT') throw createProtocolError('REMOTE_JOB_NOT_FOUND', `远程作业不存在：${id}`, 404);
     throw createProtocolError('REMOTE_JOB_CORRUPT', `远程作业记录无法读取：${id}`, 500);
@@ -98,7 +115,8 @@ export function listRemoteJobs(configDir, { workspaceId = '', limit = 20 } = {})
   const root = jobsRoot(configDir);
   let names = [];
   try {
-    names = fs.readdirSync(root).filter((name) => name.endsWith('.json'));
+    names = [...new Set(fs.readdirSync(root).map((name) => name.replace(/\.pending$/, ''))
+      .filter((name) => name.endsWith('.json') && JOB_ID_RE.test(name.slice(0, -5))))];
   } catch (error) {
     if (error?.code === 'ENOENT') return [];
     throw error;
@@ -107,7 +125,7 @@ export function listRemoteJobs(configDir, { workspaceId = '', limit = 20 } = {})
   const jobs = [];
   for (const name of names) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(path.join(root, name), 'utf8'));
+      const parsed = readJobRecord(path.join(root, name), name.slice(0, -5));
       if (!parsed || parsed.id !== name.slice(0, -5)) continue;
       const job = stripConfigDir(hydrateJob({ ...parsed, configDir }));
       if (workspaceId && job.workspace?.id !== workspaceId) continue;
@@ -195,7 +213,7 @@ function pruneJobs(configDir) {
       .sort((a, b) => b.mtime - a.mtime);
     for (const stale of metas.slice(MAX_JOB_HISTORY)) {
       const base = stale.name.slice(0, -5);
-      if (activeJobs.has(base)) continue;
+      if (activeJobs.has(base) || fs.existsSync(path.join(root, stale.name + '.pending'))) continue;
       for (const ext of ['.json', '.out', '.err']) {
         try { fs.rmSync(path.join(root, `${base}${ext}`), { force: true }); } catch { /* ignore */ }
       }
@@ -397,6 +415,17 @@ export async function startRemoteJob({
             writeJobFile(files.meta, finalJob);
             metaPersisted = true;
           } catch { /* best effort; retry once */ }
+        }
+        if (!metaPersisted) {
+          try {
+            writeJobFile(files.meta + '.pending', finalJob);
+            metaPersisted = true;
+            setTimeout(() => {
+              try { readJobRecord(files.meta, jobId); } catch { /* retry on next read */ }
+            }, 1000).unref();
+          } catch (error) {
+            console.error('Remote job metadata unavailable', jobId, error.code);
+          }
         }
         if (!finalJob.ok && metaPersisted) {
           void emitProactiveEvent({

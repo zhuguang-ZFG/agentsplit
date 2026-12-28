@@ -273,9 +273,11 @@ function markerPathFor(workspace, remotePath) {
   return `/tmp/.agentsplit-sync-${destinationKey}.marker`;
 }
 
-async function readRemoteMarker(workspace, remotePath, markerPath, env, execute) {
+async function readRemoteMarker(workspace, remotePath, markerPath, env, execute, previousId) {
+  if (!/^[a-f0-9]{24}$/.test(previousId)) return '';
   const script = [
     `[ -d ${shellQuote(remotePath)} ] || exit 0`,
+    `[ -d ${shellQuote(path.posix.join(remotePath, '.agentsplit-sync-' + previousId))} ] || exit 0`,
     `cat -- ${shellQuote(markerPath)} 2>/dev/null || true`,
   ].join(' && ');
   const result = await execute(workspace.remote, script, {
@@ -309,7 +311,7 @@ const SAFE_RM_FUNCTION = `ag_safe_rm() {
   done
 }`;
 
-function buildRemoteSyncScript(remotePath, { extract, deletes, markerPath, markerId, pending }) {
+function buildRemoteSyncScript(remotePath, { extract, deletes, markerPath, markerId, pending, previousId }) {
   const parts = [];
   if (pending) parts.push("printf '%s\\n' " + shellQuote(pending) + ' > ' + shellQuote(markerPath));
   else parts.push('rm -f -- ' + shellQuote(markerPath));
@@ -336,7 +338,16 @@ function buildRemoteSyncScript(remotePath, { extract, deletes, markerPath, marke
     }
   }
   if (extract) parts.push(`tar -xzf - -C ${shellQuote(remotePath)}`);
-  if (markerPath && markerId) parts.push(`printf '%s\\n' ${shellQuote(markerId)} > ${shellQuote(markerPath)}`);
+  // An empty directory ties the marker to this copy of the checkout. Never
+  // overwrite a project file or recursively remove an unexpected directory.
+  if (markerPath && markerId) {
+    const stamp = (id) => shellQuote(path.posix.join(remotePath, '.agentsplit-sync-' + id));
+    parts.push('mkdir -- ' + stamp(markerId));
+    parts.push(`printf '%s\\n' ${shellQuote(markerId)} > ${shellQuote(markerPath)}`);
+    if (/^[a-f0-9]{24}$/.test(previousId)) {
+      parts.push('{ rmdir -- ' + stamp(previousId) + ' 2>/dev/null || true; }');
+    }
+  }
   return `${prefix}${parts.join(' && ')}`;
 }
 
@@ -448,7 +459,7 @@ export async function syncRemoteWorkspace({
       if (!previous.marker) {
         previous = null;
       } else {
-        const remoteMarker = await readRemoteMarker(workspace, resolvedRemote, markerPath, env, execute);
+        const remoteMarker = await readRemoteMarker(workspace, resolvedRemote, markerPath, env, execute, previous.marker);
         recovering = remoteMarker === 'pending-' + previous.marker;
         if (!recovering && remoteMarker !== previous.marker) previous = null;
       }
@@ -554,7 +565,7 @@ export async function syncRemoteWorkspace({
     const canReplay = incremental === true && previous?.mode === mode &&
       (mode === 'git' ? previous.commit : previous.manifest && manifest);
     const scripts = syncScripts(resolvedRemote, deletes, {
-      extract: archive.length > 0, markerPath, markerId,
+      extract: archive.length > 0, markerPath, markerId, previousId: previous?.marker,
       pending: canReplay ? 'pending-' + previous.marker : '',
     });
     let result;

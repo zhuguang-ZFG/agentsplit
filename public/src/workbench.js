@@ -1,3 +1,5 @@
+import { claimedConflicts } from './agent-hints.js';
+import { openProjectCenter } from './project-center.js';
 import { openTaskBoard } from './task-board.js';
 import { openTaskDispatch } from './task-dispatch.js';
 import { openTaskMonitor } from './task-monitor.js';
@@ -84,7 +86,11 @@ async function exportPaneCast(ctx) {
 // the launcher categories and its single source of tools in sync.
 // Resolve the project and focused pane on invocation, not at module load.
 export function workbenchCommands(context, attention) {
-  return [
+  const commands = [
+    {
+      id: 'project-center', group: 'insight', title: '工程概览与续作…', keywords: 'overview resume summary 监控 续作 交接 时间线 依赖',
+      hint: '查看任务依赖、资源、节点和用量，整理交接草稿', run: () => openProjectCenter(context(), commands),
+    },
     {
       id: 'tasks', group: 'tasks', title: '任务看板…', keywords: 'task board kanban 任务 分工 依赖 验收',
       hint: '分配任务、关联窗格并跟踪验收', run: () => openTaskBoard(context()),
@@ -179,6 +185,7 @@ export function workbenchCommands(context, attention) {
       },
     },
   ];
+  return commands;
 }
 
 export function workbenchContext(options) {
@@ -204,6 +211,7 @@ export function workbenchContext(options) {
 export function createRiskMonitor({ apiFetch, showToast, context, getProject }) {
   let pending = false;
   let previous = '';
+  let claimed = '';
   let checkedAt = 0;
   let project = '';
   return async function check(panes) {
@@ -214,6 +222,14 @@ export function createRiskMonitor({ apiFetch, showToast, context, getProject }) 
       previous = '';
       checkedAt = 0;
     }
+    const overlap = parallel ? claimedConflicts(panes) : [];
+    const signature = JSON.stringify(overlap);
+    if (overlap.length && signature !== claimed) showToast({
+      tone: 'warning', title: '多个 Agent 可能正在编辑同一文件',
+      text: overlap.slice(0, 3).map((item) => item.file).join('、') + ' · 根据终端显示或窗格上报，建议使用独立 Worktree',
+      actionLabel: '查看预警', onAction: () => openWorktreeRisks({ ...context(), projectPath: path }),
+    });
+    claimed = signature;
     if (!parallel || pending || Date.now() - checkedAt < 30000) return;
     checkedAt = Date.now();
     pending = true;

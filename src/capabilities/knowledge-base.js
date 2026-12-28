@@ -726,7 +726,26 @@ export async function createKnowledgeDocument({ configDir, env = process.env, kn
   return readKnowledgeDocument({ configDir, env, knowledgeDir: rootReal, relPath: cleaned });
 }
 
-export async function updateKnowledgeDocument({ configDir, env = process.env, knowledgeDir, relPath, content, expectedHash } = {}) {
+function historyFile(configDir, root, cleaned) {
+  const id = crypto.createHash('sha256').update(JSON.stringify([root, cleaned])).digest('hex');
+  return path.join(configDir, 'knowledge-history', id + '.json');
+}
+
+async function readVersions(file) {
+  try { return JSON.parse(await fs.readFile(file, 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+}
+
+export async function knowledgeHistory({ configDir, env = process.env, knowledgeDir, relPath, clear = false }) {
+  const doc = await readKnowledgeDocument({ configDir, env, knowledgeDir, relPath });
+  const file = historyFile(configDir, doc.knowledgeDir, doc.path);
+  return serializeFileMutation(file, async () => {
+    if (clear) await fs.rm(file, { force: true });
+    return { versions: clear ? [] : await readVersions(file) };
+  });
+}
+
+export async function updateKnowledgeDocument({ configDir, env = process.env, knowledgeDir, relPath, content, expectedHash, keepHistory = false } = {}) {
   const cleaned = normalizeWritePath(relPath);
   if (!cleaned) throw createProtocolError('INVALID_ARGUMENTS', '知识文档路径无效（需为 .md/.markdown 相对路径，且不能指向隐藏项或上级目录）');
   const text = normalizeWriteContent(content);
@@ -748,6 +767,16 @@ export async function updateKnowledgeDocument({ configDir, env = process.env, kn
     const currentHash = crypto.createHash('sha256').update(raw).digest('hex');
     if (currentHash !== hash.toLowerCase()) {
       throw createProtocolError('KNOWLEDGE_CONFLICT', '知识文档已被其他窗口修改，请刷新后重试', 409);
+    }
+    if (keepHistory && !raw.equals(Buffer.from(text))) {
+      const file = historyFile(configDir, rootReal, cleaned);
+      await serializeFileMutation(file, async () => {
+        const versions = await readVersions(file);
+        const previous = { at: new Date().toISOString(), hash: currentHash, markdown: raw.toString('utf8') };
+        const next = [previous, ...versions.filter((v) => v.hash !== currentHash)].slice(0, 5);
+        await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+        await writeFileAtomic(file, JSON.stringify(next), { mode: 0o600 });
+      });
     }
     await writeFileAtomic(target, text, { mode: 0o600 });
     return readKnowledgeDocument({ configDir, env, knowledgeDir: rootReal, relPath: cleaned });
