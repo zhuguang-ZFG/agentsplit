@@ -768,8 +768,8 @@ export class PaneManager extends EventEmitter {
     const rootCreatedAt = Number(snapshot.get(rootPid)?.createdAt) || 0;
     const queue = (children.get(rootPid) || []).map((proc) => ({ proc, parentCreatedAt: rootCreatedAt }));
     const visited = new Set();
-    while (queue.length) {
-      const { proc, parentCreatedAt } = queue.shift();
+    for (let head = 0; head < queue.length; head += 1) {
+      const { proc, parentCreatedAt } = queue[head];
       const pid = proc.pid;
       if (pid === rootPid || visited.has(pid)) continue;
       visited.add(pid);

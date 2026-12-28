@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { topologicalOrder } from '../src/autonomy/plan-schema.js';
+import { normalizePlan, topologicalOrder } from '../src/autonomy/plan-schema.js';
 import { validatePlan } from '../src/autonomy/plan-validator.js';
 import { routes as mergeDeskRoutes } from '../src/features/merge-desk.js';
 import { detectPaneModel, probeAgents } from '../src/agent-probe.js';
@@ -72,8 +72,9 @@ test('validatePlan auto-serializes overlapping parallel scopes without O(n^2) lo
   assert.equal(result.errors.length, 0);
   assert.equal(result.order.length, steps.length);
   assert.deepEqual(result.order, topologicalOrder(result.plan.steps));
-  // Every parallel overlapping pair of the 24 steps is serialized (24*23/2).
-  assert.equal(result.plan.steps.reduce((sum, step) => sum + step.deps.length, 0), 276);
+  // Ancestry propagation avoids quadratic redundant edges: 24 steps -> 23 deps.
+  assert.equal(result.plan.steps.reduce((sum, step) => sum + step.deps.length, 0), 23);
+  assert.equal(validatePlan(normalizePlan(result.plan), { autoSerialize: true }).ok, true);
   assert.ok(result.warnings.some((item) => item.includes('自动串行化')));
 
   const direct = validatePlan(plan);

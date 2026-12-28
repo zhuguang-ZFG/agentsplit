@@ -36,11 +36,20 @@ export function validatePlan(plan, options = {}) {
 
   const stepById = new Map(steps.map((step) => [step.id, step]));
   const ancestors = new Map(steps.map((step) => [step.id, new Set()]));
+  const descendants = new Map(steps.map((step) => [step.id, new Set()]));
   for (const id of order) {
     const step = stepById.get(id);
     for (const dep of step.deps) {
       ancestors.get(id).add(dep);
       for (const up of ancestors.get(dep) || []) ancestors.get(id).add(up);
+    }
+  }
+  for (let i = order.length - 1; i >= 0; i -= 1) {
+    const id = order[i];
+    for (const dep of stepById.get(id).deps) {
+      if (!descendants.has(dep)) continue;
+      descendants.get(dep).add(id);
+      for (const down of descendants.get(id)) descendants.get(dep).add(down);
     }
   }
   const parallelPair = (a, b) => !ancestors.get(a.id).has(b.id) && !ancestors.get(b.id).has(a.id);
@@ -78,24 +87,34 @@ export function validatePlan(plan, options = {}) {
     scopeLists.set(step.id, cleanPaths);
   }
 
-  const orderRank = new Map(order.map((id, index) => [id, index]));
-  for (let i = 0; i < steps.length; i += 1) {
-    for (let j = i + 1; j < steps.length; j += 1) {
-      const a = steps[i];
-      const b = steps[j];
+  const orderedSteps = order.map((id) => stepById.get(id));
+  const addSerialization = (a, b) => {
+    extraDeps.push({ stepId: b.id, dep: a.id });
+    // Keep both transitive closures up to date so subsequent pairs already
+    // serialized by this edge are skipped instead of adding redundant deps.
+    const gained = new Set([a.id, ...ancestors.get(a.id)]);
+    const propagated = new Set([b.id, ...descendants.get(b.id)]);
+    for (const id of propagated) {
+      const set = ancestors.get(id);
+      for (const up of gained) set.add(up);
+    }
+    for (const up of gained) {
+      const set = descendants.get(up);
+      if (!set) continue;
+      for (const down of propagated) set.add(down);
+    }
+  };
+  for (let j = 1; j < orderedSteps.length; j += 1) {
+    const b = orderedSteps[j];
+    const bPaths = scopeLists.get(b.id) || [];
+    for (let i = j - 1; i >= 0; i -= 1) {
+      const a = orderedSteps[i];
       if (!parallelPair(a, b)) continue;
       const aPaths = scopeLists.get(a.id) || [];
-      const bPaths = scopeLists.get(b.id) || [];
       const overlap = aPaths.some((pa) => bPaths.some((pb) => pathsOverlap(pa, pb)));
       if (!overlap) continue;
-      if (options.autoSerialize) {
-        const rankA = orderRank.get(a.id);
-        const rankB = orderRank.get(b.id);
-        const [before, after] = rankA < rankB ? [a, b] : [b, a];
-        extraDeps.push({ stepId: after.id, dep: before.id });
-      } else {
-        errors.push({ code: 'PARALLEL_SCOPE_CONFLICT', message: `可并行步骤「${a.title}」与「${b.title}」修改范围重叠` });
-      }
+      if (options.autoSerialize) addSerialization(a, b);
+      else errors.push({ code: 'PARALLEL_SCOPE_CONFLICT', message: `可并行步骤「${a.title}」与「${b.title}」修改范围重叠` });
     }
   }
 

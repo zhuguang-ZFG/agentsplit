@@ -427,23 +427,20 @@ export async function readEmbitSessionsAsync(agentExecutable, cwd, env = process
     if (!workDir || comparablePathKey(workDir) !== projectKey) continue;
     const sessionDir =
       typeof entry.sessionDir === 'string' && path.isAbsolute(entry.sessionDir) ? entry.sessionDir : null;
-    let updatedAt = 0;
-    if (sessionDir) {
-      try {
-        updatedAt = (await fsp.stat(sessionDir)).mtimeMs || 0;
-      } catch {
-        // session directory may have been pruned
-      }
-    }
     seen.add(sessionId);
-    sessions.push({
-      sessionId,
-      sessionDir,
-      workDir,
-      clientKind: typeof entry.clientKind === 'string' ? entry.clientKind : null,
-      updatedAt,
-    });
+    sessions.push({ sessionId, sessionDir, workDir,
+      clientKind: typeof entry.clientKind === 'string' ? entry.clientKind : null, updatedAt: 0 });
   }
+  // Session directory stats are independent; bound their concurrency.
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(8, sessions.length) }, async () => {
+    for (let index = next; index < sessions.length; index = next) {
+      next += 1;
+      const dir = sessions[index].sessionDir;
+      if (!dir) continue;
+      try { sessions[index].updatedAt = (await fsp.stat(dir)).mtimeMs || 0; } catch { /* pruned */ }
+    }
+  }));
   return sessions;
 }
 

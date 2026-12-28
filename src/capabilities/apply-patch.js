@@ -140,22 +140,30 @@ function findHunkPosition(sourceLines, hunk, expected, minIndex) {
     const pos = Math.max(minIndex, Math.min(sourceLines.length, expected));
     return pos;
   }
-  const fits = (pos) => {
-    if (pos < minIndex || pos < 0 || pos + pattern.length > sourceLines.length) return false;
-    for (let j = 0; j < pattern.length; j += 1) {
-      if (!lineMatches(sourceLines[pos + j], pattern[j])) return false;
+  const first = pattern[0];
+  const last = pattern[pattern.length - 1];
+  const start = Math.max(0, minIndex);
+  const limit = sourceLines.length - pattern.length;
+  let bestPos = -1;
+  let bestDist = Infinity;
+  // Single pass: track the nearest candidate and bail on a tie, so a large
+  // repetitive file never allocates a huge match list or spreads it into Math.min.
+  for (let pos = start; pos <= limit; pos += 1) {
+    if (sourceLines[pos] !== first || sourceLines[pos + pattern.length - 1] !== last) continue;
+    let matched = true;
+    for (let j = 1; j < pattern.length - 1; j += 1) {
+      if (!lineMatches(sourceLines[pos + j], pattern[j])) { matched = false; break; }
     }
-    return true;
-  };
-  const matches = [];
-  for (let pos = minIndex; pos <= sourceLines.length - pattern.length; pos += 1) {
-    if (fits(pos)) matches.push(pos);
+    if (!matched) continue;
+    const distance = Math.abs(pos - expected);
+    if (distance < bestDist) {
+      bestDist = distance;
+      bestPos = pos;
+    } else if (distance === bestDist && bestDist > 0) {
+      return -1;
+    }
   }
-  if (!matches.length) return -1;
-  const minDistance = Math.min(...matches.map((pos) => Math.abs(pos - expected)));
-  const nearest = matches.filter((pos) => Math.abs(pos - expected) === minDistance);
-  if (nearest.length > 1 && minDistance > 0) return -1;
-  return nearest[0];
+  return bestPos;
 }
 
 export function applyHunksToText(originalText, hunks, options = {}) {
@@ -232,6 +240,9 @@ async function readPatchTarget(abs, rootReal, rel) {
   }
   if (!stat.isFile()) {
     throw createProtocolError('INVALID_ARGUMENTS', `补丁目标不是文件：${rel}`);
+  }
+  if (stat.size > MAX_FILE_BYTES) {
+    throw createProtocolError('INVALID_ARGUMENTS', `补丁目标文件超过单文件 ${MAX_FILE_BYTES / 1024 / 1024} MB 上限：${rel}`);
   }
   let handle;
   try {
