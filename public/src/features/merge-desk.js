@@ -52,6 +52,8 @@ async function openMergeDesk(context) {
       const setError = (msg = '') => { error.textContent = msg; error.hidden = !msg; };
       let status = null;
       let revision = 0;
+      let saving = null;
+      let staged = null;
       const drafts = new Map();
       let displayed = null;
       const rememberDraft = () => {
@@ -83,6 +85,14 @@ async function openMergeDesk(context) {
         const draft = drafts.get(item?.file);
         if (draft && draft.hash === item.hash) setEditor(draft.content, true);
         else setEditor(item?.working.content, completeText(item?.working));
+        const locked = saving || staged;
+        if (locked) {
+          for (const id of ['#md-save', '#md-delete', '#md-abort', '#md-continue']) $(id).disabled = true;
+          if (locked.file === item?.file) {
+            $('#md-working').readOnly = true;
+            for (const id of ['#md-use-ours', '#md-use-theirs', '#md-use-both']) $(id).disabled = true;
+          }
+        }
         for (const id of ['#md-base', '#md-ours', '#md-theirs']) $(id).value = '';
         if (!item) {
           $('#md-working').placeholder = !status ? '' : status.operation ? '所有冲突已解决，可以点击「继续提交」' : '当前没有冲突';
@@ -93,6 +103,8 @@ async function openMergeDesk(context) {
         $('#md-theirs').value = item.theirs.exists ? item.theirs.content : '(文件不存在)';
       };
       const clearWorkspace = () => {
+        saving = null;
+        staged = null;
         revision++;
         drafts.clear();
         status = null;
@@ -102,13 +114,17 @@ async function openMergeDesk(context) {
         setError('');
         renderFile();
       };
-      const load = async () => {
+      const load = async (owner = null) => {
+        if (saving && saving !== owner) return;
         const request = ++revision;
         setError('');
         try {
           const next = await apiFetch(`/api/merge-desk/status?path=${encodeURIComponent($('#md-path').value.trim())}`);
           if (request !== revision) return;
           rememberDraft();
+          if (saving === owner) saving = null;
+          if (staged) drafts.delete(staged.file);
+          staged = null;
           const selected = displayed?.file;
           status = next;
           $('#md-summary').textContent = `${fmtStatus(status)} · ${status.path}`;
@@ -117,24 +133,35 @@ async function openMergeDesk(context) {
           else if (selected) drafts.delete(selected);
           renderFile();
         } catch (err) {
-          if (request === revision) setError(err?.message || '读取冲突状态失败');
+          if (request === revision) setError(staged ? '已暂存，读取冲突状态失败，请点击刷新后继续' : err?.message || '读取冲突状态失败');
         }
       };
       const resolve = async (payload) => {
-        const request = revision;
+        if (saving || staged) return;
         const item = current();
         if (!item) return setError('请选择冲突文件');
+        revision++;
+        rememberDraft();
+        saving = item;
+        renderFile();
         setError('');
         try {
           const result = await apiFetch('/api/merge-desk/resolve', {
             method: 'POST',
             body: { path: status.path, file: item.file, expectedHash: item.hash, ...payload },
           });
-          if (request !== revision) return;
+          if (saving !== item) return;
+          staged = item;
           showToast?.({ tone: 'success', title: '已暂存解决结果', text: `剩余 ${result.conflictCount} 个冲突` });
-          await load();
+          await load(item);
         } catch (err) {
-          if (request === revision) setError(err?.message || '保存解决结果失败');
+          if (saving === item) setError(err?.message || '保存解决结果失败');
+        } finally {
+          if (saving === item) {
+            rememberDraft();
+            saving = null;
+            renderFile();
+          }
         }
       };
       const action = async (verb) => {
@@ -156,7 +183,7 @@ async function openMergeDesk(context) {
       };
       $('#md-path').oninput = clearWorkspace;
       $('#md-file').onchange = () => { rememberDraft(); renderFile(); };
-      $('#md-refresh').onclick = load;
+      $('#md-refresh').onclick = () => load();
       for (const side of ['ours', 'theirs']) {
         $('#md-use-' + side).onclick = () => {
           const version = current()?.[side];

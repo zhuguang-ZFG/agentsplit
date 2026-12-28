@@ -796,9 +796,34 @@ export async function renameKnowledgeDocument({ configDir, env = process.env, kn
       throw error;
     }
     const copied = await fs.lstat(destination.target);
+    // Detach the source name atomically. A concurrent save to that name must
+    // never be unlinked, even if it races the last content check.
+    let stagingDir;
+    let staged;
     try {
-      await fs.unlink(source);
+      stagingDir = await fs.mkdtemp(path.join(path.dirname(source), '.move-'));
+      const temporary = path.join(stagingDir, path.basename(source));
+      await fs.rename(source, temporary);
+      staged = temporary;
+      const unchanged = async (file, expected) => {
+        const current = await fs.lstat(file);
+        return current.isFile() && current.dev === expected.dev && current.ino === expected.ino
+          && current.size === raw.length && (await fs.readFile(file)).equals(raw);
+      };
+      if (!await unchanged(staged, stat) || !await unchanged(destination.target, copied)) {
+        throw createProtocolError('KNOWLEDGE_CONFLICT', '移动期间文档已被外部修改，请刷新后重试', 409);
+      }
+      await fs.unlink(staged);
     } catch (error) {
+      if (staged) {
+        try {
+          // Never overwrite a new file created at the old path during the move.
+          await fs.link(staged, source);
+          await fs.rm(staged);
+        } catch {
+          throw createProtocolError('KNOWLEDGE_CONFLICT', '无法安全恢复原路径，原文档已保留在 ' + staged, 409);
+        }
+      }
       // External editors do not share our locks. Preserve any changed replacement.
       try {
         const current = await fs.lstat(destination.target);
@@ -808,6 +833,8 @@ export async function renameKnowledgeDocument({ configDir, env = process.env, kn
         }
       } catch { /* preserve the original failure if rollback is uncertain */ }
       throw error;
+    } finally {
+      if (stagingDir) await fs.rmdir(stagingDir).catch(() => {});
     }
     return readKnowledgeDocument({ configDir, env, knowledgeDir: rootReal, relPath: targetPath });
   }));

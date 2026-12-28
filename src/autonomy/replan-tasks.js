@@ -139,6 +139,19 @@ export async function prepareDecisionTask({ bridge, goal, run, stepId, effect, e
     if (!replacement) throw createProtocolError('TASK_CREATE_FAILED', '重建任务失败', 502);
     try {
       await ensureTaskWorktree(goal, step, replacement);
+      // Task deletion removes all incoming dependencies from the board.
+      const dependents = plan.steps.filter((item) => item.deps.includes(stepId) && ids[item.id]);
+      if (dependents.length) {
+        const snapshot = await bridge('GET', '/api/tasks');
+        for (const child of dependents) {
+          const task = snapshot.tasks.find((item) => item.id === ids[child.id]);
+          if (!task || task.dependencies.includes(replacement)) continue;
+          const result = await bridge('PATCH', '/api/tasks/' + encodeURIComponent(task.id), {
+            revision: snapshot.revision, dependencies: [...task.dependencies, replacement],
+          });
+          snapshot.revision = result.revision;
+        }
+      }
       return replacement;
     } catch (failure) {
       await cleanupReplanTasks({ bridge, staleTaskIds: [replacement] });

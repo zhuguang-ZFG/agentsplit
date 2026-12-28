@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { resolveCommandInvocation, runCommandCapture, terminateProcessTree } from './command-launch.js';
 import { createProtocolError } from './protocol.js';
 import { createJsonStore } from './store/json-store.js';
@@ -149,8 +149,8 @@ function hashManifestFile(file) {
 }
 
 function collectManifest(localPath, previousEntry = null) {
-  const files = {};
-  const stats = {};
+  const files = Object.create(null);
+  const stats = Object.create(null);
   const previousFiles = previousEntry?.manifest && typeof previousEntry.manifest === 'object' ? previousEntry.manifest : null;
   const previousStats = previousEntry?.stats && typeof previousEntry.stats === 'object' ? previousEntry.stats : null;
   const savedAt = Number(previousEntry?.updatedAt);
@@ -208,7 +208,7 @@ function diffManifests(previous, next) {
     if (previous[file] !== hash) changed.push(file);
   }
   for (const file of Object.keys(previous)) {
-    if (!(file in next)) deleted.push(file);
+    if (!Object.hasOwn(next, file)) deleted.push(file);
   }
   return { changed: changed.sort(), deleted: deleted.sort() };
 }
@@ -285,13 +285,8 @@ async function readRemoteMarker(workspace, remotePath, markerPath, env, execute)
   return String(result.stdout || '').trim().slice(0, 128);
 }
 
-async function buildArchive(localPath, { source = 'auto', env } = {}) {
-  const git = await gitInfo(localPath);
-  const wantsWorktree = source === 'worktree' || (source !== 'auto' && source !== 'git');
-  if (source === 'git' && !git.isRepo) {
-    throw createProtocolError('REMOTE_SYNC_NOT_GIT', '所选本地目录不是 Git 仓库，无法使用 git 归档', 400);
-  }
-  if (git.isRepo && !git.dirty && !wantsWorktree) {
+async function buildArchive(localPath, { mode, git, env }) {
+  if (mode === 'git') {
     const archive = await captureBinary('git', ['-C', localPath, 'archive', '--format=tar.gz', git.commit], { env });
     return { archive, source: 'git', commit: git.commit, dirty: false };
   }
@@ -464,8 +459,7 @@ export async function syncRemoteWorkspace({
     let changedFiles = [];
     let deletedFiles = [];
     let incrementalUsed = false;
-    let manifest = null;
-    let manifestAttempted = false;
+    const manifest = mode === 'worktree' ? collectManifest(resolvedLocal, previous) : null;
     let skipped = false;
 
     if (incremental === true && previous) {
@@ -490,8 +484,6 @@ export async function syncRemoteWorkspace({
           }
         }
       } else if (mode === 'worktree' && previous.mode === 'worktree' && previous.manifest && typeof previous.manifest === 'object') {
-        manifestAttempted = true;
-        manifest = collectManifest(resolvedLocal, previous);
         if (manifest) {
           const diff = diffManifests(previous.manifest, manifest.files);
           changedFiles = diff.changed;
@@ -538,7 +530,7 @@ export async function syncRemoteWorkspace({
     if (!incrementalUsed) {
       let archiveInfo;
       try {
-        archiveInfo = await buildArchive(resolvedLocal, { source: archiveSource, env });
+        archiveInfo = await buildArchive(resolvedLocal, { mode, git, env });
       } catch (error) {
         if (error?.status) throw error;
         throw createProtocolError('REMOTE_SYNC_ARCHIVE_FAILED', `本地快照创建失败：${error?.message || error}`, 500);
@@ -547,7 +539,10 @@ export async function syncRemoteWorkspace({
       mode = archiveInfo.source;
       commit = archiveInfo.commit;
       dirty = archiveInfo.dirty;
-      if (mode === 'worktree' && !manifest && !manifestAttempted) manifest = collectManifest(resolvedLocal, previous);
+    }
+    // Never publish a manifest captured only after tar finished.
+    if (manifest && !isDeepStrictEqual(manifest, collectManifest(resolvedLocal))) {
+      throw createProtocolError('REMOTE_SYNC_SOURCE_CHANGED', '归档期间项目文件发生变化，请重试同步', 409);
     }
     if (archive.length > MAX_ARCHIVE_BYTES) throw archiveTooLargeError();
     const deletes = deletedFiles.map(safeRelativeSyncPath).filter(Boolean);
@@ -555,9 +550,12 @@ export async function syncRemoteWorkspace({
       throw createProtocolError('REMOTE_SYNC_INVALID_PATH', '增量同步包含无法安全表示的远端路径，已取消本次同步', 400);
     }
     const markerId = crypto.randomBytes(12).toString('hex');
+    // Only an upload based on a usable snapshot can replay its deletions.
+    const canReplay = incremental === true && previous?.mode === mode &&
+      (mode === 'git' ? previous.commit : previous.manifest && manifest);
     const scripts = syncScripts(resolvedRemote, deletes, {
       extract: archive.length > 0, markerPath, markerId,
-      pending: incremental && previous && (deletes.length || recovering) ? 'pending-' + previous.marker : '',
+      pending: canReplay ? 'pending-' + previous.marker : '',
     });
     let result;
     for (const [index, script] of scripts.entries()) {

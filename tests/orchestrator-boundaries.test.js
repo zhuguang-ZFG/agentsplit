@@ -31,6 +31,10 @@ function makeTaskBoard({ failSendOnce = false, failDone = false } = {}) {
         fs.mkdirSync(task.worktreePath, { recursive: true });
       }
       if (body.status) task.status = body.status;
+      if (body.dependencies) {
+        assert.equal(body.revision, state.revision);
+        task.dependencies = body.dependencies;
+      }
       state.revision += 1;
       return { revision: state.revision, task: structuredClone(task) };
     }
@@ -77,7 +81,7 @@ async function setup(options = {}) {
   const goal = await orchestrator.createGoal({
     title: '边界验证', projectPath,
     policy: { maxAttempts: 2 },
-    steps: [{ id: 's1', title: '步骤一', spec: '完成边界验证', acceptance: { commands: ['npm test'] } }],
+    steps: options.steps || [{ id: 's1', title: '步骤一', spec: '完成边界验证', acceptance: { commands: ['npm test'] } }],
   });
   await orchestrator.planGoal(goal.id);
   await orchestrator.approvePlan(goal.id);
@@ -175,6 +179,25 @@ test('a current failed verification still retries once and emits one automation 
   assert.equal(retried.steps.s1.attempts, 2);
   assert.equal(taskBoard.state.sent.length, 2);
   assert.deepEqual(events, ['verify.failed']);
+});
+
+test('retry restores all dependent board edges and preserves unrelated dependencies', async () => {
+  const steps = ['s1', 's2', 's3'].map((id) => ({
+    id, title: id, spec: id, deps: id === 's1' ? [] : ['s1'], acceptance: { commands: ['npm test'] },
+  }));
+  const { orchestrator, taskBoard, goal } = await setup({ steps });
+  const run = await orchestrator.startRun(goal.id);
+  const tasks = taskBoard.state.tasks;
+  const [removed] = tasks.splice(0, 1);
+  for (const task of tasks) task.dependencies = task.dependencies.filter((id) => id !== removed.id);
+  tasks[0].dependencies.push('other');
+  await orchestrator.reconcileRun(run.id);
+  const [decision] = await orchestrator.listDecisions({ status: 'open' });
+  await orchestrator.answerDecision(decision.id, { optionId: 'retry' });
+  const replacement = (await orchestrator.getRun(run.id)).steps.s1.taskId;
+  assert.notEqual(replacement, removed.id);
+  assert.deepEqual(tasks[0].dependencies, ['other', replacement]);
+  assert.ok(tasks[1].dependencies.includes(replacement));
 });
 
 for (const optionId of ['retry', 'skip']) {

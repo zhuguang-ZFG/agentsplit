@@ -384,7 +384,7 @@ export async function createAutomationService(options = {}) {
     };
   }
 
-  async function runRuleInternal(ruleId, { trigger = 'manual', event, now: at } = {}) {
+  async function runRuleInternal(ruleId, { trigger = 'manual', event, now: at, queuedRecord } = {}) {
     const epoch = stopEpoch;
     if (activeRules.has(ruleId)) {
       return { ok: false, status: 'skipped', reason: 'already-running', run: null };
@@ -392,7 +392,8 @@ export async function createAutomationService(options = {}) {
     const atDate = resolveNow(at);
     const atMs = atDate.getTime();
     const task = (async () => {
-      const record = await store.getRule(ruleId);
+      // Yield until activeRules is registered even when the queue already read the rule.
+      const record = await (queuedRecord ?? store.getRule(ruleId));
       if (trigger !== 'manual' && epoch !== stopEpoch) {
         return { ok: false, status: 'skipped', reason: 'stopped', run: null };
       }
@@ -565,21 +566,31 @@ export async function createAutomationService(options = {}) {
         queuedDeliveries.delete(item.deliveryKey);
         const atDate = resolveNow();
         let record = null;
-        try {
-          record = await store.getRule(ruleId);
-        } catch {
-          record = null;
+        let readError;
+        for (let attempt = 0; attempt < 3 && (queueEpochs.get(ruleId) || 0) === epoch; attempt++) {
+          try {
+            record = await store.getRule(ruleId);
+            readError = null;
+            break;
+          } catch (error) {
+            readError = error;
+            if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+          }
         }
         if ((queueEpochs.get(ruleId) || 0) !== epoch) {
           await writeDeliveryStatus(item.deliveryKey, 'interrupted', atDate.getTime(), '排队事件已取消');
           return;
+        }
+        if (readError) {
+          await writeDeliveryStatus(item.deliveryKey, 'failed', atDate.getTime(), '读取规则失败：' + readError.message);
+          continue;
         }
         if (!record || record.enabled !== true || !eventMatchesRule(record, item.event)) {
           await writeDeliveryStatus(item.deliveryKey, 'skipped', atDate.getTime(), '规则已修改、停用或不再匹配该事件');
           continue;
         }
         try {
-          const outcome = await runRuleInternal(ruleId, { trigger: 'event', event: item.event, now: atDate });
+          const outcome = await runRuleInternal(ruleId, { trigger: 'event', event: item.event, now: atDate, queuedRecord: record });
           if (outcome.reason === 'already-running') {
             requeueEventFront(item);
             return;
