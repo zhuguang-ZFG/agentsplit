@@ -998,17 +998,41 @@ function savePrefsDebounced() {
 }
 
 function projectWorkspacePayload(projectPath) {
+  const active = normalizeProjectKey(projectPath) === normalizeProjectKey(state.projectPath);
+  const saved = active ? null : state.workspaceLayouts[normalizeProjectKey(projectPath)];
   const projectPanes = Array.from(state.panes.values()).filter((meta) => paneBelongsToProject(meta, projectPath));
   const panes = collectPaneDescriptors(projectPanes);
   const ids = new Set(panes.map((item) => item.id));
-  const layout = ids.size ? mapLayoutPaneIds(state.layout, new Map(panes.map((item) => [item.id, item.id]))) : null;
+  const sourceLayout = active ? state.layout : saved?.layout;
+  const focus = active ? state.focusedPaneId : saved?.focusedPaneId;
+  const layout = ids.size ? mapLayoutPaneIds(sourceLayout, new Map(panes.map((item) => [item.id, item.id]))) : null;
   return {
     path: projectPath,
     panes,
     layout,
-    focusedPaneId: ids.has(state.focusedPaneId) ? state.focusedPaneId : panes[0]?.id || null,
-    shellProfileId: state.lastShellProfileId || 'default',
+    focusedPaneId: ids.has(focus) ? focus : panes[0]?.id || null,
+    shellProfileId: (active ? state.lastShellProfileId : saved?.shellProfileId) || 'default',
   };
+}
+
+function syncCodexSessionChange(prev, meta) {
+  if (!state.ready || !prev || meta.requestedAdapterId !== 'codex') return;
+  const session = meta.agentSession || meta.resumeSession;
+  if (session?.agent !== 'codex' || !session.id || session.id === (prev.agentSession?.id || prev.resumeSession?.id)) return;
+  if (paneBelongsToProject(meta)) {
+    scheduleWorkspaceSync();
+    return;
+  }
+  // Discovery may finish after switching away. Keep the active project's
+  // debounce timer intact and only save a complete, known background layout.
+  const target = paneProjectTarget(meta);
+  const saved = state.workspaceLayouts[normalizeProjectKey(target)];
+  if (!saved?.layout) return;
+  const ids = new Set(collectPaneIds(saved.layout));
+  const live = Array.from(state.panes.values()).filter((pane) => paneBelongsToProject(pane, target));
+  if (ids.has(meta.id) && live.length === ids.size && live.every((pane) => ids.has(pane.id))) {
+    persistProjectWorkspaceNow(target);
+  }
 }
 
 function persistProjectWorkspaceNow(projectPath = state.projectPath, { allowEmpty = false } = {}) {
@@ -7589,6 +7613,7 @@ function notifyTransition(prev, meta) {
 
 function applySnapshot(panes, { initial = false } = {}) {
   const list = Array.isArray(panes) ? panes : [];
+  const previousCodex = new Map();
   const incoming = new Set(list.map((p) => p.id));
   let structural = false;
 
@@ -7617,6 +7642,7 @@ function applySnapshot(panes, { initial = false } = {}) {
       if (isActive) structural = true;
     } else {
       const wasActive = paneBelongsToProject(prev);
+      if (meta.requestedAdapterId === 'codex') previousCodex.set(meta.id, prev);
       if (prev.status !== meta.status) notifyTransition(prev, meta);
       state.panes.set(meta.id, meta);
       state.prevStatus.set(meta.id, meta.status);
@@ -7631,6 +7657,7 @@ function applySnapshot(panes, { initial = false } = {}) {
     }
   }
 
+  for (const [id, prev] of previousCodex) syncCodexSessionChange(prev, state.panes.get(id));
   const nextLayout = reconcileLayout(state.layout, activePaneIds());
   if (JSON.stringify(nextLayout) !== JSON.stringify(state.layout)) structural = true;
   state.layout = nextLayout;
@@ -7741,6 +7768,7 @@ function upsertPane(meta) {
   }
   if (prev.status !== meta.status) notifyTransition(prev, meta);
   state.panes.set(meta.id, meta);
+  syncCodexSessionChange(prev, meta);
   state.prevStatus.set(meta.id, meta.status);
   if (typeof attention !== 'undefined') attention.update(meta);
   if (!paneBelongsToProject(meta)) {

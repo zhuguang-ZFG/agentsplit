@@ -452,6 +452,7 @@ async function collectCodexSessionsAsync(
     dateKeys = null,
     dirs = null,
     sortBy = 'created',
+    paneTracking = false,
   } = {},
 ) {
   const targetKey = comparablePathKey(cwd);
@@ -498,12 +499,19 @@ async function collectCodexSessionsAsync(
     file, stat, meta: await readFirstJsonLineAsync(file, stat.size),
   }));
   for (const { file, stat, meta } of metas) {
+    // A terminal pane cannot own an IDE, exec or subagent thread. Older
+    // rollouts may omit source entirely. Keep history browsing unrestricted.
+    if (paneTracking && meta?.payload?.source != null && meta.payload.source !== 'cli') continue;
     const session = codexSessionFromMeta(cwdResolved, targetKey, file, stat, meta, minCreatedAtMs);
     if (!session || seenIds.has(session.sessionId)) continue;
+    // The external process reader allows clock skew. For a local launch,
+    // older records must not displace eligible ones before the result limit.
+    if (paneTracking && session.createdAt < minCreatedAtMs) continue;
     seenIds.add(session.sessionId);
     sessions.push(session);
   }
-  if (sortBy === 'updated') sessions.sort(sortRecentFirst);
+  if (paneTracking) sessions.sort((a, b) => a.createdAt - b.createdAt || a.sessionId.localeCompare(b.sessionId));
+  else if (sortBy === 'updated') sessions.sort(sortRecentFirst);
   else sessions.sort((a, b) => b.createdAt - a.createdAt || b.updatedAt - a.updatedAt);
   return sessions.slice(0, clampLimit(limit));
 }
@@ -533,9 +541,10 @@ export function readCodexSessions(
 export function readCodexSessionsAsync(
   cwd,
   env = process.env,
-  { limit = 20, sinceMs = 0, now = Date.now() } = {},
+  { limit = 20, sinceMs = 0, now = Date.now(), paneTracking = false } = {},
 ) {
   return collectCodexSessionsAsync(cwd, env, {
+    paneTracking,
     limit,
     now,
     minMtimeMs: sinceMs,

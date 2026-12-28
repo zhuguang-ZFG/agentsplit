@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { TextEditHistory, editInputGroup } from '../public/src/edit-history.js';
+import { collectPaneIds } from '../public/src/layout.js';
+import { collectPaneDescriptors, mapLayoutPaneIds } from '../public/src/workspace-model.js';
 
 const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 function section(start, end) {
@@ -99,6 +101,44 @@ test('a restore response after switching projects tracks its pane without replac
   state.panes.set('b1',{id:'b1',projectPath:'B'});release();
   assert.equal(await restoring,false);assert.equal(state.layout,layout);
   assert.ok(state.panes.has('a2'));assert.ok(state.panes.has('b1'));
+});
+
+test('late Codex discovery saves the background project without replacing its layout or disturbing active sync', async () => {
+  const writes = [];
+  const { ctx, state } = workspaceContext(async (url, options) => writes.push(options.body));
+  let scheduled = 0;
+  Object.assign(ctx, {
+    collectPaneIds, collectPaneDescriptors, mapLayoutPaneIds, workspaceSyncQueue: Promise.resolve(),
+    paneProjectTarget: (pane) => pane.projectPath,
+    paneBelongsToProject: (pane, target = state.projectPath) => pane.projectPath === target,
+    scheduleWorkspaceSync: () => scheduled++,
+  });
+  vm.runInContext(section('function projectWorkspacePayload(', 'function scheduleWorkspaceSync('), ctx);
+  state.ready = true;
+  state.workspaceLayouts.b = {
+    layout: { type: 'split', dir: 'row', ratio: 0.4, a: { type: 'leaf', paneId: 'b1' }, b: { type: 'leaf', paneId: 'b2' } },
+    focusedPaneId: 'b2', shellProfileId: 'saved-shell',
+  };
+  const prev = { id: 'b1', projectPath: 'B', cwd: 'B', requestedAdapterId: 'codex' };
+  const meta = { ...prev, agentSession: { agent: 'codex', id: 'thread-b' } };
+  state.panes.set('b1', meta);
+  ctx.syncCodexSessionChange(prev, meta);
+  await ctx.workspaceSyncQueue;
+  assert.equal(writes.length, 0, 'partial background layout must not overwrite snapshot');
+  state.panes.set('b2', { id: 'b2', projectPath: 'B', cwd: 'B', requestedAdapterId: 'shell' });
+  ctx.syncCodexSessionChange(prev, meta);
+  ctx.syncCodexSessionChange(meta, { ...meta, agentSession: null, resumeSession: meta.agentSession });
+  await ctx.workspaceSyncQueue;
+  assert.equal(scheduled, 0);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].path, 'B');
+  assert.deepEqual(writes[0].layout, state.workspaceLayouts.b.layout);
+  assert.equal(writes[0].focusedPaneId, 'b2');
+  assert.equal(writes[0].shellProfileId, 'saved-shell');
+  assert.equal(writes[0].panes[0].resumeSession.id, 'thread-b');
+  state.projectPath = 'B';
+  ctx.syncCodexSessionChange(prev, meta);
+  assert.equal(scheduled, 1);
 });
 
 test('workspace snapshots are not overwritten by intermediate restore states', async () => {

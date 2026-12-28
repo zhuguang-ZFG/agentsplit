@@ -110,6 +110,7 @@ const PANE_STATE_LOCK_STALE_MS = 120000;
 const SESSION_TRACK_BASE_DELAY_MS = 1200;
 const SESSION_TRACK_MAX_DELAY_MS = 15000;
 const SESSION_TRACK_MAX_ATTEMPTS = 80;
+const CODEX_LAUNCH_GROUP_MS = 5000;
 
 function sessionTrackDelay(attempts) {
   const count = Math.max(0, Math.trunc(Number(attempts) || 0));
@@ -129,6 +130,43 @@ function processAlive(pid) {
   }
 }
 
+
+function codexSessionRef(pane) {
+  if (pane.requestedAdapterId !== 'codex') return null;
+  return [pane.agentSession, pane.resumeSession, pane.exitedSession].find(
+    (ref) => ref?.agent === 'codex' && cleanResumeId(ref),
+  ) || null;
+}
+
+// Tracking reads rollouts oldest first. Reserve one per unresolved earlier
+// launch in the same batch, using pane insertion order to break time ties.
+function selectCodexRollout(pane, panes, sessions, platform) {
+  const claimed = new Set();
+  const pending = [];
+  let cutoff = Infinity;
+  for (const other of panes) {
+    if (other.deleted) continue;
+    for (const ref of [other.agentSession, other.resumeSession, other.exitedSession]) {
+      if (ref?.agent === 'codex' && cleanResumeId(ref)) claimed.add(ref.id);
+    }
+    if (other.requestedAdapterId !== 'codex' || !samePaneDirectory(platform, other.cwd, pane.cwd)) continue;
+    const offset = other.startedAt - pane.startedAt;
+    // An idle pane can poll for minutes. A later batch owns its own files.
+    if (offset > CODEX_LAUNCH_GROUP_MS) cutoff = Math.min(cutoff, other.startedAt);
+    if (offset < -CODEX_LAUNCH_GROUP_MS || offset > 0 || !other.running || codexSessionRef(other)) continue;
+    if (other.codexSessionAttempts >= SESSION_TRACK_MAX_ATTEMPTS && !other.codexSessionCheckInFlight) continue;
+    pending.push(other);
+  }
+  pending.sort((a, b) => a.startedAt - b.startedAt);
+  let owner = 0;
+  for (const session of sessions) {
+    if (session.createdAt >= cutoff || !pending[owner]) break;
+    if (claimed.has(session.sessionId) || session.createdAt < pending[owner].startedAt) continue;
+    if (pending[owner] === pane) return session;
+    owner++;
+  }
+  return null;
+}
 
 function samePaneDirectory(platform, left, right) {
   const normalize = (value) => {
@@ -569,6 +607,7 @@ export class PaneManager extends EventEmitter {
       return {
         version: PANE_HISTORY_VERSION,
         paneId: pane.id,
+        ...(pane.requestedAdapterId === 'codex' ? { codexSessionId: codexSessionRef(pane)?.id || null } : {}),
         cwd: pane.cwd,
         title: pane.title,
         savedAt: Date.now(),
@@ -654,6 +693,11 @@ export class PaneManager extends EventEmitter {
     if (!pane?.term || !history || history.version !== PANE_HISTORY_VERSION) return false;
     if (history.paneId !== pane.id) return false;
     if (!samePaneDirectory(this.platform, history.cwd, pane.cwd)) return false;
+    // Pane IDs can be reused, and the state and terminal snapshot files are
+    // written separately. Never prepend an unverified Codex conversation.
+    if (pane.requestedAdapterId === 'codex' || Object.hasOwn(history, 'codexSessionId')) {
+      if (!history.codexSessionId || history.codexSessionId !== codexSessionRef(pane)?.id) return false;
+    }
     const data = history.data;
     if (typeof data !== 'string' || !data) return false;
     if (data.length > Math.max(2048, this.replayLimit - 1024)) return false;
@@ -930,7 +974,7 @@ export class PaneManager extends EventEmitter {
     const claimed = new Set();
     for (const pane of this.panes.values()) {
       if (!pane || pane.deleted) continue;
-      const id = cleanResumeId(pane.agentSession) || cleanResumeId(pane.resumeSession);
+      const id = codexSessionRef(pane)?.id || cleanResumeId(pane.agentSession) || cleanResumeId(pane.resumeSession);
       if (id) claimed.add(id);
     }
     return claimed;
@@ -1269,8 +1313,9 @@ export class PaneManager extends EventEmitter {
     return Array.from(this.panes.values())
       .filter((pane) => !pane.deleted)
       .map((pane) => {
-        const session = pane.agentSession;
-        const identityAgent = pane.identity.agentId;
+        const codexRef = codexSessionRef(pane);
+        const session = codexRef || pane.agentSession;
+        const identityAgent = codexRef?.agent || pane.identity.agentId;
         const resumeAgent = RESUMABLE_SESSION_AGENTS.has(identityAgent)
           ? identityAgent
           : RESUMABLE_SESSION_AGENTS.has(session?.agent)
@@ -1669,7 +1714,7 @@ export class PaneManager extends EventEmitter {
   _maybeTrackCodexSession(pane) {
     if (!pane || pane.deleted || !pane.running) return;
     if (pane.requestedAdapterId !== 'codex') return;
-    if (pane.agentSession?.agent === 'codex' && cleanResumeId(pane.agentSession)) return;
+    if (codexSessionRef(pane)) return;
     if (pane.codexSessionCheckInFlight) return;
     const startedAt = Number(pane.startedAt) || 0;
     if (!startedAt) return;
@@ -1681,29 +1726,25 @@ export class PaneManager extends EventEmitter {
     pane.lastCodexSessionCheck = now;
     pane.codexSessionAttempts = attempts + 1;
     pane.codexSessionCheckInFlight = token;
-    return readCodexSessionsAsync(pane.cwd, this.env, {
-      limit: 20,
-      sinceMs: startedAt - 5000,
+    const cwd = pane.cwd;
+    let sinceMs = startedAt;
+    for (const other of this.panes.values()) {
+      if (!other.running || other.deleted || other.requestedAdapterId !== 'codex' || codexSessionRef(other)) continue;
+      if (other.startedAt < startedAt - CODEX_LAUNCH_GROUP_MS || other.startedAt >= sinceMs) continue;
+      if (samePaneDirectory(this.platform, cwd, other.cwd)) sinceMs = other.startedAt;
+    }
+    return readCodexSessionsAsync(cwd, this.env, {
+      limit: MAX_TOTAL_PANES * 2,
+      sinceMs,
+      paneTracking: true,
       now,
     })
       .then((sessions) => {
         if (this.closed || pane.deleted || !pane.running) return;
-        if (Number(pane.startedAt) !== startedAt) return;
-        if (pane.agentSession?.agent === 'codex' && cleanResumeId(pane.agentSession)) return;
-        const claimed = new Set();
-        for (const other of this.panes.values()) {
-          if (other === pane || other.deleted) continue;
-          const id = cleanResumeId(other.agentSession);
-          if (id) claimed.add(id);
-        }
-        const candidates = sessions.filter((session) => !claimed.has(session.sessionId));
-        if (!candidates.length) return;
-        candidates.sort((a, b) => {
-          const da = Math.abs((Number(a.createdAt) || Number(a.updatedAt) || 0) - startedAt);
-          const db = Math.abs((Number(b.createdAt) || Number(b.updatedAt) || 0) - startedAt);
-          return da - db;
-        });
-        const candidate = candidates[0];
+        if (Number(pane.startedAt) !== startedAt || pane.codexSessionCheckInFlight !== token) return;
+        if (codexSessionRef(pane) || !samePaneDirectory(this.platform, cwd, pane.cwd)) return;
+        const candidate = selectCodexRollout(pane, this.panes.values(), sessions, this.platform);
+        if (!candidate) return;
         const id = cleanResumeId({ id: candidate.sessionId });
         if (!id) return;
         pane.agentSession = {
@@ -2552,8 +2593,9 @@ export class PaneManager extends EventEmitter {
       pane.autoRestartTimer = null;
     }
     if (!auto) pane.autoRestartAttempts = 0;
-    const resumeSource = pane.agentSession || pane.exitedSession || null;
-    const resumeAgent = pane.identity.agentId || resumeSource?.agent || null;
+    const codexRef = codexSessionRef(pane);
+    const resumeSource = codexRef || pane.agentSession || pane.exitedSession || null;
+    const resumeAgent = codexRef?.agent || pane.identity.agentId || resumeSource?.agent || null;
     const resumeSession =
       resumeSource && RESUMABLE_SESSION_AGENTS.has(resumeAgent)
         ? { ...resumeSource, agent: resumeAgent }
@@ -3416,13 +3458,16 @@ export class PaneManager extends EventEmitter {
       if (prevAgentId && nextIdentity.agentId !== prevAgentId) {
         const sessionAgent = pane.agentSession?.agent || null;
         if (!nextIdentity.agentId || !sessionAgent || sessionAgent === prevAgentId) {
-          // A stopped or replaced agent must not leave a session reference that
-          // would later promote a plain shell pane back into the old agent.
+          // A process sample may lose Codex before the PTY exits. Retain its
+          // ID only for dedicated panes so a shell never reopens as Codex.
+          pane.resumeSession = codexSessionRef(pane);
           pane.agentSession = null;
-          pane.resumeSession = null;
         }
       }
       pane.identity = nextIdentity;
+      if (nextIdentity.agentId === 'codex' && pane.running && !pane.agentSession) {
+        pane.agentSession = codexSessionRef(pane);
+      }
       pane.agentChangedAt = Date.now();
       pane.status = nextIdentity.agentId ? 'unknown' : 'idle';
       pane.statusSource = nextIdentity.agentId ? 'identity' : 'shell';
@@ -3573,11 +3618,12 @@ export class PaneManager extends EventEmitter {
     pane.agentReport = null;
     pane.programStatus = null;
     pane.programStatusChildren = null;
-    const exitSession = pane.agentSession || pane.resumeSession || null;
+    const exitSession = codexSessionRef(pane) || pane.agentSession || pane.resumeSession || null;
     const exitAgent = exitSession?.agent || pane.identity?.agentId || null;
     const resumableExit =
       exitSession && RESUMABLE_SESSION_AGENTS.has(exitAgent) ? { ...exitSession, agent: exitAgent } : null;
-    pane.exitedSession = pane.exitCode !== 0 && resumableExit ? resumableExit : null;
+    const keepSession = pane.exitCode !== 0 || (pane.requestedAdapterId === 'codex' && exitAgent === 'codex');
+    pane.exitedSession = keepSession ? resumableExit : null;
     pane.agentSession = null;
     pane.resumeSession = null;
     this._schedulePersist();
@@ -3620,6 +3666,7 @@ export class PaneManager extends EventEmitter {
   // ---------------------------------------------------------------- meta / events
 
   _buildMeta(pane) {
+    const resume = pane.resumeSession || (pane.exitedSession?.agent === 'codex' ? pane.exitedSession : null);
     const agentId = pane.identity.agentId;
     const adapter = agentId ? this.runtime.catalog.byId.get(agentId) : null;
     // Background panes may have no renderer. Publish only the failed command's
@@ -3669,8 +3716,8 @@ export class PaneManager extends EventEmitter {
         ? { agent: pane.agentSession.agent || null, path: pane.agentSession.path || null, id: pane.agentSession.id || null, source: pane.agentSession.source || null }
         : null,
       // Snapshot-safe resume pointer until an extension reports the live session.
-      resumeSession: pane.resumeSession
-        ? { agent: pane.resumeSession.agent || null, path: pane.resumeSession.path || null, id: pane.resumeSession.id || null, source: pane.resumeSession.source || null }
+      resumeSession: resume
+        ? { agent: resume.agent || null, path: resume.path || null, id: resume.id || null, source: resume.source || null }
         : null,
       terminalTitle: pane.terminalTitle,
       progress: pane.progress,

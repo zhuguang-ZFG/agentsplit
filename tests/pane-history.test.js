@@ -45,6 +45,27 @@ function makePane(manager, id, cwd, title = 'Shell') {
   return pane;
 }
 
+test('Codex terminal output follows the thread even when pane ID and directory are reused', async () => {
+  const manager = createManager();
+  try {
+    const pane = makePane(manager, 'p1', process.cwd(), 'Codex');
+    pane.requestedAdapterId = 'codex';
+    pane.agentSession = { agent: 'codex', id: 'old-thread' };
+    await new Promise((resolve) => pane.term.write('old conversation', resolve));
+    const history = manager._capturePaneHistory(pane);
+    assert.ok(history);
+    pane.agentSession = null;
+    pane.resumeSession = { agent: 'codex', id: 'new-thread' };
+    assert.equal(manager._applyRestoredHistory(pane, history), false);
+    pane.resumeSession = null;
+    assert.equal(manager._applyRestoredHistory(pane, history), false);
+    pane.resumeSession = { agent: 'codex', id: 'old-thread' };
+    assert.equal(manager._applyRestoredHistory(pane, history), true);
+  } finally {
+    manager.close();
+  }
+});
+
 test('PaneManager saves pane history on close and restores it into replay and mirror', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-pane-history-'));
   const stateFile = path.join(root, 'panes.json');

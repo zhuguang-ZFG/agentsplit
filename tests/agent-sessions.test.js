@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PaneManager } from '../src/pane-manager.js';
+import { paneDescriptorFromMeta } from '../public/src/workspace-model.js';
 import { readCodexSessions, readCodexSessionsAsync } from '../src/agent-sessions.js';
 import { embitProjectHome } from '../src/embit.js';
 
@@ -183,6 +184,121 @@ test('PaneManager prepares Claude session IDs and resumes Claude/Codex commands'
   }
 });
 
+test('Codex survives a missing process sample before restart and clean exit', async () => {
+  const { manager, codex } = createManager();
+  try {
+    const pane = manager._newPaneRecord({ id: 'p1', title: 'Codex', cwd: process.cwd(), cols: 80, rows: 24, requestedAdapterId: 'codex' });
+    manager.panes.set(pane.id, pane);
+    pane.running = true;
+    pane.identity = { agentId: 'codex', source: 'process' };
+    pane.agentSession = { agent: 'codex', id: 'keep-me', source: 'codex:rollout' };
+    manager._resolveIdentity = () => ({ agentId: null, source: 'none' });
+    manager._evaluatePane(pane);
+    assert.equal(manager.getMeta(pane.id).agentSession, null);
+    assert.equal(manager.getMeta(pane.id).resumeSession?.id, 'keep-me');
+    assert.equal(manager._persistedPaneEntries()[0].resumeSession?.id, 'keep-me');
+    manager._startPaneProcess = (record) => {
+      manager._prepareAgentSession(record, codex);
+      record.running = true;
+    };
+    manager.restart(pane.id);
+    assert.equal(pane.agentSession?.id, 'keep-me');
+    pane.identity = { agentId: 'codex', source: 'process' };
+    manager._evaluatePane(pane);
+    manager._onExit(pane, { exitCode: 0 });
+    assert.equal(manager.getMeta(pane.id).resumeSession?.id, 'keep-me');
+    assert.ok(manager.claimedSessionIds().has('keep-me'));
+  } finally {
+    manager.close();
+  }
+});
+
+test('a delayed Codex scan cannot claim a later launch or a result from a previous directory', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-codex-delayed-'));
+  const { manager } = createManager({ CODEX_HOME: root });
+  try {
+    const now = Date.now();
+    const [idle, fresh] = ['p1', 'p2'].map((id, index) => {
+      const pane = manager._newPaneRecord({ id, title: id, cwd: root, cols: 80, rows: 24, requestedAdapterId: 'codex' });
+      pane.running = true;
+      pane.startedAt = now - (index ? 1000 : 60000);
+      manager.panes.set(id, pane);
+      return pane;
+    });
+    writeCodexSession(root, now - 500, 'fresh', root);
+    await manager._maybeTrackCodexSession(idle);
+    assert.equal(idle.agentSession, null);
+    const pending = manager._maybeTrackCodexSession(fresh);
+    fresh.cwd = path.join(root, 'sessions');
+    await pending;
+    assert.equal(fresh.agentSession, null);
+    fresh.cwd = root;
+    fresh.lastCodexSessionCheck = 0;
+    await manager._maybeTrackCodexSession(fresh);
+    assert.equal(fresh.agentSession?.id, 'fresh');
+  } finally {
+    manager.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Codex tracking selects the oldest eligible rollout before limiting a busy directory', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-codex-limit-'));
+  const { manager } = createManager({ CODEX_HOME: root });
+  try {
+    const pane = manager._newPaneRecord({ id: 'p1', title: 'Codex', cwd: root, cols: 80, rows: 24, requestedAdapterId: 'codex' });
+    pane.running = true;
+    pane.startedAt = Date.now() - 3000;
+    manager.panes.set(pane.id, pane);
+    for (let i = 0; i < 55; i++) writeCodexSession(root, pane.startedAt - 100 + i, 'stale-' + i, root);
+    for (let i = 0; i < 25; i++) writeCodexSession(root, pane.startedAt + 10 + i, 'thread-' + i, root);
+    await manager._maybeTrackCodexSession(pane);
+    assert.equal(pane.agentSession?.id, 'thread-0');
+  } finally {
+    manager.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Codex restore keeps the original CLI thread through exit and project snapshots', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-codex-restore-'));
+  const { manager, codex } = createManager({ CODEX_HOME: root });
+  const start = Date.now() - 2000;
+  function createPane(id) {
+    const pane = manager._newPaneRecord({ id, title: id, cwd: root, cols: 80, rows: 24, requestedAdapterId: 'codex' });
+    pane.running = true;
+    pane.startedAt = start;
+    pane.identity = { agentId: 'codex', source: 'process' };
+    manager.panes.set(id, pane);
+    return pane;
+  }
+  try {
+    const pane = createPane('p1');
+    writeCodexSession(root, start - 10, 'previous', root);
+    for (const [id, source] of [['child', { subagent: 'review' }], ['editor', 'vscode'], ['batch', 'exec'], ['original', 'cli']]) {
+      const timestamp = start + (id === 'original' ? 500 : 100);
+      const body = JSON.stringify({ type: 'session_meta', payload: { id, cwd: root, source, timestamp: new Date(timestamp).toISOString() } });
+      writeCodexSession(root, timestamp, id, root, { body });
+    }
+    await manager._maybeTrackCodexSession(pane);
+    assert.equal(pane.agentSession?.id, 'original');
+    manager._onExit(pane, { exitCode: 0 }, null);
+    const meta = manager.getMeta(pane.id);
+    assert.equal(meta.agentSession, null);
+    const descriptor = paneDescriptorFromMeta(meta);
+    assert.equal(descriptor.resumeSession?.id, 'original');
+    assert.deepEqual(manager._persistedPaneEntries()[0].resumeSession, descriptor.resumeSession);
+    assert.ok(manager._launchCommandFor(codex, root, descriptor).includes('resume ' + manager._quoteArg('original')));
+    const second = createPane('p2');
+    writeCodexSession(root, start + 1000, 'second', root);
+    await manager._maybeTrackCodexSession(second);
+    assert.equal(second.agentSession?.id, 'second');
+  } finally {
+    manager.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('PaneManager tracks a new Codex rollout and claims it for only one pane', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-codex-track-'));
   const codexHome = path.join(root, 'codex');
@@ -219,6 +335,14 @@ test('PaneManager tracks a new Codex rollout and claims it for only one pane', a
     manager.panes.set(pane2.id, pane2);
 
     const firstPath = writeCodexSession(codexHome, now - 500, firstId, project);
+    // The later pane's scan can complete first, before its own file exists.
+    await manager._maybeTrackCodexSession(pane2);
+    assert.equal(pane2.agentSession, null);
+    const secondPath = writeCodexSession(codexHome, now, secondId, project);
+    pane2.lastCodexSessionCheck = 0;
+    await manager._maybeTrackCodexSession(pane2);
+    assert.equal(pane2.agentSession?.id, secondId);
+    assert.equal(pane2.agentSession.path, secondPath);
     await manager._maybeTrackCodexSession(pane1);
     assert.equal(pane1.agentSession.agent, 'codex');
     assert.equal(pane1.agentSession.id, firstId);
@@ -227,15 +351,7 @@ test('PaneManager tracks a new Codex rollout and claims it for only one pane', a
     assert.equal(manager._launchCommandFor(codex, project, { ...pane1, resumeSession: { ...pane1.agentSession } }).includes(`resume ${manager._quoteArg(firstId)}`), true);
     assert.equal(manager._persistedPaneEntries().find((entry) => entry.id === 'p1').resumeSession.id, firstId);
 
-    await manager._maybeTrackCodexSession(pane2);
-    assert.equal(pane2.agentSession, null);
-    const secondPath = writeCodexSession(codexHome, now, secondId, project);
-    pane2.lastCodexSessionCheck = 0;
-    await manager._maybeTrackCodexSession(pane2);
-    assert.equal(pane2.agentSession.id, secondId);
-    assert.equal(pane2.agentSession.path, secondPath);
-
-    // Attempts are capped so an unmatched pane stops scanning.
+    // Both threads are taken. Attempts are capped for an unmatched pane.
     const pane3 = manager._newPaneRecord({
       id: 'p3',
       title: 'Codex 3',
@@ -247,8 +363,11 @@ test('PaneManager tracks a new Codex rollout and claims it for only one pane', a
     pane3.running = true;
     pane3.startedAt = now - 1000;
     pane3.identity = { agentId: 'codex', source: 'process', via: null, process: null };
-    pane3.codexSessionAttempts = 80;
     manager.panes.set(pane3.id, pane3);
+    await manager._maybeTrackCodexSession(pane3);
+    assert.equal(pane3.agentSession, null);
+    pane3.codexSessionAttempts = 80;
+    pane3.lastCodexSessionCheck = 0;
     writeCodexSession(codexHome, now + 1000, 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', project);
     await manager._maybeTrackCodexSession(pane3);
     assert.equal(pane3.agentSession, null);
