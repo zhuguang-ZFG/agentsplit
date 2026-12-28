@@ -1,7 +1,7 @@
 # AgentSplit 交接文档
 
 > 最后更新：2026-12-28  
-> 分支：`main` · 当前代码基线：`373aa46`（同步恢复、任务重试、投递去重、知识库移动与合并草稿）
+> 分支：`main` · 当前代码基线：`6e71938`（知识库移动、合并草稿、同步恢复、队列重试与任务依赖）
 > 产品说明见 `README.md`；架构评审见 `docs/architecture-review-2026-12-26.md`；实现记录见 `docs/implementation-2026-12-26.md`。
 
 ## 1. 当前状态
@@ -21,7 +21,14 @@
   - `7e54edb`：个人知识库与 Agent 检索增强（检索 facets / 目录 / 排序 / 分页、raw Markdown 与 frontmatter 保留编辑、移动重命名、导入导出、Markdown 预览与大纲、`knowledge_read` MCP 工具、启动提示知识库索引），已推送 `origin/main` 并同步本机新构建。
   - `bb707ba`：修复自动化和自主运行竞态、知识库解析、冲突处理与审计写入。
   - `373aa46`：Git 和工作树同步分批删除，中断后可重试。人工决策确认看板任务已删除后，重试会重建任务，跳过会清理引用。长投递键使用摘要并兼容旧记录。知识库移动按顺序锁定源和目标，回滚时保留外部修改。合并面板在异步保存期间保留其他文件的选择和草稿。
-- 本机构建为 `release/win-unpacked-0.1.35-373aa46/AgentSplit.exe`，未签名。已核对桌面和开始菜单快捷方式的目标、工作目录和图标。原快捷方式分别备份在 `tmp/shortcut-backup-373aa46/0-AgentSplit.lnk` 和同目录的 `1-AgentSplit.lnk`。旧实例 `7e54edb` 未强制退出，保存工作并完全退出后从新快捷方式启动。
+  - `ce4d896`：记录上一轮构建与快捷方式。
+  - `6e71938`：知识库移动时保留外部修改和原路径的新文件。合并面板只锁定正在保存的编辑器，刷新失败后可重试。同步在清单缺失或上传中断后可恢复。队列读取规则失败时最多尝试三次，任务重试会恢复下游依赖并保留其他依赖。
+- 本机使用未签名构建 `release/win-unpacked-0.1.35-6e71938/AgentSplit.exe`。已核对 `app.asar` 中本轮改动的 5 个运行时文件及 `electron/main.js`、`public/app.js`，均与 `6e71938` 一致。
+- 桌面和开始菜单快捷方式的目标、工作目录和图标已更新并回读核对。原 `373aa46` 快捷方式分别备份为 `tmp/shortcut-backup-6e71938/0-AgentSplit.lnk` 和同目录的 `1-AgentSplit.lnk`。旧实例 `7e54edb` 仍在运行，保存工作并完全退出后从新快捷方式启动。
+- 本轮在独立 `AGENTSPLIT_HOME` 下复跑 `recovery-boundaries` 和 `orchestrator-boundaries`，25/25 通过。已有 `tmp/round7-final-check.log` 记录 877 通过、3 跳过、0 失败，`tmp/round7-final-integration.log` 记录 9/9 通过。
+
+### 上一轮验证（`373aa46`）
+
 - 本轮使用独立 `AGENTSPLIT_HOME`。`npm run check` 通过（含 ESLint、语法和架构检查，865 通过、3 跳过、0 失败），`node --test tests/integration.test.js` 9/9。远端中断通过模拟执行器验证，未连接真实 VPS。
 - `app.asar` 内自 `7e54edb` 以来改动的 13 个运行时文件和两个入口均与 `373aa46` 一致。打包版默认打开用户主目录，运行 UI smoke 时通过 `--cwd` 指定本仓库以便搜索 `package.json`。隔离启动返回 `0.1.35` 和临时配置目录，界面流程通过，无页面异常。
 
