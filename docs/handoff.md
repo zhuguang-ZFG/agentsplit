@@ -1,7 +1,7 @@
 # AgentSplit 交接文档
 
 > 最后更新：2026-12-28  
-> 分支：`main` · 当前基线提交：`7e54edb feat(knowledge): expand personal knowledge base and agent retrieval`  
+> 分支：`main` · 当前代码基线：`373aa46`（同步恢复、任务重试、投递去重、知识库移动与合并草稿）
 > 产品说明见 `README.md`；架构评审见 `docs/architecture-review-2026-12-26.md`；实现记录见 `docs/implementation-2026-12-26.md`。
 
 ## 1. 当前状态
@@ -19,9 +19,11 @@
   - `2382bee`：第三轮性能/Bug 修复、回归测试与审查文档，已推送 `origin/main` 并同步本机新构建。
   - `7dd1f00`：第四轮深度代码审查修复（MCP 注入路径校验、Merge Desk 路径逃逸与冲突上限、验收命令过滤、只读令牌脱敏、增量同步内容指纹、计划依赖/空 scope 校验、补丁尾换行、代码索引截断标记、共享远程 destination 锁、知识库更新串行化），已推送 `origin/main` 并同步本机新构建。
   - `7e54edb`：个人知识库与 Agent 检索增强（检索 facets / 目录 / 排序 / 分页、raw Markdown 与 frontmatter 保留编辑、移动重命名、导入导出、Markdown 预览与大纲、`knowledge_read` MCP 工具、启动提示知识库索引），已推送 `origin/main` 并同步本机新构建。
-- 本机构建：`release/win-unpacked-0.1.35-7e54edb/AgentSplit.exe`。
-- 桌面与开始菜单快捷方式均已指向上述构建（更新前备份在 `tmp/shortcut-backup-7e54edb/`，归档副本在 `release/shortcuts-backup-2026-12-28/Desktop-AgentSplit-7e54edb.lnk` 与 `StartMenu-AgentSplit-7e54edb.lnk`）；若当前仍有旧构建进程在运行，退出后重新打开即可切换。
-- 最近一次代码全量验证：`task_verify run` **passed**（`agentsplit-check` exit 0，fingerprint `e32501d539dc6ca4ca717e7ad56cbf4a88032218c451958806674bef71050f4b`），`npm run test:ui` 通过；`7e54edb` 构建 `app.asar` 抽查 13 个核心/改动模块与 HEAD 一致，隔离配置 smoke 启动 `/api/state` 返回版本 `0.1.35` 且 `configDir` 指向临时目录。未改动既有测试、runner 输入或验证策略。
+  - `bb707ba`：修复自动化和自主运行竞态、知识库解析、冲突处理与审计写入。
+  - `373aa46`：Git 和工作树同步分批删除，中断后可重试。人工决策确认看板任务已删除后，重试会重建任务，跳过会清理引用。长投递键使用摘要并兼容旧记录。知识库移动按顺序锁定源和目标，回滚时保留外部修改。合并面板在异步保存期间保留其他文件的选择和草稿。
+- 本机构建为 `release/win-unpacked-0.1.35-373aa46/AgentSplit.exe`，未签名。已核对桌面和开始菜单快捷方式的目标、工作目录和图标。原快捷方式分别备份在 `tmp/shortcut-backup-373aa46/0-AgentSplit.lnk` 和同目录的 `1-AgentSplit.lnk`。旧实例 `7e54edb` 未强制退出，保存工作并完全退出后从新快捷方式启动。
+- 本轮使用独立 `AGENTSPLIT_HOME`。`npm run check` 通过（含 ESLint、语法和架构检查，865 通过、3 跳过、0 失败），`node --test tests/integration.test.js` 9/9。远端中断通过模拟执行器验证，未连接真实 VPS。
+- `app.asar` 内自 `7e54edb` 以来改动的 13 个运行时文件和两个入口均与 `373aa46` 一致。打包版默认打开用户主目录，运行 UI smoke 时通过 `--cwd` 指定本仓库以便搜索 `package.json`。隔离启动返回 `0.1.35` 和临时配置目录，界面流程通过，无页面异常。
 
 ### 2026-12-28 回归基线
 
@@ -142,7 +144,7 @@
 
 ## 5. 已知限制与建议下一步
 
-1. **GitNexus 索引维护**：索引仍停留在 `02c0ba8`，落后于当前 HEAD `7e54edb`；继续开发前需重跑 `gitnexus analyze --index-only` 刷新并确认 `gitnexus status` 与当前提交一致。默认 >512KB 文件会被跳过（如 `public/app.js`），需要完整覆盖时设置 `GITNEXUS_MAX_FILE_SIZE`。
+1. **GitNexus 索引维护**：本轮已刷新索引。默认跳过超过 512 KB 的 `public/app.js`，调用图存在截断，跨模块修改需结合源码和回归测试复核。
 2. **同步 marker 边界**：远端 `/tmp` marker 与目录存在性已校验，但若远端项目目录被清空重建而 `/tmp` marker 仍保留，仍可能误判无变化。可考虑目录内哨兵或远端内容摘要校验。
 3. **完整同步语义**：完整同步不删除远端多余未跟踪文件；如需镜像式同步需显式设计删除契约。
 4. **Remote Files OSC 52 交接**：从 Remote Nodes 切换到 Remote Files 时，队列中的 OSC 52 询问可能被快速关闭/替换；尚未处理。
