@@ -161,7 +161,7 @@ npm run release -- --build --publish            # 本地直接创建正式 Relea
 - **内置 Magpie 网关**：捆绑 [yetone/magpie](https://github.com/yetone/magpie) CLI v0.1.6649（win32 / darwin / linux，x64 / arm64，`npm run fetch:magpie` 校验 SHA256）；启动时自动运行 `magpie serve --web=127.0.0.1:0`，在 `127.0.0.1:3425` 提供 OpenAI / Anthropic / Gemini 兼容网关；已有网关时直接复用；托管进程异常退出自动重启（指数退避，连续失败 3 次后停止）；面板支持启停、刷新、模型 / 路由 / 供应商、配额与用量、脱敏日志与内嵌管理界面；启动器可直接切换 Magpie 模型。详见 [内置 Magpie 网关](#内置-magpie-网关)。
 - **插件、Provider 与 Profile**：查看 / 安装 / 卸载 / 启停 / 更新 Magpie 社区插件；自定义 API Provider 新增、编辑、测试（单个 / 全部）与两步确认删除（不回显 Key）；Profile 支持保存、应用、绑定 / 解绑当前工程、重命名与删除，切换工程时自动 `magpie use`；日志脱敏后持久化轮转（1 MB）。
 - **CC Switch 迁移**：检测 `~/.cc-switch`（`AGENTSPLIT_CCS_HOME` 可覆盖）、CCS 本地代理 15721 与配置中的代理占用，可备份数据目录；设置中心「一键导入 Provider 到 Magpie」预览协议 / Host / 模型（不返回 Key），默认跳过「协议 + Base URL + Key」重复项，逐个导入并按类型映射；OAuth / 订阅 / 缺少必要字段的项跳过并提示到 Magpie 管理界面登录；导入结果可「移除本次导入」回滚。
-- **NewAPI 渠道**：命令面板「NewAPI 渠道管理…」、设置中心 Magpie 网关卡「NewAPI 渠道管理」与 Magpie 管理弹窗底部按钮打开独立管理弹窗，读取 `~/.omp/guardian/secrets.json` 的 `newapi_base` / `newapi_token` / `newapi_user`（可用 `NEWAPI_BASE` / `NEWAPI_TOKEN` / `NEWAPI_USER` 或 `AGENTSPLIT_NEWAPI_*` 覆盖，`AGENTSPLIT_NEWAPI_SECRETS_FILE` 可指定 secrets 文件），列出渠道 ID、状态、分组、模型数、优先级等脱敏字段（不返回 Key），支持搜索 / 状态筛选、单渠道测试与两步确认启用 / 停用；不修改渠道配置或密钥。
+- **NewAPI 渠道**：命令面板「NewAPI 渠道管理…」、设置中心 Magpie 网关卡「NewAPI 渠道管理」与 Magpie 管理弹窗底部按钮打开独立管理弹窗，读取 `~/.omp/guardian/secrets.json` 的 `newapi_base` / `newapi_token` / `newapi_user`（可用 `NEWAPI_BASE` / `NEWAPI_TOKEN` / `NEWAPI_USER` 或 `AGENTSPLIT_NEWAPI_*` 覆盖；环境变量需同时提供 Base URL 与 Token 才作为完整覆盖，避免不同来源的 Base 与 Token 混用；`AGENTSPLIT_NEWAPI_SECRETS_FILE` 可指定 secrets 文件），列出渠道 ID、状态、分组、模型数、优先级等脱敏字段（不返回 Key），支持搜索 / 状态筛选、单渠道测试与两步确认启用 / 停用；不修改渠道配置或密钥。
 
 ### 会话、窗口与自动化
 

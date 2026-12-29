@@ -394,6 +394,7 @@ export const routes = [
             secretsFile: options?.newapiSecretsFile,
             fetchImpl: options?.newapiFetch,
             timeoutMs: options?.newapiTestTimeoutMs,
+            overallTimeoutMs: options?.newapiTestOverallTimeoutMs ?? options?.newapiTestTimeoutMs,
           });
         }
         if (action === 'set-status') {

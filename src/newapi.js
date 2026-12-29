@@ -136,14 +136,16 @@ export async function resolveNewapiConfig({ env = process.env, home, secretsFile
   const file = secretsFile ? path.resolve(secretsFile) : resolveNewapiSecretsFile({ env, home });
   const { secrets, error: secretsError } = await readGuardianSecrets(file);
   const envBase = cleanString(env.AGENTSPLIT_NEWAPI_BASE) || cleanString(env.NEWAPI_BASE);
-  const fileBase = cleanString(secrets.newapi_base);
-  const rawBase = envBase || fileBase;
   const envToken = cleanString(env.AGENTSPLIT_NEWAPI_TOKEN) || cleanString(env.NEWAPI_TOKEN);
-  const fileToken = cleanString(secrets.newapi_token);
-  const token = envToken || fileToken;
   const envUser = cleanString(env.AGENTSPLIT_NEWAPI_USER) || cleanString(env.NEWAPI_USER);
+  const fileBase = cleanString(secrets.newapi_base);
+  const fileToken = cleanString(secrets.newapi_token);
   const fileUser = cleanString(secrets.newapi_user);
-  const userId = envUser || fileUser || '1';
+  // Never send a token from one source to a base URL from another source.
+  const useEnv = Boolean(envBase && envToken);
+  const rawBase = useEnv ? envBase : fileBase;
+  const token = useEnv ? envToken : fileToken;
+  const userId = (useEnv ? envUser : fileUser) || '1';
 
   let base = '';
   let baseError = '';
@@ -167,8 +169,8 @@ export async function resolveNewapiConfig({ env = process.env, home, secretsFile
     missing,
     secretsFile: file,
     secretsError,
-    baseSource: envBase ? 'env' : fileBase ? 'guardian-secrets' : '',
-    credentialSource: envToken ? 'env' : fileToken ? 'guardian-secrets' : '',
+    baseSource: rawBase ? (useEnv ? 'env' : 'guardian-secrets') : '',
+    credentialSource: token ? (useEnv ? 'env' : 'guardian-secrets') : '',
   };
 }
 
@@ -289,7 +291,8 @@ export async function listNewapiChannels({
     const data = payload.data;
     const pageItems = Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : null;
     if (!pageItems) throw fail(502, 'NewAPI 渠道响应格式无效', 'NEWAPI_BAD_RESPONSE');
-    const reportedTotal = Number(data?.total);
+    const rawTotal = data && !Array.isArray(data) ? data.total : undefined;
+    const reportedTotal = rawTotal === null || rawTotal === undefined || rawTotal === '' ? NaN : Number(rawTotal);
     if (Number.isSafeInteger(reportedTotal) && reportedTotal >= 0) total = reportedTotal;
     for (const item of pageItems) {
       const clean = sanitizeChannel(item);
@@ -320,23 +323,37 @@ export async function listNewapiChannels({
 }
 
 export async function testNewapiChannel({
-  id, model, env = process.env, home, secretsFile, fetchImpl = globalThis.fetch, timeoutMs = 60000,
+  id, model, env = process.env, home, secretsFile, fetchImpl = globalThis.fetch, timeoutMs = 60000, overallTimeoutMs,
 } = {}) {
   const channelId = parseChannelId(id);
   const config = await requireNewapiConfig({ env, home, secretsFile });
+  const requestTimeout = Math.max(1, Number(timeoutMs) || 60000);
+  const totalBudget = Math.max(1, Number(overallTimeoutMs) || requestTimeout);
+  const deadline = Date.now() + totalBudget;
   let selectedModel = cleanString(model).slice(0, 200);
   if (!selectedModel) {
-    const listed = await listNewapiChannels({ env, home, secretsFile, fetchImpl, timeoutMs: Math.min(Number(timeoutMs) || 15000, 15000) });
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw fail(504, 'NewAPI 请求超时', 'NEWAPI_TIMEOUT');
+    const listed = await listNewapiChannels({
+      env,
+      home,
+      secretsFile,
+      fetchImpl,
+      timeoutMs: Math.min(15000, remaining),
+      overallTimeoutMs: remaining,
+    });
     const channel = listed.channels.find((item) => item.id === channelId);
     if (!channel) throw fail(404, '未找到 NewAPI 渠道', 'NEWAPI_CHANNEL_NOT_FOUND');
     selectedModel = channel.testModel || channel.sampleModels?.[0] || '';
     if (!selectedModel) throw fail(400, '该渠道没有可用于测试的模型', 'NEWAPI_TEST_MODEL_REQUIRED');
   }
 
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw fail(504, 'NewAPI 请求超时', 'NEWAPI_TIMEOUT');
   const payload = await requestNewapiJson({
     config,
     pathname: `/api/channel/test/${channelId}?model=${encodeURIComponent(selectedModel)}`,
-    timeoutMs,
+    timeoutMs: Math.min(requestTimeout, remaining),
     fetchImpl,
   });
   const rawTime = finiteNumber(payload.time);

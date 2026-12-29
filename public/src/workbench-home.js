@@ -136,6 +136,8 @@ function mountFocus(root, options, dashboard) {
   function render() {
     if (!board || !ids) return;
     const activeBefore = document.activeElement;
+    const doneWasFocused = activeBefore === doneLabel;
+    const toggleWasFocused = activeBefore === toggle;
     const capturedFocus = captureRenderedFocus();
     if (capturedFocus) deferredFocus = capturedFocus;
     else if (activeBefore && activeBefore !== document.body && activeBefore.isConnected) deferredFocus = null;
@@ -172,7 +174,7 @@ function mountFocus(root, options, dashboard) {
         ${task ? taskCheck(task, locked) : ''}
         ${task ? `<button type="button" class="wb-line wb-choice" data-task="${esc(id)}" data-state="${esc(task.status)}">
           <span class="wb-state">${esc(STATUS_LABEL[task.status])}</span>${taskLabel(task)}</button>` : '<span class="wb-quiet">任务已删除</span>'}
-        <button type="button" class="link-btn" data-focus-remove="${esc(id)}" ${locked ? 'disabled' : ''}>移除</button>
+        <button type="button" class="link-btn" data-focus-remove="${esc(id)}" aria-label="${esc(task ? `${t('移除')} · ${task.title}` : t('移除'))}" ${locked ? 'disabled' : ''}>${esc(t('移除'))}</button>
       </div>`).join('') || `<p class="wb-quiet">${t('从所有工程选出今天最重要的三件事。')}</p>`;
     const previousTasks = previousIds
       .map((id) => byId.get(id))
@@ -180,7 +182,7 @@ function mountFocus(root, options, dashboard) {
     previous.hidden = !previousTasks.length;
     previous.innerHTML = previous.hidden ? '' : `<div class="wb-focus-previous-head">
         <span class="wb-quiet">${t('上次未完成重点')}</span>
-        <button type="button" class="link-btn" data-focus-clear-previous ${locked ? 'disabled' : ''}>${t('忽略')}</button>
+        <button type="button" class="link-btn" data-focus-clear-previous aria-label="${esc(t('忽略上次未完成重点'))}" ${locked ? 'disabled' : ''}>${t('忽略')}</button>
       </div>` + (focusOpen >= 3 ? '' : previousTasks.map((task) => `<button type="button" class="wb-line wb-choice wb-previous-item" data-focus-restore="${esc(task.id)}" title="${esc(t('加入今日重点'))}" aria-label="${esc(t('加入今日重点'))} · ${esc(task.title)}" ${locked ? 'disabled' : ''}>${taskLabel(task)}</button>`).join(''));
     if (pendingComplete) {
       const target = Array.from(section.querySelectorAll('[data-complete]')).find((button) => button.dataset.complete === pendingComplete);
@@ -223,6 +225,13 @@ function mountFocus(root, options, dashboard) {
         }
       }
       deferredFocus = null;
+    }
+    if ((doneWasFocused && doneLabel.disabled) || (toggleWasFocused && toggle.disabled)) {
+      if (!locked) {
+        focusVisible(list.querySelector('[data-focus-remove]:not(:disabled)') || list.querySelector('[data-task]:not(:disabled)') || (!toggle.disabled ? toggle : null) || previous.querySelector('button:not(:disabled)'));
+      } else {
+        focusRequest = 'list';
+      }
     }
   }
   toggle.onclick = () => {
@@ -403,7 +412,6 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
       const board = await ctx.apiFetch('/api/tasks', { signal, timeoutMs: 12000 });
       if (signal.aborted || seq !== loadSeq) return;
       accept(board);
-      dashboard.setBoardLocked?.(false);
       message.textContent = messageText;
     } catch (error) {
       if (signal.aborted || seq !== loadSeq) return;
@@ -412,6 +420,7 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
     } finally {
       if (seq === loadSeq) {
         loading = false;
+        dashboard.setBoardLocked?.(false);
         refresh.disabled = false;
         syncForm();
         render();
@@ -485,11 +494,16 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
       return true;
     } catch (error) {
       if (signal.aborted) return false;
+      let failureToastShown = false;
       if (error.code === 'TASK_REVISION') await load(t('看板已更新，请核对任务状态后重试。'));
       else if (error.code === 'WORKBENCH_FOCUS_LIMIT') {
         message.textContent = t(error?.message || '');
         ctx.showToast?.({ tone: 'warning', title: t('无法重新打开任务'), text: t(error?.message || '') });
+        failureToastShown = true;
       } else message.textContent = t(error?.message || '');
+      if (!notify && !failureToastShown) {
+        ctx.showToast?.({ tone: 'warning', title: t('撤销未执行，请重试'), text: t(error?.message || '') });
+      }
       return false;
     } finally {
       mutating = false;

@@ -129,16 +129,11 @@ export function changeWorkbenchPreferences(configDir, change) {
       if (change.day !== prefs.day) throw Object.assign(new Error('日期已变化，请刷新工作台'), { status: 409, code: 'DAY_CHANGED' });
       const ids = change.restorePreviousFocus;
       if (ids.length > 3 || !ids.every(validTaskId)) invalid('请选择有效任务');
-      let openIds = null;
-      try {
-        const tasks = await readTaskBoardTasks(configDir);
-        openIds = new Set(tasks.filter((task) => task && task.status !== 'done').map((task) => task.id));
-      } catch {
-        openIds = null;
-      }
+      const tasks = await readTaskBoardTasks(configDir);
+      const openIds = new Set(tasks.filter((task) => task && task.status !== 'done').map((task) => task.id));
       const next = [...(prefs.previousFocus || [])];
       for (const id of ids) {
-        if (openIds && !openIds.has(id)) continue;
+        if (!openIds.has(id)) continue;
         if (next.includes(id)) continue;
         if (next.length >= 3) invalid('上次重点最多 3 项');
         next.push(id);
@@ -152,16 +147,18 @@ export function changeWorkbenchPreferences(configDir, change) {
       if (day !== prefs.day) throw Object.assign(new Error('日期已变化，请刷新工作台'), { status: 409, code: 'DAY_CHANGED' });
       if (!validTaskId(taskId)) invalid('请选择有效任务');
       const wasFocused = prefs.focus.includes(taskId);
-      prefs.previousFocus = (prefs.previousFocus || []).filter((id) => id !== taskId);
       if (!focused) {
+        if (!wasFocused) return;
+        prefs.previousFocus = (prefs.previousFocus || []).filter((id) => id !== taskId);
         prefs.focus = prefs.focus.filter((id) => id !== taskId);
-        if (change.returnToPrevious === true && wasFocused) {
+        if (change.returnToPrevious === true) {
           if (prefs.previousFocus.length >= 3) invalid('上次重点最多 3 项');
           prefs.previousFocus.unshift(taskId);
         }
         bump();
         return;
       }
+      prefs.previousFocus = (prefs.previousFocus || []).filter((id) => id !== taskId);
       if (!wasFocused) {
         const blocked = await focusAddBlocked(configDir, prefs.focus, taskId);
         if (blocked === 'missing') invalid('请选择有效任务');
