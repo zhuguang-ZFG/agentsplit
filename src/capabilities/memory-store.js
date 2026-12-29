@@ -107,33 +107,11 @@ export async function rememberMemory({ configDir, projectPath = '', scope = 'pro
       alive.push(nextEntry);
     }
     if (verification) {
-      // A subsequent failure invalidates the pending success for these same checks.
       const previous = nextEntry.verification;
       if (previous?.startedAt > verification.startedAt) {
         throw createProtocolError('INVALID_ARGUMENTS', '已记录更新的验收结果', 409);
       }
       nextEntry.verification = { ...verification };
-      if (previous?.resolved) {
-        nextEntry.verification.resolved = previous.resolved;
-        delete nextEntry.verification.candidate;
-      }
-      if (normalizedKind === 'failed-attempt') {
-        nextEntry.verification.failures = (previous?.failures || 0) + 1;
-      } else if (nextEntry.verification.candidate) {
-        const draft = nextEntry.verification.candidate;
-        const prior = previous?.candidate;
-        const retries = previous?.failures || prior?.retries;
-        if (retries) {
-          draft.retries = retries;
-          draft.content += `\n此前同组验收曾失败 ${retries} 次，本次复验通过。\n`;
-        }
-        // A background recheck supplies no report. Keep the human-visible snapshot
-        // unless its content changed or the publishing policy changed.
-        if (prior && Boolean(prior.auto) === draft.auto && prior.relPath === draft.relPath &&
-            (prior.content === draft.content || (prior.hasReport && !draft.hasReport))) {
-          nextEntry.verification.candidate = prior;
-        }
-      }
       Object.assign(nextEntry, { text: clean, kind: normalizedKind, confidence: normalizedConfidence });
     }
     const sorted = [...alive].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, MAX_ENTRIES);
@@ -145,22 +123,6 @@ export async function rememberMemory({ configDir, projectPath = '', scope = 'pro
     ? item.verification?.key === verification.key
     : !item.verification && item.text.toLowerCase() === key);
   return { entry: saved, count: entry.entries.length };
-}
-
-export async function resolveMemoryCandidate({ configDir, projectPath, id, revision, publish }) {
-  const resolved = publish ? 'published' : 'dismissed';
-  await makeStore(configDir, projectPath, 'project').update(async (current) => {
-    const entry = current.entries.find((item) => item.id === id);
-    const candidate = entry?.verification?.candidate;
-    if (!candidate || candidate.revision !== revision || (entry.expiresAt && entry.expiresAt <= Date.now())) {
-      throw createProtocolError('INVALID_ARGUMENTS', '候选笔记已变化或已处理，请刷新记忆', 409);
-    }
-    if (publish) await publish(candidate);
-    delete entry.verification.candidate;
-    entry.verification.resolved = resolved;
-    return current;
-  });
-  return { resolved };
 }
 
 function scoreEntry(entry, terms, queryLower, now) {

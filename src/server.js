@@ -489,7 +489,6 @@ function wsProtocolToken(req) {
 
 export async function startServer(options = {}) {
   const env = options.env || process.env;
-  if (!env.AGENTSPLIT_KNOWLEDGE_LEARNING) env.AGENTSPLIT_KNOWLEDGE_LEARNING = 'auto';
   const baseLogger = options.logger || console;
   const logRing = [];
   const recordLog = (level, args) => {

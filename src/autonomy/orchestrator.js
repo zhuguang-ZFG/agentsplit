@@ -492,7 +492,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     });
   }
 
-  async function verifyStep(runRecord, goal, stepDef, stepState, summary = '') {
+  async function verifyStep(runRecord, goal, stepDef, stepState) {
     const startedAt = performance.timeOrigin + performance.now();
     const verification = await verifyRunStep({
       runRecord, goal, stepDef, stepState, bridge, verify, env, makeDecision, iso: () => iso(now), configDir,
@@ -500,7 +500,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     if (verification.result && goal?.projectPath) {
       await recordVerificationExperience({
         configDir, env, projectPath: goal.projectPath, result: verification.result,
-        commands: stepDef?.acceptance?.commands, title: stepDef?.title, summary, startedAt,
+        commands: stepDef?.acceptance?.commands, title: stepDef?.title, startedAt,
       }).catch(() => {});
     }
     return verification;
@@ -931,7 +931,7 @@ export function createOrchestrator({ configDir, manager = null, env = process.en
     const plan = (goal.plans || []).find((item) => item.revision === runRecord.planRevision) || currentPlan(goal);
     const stepDef = plan?.steps.find((item) => item.id === step.id);
     if (status === 'done') {
-      const verification = await verifyStep(runRecord, goal, stepDef, { ...step, status: 'done' }, summary);
+      const verification = await verifyStep(runRecord, goal, stepDef, { ...step, status: 'done' });
       if (verification.passed) {
         effects.push({ kind: 'step', stepId: step.id, patch: { status: 'done', verification: verification.result || { ok: true } } }, { kind: 'event', type: 'step-done', text: `步骤「${step.title}」验收通过` });
         await markTaskDone(bridge, step.taskId);

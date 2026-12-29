@@ -363,18 +363,16 @@ test('knowledge REST routes allow UI writes, keep MCP callers read-only, and exp
     });
     const baseUrl = handle.baseUrl;
 
-    const { entry } = await recordVerificationExperience({
-      configDir, env: {}, projectPath: root, result: { ok: true, checks: [{ command: 'npm test', ok: true, exitCode: 0 }] },
+    const { entry, knowledgePath } = await recordVerificationExperience({
+      configDir, env: { AGENTSPLIT_KNOWLEDGE_DIR: kb }, projectPath: root,
+      result: { ok: true, checks: [{ command: 'npm test', ok: true, exitCode: 0 }] },
     });
-    const reviewPath = '/api/memory/entries/' + entry.id + '/review';
-    const candidate = entry.verification.candidate;
-    const review = { method: 'POST', body: { projectPath: root, revision: candidate.revision, action: 'publish' } };
-    assert.equal((await api(baseUrl, reviewPath, { ...review, client: 'mcp' })).status, 403);
-    assert.equal((await api(baseUrl, reviewPath, { ...review, token: 'read-token' })).status, 403);
-    assert.equal(fs.existsSync(path.join(kb, candidate.relPath)), false);
-    assert.equal((await api(baseUrl, reviewPath, review)).status, 200);
-    assert.equal(fs.readFileSync(path.join(kb, candidate.relPath), 'utf8'), candidate.content);
-    assert.equal((await api(baseUrl, reviewPath, review)).status, 409);
+    assert.ok(entry.id);
+    assert.ok(knowledgePath);
+    assert.match(fs.readFileSync(path.join(kb, knowledgePath), 'utf8'), /npm test/);
+    assert.equal((await api(baseUrl, '/api/memory/entries/' + entry.id + '/review', {
+      method: 'POST', body: { projectPath: root, revision: 'x', action: 'publish' },
+    })).status, 404);
 
     const created = await api(baseUrl, '/api/knowledge/doc', {
       method: 'POST', body: { path: 'notes/ui.md', content: '---\ntitle: UI Note\ntags: [ui]\n---\nCreated from the UI.\n' },

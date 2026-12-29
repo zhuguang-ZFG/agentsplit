@@ -271,19 +271,19 @@ async function main() {
     if (!await evaluate(cdp, emptyPreview)) throw Error('filtered preview still loading');
     await evaluate(cdp, 'window.fetch = window.__kbFetch; window.__finishRead()');
     const learned = await recordVerificationExperience({
-      configDir: childEnv.AGENTSPLIT_HOME, env: {}, projectPath: ROOT,
-      result: { ok: true, checks: [{ command: 'npm test', ok: true, exitCode: 0 }] },
+      configDir: childEnv.AGENTSPLIT_HOME, env: { AGENTSPLIT_KNOWLEDGE_DIR: childEnv.AGENTSPLIT_KNOWLEDGE_DIR },
+      projectPath: ROOT, result: { ok: true, checks: [{ command: 'npm test', ok: true, exitCode: 0 }] },
     });
-    await evaluate(cdp, "document.querySelector('#mc-tab-memory').click()");
-    await waitForEval(cdp, "!!document.querySelector('.mc-candidate')", Boolean, 5000, 'review learned command');
+    if (!learned.knowledgePath) throw Error('missing learned knowledge path');
+    const learnedText = fs.readFileSync(path.join(childEnv.AGENTSPLIT_KNOWLEDGE_DIR, learned.knowledgePath), 'utf8');
+    if (!learnedText.includes('npm test')) throw Error('wrong learned content');
     await evaluate(cdp, `(() => {
-      document.querySelector('.mc-candidate summary').click();
-      if (!document.querySelector('.mc-candidate pre').textContent.includes('npm test')) throw Error('missing command');
-      document.querySelector('[data-mc-review=publish]').click();
+      const input = document.querySelector('#mc-kb-query');
+      input.value = '';
+      document.querySelector('#mc-kb-refresh').click();
     })()`);
-    await waitForEval(cdp, "!document.querySelector('.mc-candidate')", Boolean, 5000, 'publish learned command');
-    const candidate = learned.entry.verification.candidate;
-    if (fs.readFileSync(path.join(childEnv.AGENTSPLIT_KNOWLEDGE_DIR, candidate.relPath), 'utf8') !== candidate.content) throw Error('wrong learned content');
+    await waitForEval(cdp, `Array.from(document.querySelectorAll('[data-mc-doc]')).some(el => el.dataset.mcDoc === ${JSON.stringify(learned.knowledgePath)})`, Boolean, 5000, 'learned note listed');
+    if (await evaluate(cdp, "!!document.querySelector('.mc-candidate')")) throw Error('candidate review UI still present');
     await evaluate(cdp, "document.querySelector('.modal [data-modal-close]').click()");
     await waitForEval(cdp, "!document.querySelector('.modal')", Boolean, 4000, 'close project handoff');
     await evaluate(

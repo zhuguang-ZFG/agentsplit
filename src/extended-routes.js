@@ -6,7 +6,7 @@ import { applyUnifiedPatch } from './capabilities/apply-patch.js';
 import { runVerification, suggestVerifyCommands } from './capabilities/verify.js';
 import { getDiagnostics, afterWrite } from './capabilities/diagnostics.js';
 import { rememberMemory, recallMemory, listMemoryEntries, deleteMemory } from './capabilities/memory-store.js';
-import { recordVerificationExperience, reviewExperience } from './capabilities/experience.js';
+import { recordVerificationExperience } from './capabilities/experience.js';
 import { emitProactiveEvent } from './proactive-events.js';
 import {
   searchKnowledge, readKnowledgeDocument,
@@ -114,10 +114,6 @@ export function buildExtendedRoutes() {
     { method: 'GET', path: '/api/memory/entries', handler: ({ query, configDir }) => listMemoryEntries({
       configDir, projectPath: query.get('projectPath') || '',
     }) },
-    { method: 'POST', path: '/api/memory/entries/:id/review', handler: ({ params, body, configDir, env, req }) => {
-      assertKnowledgeUiWrite(req);
-      return reviewExperience({ configDir, env, id: params.id, projectPath: body.projectPath, revision: body.revision, action: body.action });
-    } },
     { method: 'DELETE', path: '/api/memory/entries/:id', handler: ({ params, query, configDir }) => deleteMemory({
       configDir, projectPath: query.get('projectPath') || '', scope: query.get('scope') || 'project', id: params.id,
     }) },

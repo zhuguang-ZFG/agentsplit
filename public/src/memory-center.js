@@ -1,5 +1,4 @@
 import { esc as defaultEsc } from './format-utils.js';
-import { candidateHtml, reviewCandidate } from './memory-review.js';
 
 if (typeof document !== 'undefined' && !document.getElementById('memory-center-stylesheet')) {
   const stylesheet = document.createElement('link');
@@ -371,7 +370,6 @@ export function openMemoryCenter(ctx, options = {}) {
             <button class="link-btn mc-delete" type="button" data-mc-delete="${esc(entry.id)}" data-scope="${esc(entry.scope)}">删除</button>
           </div>
           <p class="mc-entry-text">${esc(entry.text)}</p>
-          ${candidateHtml(entry, esc)}
           ${(sourceAgent || confidenceText) ? `<div class="mc-entry-foot">${sourceAgent}${confidenceText}</div>` : ''}
         </article>`;
       }
@@ -460,18 +458,6 @@ export function openMemoryCenter(ctx, options = {}) {
       });
 
       memoryListEl.addEventListener('click', async (event) => {
-        const review = event.target.closest('[data-mc-review]');
-        if (review && !memoryBusy) {
-          memoryBusy = true;
-          try {
-            await reviewCandidate(review, memoryEntries, projectDir, {
-              apiFetch, showToast, setError, loadMemories, modal,
-            });
-          } finally {
-            memoryBusy = false;
-          }
-          return;
-        }
         const button = event.target.closest('[data-mc-delete]');
         if (!button || memoryBusy) return;
         const entry = memoryEntries.find((item) => item.id === button.dataset.mcDelete && item.scope === button.dataset.scope);

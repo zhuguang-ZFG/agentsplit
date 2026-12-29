@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createOrchestrator } from '../src/autonomy/orchestrator.js';
 import { listMemoryEntries } from '../src/capabilities/memory-store.js';
+import { searchKnowledge } from '../src/capabilities/knowledge-base.js';
 
 function makeFakeTaskBoard() {
   let nextId = 1;
@@ -113,7 +114,7 @@ test('orchestrator A1: report_step_result retries on failed verification then es
   assert.equal(afterFirst.steps.s1.attempts, 2);
   const failed = await listMemoryEntries({ configDir, projectPath });
   assert.equal(failed.entries[0].kind, 'failed-attempt');
-  assert.equal(failed.entries[0].verification.candidate, undefined);
+  assert.equal(fs.existsSync(path.join(configDir, 'knowledge')), false);
 
   // Second failure exhausts attempts -> escalation decision and blocked run.
   const afterSecond = await orchestrator.reportStepResult(run.id, { stepId: 's1', status: 'done', summary: '还是没过' });
@@ -134,7 +135,10 @@ test('orchestrator A1: report_step_result retries on failed verification then es
   assert.equal(finalRun.status, 'completed');
   const verified = await listMemoryEntries({ configDir, projectPath });
   assert.equal(verified.entries.length, 1);
-  assert.match(verified.entries[0].verification.candidate.content, /测试通过/);
+  const docs = await searchKnowledge({ configDir, env: {}, projectPath });
+  assert.equal(docs.total, 1);
+  assert.match(docs.documents[0].snippet, /npm test/);
+  assert.doesNotMatch(docs.documents[0].snippet, /测试通过/);
   assert.ok(taskBoard.state.tasks[0]);
 });
 

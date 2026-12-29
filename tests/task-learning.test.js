@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { enrichDispatch } from '../src/capabilities/task-context.js';
 import { projectHintFile } from '../src/agent-mcp-config.js';
-import { recordVerificationExperience, reviewExperience } from '../src/capabilities/experience.js';
-import { listMemoryEntries, recallMemory, rememberMemory } from '../src/capabilities/memory-store.js';
+import { recordVerificationExperience } from '../src/capabilities/experience.js';
+import { listMemoryEntries, rememberMemory } from '../src/capabilities/memory-store.js';
 import { createKnowledgeDocument, searchKnowledge, learningFolder, buildKnowledgeDigestSync, readKnowledgeCorpus } from '../src/capabilities/knowledge-base.js';
 
 function fixture(t) {
@@ -17,19 +17,19 @@ function fixture(t) {
   const options = { configDir, env, projectPath };
   const check = { command: 'npm test', ok: true, exitCode: 0, outputTail: 'do not copy raw logs' };
   const record = (extra = {}) => recordVerificationExperience({ ...options, result: { ok: true, checks: [check] }, ...extra });
-  const review = (entry, action = 'publish') => reviewExperience({ ...options, id: entry.id, revision: entry.verification.candidate.revision, action });
-  return { options, check, record, review };
+  return { options, check, record };
 }
 
 test('project launch hints omit private fields and notes superseded by failed checks', async (t) => {
-  const { options, record, review, check } = fixture(t);
+  const { options, record, check } = fixture(t);
   const hint = () => fs.readFileSync(projectHintFile({ ...options, spec: {}, cliPath: 'test-cli' }), 'utf8');
   await rememberMemory({ ...options, text: 'migration token=short' });
   await createKnowledgeDocument({ ...options, relPath: 'private.md', content: '# migration password=short' });
   await createKnowledgeDocument({ ...options, relPath: 'guide.md', content: '# Migration guide' });
   const first = await record({ title: 'migration' });
-  const { relPath } = first.entry.verification.candidate;
-  await review(first.entry);
+  const { knowledgePath: relPath } = first;
+  assert.ok(relPath);
+  assert.match(fs.readFileSync(path.join(options.env.AGENTSPLIT_KNOWLEDGE_DIR, relPath), 'utf8'), /npm test/);
   assert.ok(hint().includes(relPath));
   await record({ title: 'migration', result: { ok: false, checks: [{ ...check, ok: false, exitCode: 1 }] } });
   const updated = hint();
@@ -49,17 +49,18 @@ test('out-of-order verification results cannot replace a newer failure or succes
   const latest = await record({ startedAt: 400 });
   assert.equal((await record({ startedAt: 300, result: failed })).recorded, false);
   const current = (await listMemoryEntries(options)).entries[0];
-  assert.deepEqual(current.verification.candidate, latest.entry.verification.candidate);
+  assert.deepEqual(current.verification, latest.entry.verification);
 });
 
 test('verification preserves quoted spaces and compares exact commands', async (t) => {
-  const { record, check } = fixture(t);
+  const { options, record, check } = fixture(t);
   const command = 'npm test -- "a  b"';
   const result = { ok: true, checks: [{ ...check, command }] };
   assert.equal((await record({ commands: ['npm test -- "a b"'], result })).recorded, false);
   const saved = await record({ commands: [command], result });
   assert.ok(saved.entry.text.includes(command));
-  assert.ok(saved.entry.verification.candidate.content.includes(command));
+  assert.ok(saved.knowledgePath);
+  assert.ok(fs.readFileSync(path.join(options.env.AGENTSPLIT_KNOWLEDGE_DIR, saved.knowledgePath), 'utf8').includes(command));
   assert.equal((await record({ result: { ok: true, checks: [{ ...check, command: 'npm\ntest' }] } })).recorded, false);
 });
 
@@ -73,19 +74,20 @@ test('launch and dispatch retain literal spaces in verification commands', async
   assert.match(prompt, /migration  task/);
 });
 
-test('trimmed verification failures revoke the original review', async (t) => {
-  const { record, review, check } = fixture(t);
+test('trimmed verification failures update memory without deleting saved notes', async (t) => {
+  const { options, record, check } = fixture(t);
   const initial = await record();
   const failed = await record({ commands: ['  npm test  '], result: { ok: false, checks: [{ ...check, ok: false, exitCode: 1 }] } });
   assert.equal(failed.entry?.id, initial.entry.id);
-  await assert.rejects(review(initial.entry), /已变化/);
+  assert.equal(failed.entry?.kind, 'failed-attempt');
+  assert.ok(fs.existsSync(path.join(options.env.AGENTSPLIT_KNOWLEDGE_DIR, initial.knowledgePath)));
 });
 
-test('mixed-case learned paths isolate projects and suppress superseded notes', async (t) => {
+test('learned paths isolate projects and suppress superseded notes', async (t) => {
   const { options, record, check } = fixture(t);
   const first = await record({ title: 'migration' });
-  const { relPath } = first.entry.verification.candidate;
-  await createKnowledgeDocument({ ...options, relPath: relPath.toUpperCase(), content: '# migration approved' });
+  const { knowledgePath: relPath } = first;
+  fs.writeFileSync(path.join(options.env.AGENTSPLIT_KNOWLEDGE_DIR, relPath), '# migration approved\n');
   const other = { ...options, projectPath: options.projectPath + '-other' };
   const send = (task) => enrichDispatch(options.configDir, options.env, [task], [{ prompt: 'migration' }]);
   assert.match((await send(options))[0], /approved/);
@@ -94,17 +96,20 @@ test('mixed-case learned paths isolate projects and suppress superseded notes', 
   const failure = await record({ title: 'migration', result: { ok: false, checks: [{ ...check, ok: false, exitCode: 1 }] } });
   assert.doesNotMatch((await send(options))[0], /approved/);
   assert.doesNotMatch(buildKnowledgeDigestSync({ ...options, failedKeys: [failure.entry.verification.key] }), /approved/);
-  assert.equal((await searchKnowledge(options)).total, 1);
 });
 
-test('identical rechecks preserve an open review and its report', async (t) => {
-  const { record, review } = fixture(t);
+test('identical rechecks keep one note and preserve manual edits', async (t) => {
+  const { options, record } = fixture(t);
   const first = await record({ summary: 'migration plan' });
+  assert.ok(first.knowledgePath);
+  const file = path.join(options.env.AGENTSPLIT_KNOWLEDGE_DIR, first.knowledgePath);
+  fs.writeFileSync(file, '# migration plan\n');
   const repeated = await record({ summary: 'migration plan' });
-  assert.deepEqual(repeated.entry.verification.candidate, first.entry.verification.candidate);
+  assert.equal(repeated.knowledgePath, first.knowledgePath);
   const background = await record();
-  assert.deepEqual(background.entry.verification.candidate, first.entry.verification.candidate);
-  await review(first.entry);
+  assert.equal(background.knowledgePath, first.knowledgePath);
+  assert.equal(fs.readFileSync(file, 'utf8'), '# migration plan\n');
+  assert.equal((await listMemoryEntries(options)).entries.length, 1);
 });
 
 test('batch recall isolates projects, handles Chinese, omits secrets and preserves single-line prompts', async (t) => {
@@ -147,54 +152,48 @@ test('dispatch excludes unrelated learned folders before consuming scan limits',
   assert.match(two, /foreign/);
 });
 
-test('review is versioned, serial, create-only and excluded from recall until approval', async (t) => {
-  const { options, record, review } = fixture(t);
-  const first = await record({ summary: 'unreviewed note' });
-  assert.equal((await searchKnowledge(options)).total, 0);
-  assert.doesNotMatch(JSON.stringify(await recallMemory(options)), /unreviewed/);
-  const second = await record({ summary: 'updated summary' });
-  assert.equal(first.entry.id, second.entry.id);
-  await assert.rejects(review(first.entry), /已变化/);
-  const outcomes = await Promise.allSettled([review(second.entry), review(second.entry)]);
-  assert.equal(outcomes.filter((item) => item.status === 'fulfilled').length, 1);
+test('successful verification publishes immediately without task title or agent summary', async (t) => {
+  const { options, record } = fixture(t);
+  const published = await record({ title: 'private title', summary: 'private summary' });
+  assert.ok(published.knowledgePath);
+  const note = fs.readFileSync(path.join(options.env.AGENTSPLIT_KNOWLEDGE_DIR, published.knowledgePath), 'utf8');
+  assert.match(note, /npm test/);
+  assert.doesNotMatch(note, /private title|private summary/);
   assert.equal((await searchKnowledge(options)).total, 1);
-  assert.equal((await record()).entry.verification.resolved, 'published');
+  assert.equal((await searchKnowledge({ ...options, query: 'private' })).matched, 0);
   assert.equal((await listMemoryEntries(options)).entries.length, 1);
 });
 
-test('later failure revokes drafts, dismissal persists, partial and unsafe checks never qualify', async (t) => {
-  const { record, review, check } = fixture(t);
-  const initial = await record();
-  const failed = await record({ result: { ok: false, checks: [{ ...check, ok: false, exitCode: 1 }] } });
-  assert.equal(failed.entry.id, initial.entry.id);
-  assert.equal(failed.entry.kind, 'failed-attempt');
-  await assert.rejects(review(initial.entry), /已变化/);
+test('invalid checks never record; failures keep memory and saved notes', async (t) => {
+  const { options, record, check } = fixture(t);
   for (const checks of [[], [{ ...check, exitCode: 1 }], [{ ...check, timedOut: true }], [{ ...check, command: 'npm test --token private' }]]) {
     assert.equal((await record({ result: { ok: true, checks } })).recorded, false);
   }
   assert.equal((await record({ commands: ['npm test', 'npm run lint'] })).recorded, false);
-  const next = await record({ summary: 'password=hidden' });
-  assert.match(next.entry.verification.candidate.content, /失败 1 次/);
-  assert.doesNotMatch(next.entry.verification.candidate.content, /hidden|raw logs/);
-  await review(next.entry, 'dismiss');
-  assert.equal((await record()).entry.verification.resolved, 'dismissed');
+  const initial = await record();
+  const file = path.join(options.env.AGENTSPLIT_KNOWLEDGE_DIR, initial.knowledgePath);
+  const before = fs.readFileSync(file, 'utf8');
+  const failed = await record({
+    title: 'private title', summary: 'password=hidden',
+    result: { ok: false, checks: [{ ...check, ok: false, exitCode: 1 }] },
+  });
+  assert.equal(failed.entry.id, initial.entry.id);
+  assert.equal(failed.entry.kind, 'failed-attempt');
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.doesNotMatch(failed.entry.text, /hidden|raw logs/);
 });
 
-test('optional auto policy only publishes conventional checks and preserves conflicting files', async (t) => {
+test('all successful commands publish notes and preserve existing files', async (t) => {
   const { options, record, check } = fixture(t);
-  options.env.AGENTSPLIT_KNOWLEDGE_LEARNING = 'off';
-  assert.equal((await record()).entry.verification.candidate, undefined);
-  options.env.AGENTSPLIT_KNOWLEDGE_LEARNING = 'review';
-  const initial = await record();
-  const { relPath } = initial.entry.verification.candidate;
-  await createKnowledgeDocument({ ...options, relPath, content: '# Manually edited' });
-  options.env.AGENTSPLIT_KNOWLEDGE_LEARNING = 'auto';
-  assert.ok((await record()).entry.verification.candidate);
-  assert.equal(fs.readFileSync(path.join(options.env.AGENTSPLIT_KNOWLEDGE_DIR, relPath), 'utf8'), '# Manually edited');
-  const other = await record({ result: { ok: true, checks: [{ ...check, command: 'npm run custom' }] } });
-  assert.ok(other.entry.verification.candidate);
-  const published = await record({ title: 'private title', summary: 'private summary' });
-  assert.equal(published.entry.verification.resolved, 'published');
-  assert.equal((await searchKnowledge(options)).total, 2);
-  assert.equal((await searchKnowledge({ ...options, query: 'private' })).matched, 0);
+  const custom = await record({ result: { ok: true, checks: [{ ...check, command: 'npm run custom' }] } });
+  assert.ok(custom.knowledgePath);
+  const customFile = path.join(options.env.AGENTSPLIT_KNOWLEDGE_DIR, custom.knowledgePath);
+  assert.match(fs.readFileSync(customFile, 'utf8'), /npm run custom/);
+  fs.writeFileSync(customFile, '# Manually edited\n');
+  const repeated = await record({ result: { ok: true, checks: [{ ...check, command: 'npm run custom' }] } });
+  assert.equal(repeated.knowledgePath, custom.knowledgePath);
+  assert.equal(fs.readFileSync(customFile, 'utf8'), '# Manually edited\n');
+  const version = await record({ result: { ok: true, checks: [{ ...check, command: 'node --version' }] } });
+  assert.equal(version.recorded, true);
+  assert.equal(version.knowledgePath, undefined);
 });
