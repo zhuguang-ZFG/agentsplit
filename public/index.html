@@ -226,34 +226,26 @@
                   <span><kbd data-empty-shortcut="commandPalette"></kbd> 命令面板</span>
                 </div>
               </div>
-              <div class="empty-preview" aria-hidden="true">
-                <div class="empty-preview-head">
-                  <span class="empty-preview-title">工作台概览</span>
-                  <span class="empty-preview-live"><i></i>本地服务在线</span>
-                </div>
+              <nav class="empty-preview" aria-label="工作台快捷入口">
+                <div class="empty-preview-head"><span class="empty-preview-title">工作台快捷入口</span></div>
                 <div class="empty-preview-grid">
-                  <div class="empty-preview-card is-working">
-                    <span class="ep-glyph">C</span>
-                    <span class="ep-main"><strong>Claude Code</strong><em>终端 1 · 任务看板</em></span>
-                    <span class="ep-state">运行中</span>
-                  </div>
-                  <div class="empty-preview-card is-waiting">
-                    <span class="ep-glyph">X</span>
-                    <span class="ep-main"><strong>Codex</strong><em>终端 2 · 变更审阅</em></span>
-                    <span class="ep-state">等待输入</span>
-                  </div>
-                  <div class="empty-preview-card">
-                    <span class="ep-glyph">$</span>
-                    <span class="ep-main"><strong>Shell</strong><em>PowerShell · 工作区</em></span>
-                    <span class="ep-state">空闲</span>
-                  </div>
+                  <button class="empty-preview-card is-working" id="empty-workbench-btn" type="button">
+                    <span class="ep-glyph" aria-hidden="true">01</span>
+                    <span class="ep-main"><strong>个人工作台</strong><em>继续工作、记录便笺和打开常用工具</em></span>
+                    <span class="ep-state" aria-hidden="true">→</span>
+                  </button>
+                  <button class="empty-preview-card is-waiting" id="empty-tasks-btn" type="button">
+                    <span class="ep-glyph" aria-hidden="true">02</span>
+                    <span class="ep-main"><strong>任务看板</strong><em>查看跨工程任务和依赖</em></span>
+                    <span class="ep-state" aria-hidden="true">→</span>
+                  </button>
+                  <button class="empty-preview-card" id="empty-history-btn" type="button">
+                    <span class="ep-glyph" aria-hidden="true">03</span>
+                    <span class="ep-main"><strong>会话历史与交接</strong><em>查找对话，恢复上下文</em></span>
+                    <span class="ep-state" aria-hidden="true">→</span>
+                  </button>
                 </div>
-                <div class="empty-preview-foot">
-                  <span><i></i>分屏窗格</span>
-                  <span><i></i>检查点</span>
-                  <span><i></i>工作台工具</span>
-                </div>
-              </div>
+              </nav>
             </div>
             <div class="empty-steps">
               <div class="empty-step"><span>01</span><strong>选择工程</strong><em>顶栏工程名可随时切换</em></div>

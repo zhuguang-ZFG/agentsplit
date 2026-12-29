@@ -49,7 +49,7 @@ export function openHelpModal({
             <tr><td>${shortcutKbd('paneSearch')}</td><td>在当前窗格搜索回滚缓冲区（Enter 下一个、Shift+Enter 上一个、Esc 关闭；搜索历史自动补全；高亮上限 5000 条并提示；Aa / W / .* 或 Alt+C / Alt+W / Alt+R 切换选项，可导出当前筛选结果；命令面板「在所有窗格中搜索」支持跨窗格搜索）</td></tr>
             <tr><td>${shortcutKbd('commandPalette')}</td><td>打开命令面板：快速切换工程、启动窗格、打开模板 / GitHub / Magpie / 设置，或切换侧栏 / 广播 / 最大化 / 搜索（可在设置中心「快捷键」中自定义）</td></tr>
             <tr><td>${shortcutKbd('newShell')} / ${shortcutKbd('prevPane')} / ${shortcutKbd('nextPane')}</td><td>直接新建 Shell 窗格 / 在窗格间循环聚焦（均可在设置中心自定义）</td></tr>
-            <tr><td>${shortcutKbd('nextAttention')}</td><td>跨工程聚焦下一个待处理窗格。点击侧栏状态汇总，或从「更多 → Agent 工作台」进入待处理中心。</td></tr>
+            <tr><td>${shortcutKbd('nextAttention')}</td><td>跨工程聚焦下一个待处理窗格。点击侧栏状态汇总，或从「更多 → 个人工作台」进入待处理中心。</td></tr>
             <tr><td>${shortcutKbd('toggleBroadcast')} / ${shortcutKbd('maximizePane')} / ${shortcutKbd('restartPane')} / ${shortcutKbd('closePane')}</td><td>广播输入 / 最大化 / 重启当前窗格 / 关闭当前窗格（可在设置中心自定义）</td></tr>
             <tr><td>${shortcutKbd('prevCommand')} / ${shortcutKbd('nextCommand')}</td><td>按 OSC 133 命令标记跳到上一条 / 下一条命令（可在设置中心「快捷键」中自定义）</td></tr>
             <tr><td>其余按键</td><td>原样送入 PTY：<kbd>Ctrl</kbd>+<kbd>D</kbd>、<kbd>Ctrl</kbd>+<kbd>Z</kbd>、<kbd>Tab</kbd>、方向键、<kbd>Shift</kbd>+<kbd>Enter</kbd>、<kbd>Esc</kbd>、IME 组合输入等均不被应用劫持</td></tr>

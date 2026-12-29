@@ -149,7 +149,7 @@ const DICT = {
   '自主目标编排与决策收件箱（审批计划、回答 Agent 升级提问）': 'Autonomy goals and decision inbox (approve plans, answer Agent escalations)',
   '启动智能体或终端': 'Launch an Agent or terminal',
   '查看 Agent 分析定位诊断（进程扫描已关闭）': 'View Agent analysis diagnostics (process scan disabled)',
-  'Agent 工作台…': 'Agent Workbench…',
+  '个人工作台…': 'Personal workbench…',
   '自动化与协作': 'Automation & collaboration',
   '项目': 'Project',
   '本机 Agent': 'Local Agents',

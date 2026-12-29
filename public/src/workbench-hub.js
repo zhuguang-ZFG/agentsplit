@@ -1,5 +1,7 @@
 import { esc } from './format-utils.js';
 import { filterCommandPalette } from './command-palette.js';
+import { getLocale, t } from './features/locale.js';
+import { mountWorkbenchHome } from './workbench-home.js';
 
 export const WORKBENCH_GROUPS = [
   { id: 'tasks', title: '任务与调度', hint: '拆分任务、派发并跟踪执行' },
@@ -47,19 +49,110 @@ function displayTitle(command) {
   return String(command?.title || '').replace(/…$/, '');
 }
 
+function mountPreferences(modal, ctx, byId, signal, home) {
+  const pinList = modal.querySelector('[data-quick-tools]');
+  const startup = modal.querySelector('#wb-start');
+  let prefs;
+  let writing = false;
+
+  function syncButtons() {
+    startup.disabled = writing || !prefs;
+    startup.checked = Boolean(prefs?.openOnStart);
+    home.setFocus(prefs, writing);
+    for (const button of modal.querySelectorAll('[data-pin]')) {
+      const pinned = Boolean(prefs?.pins.includes(button.dataset.pin));
+      button.disabled = writing || !prefs;
+      button.setAttribute('aria-pressed', String(pinned));
+      const action = t(pinned ? '取消固定' : '固定到工作台');
+      button.title = action;
+      button.setAttribute('aria-label', action + ' · ' + displayTitle(byId.get(button.dataset.pin)));
+    }
+  }
+
+  function renderShortcuts() {
+    const pinned = (prefs?.pins || []).filter((id) => byId.has(id));
+    const ids = pinned.length ? pinned : [...new Set([...readRecentTools(), 'project-center', 'memory-center', 'automation-schedules', 'task-monitor'])]
+      .filter((id) => byId.has(id)).slice(0, RECENT_LIMIT);
+    modal.querySelector('[data-quick-title]').textContent = pinned.length ? '已固定工具' : '常用工具';
+    pinList.innerHTML = ids.map((id) => {
+      const tool = byId.get(id);
+      return `<button type="button" data-home-tool="${esc(id)}" title="${esc(tool.hint)}">
+        ${GROUP_ICONS.get(tool.group) || GROUP_ICONS.get('default')}<span>${esc(displayTitle(tool))}</span></button>`;
+    }).join('');
+  }
+
+  async function save(change) {
+    if (writing || !prefs) return;
+    epoch++;
+    writing = true;
+    syncButtons();
+    try {
+      prefs = await ctx.apiFetch('/api/workbench', { method: 'PUT', body: change, timeoutMs: 12000 });
+      if (!signal.aborted) renderShortcuts();
+    } catch (error) {
+      ctx.showToast({ tone: 'error', title: t('工作台偏好保存失败'), text: error.message });
+      if (!signal.aborted) {
+        writing = false;
+        void reload();
+      }
+    } finally {
+      writing = false;
+      syncButtons();
+    }
+  }
+  startup.onchange = () => save({ openOnStart: startup.checked });
+  home.onFocusChange = (taskId, focused) => save({ day: prefs.day, taskId, focused });
+  modal.querySelector('#wb-results').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-pin]');
+    if (!button || button.disabled) return;
+    const toolId = button.dataset.pin;
+    void save({ toolId, pinned: !prefs.pins.includes(toolId) });
+  });
+  renderShortcuts();
+  let epoch = 0;
+  async function reload() {
+    if (writing) return;
+    const ticket = ++epoch;
+    try {
+      const data = await ctx.apiFetch('/api/workbench', { signal, timeoutMs: 12000 });
+      if (signal.aborted || epoch !== ticket) return;
+      prefs = data;
+      renderShortcuts();
+      syncButtons();
+    } catch (error) {
+      if (!signal.aborted) ctx.showToast({ tone: 'warning', title: t('工作台偏好读取失败'), text: error.message });
+    }
+  }
+  home.onRefresh = reload;
+  void reload();
+  return syncButtons;
+}
+
 // One entry point for the workbench tools. Each card delegates to the same
 // command object used by the command palette, so behavior cannot drift.
 export function openWorkbenchHub(ctx, commands, options = {}) {
-  const tools = Array.isArray(commands) ? commands.filter((command) => command?.id && typeof command.run === 'function') : [];
+  const tools = [];
+  const english = getLocale() === 'en-US';
+  for (const command of Array.isArray(commands) ? commands : []) {
+    if (!command?.id || typeof command.run !== 'function') continue;
+    // Translate the full menu key (including …) before displayTitle shortens it.
+    // Keep the source text searchable without changing the shared palette commands.
+    tools.push(english ? {
+      ...command,
+      title: t(command.title || ''),
+      hint: t(command.hint || ''),
+      keywords: [command.keywords, command.title, command.hint].join(' '),
+    } : command);
+  }
   const byId = new Map(tools.map((tool) => [tool.id, tool]));
-  const attentionCount = Math.max(0, Number(options.attentionCount) || 0);
-  const attentionLabel = attentionCount > 99 ? '99+' : String(attentionCount);
+  const controller = new AbortController();
+  let canLeave;
   const filterGroups = WORKBENCH_GROUPS
     .map((group) => ({ ...group, count: tools.filter((tool) => tool.group === group.id).length }))
     .filter((group) => group.count > 0);
-  let activeGroup = 'all';
+  let activeGroup = 'home';
 
-  const html = `${ctx.modalHeader('Agent 工作台', '按任务阶段归类的工作台工具；先选类别或直接搜索，打开后再确认具体操作。')}
+  const html = `${ctx.modalHeader('个人工作台')}
     <div class="modal-body wb-body">
       <div class="wb-toolbar">
         <div class="wb-search-row">
@@ -72,17 +165,23 @@ export function openWorkbenchHub(ctx, commands, options = {}) {
         </div>
         <div class="wb-filters" id="wb-filters" role="group" aria-label="按类别筛选"></div>
       </div>
-      <div class="wb-results" id="wb-results"></div>
+      <div id="wb-home"></div>
+      <div class="wb-results" id="wb-results" hidden></div>
     </div>
     <div class="modal-foot">
-      <span class="window-hint">Enter 打开首个匹配 · ↑↓ 切换工具 · Tab 顺移焦点 · Esc 关闭</span>
+      <label class="wb-start"><input type="checkbox" id="wb-start" disabled /> 启动时打开工作台</label>
+      <span class="window-hint" id="wb-keys">按 / 搜索工具 · Esc 关闭</span>
       <span class="foot-spacer"></span>
       <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
     </div>`;
 
   ctx.openModal({
     html,
-    onMount(modal) {
+    onBeforeClose: () => canLeave?.() !== false,
+    onClose: () => controller.abort(),
+    onMount(modal, close) {
+      const home = modal.querySelector('#wb-home');
+      const keys = modal.querySelector('#wb-keys');
       const input = modal.querySelector('#wb-search');
       const clearButton = modal.querySelector('#wb-clear');
       const summary = modal.querySelector('#wb-summary');
@@ -92,12 +191,13 @@ export function openWorkbenchHub(ctx, commands, options = {}) {
       const chip = (id, label, count) => `<button class="wb-chip" type="button" data-wb-filter="${esc(id)}" aria-pressed="${id === activeGroup ? 'true' : 'false'}">
         <span class="wb-chip-label">${esc(label)}</span><span class="wb-chip-count">${count}</span>
       </button>`;
-      filters.innerHTML = chip('all', '全部', tools.length) +
-        filterGroups.map((group) => chip(group.id, group.title, group.count)).join('');
+      filters.innerHTML = '<button class="wb-chip" type="button" data-wb-filter="home">我的一天</button>' +
+        chip('all', '全部工具', tools.length) + filterGroups.map((group) => chip(group.id, group.title, group.count)).join('');
 
-      const badge = (id) => (id === 'attention' && attentionCount > 0
-        ? `<span class="wb-badge">待处理 ${attentionLabel}</span>`
-        : '');
+      const badge = (id) => {
+        const count = options.getAttentionCount();
+        return id === 'attention' && count > 0 ? `<span class="wb-badge">待处理 ${count > 99 ? '99+' : count}</span>` : '';
+      };
 
       const card = (tool, showGroup = false) => {
         const group = WORKBENCH_GROUPS.find((item) => item.id === tool.group);
@@ -116,6 +216,9 @@ export function openWorkbenchHub(ctx, commands, options = {}) {
               <span class="wb-tool-hint">${esc(tool.hint || '')}</span>
               ${meta}
             </span>
+          </button>
+          <button class="wb-pin" type="button" data-pin="${esc(tool.id)}" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 2.8 2.85 5.9 6.5.9-4.7 4.6 1.1 6.45L12 17.6l-5.75 3.05 1.1-6.45-4.7-4.6 6.5-.9Z"/></svg>
           </button>
         </li>`;
       };
@@ -140,36 +243,45 @@ export function openWorkbenchHub(ctx, commands, options = {}) {
         <button class="wb-chip wb-empty-clear" type="button" data-wb-reset>清空搜索和筛选</button>
       </div>`;
 
-      const syncFilters = () => {
-        for (const button of filters.querySelectorAll('[data-wb-filter]')) {
-          button.setAttribute('aria-pressed', button.dataset.wbFilter === activeGroup ? 'true' : 'false');
-        }
+      const showDate = () => {
+        summary.textContent = new Date().toLocaleDateString(getLocale(), { weekday: 'long', month: 'long', day: 'numeric' });
       };
-
       const render = () => {
         clearButton.hidden = !input.value;
-        syncFilters();
         const query = input.value.trim();
+        const scope = query && activeGroup === 'home' ? 'all' : activeGroup;
+        const today = scope === 'home';
+        home.hidden = !today;
+        results.hidden = today;
+        for (const button of filters.querySelectorAll('[data-wb-filter]')) {
+          button.setAttribute('aria-pressed', String(button.dataset.wbFilter === scope));
+        }
+        modal.querySelector('.wb-body').scrollTop = 0;
+        keys.textContent = today ? '按 / 搜索工具 · Esc 关闭' : 'Enter 打开首个匹配 · ↑↓ 切换工具 · Tab 顺移焦点 · Esc 关闭';
+        if (today) {
+          showDate();
+          results.replaceChildren();
+          return;
+        }
         if (query) {
-          const pool = activeGroup === 'all' ? tools : tools.filter((tool) => tool.group === activeGroup);
+          const pool = scope === 'all' ? tools : tools.filter((tool) => tool.group === scope);
           const matched = filterCommandPalette(pool, query, Math.max(1, pool.length));
           summary.textContent = matched.length ? `找到 ${matched.length} 个工具` : '没有匹配';
           results.innerHTML = matched.length
-            ? section('results', '搜索结果', `匹配「${query}」`, matched, { showGroup: activeGroup === 'all' })
+            ? section('results', '搜索结果', `匹配「${query}」`, matched, { showGroup: scope === 'all' })
             : emptyState();
-          return;
-        }
-        if (activeGroup !== 'all') {
+        } else if (activeGroup !== 'all') {
           const group = filterGroups.find((item) => item.id === activeGroup);
           const items = tools.filter((tool) => tool.group === group.id);
           summary.textContent = `共 ${items.length} 个工具`;
           results.innerHTML = section(group.id, group.title, group.hint, items);
-          return;
+        } else {
+          const recent = readRecentTools().map((id) => byId.get(id)).filter(Boolean).slice(0, RECENT_LIMIT);
+          summary.textContent = `共 ${tools.length} 个工具 · ${filterGroups.length} 个分类`;
+          results.innerHTML = section('recent', '最近使用', '本机记录，最多 4 个', recent, { recent: true }) +
+            filterGroups.map((group) => section(group.id, group.title, group.hint, tools.filter((tool) => tool.group === group.id))).join('');
         }
-        const recent = readRecentTools().map((id) => byId.get(id)).filter(Boolean).slice(0, RECENT_LIMIT);
-        summary.textContent = `共 ${tools.length} 个工具 · ${filterGroups.length} 个分类`;
-        results.innerHTML = section('recent', '最近使用', '本机记录，最多 4 个', recent, { recent: true }) +
-          filterGroups.map((group) => section(group.id, group.title, group.hint, tools.filter((tool) => tool.group === group.id))).join('');
+        syncPins();
       };
 
       const openTool = (id) => {
@@ -179,6 +291,16 @@ export function openWorkbenchHub(ctx, commands, options = {}) {
         Promise.resolve()
           .then(() => tool.run())
           .catch((err) => ctx.showToast?.({ tone: 'error', title: '打开工具失败', text: err?.message || '未知错误' }));
+      };
+
+      const dashboard = mountWorkbenchHome(home, ctx, options, close, openTool, controller.signal);
+      dashboard.showDate = showDate;
+      canLeave = dashboard.canLeave;
+      const syncPins = mountPreferences(modal, ctx, byId, controller.signal, dashboard);
+      home.querySelector('[data-browse]').onclick = () => {
+        activeGroup = 'all';
+        render();
+        input.focus();
       };
 
       input.addEventListener('input', render);
@@ -212,7 +334,8 @@ export function openWorkbenchHub(ctx, commands, options = {}) {
         const button = event.target.closest('[data-wb-filter]');
         if (!button) return;
         const next = button.dataset.wbFilter;
-        if (!next || next === activeGroup) return;
+        if (!next || (next === activeGroup && !input.value)) return;
+        if (next === 'home') input.value = '';
         activeGroup = next;
         render();
       });

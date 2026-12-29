@@ -1046,8 +1046,7 @@
     pointer-events: none;
   }
 
-  #empty-state .empty-preview-head,
-  #empty-state .empty-preview-foot {
+  #empty-state .empty-preview-head {
     position: relative;
     z-index: 1;
     display: flex;
@@ -1067,27 +1066,6 @@
     letter-spacing: 0.01em;
   }
 
-  #empty-state .empty-preview-live {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 2px 8px;
-    border: 1px solid color-mix(in srgb, var(--success) 26%, var(--border));
-    border-radius: var(--radius-pill);
-    background: var(--success-soft);
-    color: var(--success);
-    font-size: 10px;
-    font-weight: 600;
-  }
-
-  #empty-state .empty-preview-live i {
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: currentColor;
-    box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 18%, transparent);
-  }
-
   #empty-state .empty-preview-grid {
     position: relative;
     z-index: 1;
@@ -1097,6 +1075,11 @@
 
   #empty-state .empty-preview-card {
     display: flex;
+    width: 100%;
+    min-width: 0;
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
     align-items: center;
     gap: 9px;
     padding: 9px 10px;
@@ -1106,6 +1089,7 @@
     box-shadow: inset 0 1px 0 color-mix(in srgb, var(--panel-rim) 70%, transparent);
   }
 
+  #empty-state button.empty-preview-card:hover { box-shadow: var(--focus-ring); }
   #empty-state .empty-preview-card.is-working { border-color: color-mix(in srgb, var(--accent) 26%, var(--border)); }
   #empty-state .empty-preview-card.is-waiting { border-color: color-mix(in srgb, var(--warning) 28%, var(--border)); }
 
@@ -1175,32 +1159,6 @@
     border-color: color-mix(in srgb, var(--warning) 30%, transparent);
     background: var(--warning-soft);
     color: var(--warning);
-  }
-
-  #empty-state .empty-preview-foot {
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 12px 2px 1px;
-  }
-
-  #empty-state .empty-preview-foot span {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 3px 7px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-pill);
-    background: color-mix(in srgb, var(--surface-2) 62%, transparent);
-    color: var(--text-faint);
-    font-size: 10px;
-    font-weight: 550;
-  }
-
-  #empty-state .empty-preview-foot i {
-    width: 4px;
-    height: 4px;
-    border-radius: 50%;
-    background: var(--accent-bright);
   }
 
   #empty-state .empty-steps {
@@ -1320,9 +1278,6 @@
       grid-template-columns: minmax(0, 1fr);
     }
 
-    #empty-state .empty-preview-foot {
-      display: none;
-    }
   }
 
   @media (prefers-reduced-motion: reduce) {

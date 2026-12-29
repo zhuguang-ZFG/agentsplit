@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { readClientPrefs, writeClientPrefs } from '../client-prefs.js';
+import { workbenchPreferences, changeWorkbenchPreferences, readWorkbenchNote, saveWorkbenchNote } from '../workbench-store.js';
 import {
   getProjectWorkspace,
   saveProjectWorkspace,
@@ -75,6 +76,22 @@ export const routes = [
       const workspaces = await readProjectWorkspaces(workspacesFile, { platform: process.platform });
       return { workspaces: Object.values(workspaces) };
     },
+  },
+  {
+    method: 'GET', path: '/api/workbench',
+    handler: ({ configDir }) => workbenchPreferences(configDir).read(),
+  },
+  {
+    method: 'PUT', path: '/api/workbench',
+    handler: ({ configDir, body }) => changeWorkbenchPreferences(configDir, body),
+  },
+  {
+    method: 'GET', path: '/api/workbench/note',
+    handler: ({ configDir, query }) => readWorkbenchNote(configDir, query.get('path')),
+  },
+  {
+    method: 'PUT', path: '/api/workbench/note',
+    handler: ({ configDir, body }) => saveWorkbenchNote(configDir, body),
   },
   {
     method: 'GET', path: '/api/client-prefs',

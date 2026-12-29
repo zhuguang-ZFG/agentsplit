@@ -8414,7 +8414,12 @@ function openPaneMenu(anchor) {
 }
 
 function openWorkbenchHubModal() {
-  openWorkbenchHub(currentWorkbench(), workbenchActions, { attentionCount: attention.count });
+  openWorkbenchHub(currentWorkbench(), workbenchActions, {
+    getAttentionCount: () => attention.count,
+    recentProjects: state.recentCwds,
+    projectNameOf,
+    pickProject: openProjectPickerFromTopbar,
+  });
 }
 
 function openMoreMenu(anchor) {
@@ -8422,7 +8427,7 @@ function openMoreMenu(anchor) {
   const project = state.projectPath || state.defaultCwd || '';
   els.appMenu.innerHTML = `
     <div class="menu-label">工作台</div>
-    <button class="menu-item" type="button" data-app-action="workbench-hub">Agent 工作台…<span class="menu-badge" ${attention.count ? '' : 'hidden'}>${attention.count ? `待处理 ${attention.count > 99 ? '99+' : attention.count}` : ''}</span></button>
+    <button class="menu-item" type="button" data-app-action="workbench-hub">个人工作台…<span class="menu-badge" ${attention.count ? '' : 'hidden'}>${attention.count ? `待处理 ${attention.count > 99 ? '99+' : attention.count}` : ''}</span></button>
     <div class="menu-sep"></div>
     <div class="menu-label">自动化与协作</div>
     <button class="menu-item" type="button" data-app-action="automation-schedules">定时与事件自动化…</button>
@@ -9944,9 +9949,9 @@ function buildPaletteCommands() {
     },
     {
       id: 'workbench-hub',
-      title: 'Agent 工作台…',
-      hint: '按类别浏览或搜索任务、审阅、会话与 Git 工具',
-      keywords: 'workbench hub 工作台 工具 功能 分类 导航',
+      title: '个人工作台…',
+      hint: '继续工作、添加待办、记录工程便笺或打开常用工具',
+      keywords: 'personal workbench hub dashboard today Agent 工作台 我的 一天 便笺 待办 工具 功能 分类 导航',
       run: () => openWorkbenchHubModal(),
     },
     ...workbenchActions,
@@ -20838,6 +20843,8 @@ function applyInitialState(data) {
   applyUiTheme();
   updateShortcutHints();
   applySnapshot(data.panes || [], { initial: true });
+  // A fresh profile can start in a project that was never selected in the picker.
+  rememberCwd(state.projectPath);
 }
 
 async function connectAndStart() {
@@ -20845,6 +20852,7 @@ async function connectAndStart() {
   try {
     const settingsReady = loadSettings();
     const snippetsReady = loadSnippets();
+    const workbenchReady = apiFetch('/api/workbench', { timeoutMs: 4000 }).catch(() => null);
     const data = await apiFetch('/api/state');
     // localStorage is keyed by the daemon's random port, so a daemon restart
     // (update/reboot) starts on a fresh origin. Recover the last active
@@ -20899,7 +20907,12 @@ async function connectAndStart() {
     refreshProjectSessions({ force: true });
     refreshGithubNotifications();
     initAgentVersions();
-    setTimeout(maybeShowOnboarding, 0);
+    const preferences = await workbenchReady;
+    setTimeout(() => {
+      if (!state.ready || modalState) return;
+      if (preferences?.openOnStart) openWorkbenchHubModal();
+      else maybeShowOnboarding();
+    }, 0);
   } catch (err) {
     if (err.status === 401 || err.code === 'UNAUTHORIZED') {
       showBootError('本地服务要求访问令牌。请粘贴启动日志或地址中的 token。', { auth: true });
@@ -20919,7 +20932,7 @@ function installSidebarQuickActions() {
   };
   const actions = [
     { id: 'palette', label: '命令', title: '打开命令面板', icon: icons.palette, run: () => openCommandPalette() },
-    { id: 'workbench', label: '工作台', title: '打开 Agent 工作台', icon: icons.workbench, run: () => openWorkbenchHubModal() },
+    { id: 'workbench', label: '工作台', title: '打开个人工作台', icon: icons.workbench, run: () => openWorkbenchHubModal() },
     {
       id: 'memory',
       label: '记忆',
@@ -21069,6 +21082,9 @@ function bindGlobalListeners() {
   document.getElementById('sidebar-tools-link')?.addEventListener('click', () => openLaunchModal());
   els.emptyPickBtn?.addEventListener('click', openProjectPickerFromTopbar);
   els.emptyGuideBtn?.addEventListener('click', () => showOnboardingModal({ force: true }));
+  document.getElementById('empty-workbench-btn').addEventListener('click', openWorkbenchHubModal);
+  document.getElementById('empty-tasks-btn').addEventListener('click', () => currentWorkbench().openTasks());
+  document.getElementById('empty-history-btn').addEventListener('click', () => workbenchActions.find((item) => item.id === 'session-history').run());
   els.helpBtn.addEventListener('click', openHelpModal);
   els.commandBtn?.addEventListener('click', openCommandPalette);
   els.paneMenuBtn?.addEventListener('click', (event) => {
