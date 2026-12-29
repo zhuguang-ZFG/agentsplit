@@ -38,6 +38,8 @@ function mountFocus(root, options, dashboard) {
   let ids;
   let busy;
   let taskBusy = false;
+  let boardLocked = false;
+  let pendingComplete = '';
   let ordered = [];
   let byId = new Map();
   let doneToday = 0;
@@ -55,7 +57,7 @@ function mountFocus(root, options, dashboard) {
     for (const task of ordered) {
       if (ids.includes(task.id)) continue;
       if (query && ![task.title, task.projectPath, task.worktreePath].some((value) => value?.toLowerCase().includes(query))) continue;
-      found.push(`<button type="button" class="wb-line wb-choice" data-focus-add="${esc(task.id)}" ${busy || taskBusy ? 'disabled' : ''}>${taskLabel(task)}</button>`);
+      found.push(`<button type="button" class="wb-line wb-choice" data-focus-add="${esc(task.id)}" ${busy || taskBusy || boardLocked ? 'disabled' : ''}>${taskLabel(task)}</button>`);
       if (found.length === 6) break;
     }
     choices.innerHTML = found.join('') || '<p class="wb-quiet">没有匹配的未完成任务</p>';
@@ -88,7 +90,7 @@ function mountFocus(root, options, dashboard) {
       }
     }
     doneLabel.textContent = `${t('今日完成')} ${doneToday}`;
-    const locked = busy || taskBusy;
+    const locked = busy || taskBusy || boardLocked;
     countLabel.textContent = ids.length + ' / 3';
     toggle.disabled = locked || ids.length === 3;
     if (ids.length === 3) picker.hidden = true;
@@ -102,6 +104,15 @@ function mountFocus(root, options, dashboard) {
         <button type="button" class="link-btn" data-focus-remove="${esc(id)}" ${locked ? 'disabled' : ''}>移除</button>
       </div>`;
     }).join('') || `<p class="wb-quiet">${t('从所有工程选出今天最重要的三件事。')}</p>`;
+    if (pendingComplete) {
+      const target = Array.from(list.querySelectorAll('[data-complete]')).find((button) => button.dataset.complete === pendingComplete);
+      if (target && !target.disabled) {
+        target.focus({ preventScroll: true });
+        pendingComplete = '';
+      } else if (!target) {
+        pendingComplete = '';
+      }
+    }
     renderChoices();
   }
   toggle.onclick = () => {
@@ -119,6 +130,7 @@ function mountFocus(root, options, dashboard) {
     if (!button || button.disabled) return;
     const { complete, focusAdd, focusRemove } = button.dataset;
     if (complete) {
+      pendingComplete = complete;
       void dashboard.onComplete?.(complete);
       return;
     }
@@ -133,6 +145,11 @@ function mountFocus(root, options, dashboard) {
   dashboard.setTaskBusy = (value) => {
     if (taskBusy === value) return;
     taskBusy = value;
+    render();
+  };
+  dashboard.setBoardLocked = (value) => {
+    if (boardLocked === value) return;
+    boardLocked = value;
     render();
   };
   return updateBoard;
@@ -152,6 +169,9 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
   let filter = 'open';
   let saving = false;
   let mutating = false;
+  let loading = false;
+  let loadSeq = 0;
+  let pendingComplete = '';
 
   function render() {
     const counts = { open: 0, todo: 0, in_progress: 0, blocked: 0, done: 0 };
@@ -168,7 +188,7 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
     }
     list.innerHTML = shown.map((task) => `
       <div class="wb-task-row">
-        ${taskCheck(task, mutating)}
+        ${taskCheck(task, mutating || loading || revision === undefined)}
         <button class="wb-line wb-task" type="button" data-task="${esc(task.id)}" data-state="${esc(task.status)}">
           <span class="wb-state">${esc(STATUS_LABEL[task.status])}</span>
           <strong data-no-i18n title="${esc(task.title)}">${esc(task.title)}</strong>
@@ -177,6 +197,16 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
       </div>`).join('') || `<p class="wb-quiet">${tasks.length ? '此状态下没有任务' : '还没有工程任务，写下第一件要做的事。'}</p>`;
     if (counts[filter] > shown.length) list.insertAdjacentHTML('beforeend',
       '<button class="link-btn" type="button" data-home-tool="tasks">更多任务请查看任务看板</button>');
+    if (pendingComplete) {
+      const target = Array.from(list.querySelectorAll('[data-complete]')).find((button) => button.dataset.complete === pendingComplete);
+      if (target && !target.disabled) {
+        target.focus({ preventScroll: true });
+        pendingComplete = '';
+      } else if (!target) {
+        pendingComplete = '';
+        if (!signal.aborted) filters.querySelector(`[data-status="${filter}"]`)?.focus({ preventScroll: true });
+      }
+    }
   }
 
   function accept(board) {
@@ -190,36 +220,48 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
   }
 
   function syncForm() {
-    add.disabled = saving || mutating || refresh.disabled || revision === undefined || !title.value.trim();
+    add.disabled = saving || mutating || loading || refresh.disabled || revision === undefined || !title.value.trim();
     title.readOnly = saving || mutating;
   }
 
   async function load(messageText = '') {
+    const seq = ++loadSeq;
+    loading = true;
     refresh.disabled = true;
     syncForm();
+    render();
+    dashboard.setBoardLocked?.(true);
     message.textContent = '加载中…';
     try {
       const board = await ctx.apiFetch('/api/tasks', { signal, timeoutMs: 12000 });
-      if (signal.aborted) return;
+      if (signal.aborted || seq !== loadSeq) return;
       accept(board);
+      dashboard.setBoardLocked?.(false);
       message.textContent = messageText;
     } catch (error) {
+      if (signal.aborted || seq !== loadSeq) return;
       revision = undefined;
       message.textContent = error.message;
     } finally {
-      refresh.disabled = false;
-      syncForm();
+      if (seq === loadSeq) {
+        loading = false;
+        refresh.disabled = false;
+        syncForm();
+        render();
+      }
     }
   }
 
-  async function toggleTask(taskId) {
-    if (saving || mutating) return;
+  async function toggleTask(taskId, fromProjectList = false) {
+    if (saving || mutating || loading || revision === undefined) return;
     const old = allTasks.find((task) => task.id === taskId);
     if (!old) return;
     const nextStatus = old.status === 'done' ? 'todo' : 'done';
+    if (fromProjectList) pendingComplete = taskId;
     mutating = true;
     refresh.disabled = true;
     syncForm();
+    render();
     dashboard.setTaskBusy?.(true);
     message.textContent = t('正在保存…');
     try {
@@ -230,6 +272,15 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
       accept(next);
       message.textContent = t(nextStatus === 'done' ? '已完成任务' : '已重新打开任务');
       if (nextStatus === 'done') ctx.showToast?.({ tone: 'success', title: t('已完成任务'), timeout: 2600 });
+      if (Array.isArray(next.readyTasks) && next.readyTasks.length) {
+        ctx.showToast?.({
+          tone: 'info',
+          title: t('前置依赖已完成'),
+          text: next.readyTasks.slice(0, 3).map((item) => item.title).join('、'),
+          actionLabel: t('查看任务'),
+          onAction: () => ctx.openTasks({ detailId: next.readyTasks[0].id }),
+        });
+      }
     } catch (error) {
       if (signal.aborted) return;
       if (error.code === 'TASK_REVISION') await load(t('看板已更新，请核对任务状态后重试。'));
@@ -239,6 +290,7 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
       refresh.disabled = false;
       syncForm();
       dashboard.setTaskBusy?.(false);
+      render();
     }
   }
 
@@ -288,7 +340,7 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
     const check = event.target.closest('[data-complete]');
     if (!check || check.disabled) return;
     event.preventDefault();
-    void dashboard.onComplete?.(check.dataset.complete);
+    void dashboard.onComplete?.(check.dataset.complete, true);
   });
   void load();
   return { saving: () => saving || mutating, dirty: () => Boolean(title.value.trim()), toggleTask };
@@ -301,8 +353,9 @@ function mountNote(root, ctx, signal) {
   const save = root.querySelector('[data-note-save]');
   const path = ctx.projectPath;
   let previous = '';
+  let baseline = '';
   let saving = false;
-  const dirty = () => previous !== note.value;
+  const dirty = () => baseline !== note.value;
   const sync = () => { save.disabled = note.disabled || saving || !dirty(); };
   async function load() {
     if (dirty() && !window.confirm(t('重新载入会替换未保存的便笺，继续吗？'))) return;
@@ -313,16 +366,16 @@ function mountNote(root, ctx, signal) {
       const data = await ctx.apiFetch('/api/workbench/note?path=' + encodeURIComponent(path), { signal, timeoutMs: 12000 });
       if (signal.aborted) return;
       note.value = data.text;
-      previous = note.value;
+      baseline = note.value;
+      previous = data.text;
       status.textContent = '仅保存在本机';
     } catch (error) {
       status.textContent = error.message;
-      if (!dirty()) return;
     } finally {
       reload.disabled = false;
+      note.disabled = false;
+      sync();
     }
-    note.disabled = false;
-    sync();
   }
   reload.onclick = load;
   note.oninput = () => {
@@ -337,12 +390,14 @@ function mountNote(root, ctx, signal) {
     }
   };
   save.onclick = async () => {
+    const submitted = note.value;
     saving = reload.disabled = true;
     sync();
     status.textContent = '正在保存…';
     try {
-      const data = await ctx.apiFetch('/api/workbench/note', { method: 'PUT', body: { path, previous, text: note.value } });
+      const data = await ctx.apiFetch('/api/workbench/note', { method: 'PUT', body: { path, previous, text: submitted } });
       previous = data.text;
+      baseline = submitted;
       status.textContent = dirty() ? '尚未保存' : '已保存到本机';
     } catch (error) {
       status.textContent = error.message;
@@ -373,13 +428,22 @@ function mountPlaces(root, ctx, options, close, signal, dashboard) {
   };
   let last = '';
   let day = new Date().toDateString();
+  let rolloverPending = false;
   function refresh() {
     if (root.hidden || document.hidden) return;
     const today = new Date().toDateString();
-    if (today !== day) {
-      day = today;
-      dashboard.onRefresh();
-      dashboard.showDate();
+    if (today !== day && !rolloverPending) {
+      rolloverPending = true;
+      const targetDay = today;
+      Promise.resolve().then(() => dashboard.onRefresh?.()).then((ok) => {
+        rolloverPending = false;
+        if (ok) {
+          day = targetDay;
+          dashboard.showDate?.();
+        }
+      }, () => {
+        rolloverPending = false;
+      });
     }
     const pending = options.getAttentionCount();
     if (count.textContent !== String(pending)) {

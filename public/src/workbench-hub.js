@@ -111,16 +111,18 @@ function mountPreferences(modal, ctx, byId, signal, home) {
   renderShortcuts();
   let epoch = 0;
   async function reload() {
-    if (writing) return;
+    if (writing) return false;
     const ticket = ++epoch;
     try {
       const data = await ctx.apiFetch('/api/workbench', { signal, timeoutMs: 12000 });
-      if (signal.aborted || epoch !== ticket) return;
+      if (signal.aborted || epoch !== ticket) return false;
       prefs = data;
       renderShortcuts();
       syncButtons();
+      return true;
     } catch (error) {
       if (!signal.aborted) ctx.showToast({ tone: 'warning', title: t('工作台偏好读取失败'), text: error.message });
+      return false;
     }
   }
   home.onRefresh = reload;

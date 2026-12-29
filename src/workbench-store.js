@@ -6,6 +6,10 @@ function invalid(message) {
   throw Object.assign(new Error(message), { status: 400, code: 'INVALID_ARGUMENTS' });
 }
 
+function validTaskId(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 100 && !/[\s\x00-\x1f\x7f-\x9f]/.test(value);
+}
+
 // Preferences survive daemon port changes. Never load project notes at startup.
 export function workbenchPreferences(configDir) {
   return createJsonStore({
@@ -16,7 +20,7 @@ export function workbenchPreferences(configDir) {
           !value.pins.every((id) => typeof id === 'string')) throw new Error('工作台偏好格式无效');
       const day = new Date().toDateString();
       if (value.day !== day) return { ...value, day, focus: [] };
-      if (!Array.isArray(value.focus) || !value.focus.every((id) => typeof id === 'string')) throw new Error('今日重点格式无效');
+      if (!Array.isArray(value.focus) || !value.focus.every(validTaskId)) throw new Error('今日重点格式无效');
       return value;
     },
   });
@@ -31,7 +35,7 @@ export function changeWorkbenchPreferences(configDir, change) {
     if (typeof change?.focused === 'boolean') {
       const { day, taskId, focused } = change;
       if (day !== prefs.day) throw Object.assign(new Error('日期已变化，请刷新工作台'), { status: 409, code: 'DAY_CHANGED' });
-      if (typeof taskId !== 'string' || !taskId || taskId.length > 100) invalid('请选择有效任务');
+      if (!validTaskId(taskId)) invalid('请选择有效任务');
       if (!focused) prefs.focus = prefs.focus.filter((id) => id !== taskId);
       else if (!prefs.focus.includes(taskId)) {
         if (prefs.focus.length >= 3) invalid('今日重点最多 3 项，请先移除一项');

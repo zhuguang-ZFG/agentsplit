@@ -685,7 +685,10 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
           task.finishedAt = task.status === 'done' ? now : '';
           if (old) task = withActivity(task, `状态：${old.status} → ${task.status}`, now);
         }
-        if (task.dispatch && (task.status === 'todo' || allocation || body.detachWorktree === true ||
+        // Reopening a completed task keeps its last dispatch receipt; only
+        // returning active work to todo clears the active dispatch binding.
+        if (task.dispatch && ((task.status === 'todo' && old?.status !== 'done') || allocation ||
+            body.detachWorktree === true ||
             ['paneId', 'paneCreatedAt', 'agentId', 'sessionId', 'projectPath', 'branch'].some((key) => task[key] !== old[key]))) {
           delete task.dispatch;
         }

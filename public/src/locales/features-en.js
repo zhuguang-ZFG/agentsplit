@@ -489,6 +489,8 @@ const featureTranslations = {
   '标记为未完成': 'Mark as not done',
   '已完成任务': 'Task completed',
   '已重新打开任务': 'Task reopened',
+  '前置依赖已完成': 'Prerequisites completed',
+  '查看任务': 'View task',
   '看板已更新，请核对任务状态后重试。': 'The board changed. Check the task status and try again.',
   'Alt+A 记待办 · Alt+N 写便笺 · / 搜索工具 · Esc 关闭': 'Alt+A for new task · Alt+N for note · / to search tools · Esc to close',
   '全部工具': 'All tools',
