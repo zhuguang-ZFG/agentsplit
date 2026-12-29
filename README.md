@@ -161,7 +161,7 @@ npm run release -- --build --publish            # 本地直接创建正式 Relea
 - **内置 Magpie 网关**：捆绑 [yetone/magpie](https://github.com/yetone/magpie) CLI v0.1.6649（win32 / darwin / linux，x64 / arm64，`npm run fetch:magpie` 校验 SHA256）；启动时自动运行 `magpie serve --web=127.0.0.1:0`，在 `127.0.0.1:3425` 提供 OpenAI / Anthropic / Gemini 兼容网关；已有网关时直接复用；托管进程异常退出自动重启（指数退避，连续失败 3 次后停止）；面板支持启停、刷新、模型 / 路由 / 供应商、配额与用量、脱敏日志与内嵌管理界面；启动器可直接切换 Magpie 模型。详见 [内置 Magpie 网关](#内置-magpie-网关)。
 - **插件、Provider 与 Profile**：查看 / 安装 / 卸载 / 启停 / 更新 Magpie 社区插件；自定义 API Provider 新增、编辑、测试（单个 / 全部）与两步确认删除（不回显 Key）；Profile 支持保存、应用、绑定 / 解绑当前工程、重命名与删除，切换工程时自动 `magpie use`；日志脱敏后持久化轮转（1 MB）。
 - **CC Switch 迁移**：检测 `~/.cc-switch`（`AGENTSPLIT_CCS_HOME` 可覆盖）、CCS 本地代理 15721 与配置中的代理占用，可备份数据目录；设置中心「一键导入 Provider 到 Magpie」预览协议 / Host / 模型（不返回 Key），默认跳过「协议 + Base URL + Key」重复项，逐个导入并按类型映射；OAuth / 订阅 / 缺少必要字段的项跳过并提示到 Magpie 管理界面登录；导入结果可「移除本次导入」回滚。
-- **NewAPI 渠道**：命令面板「NewAPI 渠道管理…」、设置中心 Magpie 网关卡「NewAPI 渠道管理」与 Magpie 管理弹窗底部按钮打开独立管理弹窗，读取 `~/.omp/guardian/secrets.json` 的 `newapi_base` / `newapi_token` / `newapi_user`（可用 `NEWAPI_BASE` / `NEWAPI_TOKEN` / `NEWAPI_USER` 或 `AGENTSPLIT_NEWAPI_*` 覆盖；环境变量需同时提供 Base URL 与 Token 才作为完整覆盖，避免不同来源的 Base 与 Token 混用；`AGENTSPLIT_NEWAPI_SECRETS_FILE` 可指定 secrets 文件），列出渠道 ID、状态、分组、模型数、优先级等脱敏字段（不返回 Key），支持搜索 / 状态筛选、单渠道测试与两步确认启用 / 停用；不修改渠道配置或密钥。
+- **NewAPI 渠道**：命令面板「NewAPI 渠道管理…」、设置中心 Magpie 网关卡「NewAPI 渠道管理」与 Magpie 管理弹窗底部按钮打开独立管理弹窗，读取 `~/.omp/guardian/secrets.json` 的 `newapi_base` / `newapi_token` / `newapi_user`（可用 `NEWAPI_BASE` / `NEWAPI_TOKEN` / `NEWAPI_USER` 或 `AGENTSPLIT_NEWAPI_*` 覆盖；环境变量需同时提供 Base URL 与 Token 才作为完整覆盖，避免不同来源的 Base 与 Token 混用；`AGENTSPLIT_NEWAPI_SECRETS_FILE` 可指定 secrets 文件），列出渠道 ID、状态、分组、模型数、优先级、脱敏 Base URL 等字段（不返回 Key），支持搜索 / 状态筛选、单渠道测试与两步确认启用 / 停用、新增 / 编辑（Key 只写不回显，留空保持现有 Key）、两步确认删除，以及「修复模型路由」；新渠道默认停用，需测试通过后再启用。
 
 ### 会话、窗口与自动化
 
@@ -561,7 +561,7 @@ flowchart LR
 | `POST` | `/api/ccs/import` | `{ ids: [...] }`：将所选 CCS Provider 去重后逐个导入 Magpie（`magpie provider add` + Key stdin），返回 `{ ok, batchId, imported, skipped, failed, counts }`；错误信息与结果中的 Key 会脱敏；批次记录写入 `<AGENTSPLIT_HOME>/ccs-imports.json` |
 | `POST` | `/api/ccs/rollback` | `{ batchId }`：移除该次导入批次创建的 Magpie Provider，返回 `removed / skipped / failed` |
 | `GET` | `/api/newapi/channels` | 读取 NewAPI 渠道列表（脱敏，不返回 Key；支持环境变量 / Guardian secrets 配置） |
-| `POST` | `/api/newapi/channel` | `{ action: "test", id, model? }` 测试渠道，或 `{ action: "set-status", id, status: 1 \| 2 }` 启用 / 停用渠道 |
+| `POST` | `/api/newapi/channel` | `{ action: "test", id, model? }` 测试渠道；`{ action: "set-status", id, status: 1 \| 2 }` 启用 / 停用；`{ action: "create", channel }` 新增（默认停用）；`{ action: "update", id, channel }` 编辑；`{ action: "remove", id }` 删除；`{ action: "fix" }` 修复模型路由；不返回 Key |
 | `GET` | `/api/github/notifications?refresh=1&limit=` | 最近未读 GitHub 通知（`gh api notifications`，默认 20 条，30 秒缓存）：`{ available, authenticated, notifications, unreadCount, error?, reason? }` |
 | `POST` | `/api/github/notifications/read` | `{ id? }`：通过 `gh api --method PUT notifications` 全部标为已读（或指定线程 `notifications/threads/<id>`） |
 | `POST` | `/api/github/issue/create` | `{ path, title, body? }`：`gh issue create` 创建 Issue，返回 `url / number` |

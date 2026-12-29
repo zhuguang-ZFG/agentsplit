@@ -45,6 +45,10 @@ import {
   listNewapiChannels,
   testNewapiChannel,
   setNewapiChannelStatus,
+  createNewapiChannel,
+  updateNewapiChannel,
+  deleteNewapiChannel,
+  fixNewapiChannels,
 } from '../newapi.js';
 import { describeOmpAsync, describePi } from '../omp-pi.js';
 import { resolveWorkingDirectory } from '../shell.js';
@@ -406,6 +410,46 @@ export const routes = [
             secretsFile: options?.newapiSecretsFile,
             fetchImpl: options?.newapiFetch,
             timeoutMs: options?.newapiTimeoutMs,
+          });
+        }
+        if (action === 'create') {
+          return await createNewapiChannel({
+            channel: body.channel,
+            env,
+            home: options?.home,
+            secretsFile: options?.newapiSecretsFile,
+            fetchImpl: options?.newapiFetch,
+            timeoutMs: options?.newapiWriteTimeoutMs,
+          });
+        }
+        if (action === 'update') {
+          return await updateNewapiChannel({
+            id: body.id,
+            channel: body.channel,
+            env,
+            home: options?.home,
+            secretsFile: options?.newapiSecretsFile,
+            fetchImpl: options?.newapiFetch,
+            timeoutMs: options?.newapiWriteTimeoutMs,
+          });
+        }
+        if (action === 'remove') {
+          return await deleteNewapiChannel({
+            id: body.id,
+            env,
+            home: options?.home,
+            secretsFile: options?.newapiSecretsFile,
+            fetchImpl: options?.newapiFetch,
+            timeoutMs: options?.newapiWriteTimeoutMs,
+          });
+        }
+        if (action === 'fix') {
+          return await fixNewapiChannels({
+            env,
+            home: options?.home,
+            secretsFile: options?.newapiSecretsFile,
+            fetchImpl: options?.newapiFetch,
+            timeoutMs: options?.newapiFixTimeoutMs,
           });
         }
         throw routeError(400, '不支持的 NewAPI 操作', 'INVALID_NEWAPI_ACTION');

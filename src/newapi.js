@@ -5,6 +5,32 @@ import path from 'node:path';
 const DEFAULT_PAGE_SIZE = 100;
 const MAX_CHANNELS = 2000;
 const MODEL_SAMPLE_SIZE = 5;
+const MAX_MODEL_MAPPING_LENGTH = 4000;
+const CHANNEL_WRITABLE_FIELDS = [
+  'id',
+  'name',
+  'type',
+  'base_url',
+  'key',
+  'models',
+  'model_mapping',
+  'group',
+  'priority',
+  'weight',
+  'auto_ban',
+  'test_model',
+  'tag',
+  'remark',
+  'setting',
+  'settings',
+  'status_code_mapping',
+  'param_override',
+  'header_override',
+  'channel_info',
+  'other',
+  'other_info',
+  'openai_organization',
+];
 
 function fail(status, message, code) {
   return Object.assign(new Error(message), { status, code });
@@ -56,6 +82,129 @@ function hostOf(value) {
   }
 }
 
+function safeDisplayBaseUrl(value) {
+  const raw = cleanString(value);
+  if (!raw || raw.length > 2048) return '';
+  try {
+    const url = new URL(raw);
+    if (!['http:', 'https:'].includes(url.protocol)) return '';
+    if (url.username || url.password || url.search || url.hash) return '';
+    return raw;
+  } catch {
+    return '';
+  }
+}
+
+function validateChannelBaseUrl(value) {
+  const raw = cleanString(value);
+  if (!raw) throw fail(400, '请输入 Base URL', 'INVALID_CHANNEL_BASE_URL');
+  if (raw.length > 2048 || /[\x00-\x1f\x7f]/.test(raw)) throw fail(400, 'Base URL 无效', 'INVALID_CHANNEL_BASE_URL');
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw fail(400, 'Base URL 无效', 'INVALID_CHANNEL_BASE_URL');
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) throw fail(400, 'Base URL 必须使用 http 或 https', 'INVALID_CHANNEL_BASE_URL');
+  if (url.username || url.password) throw fail(400, 'Base URL 不能包含凭据', 'INVALID_CHANNEL_BASE_URL');
+  return raw;
+}
+
+function normalizeChannelEditable(input, { creating = false } = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw fail(400, '渠道参数格式无效', 'INVALID_CHANNEL_INPUT');
+  }
+  const result = {};
+  if (creating || input.name !== undefined) {
+    const name = cleanString(input.name);
+    if (!name) throw fail(400, '请输入渠道名称', 'INVALID_CHANNEL_NAME');
+    if (name.length > 200) throw fail(400, '渠道名称过长', 'INVALID_CHANNEL_NAME');
+    result.name = name;
+  }
+  if (creating || input.type !== undefined) {
+    const type = Number(input.type ?? 1);
+    if (!Number.isSafeInteger(type) || type < 1 || type > 999) {
+      throw fail(400, '渠道类型无效', 'INVALID_CHANNEL_TYPE');
+    }
+    result.type = type;
+  }
+  if (creating || input.baseUrl !== undefined) {
+    result.base_url = validateChannelBaseUrl(input.baseUrl);
+  }
+  if (creating || (input.key !== undefined && cleanString(input.key) !== '')) {
+    const key = cleanString(input.key);
+    if (!key) throw fail(400, '请输入 API Key', 'INVALID_CHANNEL_KEY');
+    if (key.length > 4096) throw fail(400, 'API Key 过长', 'INVALID_CHANNEL_KEY');
+    result.key = key;
+  }
+  if (creating || input.models !== undefined) {
+    const rawModels = Array.isArray(input.models)
+      ? input.models
+      : typeof input.models === 'string' ? input.models.split(/[\n,]+/) : null;
+    if (!rawModels) throw fail(400, '模型格式无效', 'INVALID_CHANNEL_MODELS');
+    const models = [...new Set(rawModels.map((item) => cleanString(item)).filter(Boolean))];
+    if (models.length > 200) throw fail(400, '模型数量不能超过 200 个', 'INVALID_CHANNEL_MODELS');
+    if (models.some((item) => item.length > 200)) throw fail(400, '模型名称过长', 'INVALID_CHANNEL_MODELS');
+    if (creating && !models.length) throw fail(400, '请至少填写一个模型', 'INVALID_CHANNEL_MODELS');
+    result.models = models.join(',');
+  }
+  if (creating || input.group !== undefined) {
+    const group = cleanString(input.group) || 'default';
+    if (group.length > 160) throw fail(400, '分组名称过长', 'INVALID_CHANNEL_GROUP');
+    result.group = group;
+  }
+  if (creating || input.priority !== undefined) {
+    const priority = input.priority === undefined || input.priority === null || input.priority === ''
+      ? 0
+      : Number(input.priority);
+    if (!Number.isSafeInteger(priority) || priority < -100000 || priority > 100000) {
+      throw fail(400, '优先级必须是整数', 'INVALID_CHANNEL_PRIORITY');
+    }
+    result.priority = priority;
+  }
+  if (creating || input.weight !== undefined) {
+    const weight = input.weight === undefined || input.weight === null || input.weight === ''
+      ? 1
+      : Number(input.weight);
+    if (!Number.isSafeInteger(weight) || weight < 0 || weight > 100000) {
+      throw fail(400, '权重必须是非负整数', 'INVALID_CHANNEL_WEIGHT');
+    }
+    result.weight = weight;
+  }
+  if (creating || input.autoBan !== undefined) {
+    const autoBan = input.autoBan === undefined ? true : input.autoBan;
+    if (typeof autoBan !== 'boolean') throw fail(400, '自动封禁参数无效', 'INVALID_CHANNEL_AUTO_BAN');
+    result.auto_ban = autoBan ? 1 : 0;
+  }
+  if (creating || input.testModel !== undefined) {
+    const testModel = cleanString(input.testModel);
+    if (testModel.length > 200) throw fail(400, '测试模型名称过长', 'INVALID_CHANNEL_TEST_MODEL');
+    result.test_model = testModel;
+  }
+  if (creating || input.tag !== undefined) {
+    const tag = cleanString(input.tag);
+    if (tag.length > 120) throw fail(400, '标签过长', 'INVALID_CHANNEL_TAG');
+    result.tag = tag;
+  }
+  if (creating || input.modelMapping !== undefined) {
+    const mapping = cleanString(input.modelMapping);
+    if (mapping.length > MAX_MODEL_MAPPING_LENGTH) throw fail(400, '模型映射过长', 'INVALID_MODEL_MAPPING');
+    if (mapping) {
+      let parsed;
+      try {
+        parsed = JSON.parse(mapping);
+      } catch {
+        throw fail(400, '模型映射必须是 JSON 对象', 'INVALID_MODEL_MAPPING');
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw fail(400, '模型映射必须是 JSON 对象', 'INVALID_MODEL_MAPPING');
+      }
+    }
+    result.model_mapping = mapping;
+  }
+  return result;
+}
+
 function finiteNumber(value) {
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
@@ -66,6 +215,9 @@ function sanitizeChannel(channel) {
   const id = Number(channel.id);
   if (!Number.isSafeInteger(id) || id <= 0) return null;
   const models = parseModels(channel.models);
+  const rawBaseUrl = cleanString(channel.base_url);
+  const safeBaseUrl = safeDisplayBaseUrl(rawBaseUrl);
+  const rawMapping = cleanString(channel.model_mapping);
   const status = Number(channel.status);
   const type = Number(channel.type);
   const priority = finiteNumber(channel.priority);
@@ -81,8 +233,13 @@ function sanitizeChannel(channel) {
     autoBan: channel.auto_ban === true || Number(channel.auto_ban) === 1,
     tag: cleanString(channel.tag).slice(0, 120),
     baseHost: hostOf(channel.base_url).slice(0, 200),
+    baseUrl: safeBaseUrl,
+    baseUrlEditable: !rawBaseUrl || Boolean(safeBaseUrl),
     modelCount: models.length,
     models: models.slice(0, 100),
+    modelsEditable: models.length <= 100,
+    modelMapping: rawMapping.length <= MAX_MODEL_MAPPING_LENGTH ? rawMapping : '',
+    modelMappingEditable: rawMapping.length <= MAX_MODEL_MAPPING_LENGTH,
     sampleModels: models.slice(0, MODEL_SAMPLE_SIZE),
     testModel: (cleanString(channel.test_model) || models[0] || '').slice(0, 200),
     responseTime: finiteNumber(channel.response_time),
@@ -391,4 +548,118 @@ export async function setNewapiChannelStatus({
     status: nextStatus,
     message: redactMessage(payload.message),
   };
+}
+
+export async function createNewapiChannel({
+  channel, env = process.env, home, secretsFile, fetchImpl = globalThis.fetch, timeoutMs = 20000,
+} = {}) {
+  const config = await requireNewapiConfig({ env, home, secretsFile });
+  const fields = normalizeChannelEditable(channel, { creating: true });
+  const payload = { ...fields, status: 2 };
+  const response = await requestNewapiJson({
+    config,
+    pathname: '/api/channel/',
+    method: 'POST',
+    body: { mode: 'single', channel: payload },
+    timeoutMs,
+    fetchImpl,
+  });
+  ensureNewapiSuccess(response, '创建 NewAPI 渠道失败');
+  let id = Number(response.data?.id);
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    try {
+      const listed = await listNewapiChannels({
+        env,
+        home,
+        secretsFile,
+        fetchImpl,
+        timeoutMs: Math.min(Number(timeoutMs) || 15000, 15000),
+        overallTimeoutMs: 15000,
+      });
+      const matches = listed.channels.filter((item) => item.name === fields.name);
+      if (matches.length) id = Math.max(...matches.map((item) => item.id));
+    } catch {
+      id = NaN;
+    }
+  }
+  return {
+    ok: true,
+    id: Number.isSafeInteger(id) && id > 0 ? id : null,
+    name: fields.name,
+    disabled: true,
+    message: redactMessage(response.message || ''),
+  };
+}
+
+export async function updateNewapiChannel({
+  id, channel, env = process.env, home, secretsFile, fetchImpl = globalThis.fetch, timeoutMs = 25000,
+} = {}) {
+  const channelId = parseChannelId(id);
+  const changes = normalizeChannelEditable(channel, { creating: false });
+  if (!Object.keys(changes).length) throw fail(400, '没有需要保存的渠道修改', 'NO_CHANNEL_CHANGES');
+  const config = await requireNewapiConfig({ env, home, secretsFile });
+  const detail = await requestNewapiJson({
+    config,
+    pathname: `/api/channel/${channelId}`,
+    timeoutMs,
+    fetchImpl,
+  });
+  ensureNewapiSuccess(detail, '读取 NewAPI 渠道详情失败');
+  const current = detail.data;
+  if (!current || typeof current !== 'object' || Array.isArray(current) || Number(current.id) !== channelId) {
+    throw fail(404, '未找到 NewAPI 渠道', 'NEWAPI_CHANNEL_NOT_FOUND');
+  }
+  const payload = {};
+  for (const field of CHANNEL_WRITABLE_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(current, field)) payload[field] = current[field];
+  }
+  if (payload.id === undefined) payload.id = channelId;
+  Object.assign(payload, changes);
+  const response = await requestNewapiJson({
+    config,
+    pathname: '/api/channel/',
+    method: 'PUT',
+    body: payload,
+    timeoutMs,
+    fetchImpl,
+  });
+  ensureNewapiSuccess(response, '更新 NewAPI 渠道失败');
+  return {
+    ok: true,
+    id: channelId,
+    name: changes.name || cleanString(current.name),
+    message: redactMessage(response.message || ''),
+  };
+}
+
+export async function deleteNewapiChannel({
+  id, env = process.env, home, secretsFile, fetchImpl = globalThis.fetch, timeoutMs = 15000,
+} = {}) {
+  const channelId = parseChannelId(id);
+  const config = await requireNewapiConfig({ env, home, secretsFile });
+  const response = await requestNewapiJson({
+    config,
+    pathname: `/api/channel/${channelId}`,
+    method: 'DELETE',
+    timeoutMs,
+    fetchImpl,
+  });
+  ensureNewapiSuccess(response, '删除 NewAPI 渠道失败');
+  return { ok: true, id: channelId, message: redactMessage(response.message || '') };
+}
+
+export async function fixNewapiChannels({
+  env = process.env, home, secretsFile, fetchImpl = globalThis.fetch, timeoutMs = 60000,
+} = {}) {
+  const config = await requireNewapiConfig({ env, home, secretsFile });
+  const response = await requestNewapiJson({
+    config,
+    pathname: '/api/channel/fix',
+    method: 'POST',
+    body: {},
+    timeoutMs,
+    fetchImpl,
+  });
+  ensureNewapiSuccess(response, '修复 NewAPI 模型路由失败');
+  return { ok: true, message: redactMessage(response.message || '') };
 }

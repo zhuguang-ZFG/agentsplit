@@ -9987,8 +9987,8 @@ function buildPaletteCommands() {
     {
       id: 'newapi-manage',
       title: 'NewAPI 渠道管理…',
-      hint: '查看、测试、启停 NewAPI 渠道；不显示密钥',
-      keywords: 'newapi channel 渠道 网关 管理 测试 启用 停用',
+      hint: '查看、新增、编辑、删除、测试与启停 NewAPI 渠道；不显示密钥',
+      keywords: 'newapi channel 渠道 网关 管理 新增 编辑 删除 测试 启用 停用 修复 路由',
       run: () => openNewapiManageModal(currentWorkbench()),
     },
     {

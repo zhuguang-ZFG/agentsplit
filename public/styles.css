@@ -1314,6 +1314,11 @@ input, select, textarea {
   align-items: flex-start;
 }
 
+.newapi-channel-list .config-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .magpie-plugin-subhead {
   margin-top: 3px;
   color: var(--text-faint);

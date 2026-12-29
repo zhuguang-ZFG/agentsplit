@@ -1,9 +1,11 @@
 // F-10: automatic zh-CN / en-US top-level UI localization and explicit language switch.
 import featureTranslations from '../locales/features-en.js';
+import newapiTranslations from '../locales/newapi-en.js';
 
 const STORAGE_KEY = 'agentsplit.locale';
 const DICT = {
   ...featureTranslations,
+  ...newapiTranslations,
   '全局工具栏': 'Global toolbar',
   '切换侧栏': 'Toggle sidebar',
   '侧栏分区导航': 'Sidebar section navigation',
