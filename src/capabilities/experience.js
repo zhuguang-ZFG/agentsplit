@@ -60,7 +60,7 @@ export async function recordVerificationExperience({ configDir, env = process.en
   const key = crypto.createHash('sha256').update(JSON.stringify([mode, planned, task])).digest('hex').slice(0, 24);
   const verification = { key, startedAt };
   const policy = env?.AGENTSPLIT_KNOWLEDGE_LEARNING;
-  const auto = policy === 'auto' && commandList.every((cmd) => /^(?:npm|pnpm|yarn) (?:run )?(?:test|lint|check|typecheck|build)$/.test(cmd));
+  const auto = policy === 'auto' && commandList.every((cmd) => /^(?:(?:npm|pnpm|yarn) (?:run )?(?:test|lint|check|typecheck|build)|node scripts\/check\.mjs)$/.test(cmd));
   let text;
   let kind = 'command';
   let confidence = 0.8;
