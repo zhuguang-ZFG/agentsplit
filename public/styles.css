@@ -1304,6 +1304,16 @@ input, select, textarea {
   gap: 6px;
 }
 
+.newapi-channel-list {
+  max-height: 460px;
+  overflow: auto;
+  padding-right: 2px;
+}
+
+.newapi-channel-list .magpie-plugin-row {
+  align-items: flex-start;
+}
+
 .magpie-plugin-subhead {
   margin-top: 3px;
   color: var(--text-faint);

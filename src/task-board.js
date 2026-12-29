@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { addWorktree, listWorktrees } from './worktrees.js';
 import { createJsonStore } from './store/json-store.js';
+import { serializeFileMutation } from './file-store.js';
 import { enrichDispatch } from './capabilities/task-context.js';
 import { workspaceKey } from './project-workspaces.js';
 import { isPathInsideProject } from './sessions.js';
@@ -10,6 +11,7 @@ import { comparisonTarget, isAvailableAgent, matchesTarget } from '../public/src
 import { recommendInWorkspace, workspacesOverlap } from '../public/src/task-recommendation.js';
 import { deliveryLabel, taskPane, taskSignal } from '../public/src/task-execution.js';
 import { budgetExceededMessage, budgetIndeterminateMessage, budgetOverrideAllowed, checkProjectBudget } from './project-budgets.js';
+import { readWorkbenchFocus } from './workbench-focus.js';
 
 const TASK_BOARD_VERSION = 2;
 const MAX_TASKS = 5000;
@@ -90,6 +92,11 @@ async function load(file) {
 
 async function writeBoard(file, data) {
   return taskBoardStore(file).write(data);
+}
+
+export async function readTaskBoardTasks(configDir) {
+  const board = await load(taskFile(configDir));
+  return board.tasks;
 }
 
 function pickText(input, old) {
@@ -603,6 +610,8 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
   const file = taskFile(configDir);
   try {
     await fs.mkdir(configDir, { recursive: true });
+    const workbenchFile = path.join(configDir, 'workbench.json');
+    const withWorkbenchLock = (fn) => serializeFileMutation(workbenchFile, fn);
     const runLocked = (fn) => {
       const previous = locks.get(file) || Promise.resolve();
       const current = previous.catch(() => {}).then(fn);
@@ -682,7 +691,16 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
         task.updatedAt = now;
         if (task.status !== old?.status) {
           if (task.status === 'in_progress' && !task.startedAt) task.startedAt = now;
-          task.finishedAt = task.status === 'done' ? now : '';
+          if (task.status === 'done') {
+            const previousFinishedAt = old?.previousFinishedAt;
+            task.finishedAt = !route[2] && body.restoreFinishedAt === true && typeof previousFinishedAt === 'string' && previousFinishedAt
+              ? previousFinishedAt
+              : now;
+            delete task.previousFinishedAt;
+          } else {
+            if (old?.status === 'done' && old.finishedAt) task.previousFinishedAt = old.finishedAt;
+            task.finishedAt = '';
+          }
           if (old) task = withActivity(task, `状态：${old.status} → ${task.status}`, now);
         }
         // Reopening a completed task keeps its last dispatch receipt; only
@@ -705,9 +723,27 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
       if (old?.reviewSource && old.status !== task?.status) updateFixLink(tasks, before, old, task, now);
       const after = new Map(tasks.map((item) => [item.id, item]));
       assertNoCycle(tasks, after);
+      const assertFocusCapacity = async () => {
+        const reopened = [];
+        for (const [taskId, previous] of before) {
+          const current = after.get(taskId);
+          if (previous.status === 'done' && current && current.status !== 'done') reopened.push(taskId);
+        }
+        if (!reopened.length) return;
+        const focusIds = await readWorkbenchFocus(configDir);
+        if (!reopened.some((taskId) => focusIds.includes(taskId))) return;
+        const unfinished = focusIds.filter((taskId) => {
+          const current = after.get(taskId);
+          return current && current.status !== 'done';
+        }).length;
+        if (unfinished > 3) {
+          throw Object.assign(fail('今日重点已有 3 项未完成任务，请先完成或移除一项后再打开该任务', 409), { code: 'WORKBENCH_FOCUS_LIMIT' });
+        }
+      };
       const readyTasks = updateReadiness(tasks, before, after, now);
       let worktree;
       if (allocation) {
+        await assertFocusCapacity();
         worktree = await allocateWorktree(task, allocation, { env, run });
         if (route[2] && old.worktreePath) return { revision: data.revision, tasks, task: old, worktree, readyTasks: [] };
         if (!task.worktreePath) {
@@ -721,9 +757,14 @@ export async function handleTaskBoard({ pathname, method, url, req, res, configD
       }
       const next = { revision: data.revision + 1, tasks };
       try {
-        await writeBoard(file, { ...next, templates: data.templates });
+        await withWorkbenchLock(async () => {
+          await assertFocusCapacity();
+          await writeBoard(file, { ...next, templates: data.templates });
+        });
       } catch (error) {
-        if (worktree && !old?.worktreePath) throw fail(`工作区已创建在 ${worktree.path}，但任务保存失败：${error.message}`, 500);
+        if (worktree && !old?.worktreePath && error?.code !== 'WORKBENCH_FOCUS_LIMIT') {
+          throw fail(`工作区已创建在 ${worktree.path}，但任务保存失败：${error.message}`, 500);
+        }
         throw error;
       }
       return { ...next, readyTasks, task: task && tasks.find((item) => item.id === task.id), worktree };

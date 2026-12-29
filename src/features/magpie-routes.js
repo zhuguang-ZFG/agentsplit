@@ -41,6 +41,11 @@ import {
   importCcsProviders,
   rollbackCcsImport,
 } from '../ccs.js';
+import {
+  listNewapiChannels,
+  testNewapiChannel,
+  setNewapiChannelStatus,
+} from '../newapi.js';
 import { describeOmpAsync, describePi } from '../omp-pi.js';
 import { resolveWorkingDirectory } from '../shell.js';
 
@@ -356,6 +361,55 @@ export const routes = [
         return { status: 201, data };
       } catch (error) {
         throw helperFailure(error, 400, '备份 CCS 失败');
+      }
+    },
+  },
+  {
+    method: 'GET', path: '/api/newapi/channels',
+    handler: async ({ env, options }) => {
+      try {
+        return await listNewapiChannels({
+          env,
+          home: options?.home,
+          secretsFile: options?.newapiSecretsFile,
+          fetchImpl: options?.newapiFetch,
+          timeoutMs: options?.newapiTimeoutMs,
+        });
+      } catch (error) {
+        throw helperFailure(error, 502, '读取 NewAPI 渠道失败');
+      }
+    },
+  },
+  {
+    method: 'POST', path: '/api/newapi/channel',
+    handler: async ({ body, env, options }) => {
+      try {
+        const action = String(body.action || '').trim();
+        if (action === 'test') {
+          return await testNewapiChannel({
+            id: body.id,
+            model: body.model,
+            env,
+            home: options?.home,
+            secretsFile: options?.newapiSecretsFile,
+            fetchImpl: options?.newapiFetch,
+            timeoutMs: options?.newapiTestTimeoutMs,
+          });
+        }
+        if (action === 'set-status') {
+          return await setNewapiChannelStatus({
+            id: body.id,
+            status: body.status,
+            env,
+            home: options?.home,
+            secretsFile: options?.newapiSecretsFile,
+            fetchImpl: options?.newapiFetch,
+            timeoutMs: options?.newapiTimeoutMs,
+          });
+        }
+        throw routeError(400, '不支持的 NewAPI 操作', 'INVALID_NEWAPI_ACTION');
+      } catch (error) {
+        throw helperFailure(error, 400, '操作 NewAPI 渠道失败');
       }
     },
   },

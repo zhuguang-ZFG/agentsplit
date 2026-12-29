@@ -161,6 +161,7 @@ npm run release -- --build --publish            # 本地直接创建正式 Relea
 - **内置 Magpie 网关**：捆绑 [yetone/magpie](https://github.com/yetone/magpie) CLI v0.1.6649（win32 / darwin / linux，x64 / arm64，`npm run fetch:magpie` 校验 SHA256）；启动时自动运行 `magpie serve --web=127.0.0.1:0`，在 `127.0.0.1:3425` 提供 OpenAI / Anthropic / Gemini 兼容网关；已有网关时直接复用；托管进程异常退出自动重启（指数退避，连续失败 3 次后停止）；面板支持启停、刷新、模型 / 路由 / 供应商、配额与用量、脱敏日志与内嵌管理界面；启动器可直接切换 Magpie 模型。详见 [内置 Magpie 网关](#内置-magpie-网关)。
 - **插件、Provider 与 Profile**：查看 / 安装 / 卸载 / 启停 / 更新 Magpie 社区插件；自定义 API Provider 新增、编辑、测试（单个 / 全部）与两步确认删除（不回显 Key）；Profile 支持保存、应用、绑定 / 解绑当前工程、重命名与删除，切换工程时自动 `magpie use`；日志脱敏后持久化轮转（1 MB）。
 - **CC Switch 迁移**：检测 `~/.cc-switch`（`AGENTSPLIT_CCS_HOME` 可覆盖）、CCS 本地代理 15721 与配置中的代理占用，可备份数据目录；设置中心「一键导入 Provider 到 Magpie」预览协议 / Host / 模型（不返回 Key），默认跳过「协议 + Base URL + Key」重复项，逐个导入并按类型映射；OAuth / 订阅 / 缺少必要字段的项跳过并提示到 Magpie 管理界面登录；导入结果可「移除本次导入」回滚。
+- **NewAPI 渠道**：命令面板「NewAPI 渠道管理…」、设置中心 Magpie 网关卡「NewAPI 渠道管理」与 Magpie 管理弹窗底部按钮打开独立管理弹窗，读取 `~/.omp/guardian/secrets.json` 的 `newapi_base` / `newapi_token` / `newapi_user`（可用 `NEWAPI_BASE` / `NEWAPI_TOKEN` / `NEWAPI_USER` 或 `AGENTSPLIT_NEWAPI_*` 覆盖，`AGENTSPLIT_NEWAPI_SECRETS_FILE` 可指定 secrets 文件），列出渠道 ID、状态、分组、模型数、优先级等脱敏字段（不返回 Key），支持搜索 / 状态筛选、单渠道测试与两步确认启用 / 停用；不修改渠道配置或密钥。
 
 ### 会话、窗口与自动化
 
@@ -180,10 +181,10 @@ npm run release -- --build --publish            # 本地直接创建正式 Relea
 
 点击侧栏「工作台」、空白页「个人工作台」或「更多 → 个人工作台」。默认仍打开终端；勾选「启动时打开工作台」后，下次启动直接进入「我的一天」。
 
-- **今日重点**：跨工程搜索未完成任务，选出今天最重要的 1–3 项；待选任务按进行中、待办、受阻和优先级排序。切换工程或重启后仍可查看；本机日期改变时清空重点列表，不会修改或删除看板任务。标题旁显示所有工程当天已完成的任务数，按任务完成时间和本机日期统计，仅用于回顾。
+- **今日重点**：跨工程搜索未完成任务，最多选 3 项未完成任务；待选任务按进行中、待办、受阻和优先级排序。已完成的任务仍保留并打勾，但不再占用 3 个未完成名额；点击「今日完成」可展开所有工程当天已完成的任务。切换工程或重启后仍可查看；本机日期改变时清空当前重点列表，并保留上次未完成重点供按需加入或忽略，不会修改或删除看板任务。加入、移除或忽略重点后可在提示中撤销。
 - **工程任务**：按状态查看当前工程及关联工作区的任务，点击标题查看详情。输入标题按 Enter 添加到任务看板，不会自动派发。其他窗口已修改看板时，工作台会刷新并保留输入，等你确认再添加。
-- **勾选完成**：在「工程任务」或「今日重点」直接勾选任务，标记为完成或重新打开为待办；更新会写入任务看板并保留任务详情、依赖和派发记录。遇到其他窗口修改看板时先刷新并提示核对，不会覆盖。
-- **键盘快捷操作**：在「我的一天」按 `Alt+A` 聚焦添加待办，按 `Alt+N` 聚焦工程便笺；不在输入框时按 `/` 搜索工具。`Alt` 快捷键在搜索框内也可用，不会输入字符。
+- **勾选完成**：在「工程任务」或「今日重点」直接勾选任务，标记为完成或重新打开为待办；提示中可撤销并恢复原状态（如进行中或受阻），重新打开已完成任务时撤销会保留原完成时间。若任务属于今日重点且已有 3 项未完成任务，需先完成或移除一项后再打开，避免超出每日上限。更新会写入任务看板并保留任务详情、依赖和派发记录。遇到其他窗口修改看板时先刷新并提示核对，不会覆盖。
+- **键盘快捷操作**：在「我的一天」按 `Alt+A` 聚焦添加待办，按 `Alt+N` 聚焦工程便笺，按 `Alt+F` 打开今日重点选择，按 `Alt+Z` 撤销最近一次提示条操作；方向键切换候选任务，Enter 选择；不在输入框时按 `/` 搜索工具。`Alt` 快捷键在搜索框内也可用，不会输入字符。
 - **继续工作**：点击窗格返回终端，点击最近工程切换工作区；没有正在运行的窗格时可从「会话历史与交接」找回上下文。「待处理中心」汇总所有工程的待处理事项。
 - **工程便笺**：每个工程单独保存，点击「保存便笺」或在便笺内按 `Ctrl/Cmd+S`。内容存放在本机服务配置目录，不会自动发送给 Agent。清空后保存可删除；遇到其他窗口修改时，先复制草稿再重新载入。
 - **常用工具**：按 `/` 搜索或切到「全部工具」，点星号固定最多 8 个工具，再点一次取消。未固定时优先展示最近使用的工具。也可按 `Ctrl+Shift+P` 直接搜索下列功能。
@@ -559,6 +560,8 @@ flowchart LR
 | `GET` | `/api/ccs/providers` | 预览 CC Switch SQLite 中的 Provider（id、应用类型、名称、协议、Base URL、模型数量、是否可导入及原因）；不返回 API Key |
 | `POST` | `/api/ccs/import` | `{ ids: [...] }`：将所选 CCS Provider 去重后逐个导入 Magpie（`magpie provider add` + Key stdin），返回 `{ ok, batchId, imported, skipped, failed, counts }`；错误信息与结果中的 Key 会脱敏；批次记录写入 `<AGENTSPLIT_HOME>/ccs-imports.json` |
 | `POST` | `/api/ccs/rollback` | `{ batchId }`：移除该次导入批次创建的 Magpie Provider，返回 `removed / skipped / failed` |
+| `GET` | `/api/newapi/channels` | 读取 NewAPI 渠道列表（脱敏，不返回 Key；支持环境变量 / Guardian secrets 配置） |
+| `POST` | `/api/newapi/channel` | `{ action: "test", id, model? }` 测试渠道，或 `{ action: "set-status", id, status: 1 \| 2 }` 启用 / 停用渠道 |
 | `GET` | `/api/github/notifications?refresh=1&limit=` | 最近未读 GitHub 通知（`gh api notifications`，默认 20 条，30 秒缓存）：`{ available, authenticated, notifications, unreadCount, error?, reason? }` |
 | `POST` | `/api/github/notifications/read` | `{ id? }`：通过 `gh api --method PUT notifications` 全部标为已读（或指定线程 `notifications/threads/<id>`） |
 | `POST` | `/api/github/issue/create` | `{ path, title, body? }`：`gh issue create` 创建 Issue，返回 `url / number` |

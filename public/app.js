@@ -46,6 +46,7 @@ import {
 import { PendingOutputStore } from '/src/pending-output.js';
 import { createAttentionCenter } from '/src/attention.js';
 import { onInboxRuleMessage } from '/src/features/inbox-rules.js';
+import { openNewapiManageModal } from '/src/features/newapi-manage.js';
 import { createRiskMonitor, workbenchCommands, workbenchContext } from '/src/workbench.js';
 import { openWorkbenchHub } from '/src/workbench-hub.js';
 import { openSnippetsModal as openSnippetsModalImpl } from '/src/snippets-modal.js';
@@ -9984,6 +9985,13 @@ function buildPaletteCommands() {
       run: () => openMagpieManageModal(),
     },
     {
+      id: 'newapi-manage',
+      title: 'NewAPI 渠道管理…',
+      hint: '查看、测试、启停 NewAPI 渠道；不显示密钥',
+      keywords: 'newapi channel 渠道 网关 管理 测试 启用 停用',
+      run: () => openNewapiManageModal(currentWorkbench()),
+    },
+    {
       id: 'magpie-window',
       title: '窗口与缩放 / Magpie 网关',
       hint: '缩放、全屏、置顶、多显示器、插件与网关状态',
@@ -17354,6 +17362,7 @@ function openMagpieManageModal() {
       </section>
     </div>
     <div class="modal-foot">
+      <button class="btn btn-mini" type="button" id="mp-newapi-btn">NewAPI 渠道管理…</button>
       <span class="foot-spacer"></span>
       <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
     </div>`;
@@ -17361,6 +17370,9 @@ function openMagpieManageModal() {
     html,
     onMount(modal) {
       const listEl = modal.querySelector('#mp-list');
+      modal.querySelector('#mp-newapi-btn')?.addEventListener('click', () => {
+        openNewapiManageModal(currentWorkbench());
+      });
       const formEl = modal.querySelector('#mp-form');
       const nameEl = modal.querySelector('#mp-form-name');
       const protocolEl = modal.querySelector('#mp-form-protocol');
@@ -18350,6 +18362,7 @@ function openWindowModal() {
           <button class="btn btn-mini" type="button" id="magpie-stop" hidden>停止网关</button>
           <button class="btn btn-mini" type="button" id="magpie-open" hidden>打开 Magpie 管理界面</button>
           <button class="btn btn-mini" type="button" id="magpie-manage" hidden>Provider / Profile 管理</button>
+          <button class="btn btn-mini" type="button" id="newapi-manage-settings">NewAPI 渠道管理</button>
           <button class="btn btn-mini" type="button" id="magpie-logs">查看日志</button>
         </div>
         <div class="magpie-plugin-toolbar">
@@ -18404,6 +18417,7 @@ function openWindowModal() {
       const magpieStopBtn = modal.querySelector('#magpie-stop');
       const magpieOpenBtn = modal.querySelector('#magpie-open');
       const magpieManageBtn = modal.querySelector('#magpie-manage');
+      const newapiManageSettingsBtn = modal.querySelector('#newapi-manage-settings');
       const magpieRefreshBtn = modal.querySelector('#magpie-refresh');
       const magpieLogsBtn = modal.querySelector('#magpie-logs');
       const magpieQuotaEl = modal.querySelector('#magpie-quota');
@@ -18919,6 +18933,10 @@ function openWindowModal() {
       magpieManageBtn.addEventListener('click', () => {
         closeModal({ restoreFocus: false, silent: true });
         openMagpieManageModal();
+      });
+      newapiManageSettingsBtn.addEventListener('click', () => {
+        closeModal({ restoreFocus: false, silent: true });
+        openNewapiManageModal(currentWorkbench());
       });
       magpieOpenBtn.addEventListener('click', async () => {
         const target = magpieInfo?.webUrl;

@@ -82,26 +82,81 @@ function mountPreferences(modal, ctx, byId, signal, home) {
   }
 
   async function save(change) {
-    if (writing || !prefs) return;
+    if (writing || !prefs) return false;
+    const body = change?.baseRevision === undefined ? { ...change, baseRevision: prefs.revision } : change;
     epoch++;
     writing = true;
     syncButtons();
     try {
-      prefs = await ctx.apiFetch('/api/workbench', { method: 'PUT', body: change, timeoutMs: 12000 });
+      prefs = await ctx.apiFetch('/api/workbench', { method: 'PUT', body, timeoutMs: 12000 });
       if (!signal.aborted) renderShortcuts();
+      return true;
     } catch (error) {
-      ctx.showToast({ tone: 'error', title: t('工作台偏好保存失败'), text: error.message });
-      if (!signal.aborted) {
-        writing = false;
-        void reload();
-      }
+      ctx.showToast({ tone: 'error', title: t('工作台偏好保存失败'), text: t(error?.message || '') });
+      if (!signal.aborted) await reload({ ignoreWriting: true });
+      return false;
     } finally {
       writing = false;
       syncButtons();
     }
   }
-  startup.onchange = () => save({ openOnStart: startup.checked });
-  home.onFocusChange = (taskId, focused) => save({ day: prefs.day, taskId, focused });
+  function showUndo(title, change, focusTarget = 'list') {
+    const toast = ctx.showToast({
+      tone: 'info',
+      title,
+      actionLabel: t('撤销'),
+      onAction: () => {
+        if (signal.aborted) return;
+        home.requestFocus?.(focusTarget);
+        const apply = (attempt = 0) => {
+          if (signal.aborted || !prefs) return;
+          if (writing) {
+            if (attempt < 20) setTimeout(() => apply(attempt + 1), 50);
+            else ctx.showToast?.({ tone: 'warning', title: t('撤销未执行，请重试') });
+            return;
+          }
+          void save(change);
+        };
+        apply();
+      },
+    });
+    if (toast) home.setUndo?.(toast);
+  }
+  startup.onchange = () => { void save({ openOnStart: startup.checked }); };
+  home.onFocusChange = async (taskId, focused) => {
+    if (!prefs) return;
+    const before = prefs;
+    const fromPrevious = (before.previousFocus || []).includes(taskId);
+    const ok = await save({ day: before.day, taskId, focused });
+    if (!ok || signal.aborted) return;
+    const expected = {
+      baseRevision: prefs?.revision,
+      expectedFocus: [...(prefs?.focus || [])],
+      expectedPreviousFocus: [...(prefs?.previousFocus || [])],
+    };
+    if (focused) {
+      showUndo(t('已加入今日重点'), fromPrevious
+        ? { day: before.day, taskId, focused: false, returnToPrevious: true, ...expected }
+        : { day: before.day, taskId, focused: false, ...expected }, fromPrevious ? 'previous' : 'list');
+    } else {
+      showUndo(t('已移除今日重点'), { day: before.day, taskId, focused: true, ...expected });
+    }
+  };
+  home.onClearPrevious = async () => {
+    if (!prefs) return;
+    const before = prefs;
+    const previousFocus = (before.previousFocus || []).slice(0, 3);
+    if (!previousFocus.length) return;
+    const ok = await save({ day: before.day, clearPreviousFocus: true });
+    if (!ok || signal.aborted) return;
+    showUndo(t('已忽略上次未完成重点'), {
+      day: before.day,
+      baseRevision: prefs?.revision,
+      restorePreviousFocus: previousFocus,
+      expectedFocus: [...(prefs?.focus || [])],
+      expectedPreviousFocus: [...(prefs?.previousFocus || [])],
+    }, 'previous');
+  };
   modal.querySelector('#wb-results').addEventListener('click', (event) => {
     const button = event.target.closest('[data-pin]');
     if (!button || button.disabled) return;
@@ -110,18 +165,18 @@ function mountPreferences(modal, ctx, byId, signal, home) {
   });
   renderShortcuts();
   let epoch = 0;
-  async function reload() {
-    if (writing) return false;
+  async function reload({ ignoreWriting = false } = {}) {
+    if (writing && !ignoreWriting) return false;
     const ticket = ++epoch;
     try {
       const data = await ctx.apiFetch('/api/workbench', { signal, timeoutMs: 12000 });
       if (signal.aborted || epoch !== ticket) return false;
       prefs = data;
       renderShortcuts();
-      syncButtons();
+      if (!writing) syncButtons();
       return true;
     } catch (error) {
-      if (!signal.aborted) ctx.showToast({ tone: 'warning', title: t('工作台偏好读取失败'), text: error.message });
+      if (!signal.aborted) ctx.showToast({ tone: 'warning', title: t('工作台偏好读取失败'), text: t(error?.message || '') });
       return false;
     }
   }
@@ -172,7 +227,7 @@ export function openWorkbenchHub(ctx, commands, options = {}) {
     </div>
     <div class="modal-foot">
       <label class="wb-start"><input type="checkbox" id="wb-start" disabled /> 启动时打开工作台</label>
-      <span class="window-hint" id="wb-keys">Alt+A 记待办 · Alt+N 写便笺 · / 搜索工具 · Esc 关闭</span>
+      <span class="window-hint" id="wb-keys">Alt+A 记待办 · Alt+N 写便笺 · Alt+F 今日重点 · Alt+Z 撤销 · / 搜索工具 · Esc 关闭</span>
       <span class="foot-spacer"></span>
       <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
     </div>`;
@@ -189,6 +244,23 @@ export function openWorkbenchHub(ctx, commands, options = {}) {
       const summary = modal.querySelector('#wb-summary');
       const filters = modal.querySelector('#wb-filters');
       const results = modal.querySelector('#wb-results');
+      const bodyEl = modal.querySelector('.wb-body');
+      const toolbarEl = modal.querySelector('.wb-toolbar');
+      const updateToolbarOffset = () => {
+        if (!modal.isConnected || !bodyEl || !toolbarEl) return;
+        const sticky = getComputedStyle(toolbarEl).position === 'sticky';
+        const offset = sticky ? Math.ceil(toolbarEl.getBoundingClientRect().height) + 8 : 0;
+        bodyEl.style.scrollPaddingTop = `${offset}px`;
+      };
+      updateToolbarOffset();
+      const toolbarObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(updateToolbarOffset) : null;
+      toolbarObserver?.observe(toolbarEl);
+      const onWindowResize = () => updateToolbarOffset();
+      window.addEventListener('resize', onWindowResize);
+      controller.signal.addEventListener('abort', () => {
+        toolbarObserver?.disconnect();
+        window.removeEventListener('resize', onWindowResize);
+      }, { once: true });
 
       const chip = (id, label, count) => `<button class="wb-chip" type="button" data-wb-filter="${esc(id)}" aria-pressed="${id === activeGroup ? 'true' : 'false'}">
         <span class="wb-chip-label">${esc(label)}</span><span class="wb-chip-count">${count}</span>
@@ -259,7 +331,7 @@ export function openWorkbenchHub(ctx, commands, options = {}) {
           button.setAttribute('aria-pressed', String(button.dataset.wbFilter === scope));
         }
         modal.querySelector('.wb-body').scrollTop = 0;
-        keys.textContent = today ? 'Alt+A 记待办 · Alt+N 写便笺 · / 搜索工具 · Esc 关闭' : 'Enter 打开首个匹配 · ↑↓ 切换工具 · Tab 顺移焦点 · Esc 关闭';
+        keys.textContent = today ? 'Alt+A 记待办 · Alt+N 写便笺 · Alt+F 今日重点 · Alt+Z 撤销 · / 搜索工具 · Esc 关闭' : 'Enter 打开首个匹配 · ↑↓ 切换工具 · Tab 顺移焦点 · Esc 关闭';
         if (today) {
           showDate();
           results.replaceChildren();
@@ -405,10 +477,25 @@ export function openWorkbenchHub(ctx, commands, options = {}) {
         } else if (event.code === 'KeyN') {
           event.preventDefault();
           home.querySelector('[data-note-input]')?.focus();
+        } else if (event.code === 'KeyF') {
+          if (typing) return;
+          event.preventDefault();
+          const toggle = home.querySelector('[data-focus-toggle]');
+          const picker = home.querySelector('[data-focus-picker]');
+          if (picker?.hidden) {
+            if (toggle && !toggle.disabled) toggle.click();
+          } else {
+            picker.querySelector('input')?.focus();
+          }
+        } else if (event.code === 'KeyZ') {
+          if (typing) return;
+          if (!dashboard.runUndo?.()) return;
+          event.preventDefault();
         }
       });
 
       render();
+      updateToolbarOffset();
       input.focus();
     },
   });

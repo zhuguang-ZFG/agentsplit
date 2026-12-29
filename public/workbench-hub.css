@@ -1,5 +1,5 @@
 .modal:has(> .wb-body) { width: min(940px, 100%); height: min(810px, calc(100vh - 44px)); }
-.modal-body.wb-body { flex: 1; padding: 0; font-size: var(--text-body); }
+.modal-body.wb-body { flex: 1; padding: 0; font-size: var(--text-body); scroll-padding-top: 112px; }
 .wb-toolbar {
   position: sticky;
   top: 0;
@@ -261,6 +261,11 @@
 .wb-focus-item { display: flex; align-items: center; gap: 6px; }
 .wb-focus-item .wb-choice { flex: 1; min-width: 0; }
 .wb-focus-item .link-btn { white-space: nowrap; margin-left: auto; }
+.wb-done-list { display: grid; gap: 4px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); max-height: 210px; overflow: auto; }
+.wb-done-list[hidden] { display: none; }
+.wb-focus-previous { display: grid; gap: 4px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.wb-focus-previous-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wb-focus-previous .wb-previous-item { width: 100%; border: 1px dashed color-mix(in srgb, var(--border-strong) 70%, transparent); background: color-mix(in srgb, var(--surface-2) 65%, transparent); }
 .wb-choice span:last-child { max-width: 30%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .wb-choice[data-state='done'] strong { color: var(--text-dim); text-decoration: line-through; }
 .wb-panel [data-choices] { margin-top: 6px; }
@@ -290,6 +295,7 @@
 }
 @media (max-width: 560px), (max-height: 520px) {
   .modal .wb-body .wb-toolbar { position: static; padding: 10px 14px; }
+  .modal-body.wb-body { scroll-padding-top: 0; }
   .wb-summary { display: none; }
   .wb-filters { flex-wrap: nowrap; overflow-x: auto; padding: 3px; }
   .wb-chip { flex-shrink: 0; }

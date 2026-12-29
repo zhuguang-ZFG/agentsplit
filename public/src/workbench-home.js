@@ -18,6 +18,14 @@ function rankFocusTasks(a, b) {
     String(b.updatedAt || '').localeCompare(a.updatedAt || '');
 }
 
+function focusVisible(target) {
+  if (!target || typeof target.focus !== 'function') return;
+  target.focus({ preventScroll: true });
+  if (typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}
+
 function taskCheck(task, locked) {
   const done = task.status === 'done';
   const action = t(done ? '标记为未完成' : '标记为完成');
@@ -33,9 +41,12 @@ function mountFocus(root, options, dashboard) {
   const search = picker.querySelector('input');
   const choices = picker.querySelector('[data-choices]');
   const doneLabel = section.querySelector('[data-focus-done]');
+  const doneList = section.querySelector('[data-focus-done-list]');
   const countLabel = section.querySelector('b');
+  const previous = section.querySelector('[data-focus-previous]');
   let board;
   let ids;
+  let previousIds = [];
   let busy;
   let taskBusy = false;
   let boardLocked = false;
@@ -44,6 +55,16 @@ function mountFocus(root, options, dashboard) {
   let byId = new Map();
   let doneToday = 0;
   let doneDay = '';
+  let doneOpen = false;
+  let todayDone = [];
+  let focusRequest = '';
+  let deferredFocus = null;
+
+  function collectDone(tasks, day) {
+    return tasks
+      .filter((task) => task.status === 'done' && task.finishedAt && new Date(task.finishedAt).toDateString() === day)
+      .sort((a, b) => String(b.finishedAt || '').localeCompare(String(a.finishedAt || '')));
+  }
 
   function taskLabel(task) {
     const path = task.worktreePath || task.projectPath;
@@ -56,7 +77,16 @@ function mountFocus(root, options, dashboard) {
     const found = [];
     for (const task of ordered) {
       if (ids.includes(task.id)) continue;
-      if (query && ![task.title, task.projectPath, task.worktreePath].some((value) => value?.toLowerCase().includes(query))) continue;
+      if (query) {
+        const project = task.worktreePath || task.projectPath;
+        const status = STATUS_LABEL[task.status] || '';
+        const priority = PRIORITY_LABEL[task.priority] || '';
+        const haystack = [
+          task.title, task.projectPath, task.worktreePath, task.status, task.priority,
+          project ? options.projectNameOf(project) : '', status, t(status), priority, t(priority),
+        ];
+        if (!haystack.some((value) => value?.toLowerCase().includes(query))) continue;
+      }
       found.push(`<button type="button" class="wb-line wb-choice" data-focus-add="${esc(task.id)}" ${busy || taskBusy || boardLocked ? 'disabled' : ''}>${taskLabel(task)}</button>`);
       if (found.length === 6) break;
     }
@@ -65,55 +95,135 @@ function mountFocus(root, options, dashboard) {
   function updateBoard(tasks) {
     board = tasks;
     doneDay = new Date().toDateString();
-    doneToday = 0;
+    todayDone = collectDone(tasks, doneDay);
+    doneToday = todayDone.length;
     ordered = [];
     byId = new Map();
     for (const task of tasks) {
       byId.set(task.id, task);
-      if (task.status === 'done') {
-        if (task.finishedAt && new Date(task.finishedAt).toDateString() === doneDay) doneToday++;
-      } else {
-        ordered.push(task);
-      }
+      if (task.status !== 'done') ordered.push(task);
     }
     ordered.sort(rankFocusTasks);
     render();
   }
+  function captureRenderedFocus() {
+    const active = document.activeElement;
+    if (!active || active === document.body) return null;
+    const containers = [[list, 'list'], [doneList, 'done'], [previous, 'previous'], [choices, 'choices']];
+    for (const [container, kind] of containers) {
+      if (!container || !container.contains(active)) continue;
+      for (const attr of ['complete', 'focusRemove', 'focusRestore', 'focusAdd', 'task']) {
+        if (active.dataset && Object.prototype.hasOwnProperty.call(active.dataset, attr)) {
+          return { container, kind, attr, value: active.dataset[attr], state: active.dataset.state || '' };
+        }
+      }
+      if (active.hasAttribute?.('data-focus-clear-previous')) {
+        return { container, kind, attr: 'focusClearPrevious', value: '', state: '' };
+      }
+      return { container, kind, attr: '', value: '', state: '' };
+    }
+    return null;
+  }
+  function findRenderedFocus(descriptor) {
+    if (!descriptor?.container || !descriptor.attr) return null;
+    const candidates = Array.from(descriptor.container.querySelectorAll('button, [tabindex]'));
+    return candidates.find((element) => {
+      if (descriptor.attr === 'focusClearPrevious') return element.hasAttribute('data-focus-clear-previous');
+      if (!element.dataset || element.dataset[descriptor.attr] !== descriptor.value) return false;
+      return !descriptor.state || element.dataset.state === descriptor.state;
+    }) || null;
+  }
   function render() {
     if (!board || !ids) return;
+    const activeBefore = document.activeElement;
+    const capturedFocus = captureRenderedFocus();
+    if (capturedFocus) deferredFocus = capturedFocus;
+    else if (activeBefore && activeBefore !== document.body && activeBefore.isConnected) deferredFocus = null;
+    const focusWasInPicker = picker.contains(document.activeElement);
     const today = new Date().toDateString();
     if (today !== doneDay) {
       doneDay = today;
-      doneToday = 0;
-      for (const task of board) {
-        if (task.status === 'done' && task.finishedAt && new Date(task.finishedAt).toDateString() === today) doneToday++;
-      }
+      todayDone = collectDone(board, today);
+      doneToday = todayDone.length;
     }
-    doneLabel.textContent = `${t('今日完成')} ${doneToday}`;
     const locked = busy || taskBusy || boardLocked;
-    countLabel.textContent = ids.length + ' / 3';
-    toggle.disabled = locked || ids.length === 3;
-    if (ids.length === 3) picker.hidden = true;
-    toggle.setAttribute('aria-expanded', String(!picker.hidden));
-    list.innerHTML = ids.map((id) => {
+    const focusOpen = ids.filter((id) => {
       const task = byId.get(id);
-      return `<div class="wb-focus-item">
+      return task && task.status !== 'done';
+    }).length;
+    const focusRows = ids.map((id) => ({ id, task: byId.get(id) }))
+      .sort((a, b) => Number(a.task?.status === 'done') - Number(b.task?.status === 'done'));
+    doneLabel.textContent = `${t('今日完成')} ${doneToday}`;
+    doneLabel.disabled = doneToday === 0;
+    if (!doneToday) doneOpen = false;
+    doneLabel.setAttribute('aria-expanded', String(doneOpen));
+    doneList.hidden = !doneOpen || !doneToday;
+    doneList.innerHTML = doneList.hidden ? '' : todayDone.map((task) => `<div class="wb-focus-item wb-done-item">
+        ${taskCheck(task, locked)}
+        <button type="button" class="wb-line wb-choice" data-task="${esc(task.id)}" data-state="done">
+          <span class="wb-state">${esc(STATUS_LABEL.done)}</span>${taskLabel(task)}
+        </button>
+      </div>`).join('');
+    countLabel.textContent = focusOpen + ' / 3';
+    toggle.disabled = locked || focusOpen >= 3;
+    if (focusOpen >= 3) picker.hidden = true;
+    toggle.setAttribute('aria-expanded', String(!picker.hidden));
+    list.innerHTML = focusRows.map(({ id, task }) => `<div class="wb-focus-item">
         ${task ? taskCheck(task, locked) : ''}
         ${task ? `<button type="button" class="wb-line wb-choice" data-task="${esc(id)}" data-state="${esc(task.status)}">
           <span class="wb-state">${esc(STATUS_LABEL[task.status])}</span>${taskLabel(task)}</button>` : '<span class="wb-quiet">任务已删除</span>'}
         <button type="button" class="link-btn" data-focus-remove="${esc(id)}" ${locked ? 'disabled' : ''}>移除</button>
-      </div>`;
-    }).join('') || `<p class="wb-quiet">${t('从所有工程选出今天最重要的三件事。')}</p>`;
+      </div>`).join('') || `<p class="wb-quiet">${t('从所有工程选出今天最重要的三件事。')}</p>`;
+    const previousTasks = previousIds
+      .map((id) => byId.get(id))
+      .filter((task) => task && task.status !== 'done' && !ids.includes(task.id));
+    previous.hidden = !previousTasks.length;
+    previous.innerHTML = previous.hidden ? '' : `<div class="wb-focus-previous-head">
+        <span class="wb-quiet">${t('上次未完成重点')}</span>
+        <button type="button" class="link-btn" data-focus-clear-previous ${locked ? 'disabled' : ''}>${t('忽略')}</button>
+      </div>` + (focusOpen >= 3 ? '' : previousTasks.map((task) => `<button type="button" class="wb-line wb-choice wb-previous-item" data-focus-restore="${esc(task.id)}" title="${esc(t('加入今日重点'))}" aria-label="${esc(t('加入今日重点'))} · ${esc(task.title)}" ${locked ? 'disabled' : ''}>${taskLabel(task)}</button>`).join(''));
     if (pendingComplete) {
-      const target = Array.from(list.querySelectorAll('[data-complete]')).find((button) => button.dataset.complete === pendingComplete);
+      const target = Array.from(section.querySelectorAll('[data-complete]')).find((button) => button.dataset.complete === pendingComplete);
       if (target && !target.disabled) {
-        target.focus({ preventScroll: true });
+        focusVisible(target);
         pendingComplete = '';
-      } else if (!target) {
+      } else if (!target && !locked) {
         pendingComplete = '';
+        const fallback = !doneLabel.disabled ? doneLabel : (!toggle.disabled ? toggle : (list.querySelector('[data-task]:not(:disabled)') || previous.querySelector('button:not(:disabled)')));
+        focusVisible(fallback);
       }
     }
     renderChoices();
+    if (focusRequest && !locked) {
+      const request = focusRequest;
+      focusRequest = '';
+      let target = null;
+      if (request === 'picker' && !picker.hidden) target = search;
+      else if (request === 'previous') {
+        target = previous.querySelector('[data-focus-restore]:not(:disabled)');
+      }
+      if (!target) target = list.querySelector('[data-focus-remove]:not(:disabled)') || list.querySelector('[data-task]:not(:disabled)');
+      if (!target && !toggle.disabled) target = toggle;
+      focusVisible(target);
+    } else if (picker.hidden && focusWasInPicker && !locked) {
+      const fallback = list.querySelector('[data-focus-remove]:not(:disabled)') || (!toggle.disabled ? toggle : null);
+      focusVisible(fallback);
+    }
+    if (!locked && deferredFocus) {
+      const active = document.activeElement;
+      const focusPlaced = active && active !== document.body && active.isConnected && section.contains(active);
+      if (!focusPlaced) {
+        const restored = findRenderedFocus(deferredFocus);
+        if (restored && !restored.disabled && restored.getClientRects().length) {
+          focusVisible(restored);
+        } else if (deferredFocus.kind === 'choices' && !picker.hidden) {
+          focusVisible(search);
+        } else {
+          focusVisible(list.querySelector('[data-focus-remove]:not(:disabled)') || list.querySelector('[data-task]:not(:disabled)') || (!toggle.disabled ? toggle : null));
+        }
+      }
+      deferredFocus = null;
+    }
   }
   toggle.onclick = () => {
     picker.hidden = !picker.hidden;
@@ -125,20 +235,76 @@ function mountFocus(root, options, dashboard) {
     }
   };
   search.oninput = renderChoices;
+  search.onkeydown = (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'Enter') {
+      const first = choices.querySelector('[data-focus-add]:not(:disabled)');
+      if (!first) return;
+      event.preventDefault();
+      first.click();
+      return;
+    }
+    if (event.key !== 'ArrowDown') return;
+    const first = choices.querySelector('[data-focus-add]:not(:disabled)');
+    if (!first) return;
+    event.preventDefault();
+    first.focus();
+  };
+  choices.addEventListener('keydown', (event) => {
+    if (event.isComposing || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const buttons = Array.from(choices.querySelectorAll('[data-focus-add]:not(:disabled)'));
+    const index = buttons.indexOf(event.target.closest('[data-focus-add]'));
+    if (index < 0) return;
+    let next = index;
+    if (event.key === 'ArrowDown') next = Math.min(buttons.length - 1, index + 1);
+    else if (event.key === 'ArrowUp') next = index === 0 ? -1 : index - 1;
+    else if (event.key === 'Home') next = 0;
+    else next = buttons.length - 1;
+    event.preventDefault();
+    if (next === -1) search.focus();
+    else buttons[next]?.focus();
+  });
   section.onclick = (event) => {
     const button = event.target.closest('button');
     if (!button || button.disabled) return;
-    const { complete, focusAdd, focusRemove } = button.dataset;
+    const { complete, focusAdd, focusRemove, focusRestore } = button.dataset;
     if (complete) {
       pendingComplete = complete;
       void dashboard.onComplete?.(complete);
       return;
     }
-    if (focusAdd || focusRemove) dashboard.onFocusChange(focusAdd || focusRemove, Boolean(focusAdd));
+    if (button.hasAttribute('data-focus-done')) {
+      if (!doneToday) return;
+      doneOpen = !doneOpen;
+      render();
+      return;
+    }
+    if (button.hasAttribute('data-focus-clear-previous')) {
+      focusRequest = 'previous';
+      void dashboard.onClearPrevious?.();
+      return;
+    }
+    if (focusRestore) {
+      focusRequest = 'previous';
+      dashboard.onFocusChange?.(focusRestore, true);
+      return;
+    }
+    if (focusAdd) {
+      focusRequest = 'picker';
+      dashboard.onFocusChange?.(focusAdd, true);
+    } else if (focusRemove) {
+      focusRequest = 'list';
+      dashboard.onFocusChange?.(focusRemove, false);
+    }
+  };
+  dashboard.requestFocus = (target = 'list') => {
+    focusRequest = target;
   };
   dashboard.setFocus = (prefs, writing) => {
-    if (ids === prefs?.focus && busy === writing) return;
+    const nextPrevious = Array.isArray(prefs?.previousFocus) ? prefs.previousFocus : [];
+    if (ids === prefs?.focus && previousIds === nextPrevious && busy === writing) return;
     ids = prefs?.focus;
+    previousIds = nextPrevious;
     busy = writing;
     render();
   };
@@ -174,6 +340,7 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
   let pendingComplete = '';
 
   function render() {
+    const locked = mutating || loading || revision === undefined;
     const counts = { open: 0, todo: 0, in_progress: 0, blocked: 0, done: 0 };
     const shown = [];
     for (const task of tasks) {
@@ -188,7 +355,7 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
     }
     list.innerHTML = shown.map((task) => `
       <div class="wb-task-row">
-        ${taskCheck(task, mutating || loading || revision === undefined)}
+        ${taskCheck(task, locked)}
         <button class="wb-line wb-task" type="button" data-task="${esc(task.id)}" data-state="${esc(task.status)}">
           <span class="wb-state">${esc(STATUS_LABEL[task.status])}</span>
           <strong data-no-i18n title="${esc(task.title)}">${esc(task.title)}</strong>
@@ -200,11 +367,11 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
     if (pendingComplete) {
       const target = Array.from(list.querySelectorAll('[data-complete]')).find((button) => button.dataset.complete === pendingComplete);
       if (target && !target.disabled) {
-        target.focus({ preventScroll: true });
+        focusVisible(target);
         pendingComplete = '';
-      } else if (!target) {
+      } else if (!target && !locked) {
         pendingComplete = '';
-        if (!signal.aborted) filters.querySelector(`[data-status="${filter}"]`)?.focus({ preventScroll: true });
+        if (!signal.aborted) focusVisible(filters.querySelector(`[data-status="${filter}"]`));
       }
     }
   }
@@ -241,7 +408,7 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
     } catch (error) {
       if (signal.aborted || seq !== loadSeq) return;
       revision = undefined;
-      message.textContent = error.message;
+      message.textContent = t(error?.message || '');
     } finally {
       if (seq === loadSeq) {
         loading = false;
@@ -252,12 +419,29 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
     }
   }
 
-  async function toggleTask(taskId, fromProjectList = false) {
-    if (saving || mutating || loading || revision === undefined) return;
+  function undoTaskStatus(taskId, status, options, attempt = 0) {
+    if (signal.aborted) return;
+    if (saving || mutating || loading || revision === undefined) {
+      if (attempt < 20) setTimeout(() => undoTaskStatus(taskId, status, options, attempt + 1), 50);
+      else ctx.showToast?.({ tone: 'warning', title: t('撤销未执行，请重试') });
+      return;
+    }
+    void changeTaskStatus(taskId, status, { ...options, notify: false });
+  }
+
+  async function changeTaskStatus(taskId, status, { fromProjectList = false, notify = true, expectedStatus, expectedUpdatedAt, restoreFinishedAt = false } = {}) {
+    if (saving || mutating || loading || revision === undefined || signal.aborted) return false;
     const old = allTasks.find((task) => task.id === taskId);
-    if (!old) return;
-    const nextStatus = old.status === 'done' ? 'todo' : 'done';
-    if (fromProjectList) pendingComplete = taskId;
+    if (!old || old.status === status) return false;
+    if (expectedStatus !== undefined && old.status !== expectedStatus) {
+      ctx.showToast?.({ tone: 'info', title: t('任务状态已变化，未撤销') });
+      return false;
+    }
+    if (expectedUpdatedAt && old.updatedAt !== expectedUpdatedAt) {
+      ctx.showToast?.({ tone: 'info', title: t('任务状态已变化，未撤销') });
+      return false;
+    }
+    if (fromProjectList || !notify) pendingComplete = taskId;
     mutating = true;
     refresh.disabled = true;
     syncForm();
@@ -265,26 +449,48 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
     dashboard.setTaskBusy?.(true);
     message.textContent = t('正在保存…');
     try {
+      const body = { revision, status };
+      if (restoreFinishedAt) body.restoreFinishedAt = true;
       const next = await ctx.apiFetch('/api/tasks/' + encodeURIComponent(taskId), {
-        method: 'PATCH', body: { revision, status: nextStatus }, timeoutMs: 12000,
+        method: 'PATCH', body, timeoutMs: 12000,
       });
-      if (signal.aborted) return;
+      if (signal.aborted) return false;
       accept(next);
-      message.textContent = t(nextStatus === 'done' ? '已完成任务' : '已重新打开任务');
-      if (nextStatus === 'done') ctx.showToast?.({ tone: 'success', title: t('已完成任务'), timeout: 2600 });
-      if (Array.isArray(next.readyTasks) && next.readyTasks.length) {
-        ctx.showToast?.({
-          tone: 'info',
-          title: t('前置依赖已完成'),
-          text: next.readyTasks.slice(0, 3).map((item) => item.title).join('、'),
-          actionLabel: t('查看任务'),
-          onAction: () => ctx.openTasks({ detailId: next.readyTasks[0].id }),
+      message.textContent = t(status === 'done' ? '已完成任务' : '已重新打开任务');
+      if (notify) {
+        const stamp = next.tasks?.find((task) => task.id === taskId)?.updatedAt;
+        const restoreFinishedAt = status !== 'done' && old.status === 'done' && Boolean(old.finishedAt);
+        const toast = ctx.showToast?.({
+          tone: status === 'done' ? 'success' : 'info',
+          title: t(status === 'done' ? '已完成任务' : '已重新打开任务'),
+          actionLabel: t('撤销'),
+          onAction: () => undoTaskStatus(taskId, old.status, {
+            expectedStatus: status,
+            expectedUpdatedAt: stamp,
+            restoreFinishedAt,
+          }),
+          timeout: status === 'done' ? 6500 : 5200,
         });
+        if (toast) dashboard.setUndo?.(toast);
+        if (status === 'done' && Array.isArray(next.readyTasks) && next.readyTasks.length) {
+          ctx.showToast?.({
+            tone: 'info',
+            title: t('前置依赖已完成'),
+            text: next.readyTasks.slice(0, 3).map((item) => item.title).join('、'),
+            actionLabel: t('查看任务'),
+            onAction: () => ctx.openTasks({ detailId: next.readyTasks[0].id }),
+          });
+        }
       }
+      return true;
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted) return false;
       if (error.code === 'TASK_REVISION') await load(t('看板已更新，请核对任务状态后重试。'));
-      else message.textContent = error.message;
+      else if (error.code === 'WORKBENCH_FOCUS_LIMIT') {
+        message.textContent = t(error?.message || '');
+        ctx.showToast?.({ tone: 'warning', title: t('无法重新打开任务'), text: t(error?.message || '') });
+      } else message.textContent = t(error?.message || '');
+      return false;
     } finally {
       mutating = false;
       refresh.disabled = false;
@@ -292,6 +498,12 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
       dashboard.setTaskBusy?.(false);
       render();
     }
+  }
+
+  async function toggleTask(taskId, fromProjectList = false) {
+    const old = allTasks.find((task) => task.id === taskId);
+    if (!old) return;
+    await changeTaskStatus(taskId, old.status === 'done' ? 'todo' : 'done', { fromProjectList });
   }
 
   refresh.onclick = () => {
@@ -329,7 +541,7 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
     } catch (error) {
       if (signal.aborted) return;
       if (error.code === 'TASK_REVISION') await load(t('看板已更新，待办未提交。请核对后再添加。'));
-      else message.textContent = error.message;
+      else message.textContent = t(error?.message || '');
     } finally {
       saving = false;
       refresh.disabled = false;
@@ -370,7 +582,7 @@ function mountNote(root, ctx, signal) {
       previous = data.text;
       status.textContent = '仅保存在本机';
     } catch (error) {
-      status.textContent = error.message;
+      status.textContent = t(error?.message || '');
     } finally {
       reload.disabled = false;
       note.disabled = false;
@@ -400,7 +612,7 @@ function mountNote(root, ctx, signal) {
       baseline = submitted;
       status.textContent = dirty() ? '尚未保存' : '已保存到本机';
     } catch (error) {
-      status.textContent = error.message;
+      status.textContent = t(error?.message || '');
     } finally {
       saving = reload.disabled = false;
       sync();
@@ -501,9 +713,11 @@ export function mountWorkbenchHome(root, ctx, options, close, openTool, signal) 
       </div>
       <div class="wb-column">
         <section class="wb-panel">
-          <div class="wb-head"><h3>今日重点</h3><span class="wb-done-today" data-focus-done></span><b class="wb-quiet">0 / 3</b>
+          <div class="wb-head"><h3>今日重点</h3><button type="button" class="link-btn wb-done-today" data-focus-done aria-expanded="false" disabled></button><b class="wb-quiet">0 / 3</b>
             <button type="button" class="link-btn" data-focus-toggle aria-expanded="false" disabled>选择任务</button></div>
           <div data-focus-list></div>
+          <div class="wb-done-list" data-focus-done-list hidden></div>
+          <div class="wb-focus-previous" data-focus-previous hidden></div>
           <div data-focus-picker hidden>
             <input class="text-input" type="search" aria-label="搜索所有工程的未完成任务" placeholder="搜索任务或工程…" />
             <div data-choices></div>
@@ -528,6 +742,20 @@ export function mountWorkbenchHome(root, ctx, options, close, openTool, signal) 
     else if (button?.dataset.task) ctx.openTasks({ detailId: button.dataset.task });
   });
   const dashboard = {};
+  let undoCandidate = null;
+  dashboard.setUndo = (toast) => {
+    if (toast?.isConnected) undoCandidate = toast;
+  };
+  dashboard.runUndo = () => {
+    if (!undoCandidate?.isConnected) {
+      undoCandidate = null;
+      return false;
+    }
+    const toast = undoCandidate;
+    undoCandidate = null;
+    toast.querySelector('.toast-action')?.click();
+    return true;
+  };
   const updateFocus = mountFocus(root, options, dashboard);
   const tasks = mountTasks(root, ctx, signal, dashboard, updateFocus);
   dashboard.onComplete = tasks.toggleTask;
