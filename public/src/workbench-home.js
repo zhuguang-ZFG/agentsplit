@@ -11,6 +11,19 @@ function rankTasks(a, b) {
     String(b.updatedAt || '').localeCompare(a.updatedAt || '');
 }
 
+const focusStatusOrder = ['in_progress', 'todo', 'blocked'];
+function rankFocusTasks(a, b) {
+  return focusStatusOrder.indexOf(a.status) - focusStatusOrder.indexOf(b.status) ||
+    priorityOrder.indexOf(a.priority) - priorityOrder.indexOf(b.priority) ||
+    String(b.updatedAt || '').localeCompare(a.updatedAt || '');
+}
+
+function taskCheck(task, locked) {
+  const done = task.status === 'done';
+  const action = t(done ? '标记为未完成' : '标记为完成');
+  return `<button type="button" class="wb-check" role="checkbox" data-complete="${esc(task.id)}" aria-checked="${done}" aria-label="${esc(action)} · ${esc(task.title)}" title="${esc(action)}" ${locked ? 'disabled' : ''}></button>`;
+}
+
 // Focus is a daily list of task IDs, never a second copy of task state.
 function mountFocus(root, options, dashboard) {
   const section = root.querySelector('[data-focus-list]').closest('section');
@@ -19,9 +32,16 @@ function mountFocus(root, options, dashboard) {
   const picker = section.querySelector('[data-focus-picker]');
   const search = picker.querySelector('input');
   const choices = picker.querySelector('[data-choices]');
+  const doneLabel = section.querySelector('[data-focus-done]');
+  const countLabel = section.querySelector('b');
   let board;
   let ids;
   let busy;
+  let taskBusy = false;
+  let ordered = [];
+  let byId = new Map();
+  let doneToday = 0;
+  let doneDay = '';
 
   function taskLabel(task) {
     const path = task.worktreePath || task.projectPath;
@@ -32,28 +52,56 @@ function mountFocus(root, options, dashboard) {
     if (picker.hidden) return;
     const query = search.value.trim().toLowerCase();
     const found = [];
-    for (const task of board) {
-      if (task.status === 'done' || ids.includes(task.id)) continue;
+    for (const task of ordered) {
+      if (ids.includes(task.id)) continue;
       if (query && ![task.title, task.projectPath, task.worktreePath].some((value) => value?.toLowerCase().includes(query))) continue;
-      found.push(`<button type="button" class="wb-line wb-choice" data-focus-add="${esc(task.id)}" ${busy ? 'disabled' : ''}>${taskLabel(task)}</button>`);
+      found.push(`<button type="button" class="wb-line wb-choice" data-focus-add="${esc(task.id)}" ${busy || taskBusy ? 'disabled' : ''}>${taskLabel(task)}</button>`);
       if (found.length === 6) break;
     }
     choices.innerHTML = found.join('') || '<p class="wb-quiet">没有匹配的未完成任务</p>';
   }
+  function updateBoard(tasks) {
+    board = tasks;
+    doneDay = new Date().toDateString();
+    doneToday = 0;
+    ordered = [];
+    byId = new Map();
+    for (const task of tasks) {
+      byId.set(task.id, task);
+      if (task.status === 'done') {
+        if (task.finishedAt && new Date(task.finishedAt).toDateString() === doneDay) doneToday++;
+      } else {
+        ordered.push(task);
+      }
+    }
+    ordered.sort(rankFocusTasks);
+    render();
+  }
   function render() {
     if (!board || !ids) return;
-    section.querySelector('b').textContent = ids.length + ' / 3';
-    toggle.disabled = busy || ids.length === 3;
+    const today = new Date().toDateString();
+    if (today !== doneDay) {
+      doneDay = today;
+      doneToday = 0;
+      for (const task of board) {
+        if (task.status === 'done' && task.finishedAt && new Date(task.finishedAt).toDateString() === today) doneToday++;
+      }
+    }
+    doneLabel.textContent = `${t('今日完成')} ${doneToday}`;
+    const locked = busy || taskBusy;
+    countLabel.textContent = ids.length + ' / 3';
+    toggle.disabled = locked || ids.length === 3;
     if (ids.length === 3) picker.hidden = true;
     toggle.setAttribute('aria-expanded', String(!picker.hidden));
     list.innerHTML = ids.map((id) => {
-      const task = board.find((item) => item.id === id);
+      const task = byId.get(id);
       return `<div class="wb-focus-item">
+        ${task ? taskCheck(task, locked) : ''}
         ${task ? `<button type="button" class="wb-line wb-choice" data-task="${esc(id)}" data-state="${esc(task.status)}">
           <span class="wb-state">${esc(STATUS_LABEL[task.status])}</span>${taskLabel(task)}</button>` : '<span class="wb-quiet">任务已删除</span>'}
-        <button type="button" class="link-btn" data-focus-remove="${esc(id)}" ${busy ? 'disabled' : ''}>移除</button>
+        <button type="button" class="link-btn" data-focus-remove="${esc(id)}" ${locked ? 'disabled' : ''}>移除</button>
       </div>`;
-    }).join('') || '<p class="wb-quiet">从所有工程选出今天最重要的三件事。</p>';
+    }).join('') || `<p class="wb-quiet">${t('从所有工程选出今天最重要的三件事。')}</p>`;
     renderChoices();
   }
   toggle.onclick = () => {
@@ -69,7 +117,11 @@ function mountFocus(root, options, dashboard) {
   section.onclick = (event) => {
     const button = event.target.closest('button');
     if (!button || button.disabled) return;
-    const { focusAdd, focusRemove } = button.dataset;
+    const { complete, focusAdd, focusRemove } = button.dataset;
+    if (complete) {
+      void dashboard.onComplete?.(complete);
+      return;
+    }
     if (focusAdd || focusRemove) dashboard.onFocusChange(focusAdd || focusRemove, Boolean(focusAdd));
   };
   dashboard.setFocus = (prefs, writing) => {
@@ -78,7 +130,12 @@ function mountFocus(root, options, dashboard) {
     busy = writing;
     render();
   };
-  return (tasks) => { board = tasks; render(); };
+  dashboard.setTaskBusy = (value) => {
+    if (taskBusy === value) return;
+    taskBusy = value;
+    render();
+  };
+  return updateBoard;
 }
 
 function mountTasks(root, ctx, signal, dashboard, updateFocus) {
@@ -90,9 +147,11 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
   const filters = root.querySelector('[data-statuses]');
   const list = root.querySelector('[data-task-list]');
   let revision;
+  let allTasks = [];
   let tasks = [];
   let filter = 'open';
   let saving = false;
+  let mutating = false;
 
   function render() {
     const counts = { open: 0, todo: 0, in_progress: 0, blocked: 0, done: 0 };
@@ -108,30 +167,34 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
       button.querySelector('b').textContent = counts[key];
     }
     list.innerHTML = shown.map((task) => `
-      <button class="wb-line wb-task" type="button" data-task="${esc(task.id)}" data-state="${esc(task.status)}">
-        <span class="wb-state">${esc(STATUS_LABEL[task.status])}</span>
-        <strong data-no-i18n title="${esc(task.title)}">${esc(task.title)}</strong>
-        <span class="wb-priority" data-priority="${esc(task.priority)}">${esc(PRIORITY_LABEL[task.priority])}</span>
-      </button>`).join('') || `<p class="wb-quiet">${tasks.length ? '此状态下没有任务' : '还没有工程任务，写下第一件要做的事。'}</p>`;
+      <div class="wb-task-row">
+        ${taskCheck(task, mutating)}
+        <button class="wb-line wb-task" type="button" data-task="${esc(task.id)}" data-state="${esc(task.status)}">
+          <span class="wb-state">${esc(STATUS_LABEL[task.status])}</span>
+          <strong data-no-i18n title="${esc(task.title)}">${esc(task.title)}</strong>
+          <span class="wb-priority" data-priority="${esc(task.priority)}">${esc(PRIORITY_LABEL[task.priority])}</span>
+        </button>
+      </div>`).join('') || `<p class="wb-quiet">${tasks.length ? '此状态下没有任务' : '还没有工程任务，写下第一件要做的事。'}</p>`;
     if (counts[filter] > shown.length) list.insertAdjacentHTML('beforeend',
       '<button class="link-btn" type="button" data-home-tool="tasks">更多任务请查看任务看板</button>');
   }
 
   function accept(board) {
     revision = board.revision;
-    updateFocus(board.tasks);
-    tasks = board.tasks.filter((task) => ctx.sameProject(task.projectPath) ||
+    allTasks = board.tasks;
+    updateFocus(allTasks);
+    tasks = allTasks.filter((task) => ctx.sameProject(task.projectPath) ||
       (task.worktreePath && ctx.sameProject(task.worktreePath))).sort(rankTasks);
     filters.hidden = false;
     render();
   }
 
   function syncForm() {
-    add.disabled = saving || refresh.disabled || revision === undefined || !title.value.trim();
-    title.readOnly = saving;
+    add.disabled = saving || mutating || refresh.disabled || revision === undefined || !title.value.trim();
+    title.readOnly = saving || mutating;
   }
 
-  async function load(conflict = false) {
+  async function load(messageText = '') {
     refresh.disabled = true;
     syncForm();
     message.textContent = '加载中…';
@@ -139,13 +202,43 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
       const board = await ctx.apiFetch('/api/tasks', { signal, timeoutMs: 12000 });
       if (signal.aborted) return;
       accept(board);
-      message.textContent = conflict ? '看板已更新，待办未提交。请核对后再添加。' : '';
+      message.textContent = messageText;
     } catch (error) {
       revision = undefined;
       message.textContent = error.message;
     } finally {
       refresh.disabled = false;
       syncForm();
+    }
+  }
+
+  async function toggleTask(taskId) {
+    if (saving || mutating) return;
+    const old = allTasks.find((task) => task.id === taskId);
+    if (!old) return;
+    const nextStatus = old.status === 'done' ? 'todo' : 'done';
+    mutating = true;
+    refresh.disabled = true;
+    syncForm();
+    dashboard.setTaskBusy?.(true);
+    message.textContent = t('正在保存…');
+    try {
+      const next = await ctx.apiFetch('/api/tasks/' + encodeURIComponent(taskId), {
+        method: 'PATCH', body: { revision, status: nextStatus }, timeoutMs: 12000,
+      });
+      if (signal.aborted) return;
+      accept(next);
+      message.textContent = t(nextStatus === 'done' ? '已完成任务' : '已重新打开任务');
+      if (nextStatus === 'done') ctx.showToast?.({ tone: 'success', title: t('已完成任务'), timeout: 2600 });
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error.code === 'TASK_REVISION') await load(t('看板已更新，请核对任务状态后重试。'));
+      else message.textContent = error.message;
+    } finally {
+      mutating = false;
+      refresh.disabled = false;
+      syncForm();
+      dashboard.setTaskBusy?.(false);
     }
   }
 
@@ -183,7 +276,7 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
       if (!root.hidden) title.focus();
     } catch (error) {
       if (signal.aborted) return;
-      if (error.code === 'TASK_REVISION') await load(true);
+      if (error.code === 'TASK_REVISION') await load(t('看板已更新，待办未提交。请核对后再添加。'));
       else message.textContent = error.message;
     } finally {
       saving = false;
@@ -191,8 +284,14 @@ function mountTasks(root, ctx, signal, dashboard, updateFocus) {
       syncForm();
     }
   };
+  list.addEventListener('click', (event) => {
+    const check = event.target.closest('[data-complete]');
+    if (!check || check.disabled) return;
+    event.preventDefault();
+    void dashboard.onComplete?.(check.dataset.complete);
+  });
   void load();
-  return { saving: () => saving, dirty: () => Boolean(title.value.trim()) };
+  return { saving: () => saving || mutating, dirty: () => Boolean(title.value.trim()), toggleTask };
 }
 
 function mountNote(root, ctx, signal) {
@@ -322,7 +421,7 @@ export function mountWorkbenchHome(root, ctx, options, close, openTool, signal) 
           <div class="wb-head"><h3>工程任务</h3><button class="link-btn" type="button" data-refresh>刷新</button>
             <button class="link-btn" type="button" data-home-tool="tasks">任务看板</button></div>
           <form class="wb-capture">
-            <input class="text-input" type="text" name="title" maxlength="300" autocomplete="off" aria-label="新待办" placeholder="记下一件要做的事…" required />
+            <input class="text-input" type="text" name="title" maxlength="300" autocomplete="off" aria-label="新待办" placeholder="记下一件要做的事…" data-capture-input required />
             <button class="btn btn-primary" type="submit" disabled>添加待办</button>
           </form>
           <div class="wb-statuses" role="group" aria-label="按任务状态筛选" data-statuses hidden>${['open', 'todo', 'in_progress', 'blocked', 'done'].map((id) =>
@@ -332,13 +431,13 @@ export function mountWorkbenchHome(root, ctx, options, close, openTool, signal) 
         </section>
         <section class="wb-panel">
           <div class="wb-head"><h3>工程便笺</h3><button type="button" class="link-btn" data-note-load>重新载入</button></div>
-          <textarea class="text-input" data-no-i18n rows="4" maxlength="10000" aria-label="${t('工程便笺')}" placeholder="${t('记下思路、链接或下次要继续的地方…')}" disabled></textarea>
+          <textarea class="text-input" data-no-i18n data-note-input rows="4" maxlength="10000" aria-label="${t('工程便笺')}" placeholder="${t('记下思路、链接或下次要继续的地方…')}" disabled></textarea>
           <div class="wb-note-foot"><span role="status" data-note-status></span><button class="btn btn-mini" type="button" data-note-save disabled>保存便笺</button></div>
         </section>
       </div>
       <div class="wb-column">
         <section class="wb-panel">
-          <div class="wb-head"><h3>今日重点</h3><b class="wb-quiet">0 / 3</b>
+          <div class="wb-head"><h3>今日重点</h3><span class="wb-done-today" data-focus-done></span><b class="wb-quiet">0 / 3</b>
             <button type="button" class="link-btn" data-focus-toggle aria-expanded="false" disabled>选择任务</button></div>
           <div data-focus-list></div>
           <div data-focus-picker hidden>
@@ -367,6 +466,7 @@ export function mountWorkbenchHome(root, ctx, options, close, openTool, signal) 
   const dashboard = {};
   const updateFocus = mountFocus(root, options, dashboard);
   const tasks = mountTasks(root, ctx, signal, dashboard, updateFocus);
+  dashboard.onComplete = tasks.toggleTask;
   const note = mountNote(root, ctx, signal);
   mountPlaces(root, ctx, options, close, signal, dashboard);
   dashboard.canLeave = () => {

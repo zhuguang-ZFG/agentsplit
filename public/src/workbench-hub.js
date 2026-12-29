@@ -170,7 +170,7 @@ export function openWorkbenchHub(ctx, commands, options = {}) {
     </div>
     <div class="modal-foot">
       <label class="wb-start"><input type="checkbox" id="wb-start" disabled /> 启动时打开工作台</label>
-      <span class="window-hint" id="wb-keys">按 / 搜索工具 · Esc 关闭</span>
+      <span class="window-hint" id="wb-keys">Alt+A 记待办 · Alt+N 写便笺 · / 搜索工具 · Esc 关闭</span>
       <span class="foot-spacer"></span>
       <button class="btn btn-ghost" type="button" data-modal-close>关闭</button>
     </div>`;
@@ -257,7 +257,7 @@ export function openWorkbenchHub(ctx, commands, options = {}) {
           button.setAttribute('aria-pressed', String(button.dataset.wbFilter === scope));
         }
         modal.querySelector('.wb-body').scrollTop = 0;
-        keys.textContent = today ? '按 / 搜索工具 · Esc 关闭' : 'Enter 打开首个匹配 · ↑↓ 切换工具 · Tab 顺移焦点 · Esc 关闭';
+        keys.textContent = today ? 'Alt+A 记待办 · Alt+N 写便笺 · / 搜索工具 · Esc 关闭' : 'Enter 打开首个匹配 · ↑↓ 切换工具 · Tab 顺移焦点 · Esc 关闭';
         if (today) {
           showDate();
           results.replaceChildren();
@@ -386,11 +386,24 @@ export function openWorkbenchHub(ctx, commands, options = {}) {
       });
 
       modal.addEventListener('keydown', (event) => {
-        if (event.key !== '/' || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.isComposing || event.ctrlKey || event.metaKey) return;
         const target = event.target;
-        if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable) return;
-        event.preventDefault();
-        input.focus();
+        const typing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ||
+          target instanceof HTMLSelectElement || target?.isContentEditable;
+        if (!event.altKey && !typing && event.key === '/') {
+          event.preventDefault();
+          input.focus();
+          return;
+        }
+        if (home.hidden || !event.altKey || event.shiftKey) return;
+        // Alt-modified shortcuts remain safe inside the auto-focused search box.
+        if (event.code === 'KeyA') {
+          event.preventDefault();
+          home.querySelector('[data-capture-input]')?.focus();
+        } else if (event.code === 'KeyN') {
+          event.preventDefault();
+          home.querySelector('[data-note-input]')?.focus();
+        }
       });
 
       render();
