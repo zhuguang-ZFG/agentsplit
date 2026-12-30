@@ -1,0 +1,38 @@
+{
+  "version": 2,
+  "revision": 1,
+  "templates": [],
+  "tasks": [
+    {
+      "id": "task-1",
+      "title": "Example task",
+      "description": "Sanitized fixture task",
+      "projectPath": "D:/example/project",
+      "status": "todo",
+      "priority": "normal",
+      "workspaceReleased": true,
+      "dependencies": [],
+      "acceptance": "npm test",
+      "branch": "",
+      "issue": "",
+      "paneId": "",
+      "paneCreatedAt": "",
+      "sessionId": "",
+      "agentId": "",
+      "model": "",
+      "usage": "",
+      "checkpointId": "",
+      "createdAt": "2026-12-29T08:00:00.000Z",
+      "updatedAt": "2026-12-29T08:00:00.000Z",
+      "startedAt": "",
+      "finishedAt": "",
+      "elapsedMs": 0,
+      "activity": [
+        {
+          "at": "2026-12-29T08:00:00.000Z",
+          "text": "创建任务"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "projectPath": "D:/example/project",
+  "entries": [
+    {
+      "id": "m_fixture001",
+      "kind": "command",
+      "text": "「Example task」验证通过：npm test",
+      "confidence": 0.8,
+      "createdAt": "2026-12-29T08:00:00.000Z",
+      "updatedAt": "2026-12-29T08:00:00.000Z",
+      "expiresAt": 1806278400000,
+      "projectPath": "D:/example/project",
+      "source": {
+        "agentId": "verify"
+      },
+      "verification": {
+        "key": "3f461100e2356e4fe995e7e0",
+        "startedAt": 1798500000000
+      }
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "@agentsplit/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@agentsplit/protocol": "*",
+    "react": "^19.1.10",
+    "react-dom": "^19.1.10"
+  }
+}

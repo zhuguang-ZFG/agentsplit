@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "revision": 1,
+  "workspaces": [
+    {
+      "id": "rw_fixture-0001",
+      "name": "example · build",
+      "remote": {
+        "kind": "ssh",
+        "host": "192.0.2.10",
+        "user": "example",
+        "port": null,
+        "identityFile": "/home/example/.ssh/id_ed25519",
+        "cwd": "/home/example"
+      },
+      "createdAt": 1798500000000,
+      "updatedAt": 1798500000000,
+      "role": "build",
+      "maxConcurrent": 1
+    }
+  ]
+}

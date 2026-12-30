@@ -1,0 +1,43 @@
+[workspace]
+members = ["crates/protocol", "crates/persistence", "crates/terminal", "crates/projects", "crates/server", "crates/desktop"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.35"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/zhuguang-ZFG/agentsplit"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tempfile = "3"
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "limit"] }
+futures-util = "0.3"
+portable-pty = "0.9"
+vt100 = "0.16"
+uuid = { version = "1", features = ["v4"] }
+url = "2"
+clap = { version = "4", features = ["derive", "env"] }
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+ignore = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+cap-std = "3"
+sha2 = "0.10"
+regex = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"
+

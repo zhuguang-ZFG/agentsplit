@@ -1,0 +1,48 @@
+[package]
+name = "agentsplit-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "agentsplit-native"
+path = "src/main.rs"
+
+[[bin]]
+name = "agentsplit-mcp-native"
+path = "src/mcp_main.rs"
+
+[dependencies]
+agentsplit-protocol = { path = "../protocol" }
+agentsplit-persistence = { path = "../persistence" }
+agentsplit-terminal = { path = "../terminal" }
+agentsplit-projects = { path = "../projects" }
+axum.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+url.workspace = true
+clap.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+ignore.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+cap-std.workspace = true
+ regex.workspace = true
+ subtle = "2"
+ring = "0.17"
+rusqlite = { version = "0.32", features = ["bundled"] }
+toml = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
+tower.workspace = true
+tokio-tungstenite = "0.29"
+
+[lints]
+workspace = true

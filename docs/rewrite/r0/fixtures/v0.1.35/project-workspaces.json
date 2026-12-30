@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "workspaces": {
+    "d:\\example\\project": {
+      "path": "D:/example/project",
+      "key": "d:\\example\\project",
+      "panes": [
+        {
+          "id": "p1",
+          "title": "Shell",
+          "cwd": "D:\\example\\project",
+          "adapterId": "shell",
+          "shellProfileId": "default",
+          "initialCommand": null,
+          "remote": null,
+          "resumeSession": null
+        }
+      ],
+      "layout": {
+        "type": "leaf",
+        "paneId": "p1"
+      },
+      "focusedPaneId": "p1",
+      "shellProfileId": "default",
+      "updatedAt": 1798500000000
+    }
+  }
+}

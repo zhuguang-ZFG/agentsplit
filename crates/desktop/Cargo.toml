@@ -1,0 +1,37 @@
+[package]
+name = "agentsplit-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "agentsplit-desktop"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[features]
+default = []
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-clipboard-manager", "dep:tauri-plugin-notification", "dep:tauri-plugin-opener", "dep:image", "dep:base64"]
+
+[dependencies]
+agentsplit-server = { path = "../server" }
+agentsplit-terminal = { path = "../terminal" }
+axum.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+url.workspace = true
+uuid.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+base64 = { version = "0.22", optional = true }
+tauri = { version = "2", features = ["tray-icon"], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-clipboard-manager = { version = "2", optional = true }
+tauri-plugin-notification = { version = "2", optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
+
+[build-dependencies]
+tauri-build = { version = "2", optional = true , features = [] }
+
+[lints]
+workspace = true

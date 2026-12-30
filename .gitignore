@@ -21,3 +21,6 @@ tests/fixtures/.ext.pid
 
 # Local scratch / probe directory
 /tmp/
+
+# Rust build artifacts
+/target/

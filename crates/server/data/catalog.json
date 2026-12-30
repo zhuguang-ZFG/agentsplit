@@ -1,0 +1,931 @@
+{
+  "adapters": [
+    {
+      "id": "claude",
+      "name": "Claude Code",
+      "command": "claude",
+      "launch": "claude",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "mcp",
+      "aliases": [
+        "claude-code"
+      ],
+      "manifest": "claude.toml",
+      "glyph": "✳",
+      "color": "#d97757",
+      "tagline": "Anthropic 终端编程 agent",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "@anthropic-ai/claude-code"
+      ],
+      "titlePatterns": [
+        "\\bclaude\\s+code\\b",
+        "(?:^|\\s)[✳✻✽✶✢·•*⠁-⣿]\\s*claude\\b"
+      ],
+      "outputPatterns": [
+        "Welcome to Claude Code",
+        "Claude Code v\\d",
+        "claude\\.ai/code"
+      ]
+    },
+    {
+      "id": "codex",
+      "name": "Codex",
+      "command": "codex",
+      "launch": "codex",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "mcp",
+      "aliases": [],
+      "manifest": "codex.toml",
+      "glyph": "◆",
+      "color": "#10a37f",
+      "tagline": "OpenAI Codex CLI",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "@openai/codex"
+      ],
+      "titlePatterns": [
+        "\\bcodex\\b"
+      ],
+      "outputPatterns": [
+        "OpenAI Codex",
+        "codex-cli\\s+\\d",
+        "Welcome to Codex"
+      ]
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini CLI",
+      "command": "gemini",
+      "launch": "gemini",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [],
+      "manifest": "gemini.toml",
+      "glyph": "✦",
+      "color": "#4e8cff",
+      "tagline": "Google Gemini 终端 agent",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "@google/gemini-cli"
+      ],
+      "titlePatterns": [
+        "\\bgemini(?:\\s+cli)?\\b"
+      ],
+      "outputPatterns": [
+        "Gemini CLI",
+        "Welcome to Gemini"
+      ]
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "command": "opencode",
+      "launch": "opencode",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "mcp",
+      "aliases": [
+        "open-code"
+      ],
+      "manifest": "opencode.toml",
+      "glyph": "◈",
+      "color": "#9aa7b8",
+      "tagline": "开源终端编码 agent",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "opencode-ai"
+      ],
+      "titlePatterns": [
+        "\\bopencode\\b"
+      ],
+      "outputPatterns": [
+        "opencode\\s+v?\\d",
+        "Welcome to OpenCode"
+      ]
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor Agent",
+      "command": "cursor-agent",
+      "launch": "cursor-agent",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [
+        "cursor"
+      ],
+      "manifest": "cursor.toml",
+      "glyph": "▲",
+      "color": "#a78bfa",
+      "tagline": "Cursor Agent CLI",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "cursor-agent"
+      ],
+      "titlePatterns": [
+        "cursor[\\s-]agent"
+      ],
+      "outputPatterns": [
+        "Cursor Agent",
+        "cursor-agent\\s+v?\\d"
+      ]
+    },
+    {
+      "id": "copilot",
+      "name": "GitHub Copilot CLI",
+      "command": "copilot",
+      "launch": "copilot",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [
+        "github-copilot",
+        "ghcs"
+      ],
+      "manifest": "github-copilot.toml",
+      "glyph": "◉",
+      "color": "#8b5cf6",
+      "tagline": "GitHub Copilot 终端 agent",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "@github/copilot"
+      ],
+      "titlePatterns": [
+        "github\\s+copilot",
+        "copilot\\s+cli"
+      ],
+      "outputPatterns": [
+        "GitHub Copilot CLI",
+        "Welcome to GitHub Copilot"
+      ]
+    },
+    {
+      "id": "amp",
+      "name": "Amp",
+      "command": "amp",
+      "launch": "amp",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [
+        "amp-local"
+      ],
+      "manifest": "amp.toml",
+      "glyph": "⚡",
+      "color": "#f59e0b",
+      "tagline": "Sourcegraph Amp",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "@sourcegraph/amp"
+      ],
+      "titlePatterns": [
+        "\\bamp\\b"
+      ],
+      "outputPatterns": [
+        "Sourcegraph Amp",
+        "Amp CLI"
+      ]
+    },
+    {
+      "id": "cline",
+      "name": "Cline",
+      "command": "cline",
+      "launch": "cline",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [],
+      "manifest": "cline.toml",
+      "glyph": "⌁",
+      "color": "#60a5fa",
+      "tagline": "Cline CLI",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "cline"
+      ],
+      "titlePatterns": [
+        "\\bcline\\b"
+      ],
+      "outputPatterns": [
+        "Cline v\\d",
+        "Welcome to Cline"
+      ]
+    },
+    {
+      "id": "qwen",
+      "name": "Qwen Code",
+      "command": "qwen",
+      "launch": "qwen",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [
+        "qwen-code"
+      ],
+      "manifest": "qwen.toml",
+      "glyph": "Q",
+      "color": "#7c3aed",
+      "tagline": "通义千问 Qwen Code",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "@qwen-code/"
+      ],
+      "titlePatterns": [
+        "\\bqwen(?:\\s+code)?\\b"
+      ],
+      "outputPatterns": [
+        "Qwen Code",
+        "Welcome to Qwen"
+      ]
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi Code",
+      "command": "kimi",
+      "launch": "kimi",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [
+        "kimi-code"
+      ],
+      "manifest": "kimi.toml",
+      "glyph": "K",
+      "color": "#6366f1",
+      "tagline": "Moonshot Kimi Code CLI",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "kimi-cli",
+        "kimi-code"
+      ],
+      "titlePatterns": [
+        "\\bkimi(?:\\s+code)?\\b"
+      ],
+      "outputPatterns": [
+        "Kimi Code",
+        "Kimi CLI"
+      ]
+    },
+    {
+      "id": "embit",
+      "name": "Embit",
+      "command": "embit-agent",
+      "launch": "{executable} chat",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "merge",
+      "aliases": [
+        "embit-agent",
+        "embedded-agent"
+      ],
+      "manifest": "embit.toml",
+      "glyph": "E",
+      "color": "#5eead4",
+      "tagline": "嵌入式开发 Agent（基于 Kimi Code）",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": "EMBIT_AGENT_CMD",
+      "searchPaths": [
+        "~/embedded-agent/embit-agent.cmd"
+      ],
+      "packageHints": [
+        "embedded-agent/runtime/kimi-code",
+        "runtime/embit",
+        "agents/embedded.md",
+        "embit-agent"
+      ],
+      "titlePatterns": [
+        "\\bembit(?:[\\s-]+agent)?\\b"
+      ],
+      "outputPatterns": [
+        "Welcome to Embit",
+        "Embit Embedded Development Agent",
+        "Embit\\s+\\d+\\.\\d+"
+      ]
+    },
+    {
+      "id": "kilo",
+      "name": "Kilo Code",
+      "command": "kilo",
+      "launch": "kilo",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [
+        "kilo-code",
+        "kilocode"
+      ],
+      "manifest": "kilo.toml",
+      "glyph": "K",
+      "color": "#22c55e",
+      "tagline": "Kilo Code CLI",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "@kilocode/"
+      ],
+      "titlePatterns": [
+        "\\bkilo(?:\\s+code)?\\b"
+      ],
+      "outputPatterns": [
+        "Kilo Code",
+        "Welcome to Kilo"
+      ]
+    },
+    {
+      "id": "aider",
+      "name": "Aider",
+      "command": "aider",
+      "launch": "aider",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "program-status",
+      "mcpInjection": "none",
+      "aliases": [
+        "aider-chat"
+      ],
+      "manifest": null,
+      "glyph": "⌘",
+      "color": "#f472b6",
+      "tagline": "AI pair programming in your terminal",
+      "builtin": true,
+      "hasManifest": false,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "aider-chat"
+      ],
+      "titlePatterns": [
+        "\\baider\\b"
+      ],
+      "outputPatterns": [
+        "Aider v\\d",
+        "aider\\.chat",
+        "Welcome to aider"
+      ]
+    },
+    {
+      "id": "goose",
+      "name": "Goose",
+      "command": "goose",
+      "launch": "goose",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "program-status",
+      "mcpInjection": "none",
+      "aliases": [],
+      "manifest": null,
+      "glyph": "G",
+      "color": "#fbbf24",
+      "tagline": "Block Goose CLI",
+      "builtin": true,
+      "hasManifest": false,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "block/goose"
+      ],
+      "titlePatterns": [
+        "\\bgoose\\b"
+      ],
+      "outputPatterns": [
+        "Welcome to Goose",
+        "block/goose"
+      ]
+    },
+    {
+      "id": "crush",
+      "name": "Crush",
+      "command": "crush",
+      "launch": "crush",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "program-status",
+      "mcpInjection": "none",
+      "aliases": [],
+      "manifest": null,
+      "glyph": "C",
+      "color": "#f43f5e",
+      "tagline": "Charmbracelet Crush",
+      "builtin": true,
+      "hasManifest": false,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "charmbracelet/crush",
+        "charmland/crush"
+      ],
+      "titlePatterns": [
+        "\\bcrush\\b"
+      ],
+      "outputPatterns": [
+        "Welcome to Crush",
+        "charmbracelet/crush"
+      ]
+    },
+    {
+      "id": "omp",
+      "name": "Oh My Pi",
+      "command": "omp",
+      "launch": "omp",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "extension",
+      "mcpInjection": "cli-hint",
+      "aliases": [
+        "oh-my-pi"
+      ],
+      "manifest": null,
+      "glyph": "Ω",
+      "color": "#fb7185",
+      "tagline": "Oh My Pi coding agent",
+      "builtin": true,
+      "hasManifest": false,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "@oh-my-pi/"
+      ],
+      "titlePatterns": [
+        "oh\\s+my\\s+pi",
+        "^\\s*omp(?:\\s|$)",
+        "^\\s*π\\s*>"
+      ],
+      "outputPatterns": [
+        "Oh My Pi",
+        "Welcome to Oh My Pi"
+      ]
+    },
+    {
+      "id": "pi",
+      "name": "Pi",
+      "command": "pi",
+      "launch": "pi",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "extension",
+      "mcpInjection": "merge",
+      "aliases": [],
+      "manifest": "pi.toml",
+      "glyph": "π",
+      "color": "#f59e0b",
+      "tagline": "Pi coding agent",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "@earendil-works/pi-coding-agent",
+        "@mariozechner/pi-coding-agent"
+      ],
+      "titlePatterns": [
+        "^\\s*π\\s*-",
+        "^\\s*pi(?:\\s*-|$)",
+        "\\bpi\\s+coding\\b"
+      ],
+      "outputPatterns": [
+        "pi coding agent",
+        "Pi v\\d"
+      ]
+    },
+    {
+      "id": "droid",
+      "name": "Droid",
+      "command": "droid",
+      "launch": "droid",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [],
+      "manifest": "droid.toml",
+      "glyph": "D",
+      "color": "#a3e635",
+      "tagline": "Factory Droid CLI",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "factory-ai/droid"
+      ],
+      "titlePatterns": [
+        "\\bdroid\\b"
+      ],
+      "outputPatterns": [
+        "Factory Droid",
+        "Welcome to Droid"
+      ]
+    },
+    {
+      "id": "devin",
+      "name": "Devin CLI",
+      "command": "devin",
+      "launch": "devin",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [
+        "devin-cli"
+      ],
+      "manifest": "devin.toml",
+      "glyph": "D",
+      "color": "#38bdf8",
+      "tagline": "Devin CLI",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "devin-cli"
+      ],
+      "titlePatterns": [
+        "\\bdevin(?:\\s+cli)?\\b"
+      ],
+      "outputPatterns": [
+        "Devin CLI",
+        "Welcome to Devin"
+      ]
+    },
+    {
+      "id": "grok",
+      "name": "Grok CLI",
+      "command": "grok",
+      "launch": "grok",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [
+        "grok-build"
+      ],
+      "manifest": "grok.toml",
+      "glyph": "G",
+      "color": "#e5e7eb",
+      "tagline": "xAI Grok CLI",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "grok-cli",
+        "grok-build"
+      ],
+      "titlePatterns": [
+        "\\bgrok(?:\\s+build)?\\b"
+      ],
+      "outputPatterns": [
+        "Grok CLI",
+        "Welcome to Grok"
+      ]
+    },
+    {
+      "id": "hermes",
+      "name": "Hermes Agent",
+      "command": "hermes",
+      "launch": "hermes",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [
+        "hermes-agent"
+      ],
+      "manifest": "hermes.toml",
+      "glyph": "H",
+      "color": "#facc15",
+      "tagline": "Hermes Agent",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "hermes-agent"
+      ],
+      "titlePatterns": [
+        "\\bhermes(?:\\s+agent)?\\b"
+      ],
+      "outputPatterns": [
+        "Hermes Agent",
+        "Welcome to Hermes"
+      ]
+    },
+    {
+      "id": "kiro",
+      "name": "Kiro CLI",
+      "command": "kiro-cli",
+      "launch": "kiro-cli",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [
+        "kiro"
+      ],
+      "manifest": "kiro.toml",
+      "glyph": "K",
+      "color": "#c084fc",
+      "tagline": "Kiro CLI",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "kiro-cli"
+      ],
+      "titlePatterns": [
+        "\\bkiro\\b"
+      ],
+      "outputPatterns": [
+        "Kiro CLI",
+        "Welcome to Kiro"
+      ]
+    },
+    {
+      "id": "letta",
+      "name": "Letta Code",
+      "command": "letta",
+      "launch": "letta",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [
+        "letta-code"
+      ],
+      "manifest": "letta.toml",
+      "glyph": "L",
+      "color": "#2dd4bf",
+      "tagline": "Letta Code",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "@letta-ai/letta-code"
+      ],
+      "titlePatterns": [
+        "\\bletta(?:\\s+code)?\\b"
+      ],
+      "outputPatterns": [
+        "Letta Code",
+        "Welcome to Letta"
+      ]
+    },
+    {
+      "id": "maki",
+      "name": "Maki",
+      "command": "maki",
+      "launch": "maki",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [],
+      "manifest": "maki.toml",
+      "glyph": "M",
+      "color": "#fda4af",
+      "tagline": "Maki coding agent",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "maki-cli"
+      ],
+      "titlePatterns": [
+        "\\bmaki\\b"
+      ],
+      "outputPatterns": [
+        "Welcome to Maki",
+        "Maki v\\d"
+      ]
+    },
+    {
+      "id": "muse",
+      "name": "Muse",
+      "command": "muse",
+      "launch": "muse",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [
+        "muse-code",
+        "muse-cli"
+      ],
+      "manifest": "muse.toml",
+      "glyph": "M",
+      "color": "#e879f9",
+      "tagline": "Muse Code CLI",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "muse-code"
+      ],
+      "titlePatterns": [
+        "\\bmuse(?:\\s+code)?\\b"
+      ],
+      "outputPatterns": [
+        "Muse Code",
+        "Welcome to Muse"
+      ]
+    },
+    {
+      "id": "qodercli",
+      "name": "Qoder CLI",
+      "command": "qodercli",
+      "launch": "qodercli",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [
+        "qoder",
+        "qoderclicn",
+        "qodercn"
+      ],
+      "manifest": "qodercli.toml",
+      "glyph": "Q",
+      "color": "#34d399",
+      "tagline": "Qoder CLI",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "qodercli",
+        "qoder-cli"
+      ],
+      "titlePatterns": [
+        "\\bqoder(?:cli)?\\b"
+      ],
+      "outputPatterns": [
+        "Qoder CLI",
+        "Welcome to Qoder"
+      ]
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity CLI",
+      "command": "agy",
+      "launch": "agy",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "manifest",
+      "mcpInjection": "none",
+      "aliases": [
+        "antigravity",
+        "antigravity-cli"
+      ],
+      "manifest": "antigravity.toml",
+      "glyph": "A",
+      "color": "#818cf8",
+      "tagline": "Google Antigravity CLI",
+      "builtin": true,
+      "hasManifest": true,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "antigravity-cli"
+      ],
+      "titlePatterns": [
+        "\\bantigravity\\b"
+      ],
+      "outputPatterns": [
+        "Antigravity CLI",
+        "Welcome to Antigravity"
+      ]
+    },
+    {
+      "id": "truss",
+      "name": "Truss",
+      "command": "truss-tui",
+      "launch": "truss-tui",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "program-status",
+      "mcpInjection": "none",
+      "aliases": [
+        "truss",
+        "truss-cli"
+      ],
+      "manifest": null,
+      "glyph": "T",
+      "color": "#f97316",
+      "tagline": "Truss agent harness",
+      "builtin": true,
+      "hasManifest": false,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "@truss-harness/"
+      ],
+      "titlePatterns": [
+        "\\btruss\\b"
+      ],
+      "outputPatterns": [
+        "Welcome to Truss",
+        "Truss v\\d"
+      ]
+    },
+    {
+      "id": "continue",
+      "name": "Continue CLI",
+      "command": "cn",
+      "launch": "cn",
+      "launchArgs": [],
+      "resume": null,
+      "statusSource": "program-status",
+      "mcpInjection": "none",
+      "aliases": [
+        "continue-cli"
+      ],
+      "manifest": null,
+      "glyph": "∞",
+      "color": "#22d3ee",
+      "tagline": "Continue CLI",
+      "builtin": true,
+      "hasManifest": false,
+      "commandEnv": null,
+      "searchPaths": [],
+      "packageHints": [
+        "@continuedev/cli"
+      ],
+      "titlePatterns": [
+        "\\bcontinue\\s+cli\\b"
+      ],
+      "outputPatterns": [
+        "Continue CLI",
+        "Welcome to Continue"
+      ]
+    }
+  ],
+  "shellAdapter": {
+    "id": "shell",
+    "name": "Shell",
+    "command": null,
+    "launchArgs": [],
+    "resume": null,
+    "statusSource": null,
+    "mcpInjection": null,
+    "aliases": [],
+    "manifest": null,
+    "glyph": "❯",
+    "color": "#94a3b8",
+    "tagline": "系统 Shell",
+    "builtin": true,
+    "hasManifest": false
+  }
+}

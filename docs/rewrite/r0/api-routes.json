@@ -1,0 +1,1472 @@
+{
+  "generatedAt": "2026-12-29T16:28:34.785Z",
+  "baselineCommit": "83d9b94d19304219f7b5813a28bed69c2a5e6083",
+  "total": 239,
+  "note": "/healthz is handled directly in src/server.js and bypasses API token authentication.",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/adapters/manifests",
+      "source": "src/features/adapters.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/adapters/manifests/remove",
+      "source": "src/features/adapters.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/adapters/manifests/update",
+      "source": "src/features/adapters.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/adapters/manifests/verify",
+      "source": "src/features/adapters.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/adapters/mcp-injection",
+      "source": "src/features/adapters.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/adapters/mcp-injection",
+      "source": "src/features/adapters.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/adapters/model-policy",
+      "source": "src/features/adapters.js",
+      "flags": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/adapters/model-policy",
+      "source": "src/features/adapters.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/adapters/model-route",
+      "source": "src/features/adapters.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/adapters/registry",
+      "source": "src/features/adapters.js",
+      "flags": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/agent-collab/messages",
+      "source": "src/features/agent-capabilities.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-collab/messages",
+      "source": "src/features/agent-capabilities.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-collab/messages",
+      "source": "src/features/agent-capabilities.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-collab/messages/:id/ack",
+      "source": "src/features/agent-capabilities.js",
+      "flags": []
+    },
+    {
+      "method": "*",
+      "path": "/api/agent-comparison/*",
+      "source": "src/features/legacy-routes.js",
+      "flags": [
+        "raw"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-metrics",
+      "source": "src/features/agent-capabilities.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-metrics/compare",
+      "source": "src/features/agent-capabilities.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-metrics/snapshots",
+      "source": "src/features/agent-capabilities.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-metrics/snapshots",
+      "source": "src/features/agent-capabilities.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/agents/action",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/agents/catalog",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/agents/check-updates",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/agents/probe",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/agents/resources",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/agents/resources/action",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/agents/status",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/apply-patch",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/audit",
+      "source": "src/features/core-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/automation/events",
+      "source": "src/features/schedules.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/automation/rules",
+      "source": "src/features/schedules.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/automation/rules",
+      "source": "src/features/schedules.js",
+      "flags": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/automation/rules/:id",
+      "source": "src/features/schedules.js",
+      "flags": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/automation/rules/:id",
+      "source": "src/features/schedules.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/automation/rules/:id/run",
+      "source": "src/features/schedules.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/automation/runs",
+      "source": "src/features/schedules.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/automation/status",
+      "source": "src/features/schedules.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/automation/tick",
+      "source": "src/features/schedules.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/ccs/backup",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/ccs/import",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/ccs/providers",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/ccs/rollback",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/ccs/status",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "*",
+      "path": "/api/checkpoints/*",
+      "source": "src/features/legacy-routes.js",
+      "flags": [
+        "raw"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/client-prefs",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/client-prefs",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/client-prefs",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/clipboard/image",
+      "source": "src/features/core-routes.js",
+      "flags": [
+        "bodyLimit"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/code-index/impact",
+      "source": "src/features/code-intelligence.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/code-index/outline",
+      "source": "src/features/code-intelligence.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/code-index/references",
+      "source": "src/features/code-intelligence.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/code-index/search",
+      "source": "src/features/code-intelligence.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/code-index/summary",
+      "source": "src/features/code-intelligence.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/code-index/symbols",
+      "source": "src/features/code-intelligence.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/config/export",
+      "source": "src/features/core-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/config/import",
+      "source": "src/features/settings-routes.js",
+      "flags": [
+        "bodyLimit"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/daemon/shutdown",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/decisions",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/decisions/:id/answer",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "*",
+      "path": "/api/delegation-archive/*",
+      "source": "src/features/legacy-routes.js",
+      "flags": [
+        "raw"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/diagnose-failure",
+      "source": "src/features/code-intelligence.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/diagnostics",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/diagnostics/bundle",
+      "source": "src/features/core-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/embit/configure",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/embit/credential",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/embit/doctor",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/embit/status",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/embit/test",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/experience",
+      "source": "src/features/agent-capabilities.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/files/open",
+      "source": "src/features/core-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/files/reveal",
+      "source": "src/features/core-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/fs/list",
+      "source": "src/features/project-routes.js",
+      "flags": []
+    },
+    {
+      "method": "*",
+      "path": "/api/git/*",
+      "source": "src/features/legacy-routes.js",
+      "flags": [
+        "raw"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/clone",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/github/issue",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/issue/comment",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/issue/create",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/issue/edit",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/issue/state",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/github/list",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/github/notifications",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/notifications/read",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/github/pr",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/pr/checkout",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/pr/comment",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/pr/comment/reply",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/pr/create",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/pr/draft",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/pr/edit",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/pr/merge",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/pr/review",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/pr/state",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/pr/thread/resolve",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/github/project",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/github/repos",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/github/run",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/run/cancel",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/github/run/rerun",
+      "source": "src/features/github-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/goals",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/goals",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/goals/:id",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/goals/:id/plan",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/goals/:id/plan-stream",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/goals/:id/plan/approve",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/goals/:id/runs",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/goals/:id/runs",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/inbox/events",
+      "source": "src/features/inbox-rules.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/inbox/history",
+      "source": "src/features/inbox-rules.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/inbox/history/:id",
+      "source": "src/features/inbox-rules.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/inbox/history/read-all",
+      "source": "src/features/inbox-rules.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/inbox/rules",
+      "source": "src/features/inbox-rules.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/inbox/rules",
+      "source": "src/features/inbox-rules.js",
+      "flags": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/inbox/rules/:id",
+      "source": "src/features/inbox-rules.js",
+      "flags": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/inbox/rules/:id",
+      "source": "src/features/inbox-rules.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/knowledge",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/knowledge/doc",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/knowledge/doc",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/knowledge/doc",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/knowledge/doc",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/knowledge/doc/move",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/knowledge/history",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/magpie/logs",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/magpie/plugin",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/magpie/plugins",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/magpie/profile",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/magpie/profile/apply",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/magpie/profiles",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/magpie/provider",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/magpie/providers",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/magpie/quota",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/magpie/select-model",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/magpie/start",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/magpie/status",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/magpie/stop",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/magpie/usage",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/memory",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/entries",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/memory/entries/:id",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/merge-desk/action",
+      "source": "src/features/merge-desk.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/merge-desk/resolve",
+      "source": "src/features/merge-desk.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/merge-desk/status",
+      "source": "src/features/merge-desk.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/merge-desk/verify",
+      "source": "src/features/merge-desk.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/model-outcome",
+      "source": "src/features/agent-capabilities.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/model-route",
+      "source": "src/features/agent-capabilities.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/newapi/channel",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/newapi/channels",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/omp/status",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/panes",
+      "source": "src/features/panes-routes.js",
+      "flags": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/panes/:id",
+      "source": "src/features/panes-routes.js",
+      "flags": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/panes/:id",
+      "source": "src/features/panes-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/panes/:id/export-cast",
+      "source": "src/features/panes-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/panes/:id/input",
+      "source": "src/features/panes-routes.js",
+      "flags": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/panes/:id/input-lock",
+      "source": "src/features/panes-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/panes/:id/input-lock",
+      "source": "src/features/panes-routes.js",
+      "flags": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/panes/:id/input-lock",
+      "source": "src/features/panes-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/panes/:id/release-claim",
+      "source": "src/features/panes-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/panes/:id/restart",
+      "source": "src/features/panes-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/panes/:id/screen",
+      "source": "src/features/panes-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/panes/:id/wait",
+      "source": "src/features/panes-routes.js",
+      "flags": [
+        "manual"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/panes/resources",
+      "source": "src/features/panes-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/pi/status",
+      "source": "src/features/magpie-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/planner/status",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "*",
+      "path": "/api/project-budgets/*",
+      "source": "src/features/legacy-routes.js",
+      "flags": [
+        "raw"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/project/file",
+      "source": "src/features/project-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/project/file",
+      "source": "src/features/project-routes.js",
+      "flags": [
+        "bodyLimit"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/project/file",
+      "source": "src/features/project-routes.js",
+      "flags": [
+        "bodyLimit"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/project/ports",
+      "source": "src/features/project-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/project/run-script",
+      "source": "src/features/project-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/project/scripts",
+      "source": "src/features/project-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/project/search",
+      "source": "src/features/project-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/project/tree",
+      "source": "src/features/project-routes.js",
+      "flags": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/project/workspace",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/project/workspace",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/project/workspace",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/project/workspace",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/projects",
+      "source": "src/features/project-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/projects/sessions",
+      "source": "src/features/project-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/projects/sessions/external-resume",
+      "source": "src/features/project-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/projects/workspaces",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/remote-exec",
+      "source": "src/features/remote-exec.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/remote-fetch",
+      "source": "src/features/remote-exec.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/remote-files/list",
+      "source": "src/features/remote-files.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/remote-files/read",
+      "source": "src/features/remote-files.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/remote-files/search",
+      "source": "src/features/remote-files.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/remote-files/write",
+      "source": "src/features/remote-files.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/remote-import",
+      "source": "src/features/remote-exec.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/remote-jobs",
+      "source": "src/features/remote-exec.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/remote-jobs/:id",
+      "source": "src/features/remote-exec.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/remote-jobs/:id/cancel",
+      "source": "src/features/remote-exec.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/remote-jobs/:id/logs",
+      "source": "src/features/remote-exec.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/remote-probe",
+      "source": "src/features/remote-exec.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/remote-sync",
+      "source": "src/features/remote-exec.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/remote-worker",
+      "source": "src/features/remote-exec.js",
+      "flags": []
+    },
+    {
+      "method": "*",
+      "path": "/api/remote-workspaces/*",
+      "source": "src/features/legacy-routes.js",
+      "flags": [
+        "raw"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/repo-map",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/review-diff",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/root-groups",
+      "source": "src/features/root-groups.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/root-groups",
+      "source": "src/features/root-groups.js",
+      "flags": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/root-groups/:id",
+      "source": "src/features/root-groups.js",
+      "flags": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/root-groups/:id",
+      "source": "src/features/root-groups.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/root-groups/:id/search",
+      "source": "src/features/root-groups.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs/:id",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs/:id/:action",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs/:id/context",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs/:id/context",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs/:id/escalate",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs/:id/events",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs/:id/report",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/secrets/status",
+      "source": "src/features/core-routes.js",
+      "flags": []
+    },
+    {
+      "method": "*",
+      "path": "/api/session-history/*",
+      "source": "src/features/legacy-routes.js",
+      "flags": [
+        "raw"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/settings",
+      "source": "src/features/settings-routes.js",
+      "flags": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "source": "src/features/settings-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/settings",
+      "source": "src/features/settings-routes.js",
+      "flags": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/settings",
+      "source": "src/features/settings-routes.js",
+      "flags": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/snippets",
+      "source": "src/features/core-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/snippets",
+      "source": "src/features/core-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/snippets",
+      "source": "src/features/core-routes.js",
+      "flags": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/snippets",
+      "source": "src/features/core-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/state",
+      "source": "src/features/panes-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/state/wait",
+      "source": "src/features/panes-routes.js",
+      "flags": [
+        "manual"
+      ]
+    },
+    {
+      "method": "*",
+      "path": "/api/tasks/*",
+      "source": "src/features/legacy-routes.js",
+      "flags": [
+        "raw"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/team-sync/import",
+      "source": "src/features/team-sync.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/team-sync/preview",
+      "source": "src/features/team-sync.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/team-sync/publish",
+      "source": "src/features/team-sync.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/team-sync/status",
+      "source": "src/features/team-sync.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/templates",
+      "source": "src/features/core-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/templates",
+      "source": "src/features/core-routes.js",
+      "flags": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/templates/:id",
+      "source": "src/features/core-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/test-impact",
+      "source": "src/features/code-intelligence.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/verify",
+      "source": "src/extended-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/webhook/outbox",
+      "source": "src/features/settings-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/webhook/outbox",
+      "source": "src/features/settings-routes.js",
+      "flags": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/webhook/test",
+      "source": "src/features/settings-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/workbench",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/workbench",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/workbench/note",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/workbench/note",
+      "source": "src/features/ops-routes.js",
+      "flags": []
+    },
+    {
+      "method": "*",
+      "path": "/api/worktree-risks/*",
+      "source": "src/features/legacy-routes.js",
+      "flags": [
+        "raw"
+      ]
+    }
+  ]
+}

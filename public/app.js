@@ -21406,6 +21406,16 @@ function bindGlobalListeners() {
   window.addEventListener('drop', (event) => {
     if (eventHasFiles(event)) event.preventDefault();
   });
+  window.agentsplitDesktop?.onFileDrop?.(({ paths, physicalPosition }) => {
+    if (!physicalPosition || !Array.isArray(paths)) return;
+    const ratio = window.devicePixelRatio || 1;
+    const target = document.elementFromPoint(physicalPosition.x / ratio, physicalPosition.y / ratio);
+    const paneId = target?.closest('[data-pane-id]')?.dataset.paneId;
+    const files = paths.filter((path) => typeof path === 'string' && path);
+    if (!state.panes.has(paneId) || !files.length) return;
+    setFocus(paneId, { focusTerminal: true });
+    insertPathsIntoPane(paneId, files);
+  });
   window.addEventListener('keydown', (event) => {
     if (event.isComposing || event.keyCode === 229) return;
     if (event.defaultPrevented) return;

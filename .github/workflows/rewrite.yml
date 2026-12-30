@@ -1,0 +1,35 @@
+name: Rewrite Workspace
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rewrite-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          NODE_OPTIONS: ''
+
+      - name: Typecheck, test and build workspaces
+        run: npm run rewrite:check
+        env:
+          NODE_OPTIONS: ''

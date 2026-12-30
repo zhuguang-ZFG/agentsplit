@@ -1,0 +1,32 @@
+{
+  "version": 2,
+  "panes": [
+    {
+      "id": "p1",
+      "title": "Shell",
+      "cwd": "D:\\example\\project",
+      "projectPath": "D:\\example\\project",
+      "requestedAdapterId": "shell",
+      "shellProfileId": null,
+      "resumeSession": null,
+      "initialCommand": null,
+      "remote": null
+    },
+    {
+      "id": "p2",
+      "title": "Codex",
+      "cwd": "D:\\example\\project",
+      "projectPath": "D:\\example\\project",
+      "requestedAdapterId": "codex",
+      "shellProfileId": null,
+      "resumeSession": {
+        "agent": "codex",
+        "path": null,
+        "id": "00000000-0000-4000-8000-000000000002",
+        "source": "fixture"
+      },
+      "initialCommand": null,
+      "remote": null
+    }
+  ]
+}

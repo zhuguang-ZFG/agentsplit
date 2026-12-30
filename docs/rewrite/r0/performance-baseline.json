@@ -1,0 +1,58 @@
+{
+  "generatedAt": "2026-12-29T09:35:12.546Z",
+  "baselineCommit": "83d9b94d19304219f7b5813a28bed69c2a5e6083",
+  "environment": {
+    "node": "v24.14.0",
+    "platform": "win32",
+    "arch": "x64",
+    "cpuCount": 16,
+    "totalMemoryMiB": 15557
+  },
+  "measurements": {
+    "serverStartup": {
+      "samplesMs": [
+        333.46,
+        359.37,
+        356.3
+      ],
+      "medianMs": 356.3,
+      "rssSamplesMiB": [
+        79.6,
+        80.1,
+        80.05
+      ],
+      "medianRssMiB": 80.05
+    },
+    "projectFiles": {
+      "fileCount": 10000,
+      "projectTreeMsSamples": [
+        17.52,
+        3.01,
+        1.74
+      ],
+      "projectTreeMedianMs": 3.01,
+      "searchMsSamples": [
+        4802.75,
+        4472.38,
+        4460.9
+      ],
+      "searchMedianMs": 4472.38,
+      "searchEngine": "node"
+    },
+    "replayThroughput": {
+      "bytes": 8388608,
+      "ms": 5.54,
+      "mibPerSec": 1443.34
+    },
+    "ptyEcho": {
+      "samplesMs": [
+        19.11,
+        16.07,
+        15.32,
+        15.27,
+        16
+      ],
+      "medianMs": 16
+    }
+  }
+}
