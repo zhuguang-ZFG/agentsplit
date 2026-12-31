@@ -1,12 +1,19 @@
 # AgentSplit 交接文档
 
-> 最后更新：2026-12-28  
-> 分支：`main` · 当前运行时代码基线：`6c36849`（工程交接、知识库历史、远程恢复和窗格协作提示）
-> 产品说明见 `README.md`；架构评审见 `docs/architecture-review-2026-12-26.md`；实现记录见 `docs/implementation-2026-12-26.md`。
+> 最后更新：2026-12-31  
+> 分支：`main` · 当前运行时代码基线：`e0c7be2`（Rust 全量迁移与 remote-sync / remote-worker 收口）
+> 产品说明见 `README.md`；架构评审见 `docs/architecture-review-2026-12-26.md`；实现记录见 `docs/implementation-2026-12-26.md`；Rust 迁移记录见 `docs/rewrite/native-migration.md`。
 
 ## 1. 当前状态
 
 - 应用版本：`0.1.35`。
+- **2026-12-31 Rust 迁移交接（基线 `e0c7be2`）**：
+  - `npm run native:build` 与 `npm run native:desktop:build` 通过；`target/release/agentsplit-native.exe`、`target/release/agentsplit-desktop.exe`、`target/release/agentsplit-mcp-native.exe` 与 `target/release/native-assets/` 已由当前代码重建。
+  - `scripts/native-smoke.mjs` 的 release server / desktop 启动、鉴权 API、随包资源、MCP 发现与桌面 graceful exit 通过；desktop smoke 清理临时目录时曾出现一次 `EBUSY`，已清理。视觉、拖放、托盘、通知点击与真实远端 SSH/Docker 主机未验收。
+  - remote-sync / remote-fetch / remote-worker 收尾：修复 JS truthy 路径回退、`..` 越界删除、本地路径词法规范化、Git diff 顺序、增量归档回退、marker 脚本与 sync 活动 `timedOut`；`cargo test -p agentsplit-server remote_` 48 passed，`cargo clippy -p agentsplit-server --all-targets -- -D warnings` 与 `cargo check -p agentsplit-server --all-targets` 通过；隔离 HTTP smoke（fake SSH）验证 worker list/capabilities/run/status 与 remote-sync worktree 同步。`task_verify` 当前项目未配置检查，状态为 `unverified`（新增 inline 测试待 review 后建立基线）。
+  - 本机快捷方式已更新并回读：桌面 `D:\Desktop\AgentSplit.lnk` 与开始菜单 `C:\Users\zhugu\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\AgentSplit.lnk` 均指向 `D:\Users\cmd\target\release\agentsplit-desktop.exe`，工作目录 `D:\Users\cmd\target\release`，图标 `D:\Users\cmd\target\release\agentsplit-desktop.exe,0`。旧 Electron 快捷方式备份在 `tmp/local-shortcuts/20261231-080606-820-e0c7be2/`；`powershell -File scripts/update-local.ps1 -Rollback` 可恢复最近备份。
+  - 内存采样（单次、非同负载）：现有 Electron 进程树 7 进程约 809.3 MB Working Set / 1272.1 MB Private；Rust 无头服务约 13.6 MB / 4.3 MB；Rust 桌面主进程 + WebView2 子进程约 811.4 MB / 587.7 MB。结论：后端低内存已实现，桌面端整体尚未实现低内存，仍主要受 WebView2 内存占用影响。
+  - 当前旧 Electron `AgentSplit.exe` 实例仍在运行（7 个进程，指向旧 `release/win-unpacked-0.1.35-83d9b94`）；保存工作并完全退出后从新快捷方式启动。
 - `origin/main` 已与本地同步；最近提交链：
   - `91bfa6f`、`b7e7fdc`：远程自主执行、队列、同步、健康探测与后台作业。
   - `591d3b3`：修复远程 PTY SSH 路径并加固远程执行。
@@ -24,10 +31,11 @@
   - `ce4d896`：记录上一轮构建与快捷方式。
   - `6e71938`：知识库移动时保留外部修改和原路径的新文件。合并面板只锁定正在保存的编辑器，刷新失败后可重试。同步在清单缺失或上传中断后可恢复。队列读取规则失败时最多尝试三次，任务重试会恢复下游依赖并保留其他依赖。
   - `6c36849`：工程交接摘要、知识库历史、远端导入预览与作业恢复、窗格任务推荐和同文件编辑提醒。后续提交修正打包版 UI 测试参数并记录交接，运行时代码不变。
+  - `e0c7be2`：Rust 全量迁移代码提交（native server / desktop / MCP、crates 工作区、remote-sync / remote-fetch / remote-worker 收口与迁移验证记录）。
 - 本地 Agent 窗格从终端画面末尾 32 行识别剩余额度和近期编辑路径。支持明确的百分比和 Editing、Edited、Update、Write、Edit 等格式。OSC 7501 上报按字段优先，提示两分钟过期。仅对同目录、正在工作的本地 Agent 提示同文件冲突。未显示且未上报时数据未知，提示不能证明实际文件锁或账户余额。
 - 已确认上轮 `tmp/r8all.log` 885 通过、3 跳过、0 失败，集成 9/9。补充自动识别后，独立配置下 `npm run check` 886 通过、3 跳过、0 失败（两项 POSIX、缺少 zsh/fish），集成 9/9。日志见 `tmp/close-check.log` 和 `tmp/close-int.log`。
-- 本机未签名构建 `release/win-unpacked-0.1.35-6c36849/AgentSplit.exe`。构建元数据及 251 个运行时文件核对通过。首次快速打开测试因工作目录参数错误失败，改为 `--cwd=<仓库路径>` 后隔离 UI 冒烟通过，含工程交接、知识库草稿、快速打开和断线重连。测试脚本单独通过 ESLint 和语法检查。
-- 桌面与开始菜单快捷方式已回读核对目标、工作目录和图标。旧目标 `6e71938` 的两个快捷方式备份在 `tmp/local-shortcuts/20261228-191401-741-6c36849/`。`scripts/update-local.ps1 -Rollback` 恢复最近一次备份。旧实例 `7e54edb` 仍在运行，保存工作并完全退出后从新快捷方式启动。
+- 历史（2026-12-28）：本机未签名构建 `release/win-unpacked-0.1.35-6c36849/AgentSplit.exe`。构建元数据及 251 个运行时文件核对通过。首次快速打开测试因工作目录参数错误失败，改为 `--cwd=<仓库路径>` 后隔离 UI 冒烟通过，含工程交接、知识库草稿、快速打开和断线重连。测试脚本单独通过 ESLint 和语法检查。
+- 历史（2026-12-28）：桌面与开始菜单快捷方式已回读核对目标、工作目录和图标。旧目标 `6e71938` 的两个快捷方式备份在 `tmp/local-shortcuts/20261228-191401-741-6c36849/`。`scripts/update-local.ps1 -Rollback` 恢复最近一次备份。旧实例 `7e54edb` 仍在运行，保存工作并完全退出后从新快捷方式启动。
 
 ### 历史验证（`6e71938`）
 
