@@ -1048,7 +1048,7 @@ fn base64url_encode(input: &[u8]) -> String {
     out
 }
 
-fn base64url_decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64url_decode(text: &str) -> Option<Vec<u8>> {
     let mut values = Vec::with_capacity(text.len());
     for ch in text.bytes() {
         let value = match ch {

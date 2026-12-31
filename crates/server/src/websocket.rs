@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 pub(crate) async fn upgrade(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
     ws.max_message_size(1024 * 1024 + 4096)
+        .protocols(["agentsplit"])
         .on_upgrade(move |socket| connection(state, socket))
 }
 async fn send(socket: &mut WebSocket, value: Value) -> bool {

@@ -108,6 +108,7 @@ npm run native:dist -- --bundles nsis
 - 隔离真实进程 HTTP smoke（fake SSH 可执行文件）：`/api/remote-worker` 的 list / capabilities / run / status 与 `/api/remote-sync` worktree 同步通过，非法路径返回 400 `INVALID_ARGUMENTS`，错误方法返回 405。该 smoke 不代表真实 SSH/Docker 主机验收。
 - `npm run native:build` 与 `npm run native:desktop:build` 通过；`scripts/native-smoke.mjs` 的 release server 与 desktop 启动、鉴权 API、资源、随包 MCP、桌面 graceful exit 通过（desktop smoke 临时目录清理曾遇一次 EBUSY，已清理；视觉与真实交互仍未验收）。
 - `task_verify` 在当前未配置检查的项目中保持 `unverified`；新增测试基线待 review 后由下一轮接管。本轮没有修改验证策略、runner 输入或弱化断言。
+- 2026-12-31 WebSocket 鉴权修复：浏览器 / WebView 主 `SocketClient` 将令牌放在 `agentsplit.token.<base64url>` 子协议中，旧 Rust `security.rs` 只读取 `Authorization` header 与 query token，导致 `/ws` 401、界面显示「已断开」并无法打开终端 Agent；现已在 `security.rs` 支持子协议令牌校验，`websocket.rs` 协商返回 `agentsplit` 子协议，并新增 `websocket_accepts_token_browser_subprotocol_and_selects_agentsplit` 测试。release 重建与快捷方式重启后浏览器回读为「已连接」。
 
 ## 待完成的对等功能
 

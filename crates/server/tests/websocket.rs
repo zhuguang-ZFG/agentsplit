@@ -235,3 +235,36 @@ async fn real_transport_preserves_unicode_reconnect_replay_and_process_generatio
     .await;
     assert!(server.state.panes.list().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_accepts_token_browser_subprotocol_and_selects_agentsplit() {
+    let server = Server::start().await;
+    let uri: tokio_tungstenite::tungstenite::http::Uri =
+        format!("{}/ws", server.base.replace("http:", "ws:"))
+            .parse()
+            .unwrap();
+    let request = tokio_tungstenite::tungstenite::ClientRequestBuilder::new(uri)
+        .with_sub_protocol("agentsplit")
+        .with_sub_protocol("agentsplit.token.c29ja2V0LXRlc3Q");
+    let (mut socket, response) = tokio_tungstenite::connect_async(request).await.unwrap();
+    assert_eq!(
+        response
+            .headers()
+            .get("sec-websocket-protocol")
+            .and_then(|value| value.to_str().ok()),
+        Some("agentsplit")
+    );
+    until(&mut socket, |event| event["type"] == "hello").await;
+    send(&mut socket, json!({"type":"attach","seqs":{}})).await;
+    until(&mut socket, |event| event["type"] == "sync").await;
+    socket.close(None).await.unwrap();
+
+    let bad_uri: tokio_tungstenite::tungstenite::http::Uri =
+        format!("{}/ws", server.base.replace("http:", "ws:"))
+            .parse()
+            .unwrap();
+    let bad = tokio_tungstenite::tungstenite::ClientRequestBuilder::new(bad_uri)
+        .with_sub_protocol("agentsplit")
+        .with_sub_protocol("agentsplit.token.d3Jvbmc");
+    assert!(tokio_tungstenite::connect_async(bad).await.is_err());
+}

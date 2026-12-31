@@ -8,6 +8,25 @@ use axum::{
 use std::{fs::OpenOptions, io::Write, time::Instant};
 use subtle::ConstantTimeEq;
 
+const WS_TOKEN_PROTOCOL_PREFIX: &str = "agentsplit.token.";
+
+fn ws_protocol_token(request: &Request) -> Option<String> {
+    for value in request.headers().get_all("sec-websocket-protocol") {
+        let Ok(raw) = value.to_str() else {
+            continue;
+        };
+        for protocol in raw.split(',') {
+            let protocol = protocol.trim();
+            let Some(encoded) = protocol.strip_prefix(WS_TOKEN_PROTOCOL_PREFIX) else {
+                continue;
+            };
+            let bytes = crate::github::base64url_decode(encoded)?;
+            return String::from_utf8(bytes).ok();
+        }
+    }
+    None
+}
+
 pub(crate) async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
     let method = request.method().clone();
@@ -113,34 +132,44 @@ fn check(state: &AppState, request: &Request, write: bool, actor: &str) -> Resul
     if !path.starts_with("/api/") && path != "/ws" {
         return Ok(());
     }
-    let token = request
+    let authorization = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .map(str::to_string)
-        .or_else(|| {
-            if path == "/ws" {
-                url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
-                    .find(|(name, _)| name == "token")
-                    .map(|(_, value)| value.into_owned())
+        .map(str::to_string);
+    let query_token = if path == "/ws" {
+        url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
+            .find(|(name, _)| name == "token")
+            .map(|(_, value)| value.into_owned())
+    } else {
+        None
+    };
+    let protocol_token = if path == "/ws" {
+        ws_protocol_token(request)
+    } else {
+        None
+    };
+    let token = authorization.or(query_token).unwrap_or_default();
+    if !state.config.token.is_empty() {
+        let full_match = equal(&token, &state.config.token)
+            || protocol_token
+                .as_deref()
+                .is_some_and(|value| equal(value, &state.config.token));
+        if !full_match {
+            let read_match = state.config.read_token.as_ref().is_some_and(|read| {
+                equal(&token, read)
+                    || protocol_token
+                        .as_deref()
+                        .is_some_and(|value| equal(value, read))
+            });
+            if read_match {
+                if write || path == "/ws" {
+                    return Err(ApiError::new(403, "INSUFFICIENT_SCOPE", "令牌权限不足"));
+                }
             } else {
-                None
+                return Err(ApiError::new(401, "UNAUTHORIZED", "需要有效的访问令牌"));
             }
-        })
-        .unwrap_or_default();
-    if !state.config.token.is_empty() && !equal(&token, &state.config.token) {
-        if state
-            .config
-            .read_token
-            .as_ref()
-            .is_some_and(|read| equal(&token, read))
-        {
-            if write || path == "/ws" {
-                return Err(ApiError::new(403, "INSUFFICIENT_SCOPE", "令牌权限不足"));
-            }
-        } else {
-            return Err(ApiError::new(401, "UNAUTHORIZED", "需要有效的访问令牌"));
         }
     }
     if actor == "mcp" && write {
