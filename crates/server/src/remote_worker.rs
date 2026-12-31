@@ -207,6 +207,7 @@ async fn worker_run(
         remaining_ms,
         causation_depth,
         on_settled,
+        Some(crate::automation::event_sink(state)),
     )
     .await?;
     let mut response = started.as_object().cloned().unwrap_or_default();
@@ -303,6 +304,11 @@ async fn dispatch_worker(
         )),
     };
     Some(result.map(ok))
+}
+
+pub(crate) async fn automation_run(state: &AppState, body: &Value) -> ApiResult<Value> {
+    let env: HashMap<String, String> = std::env::vars().collect();
+    worker_run(state, body, &env, &RemoteRunner::Default).await
 }
 
 pub(crate) async fn handle(

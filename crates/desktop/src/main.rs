@@ -39,6 +39,8 @@ fn main() {
             let registration=agentsplit_server::discovery::Registration::new(&state)?;
             let desktop=Arc::new(host::Host::new(app.handle().clone(),state.clone(),base_url.clone(),token.clone()));
             let state=state.with_desktop(desktop.clone());
+            let background_state=state.clone();
+            tauri::async_runtime::spawn(async move{let _=background_state.spawn_background_services();});
             let (stop_tx,stop_rx)=tokio::sync::oneshot::channel();
             app.manage(NativeState{registration,backend:state.clone(),desktop,stop:Mutex::new(Some(stop_tx))});
             tauri::async_runtime::spawn(async move{

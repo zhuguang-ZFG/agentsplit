@@ -731,6 +731,46 @@ pub(crate) async fn handle(state: &AppState, method: &Method, body: &Value) -> A
         .map(|duration| duration.as_secs_f64() * 1000.0)
         .unwrap_or(0.0);
     let result = run_verification(&target, &commands, timeout_ms).await?;
+    if result.get("ok") != Some(&Value::Bool(true)) && has_project_checks {
+        let failed = result
+            .get("checks")
+            .and_then(Value::as_array)
+            .and_then(|checks| {
+                checks
+                    .iter()
+                    .find(|check| check.get("ok") != Some(&Value::Bool(true)))
+            })
+            .cloned()
+            .unwrap_or(Value::Null);
+        let output_tail = failed
+            .get("outputTail")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let tail: String = output_tail
+            .chars()
+            .rev()
+            .take(1200)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let event = json!({
+            "type": "verify.failed",
+            "id": format!("verify:{}", uuid::Uuid::new_v4()),
+            "projectPath": target.to_string_lossy(),
+            "command": crate::audit::sanitize_audit_text(
+                failed.get("command").and_then(Value::as_str).unwrap_or(""),
+                500,
+            ),
+            "status": "failed",
+            "payload": {
+                "exitCode": failed.get("exitCode").cloned().unwrap_or(Value::Null),
+                "durationMs": result.get("durationMs").cloned().unwrap_or(json!(0)),
+                "outputTail": crate::audit::sanitize_audit_text(&tail, 1200),
+            }
+        });
+        crate::automation::event_sink(state)(event);
+    }
     if body.get("experience") != Some(&Value::Bool(false)) && has_project_checks {
         let project = target.to_string_lossy().to_string();
         let _ = crate::experience::record_verification_experience(

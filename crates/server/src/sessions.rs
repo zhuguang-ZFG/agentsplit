@@ -152,6 +152,23 @@ pub(crate) fn build_catalog_index(catalog: &Value) -> CatalogIndex {
     }
 }
 
+impl CatalogIndex {
+    pub(crate) fn program_status_agent(&self, app: &str) -> Option<String> {
+        let direct = app.trim().to_lowercase();
+        if direct.is_empty() {
+            return None;
+        }
+        if self.by_id.contains_key(&direct) {
+            return Some(direct);
+        }
+        let key = executable_key(&direct);
+        if key.is_empty() {
+            return None;
+        }
+        self.by_executable.get(&key).cloned()
+    }
+}
+
 struct IdentityMatch {
     agent_id: String,
     via: &'static str,

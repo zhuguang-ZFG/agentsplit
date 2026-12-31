@@ -89,6 +89,7 @@ async fn execute_command(
             queue_timeout_ms,
             None,
             None,
+            Some(crate::automation::event_sink(state)),
         )
         .await?;
         let mut response = started.as_object().cloned().unwrap_or_default();

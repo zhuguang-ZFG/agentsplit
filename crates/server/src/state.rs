@@ -23,6 +23,7 @@ pub struct AppState {
     pub(crate) resources: Arc<Mutex<crate::processes::ResourceStore>>,
     pub(crate) manifest_versions: Arc<Mutex<HashMap<String, Value>>>,
     pub(crate) magpie: Arc<crate::magpie_manager::MagpieManager>,
+    pub(crate) automation: crate::automation::AutomationService,
     pub(crate) shutdown_signal: Arc<tokio::sync::Notify>,
 }
 impl AppState {
@@ -47,6 +48,8 @@ impl AppState {
         }
         let manifest_versions = crate::manifests::initial_manifest_versions(&config.home, &catalog);
         let magpie = Arc::new(crate::magpie_manager::MagpieManager::new(&config.home));
+        let automation = crate::automation::AutomationService::open(&config.home)
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             desktop: None,
             panes: PaneManager::new(config.max_panes),
@@ -59,8 +62,13 @@ impl AppState {
             resources: Arc::new(Mutex::new(crate::processes::ResourceStore::default())),
             manifest_versions: Arc::new(Mutex::new(manifest_versions)),
             magpie,
+            automation,
             shutdown_signal: Arc::new(tokio::sync::Notify::new()),
         })
+    }
+    /// Start the scheduler and background watchers once for this server process.
+    pub fn spawn_background_services(&self) -> Option<tokio::task::JoinHandle<()>> {
+        self.automation.spawn_background(self.clone())
     }
     pub(crate) fn catalog(&self) -> std::sync::RwLockReadGuard<'_, Value> {
         self.catalog

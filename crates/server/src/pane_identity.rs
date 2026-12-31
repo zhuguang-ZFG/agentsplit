@@ -5,7 +5,10 @@ use crate::sessions::{
     CatalogIndex, build_catalog_index, detect_agent_from_signals, select_foreground_agent,
 };
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 
 const IDLE_SETTLE_MS: u64 = 600;
 const MAX_SCREEN_LINES: usize = 2000;
@@ -14,6 +17,20 @@ pub(crate) struct PendingIdle {
     rule: Value,
     visible: bool,
     deadline: u64,
+}
+
+struct EmbitTrack {
+    generation: u64,
+    started_at: u64,
+    baseline: HashSet<String>,
+    attempts: u32,
+    last_check: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct MonitorState {
+    pending: HashMap<String, PendingIdle>,
+    embit: HashMap<String, EmbitTrack>,
 }
 
 struct Identity {
@@ -42,6 +59,19 @@ fn resolve_identity(
             agent_id: Some(override_id.to_string()),
             source: "manual",
             via: Some("manual".to_string()),
+            process: Value::Null,
+        };
+    }
+    if let Some(app) = pane
+        .pointer("/programStatus/app")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        && let Some(agent_id) = index.program_status_agent(app)
+    {
+        return Identity {
+            agent_id: Some(agent_id),
+            source: "program-status",
+            via: Some("osc7501".to_string()),
             process: Value::Null,
         };
     }
@@ -115,6 +145,14 @@ fn build_patch(
     let running = pane.get("running") != Some(&Value::Bool(false));
     let current_status = pane.get("status").and_then(Value::as_str).unwrap_or("idle");
     let from_active = matches!(current_status, "working" | "blocked");
+    let program_status = pane.get("programStatus").filter(|value| value.is_object());
+    let program_active = program_status.is_some()
+        && program_status
+            .and_then(|status| status.get("app"))
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .and_then(|app| index.program_status_agent(app))
+            .is_none_or(|mapped| Some(mapped.as_str()) == identity.agent_id.as_deref());
 
     if identity_changed {
         pending.remove(pane_id);
@@ -141,7 +179,39 @@ fn build_patch(
                 Value::Null,
             ));
         }
-        if let Some(manifest) = manifests.get(agent_id) {
+        if program_active {
+            pending.remove(pane_id);
+            let status = program_status.unwrap();
+            let raw = status
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("idle");
+            let state = match raw {
+                "working" => "working",
+                "blocked" => "blocked",
+                _ => "idle",
+            };
+            let visible = matches!(state, "working" | "blocked");
+            let message = status
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    status
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.is_empty())
+                })
+                .map(|value| Value::String(value.to_string()))
+                .unwrap_or(Value::Null);
+            status_update = Some((
+                state.to_string(),
+                "program-status",
+                Value::Null,
+                visible,
+                message,
+            ));
+        } else if let Some(manifest) = manifests.get(agent_id) {
             let title = text_nonempty(pane.get("terminalTitle"))
                 .or_else(|| text_nonempty(pane.get("title")))
                 .unwrap_or("");
@@ -255,10 +325,8 @@ fn manifest_map(state: &AppState) -> HashMap<String, crate::manifests::Manifest>
     crate::manifests::adapter_manifests(&state.config.home, &state.catalog())
 }
 
-pub(crate) async fn refresh_all_panes(
-    state: &AppState,
-    pending: &mut HashMap<String, PendingIdle>,
-) {
+pub(crate) async fn refresh_all_panes(state: &AppState, monitor: &mut MonitorState) {
+    let pending = &mut monitor.pending;
     let panes = state.panes.list();
     let running: Vec<Value> = panes
         .into_iter()
@@ -300,6 +368,195 @@ pub(crate) async fn refresh_all_panes(
     for (id, patch) in updates {
         let _ = state.panes.update_runtime(&id, &patch);
     }
+    track_embit_sessions(state, &mut monitor.embit);
+}
+
+fn embit_executable(state: &AppState) -> Option<PathBuf> {
+    let catalog = state.catalog();
+    let adapter = catalog["adapters"]
+        .as_array()?
+        .iter()
+        .find(|adapter| adapter.get("id").and_then(Value::as_str) == Some("embit"))?;
+    if let Some(path) = adapter
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+    {
+        return Some(PathBuf::from(path));
+    }
+    let command = adapter.get("command").and_then(Value::as_str)?;
+    crate::state::find_executable(command)
+}
+
+pub(crate) fn embit_baseline(state: &AppState, cwd: &Path) -> Vec<String> {
+    let Some(executable) = embit_executable(state) else {
+        return Vec::new();
+    };
+    let env: HashMap<String, String> = std::env::vars().collect();
+    crate::embit::read_embit_sessions(&executable, cwd, &env, 50)
+        .iter()
+        .filter_map(|session| {
+            session
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+fn embit_pane_signal(pane: &Value) -> bool {
+    pane.pointer("/identity/agentId").and_then(Value::as_str) == Some("embit")
+        || pane.pointer("/agent/id").and_then(Value::as_str) == Some("embit")
+        || pane.get("requestedAdapterId").and_then(Value::as_str) == Some("embit")
+        || pane.pointer("/agentSession/agent").and_then(Value::as_str) == Some("embit")
+}
+
+fn is_clean_embit_session_id(id: &str) -> bool {
+    (1..=200).contains(&id.len())
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b':' | b'-'))
+}
+
+fn has_clean_embit_session(pane: &Value) -> bool {
+    pane.pointer("/agentSession/agent").and_then(Value::as_str) == Some("embit")
+        && pane
+            .pointer("/agentSession/id")
+            .and_then(Value::as_str)
+            .is_some_and(is_clean_embit_session_id)
+}
+
+fn session_track_delay(attempts: u32) -> u64 {
+    let delay = 1200.0 * 1.35_f64.powf(attempts.min(20) as f64);
+    delay.round().clamp(0.0, 15_000.0) as u64
+}
+
+fn has_other_embit_pane(panes: &[Value], pane: &Value) -> bool {
+    let id = pane.get("id").and_then(Value::as_str).unwrap_or("");
+    let cwd = pane.get("cwd").and_then(Value::as_str).unwrap_or("");
+    panes.iter().any(|other| {
+        if other.get("id").and_then(Value::as_str) == Some(id)
+            || other.get("running") != Some(&Value::Bool(true))
+        {
+            return false;
+        }
+        let other_cwd = other.get("cwd").and_then(Value::as_str).unwrap_or("");
+        crate::task_execution::same_path(other_cwd, cwd) && embit_pane_signal(other)
+    })
+}
+
+fn track_embit_sessions(state: &AppState, tracks: &mut HashMap<String, EmbitTrack>) {
+    let panes = state.panes.list();
+    let live: HashSet<String> = panes
+        .iter()
+        .filter_map(|pane| pane.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    tracks.retain(|id, _| live.contains(id));
+    let Some(executable) = embit_executable(state) else {
+        return;
+    };
+    let env: HashMap<String, String> = std::env::vars().collect();
+    let now = processes::now_ms();
+    for pane in &panes {
+        if pane.get("running") != Some(&Value::Bool(true)) {
+            continue;
+        }
+        let Some(id) = pane.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let generation = pane
+            .get("processGeneration")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let started_at = pane.get("createdAt").and_then(Value::as_u64).unwrap_or(0);
+        let needs_entry = tracks
+            .get(id)
+            .is_none_or(|track| track.generation != generation || track.started_at != started_at);
+        if needs_entry {
+            let baseline = pane
+                .get("embitSessionBaseline")
+                .and_then(Value::as_array)
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            tracks.insert(
+                id.to_string(),
+                EmbitTrack {
+                    generation,
+                    started_at,
+                    baseline,
+                    attempts: 0,
+                    last_check: 0,
+                },
+            );
+        }
+        if !embit_pane_signal(pane) || has_clean_embit_session(pane) {
+            continue;
+        }
+        let Some(cwd) = pane
+            .get("cwd")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        if has_other_embit_pane(&panes, pane) {
+            continue;
+        }
+        let Some(track) = tracks.get_mut(id) else {
+            continue;
+        };
+        if track.attempts >= 80 {
+            continue;
+        }
+        if now.saturating_sub(track.last_check) < session_track_delay(track.attempts) {
+            continue;
+        }
+        track.last_check = now;
+        track.attempts += 1;
+        let sessions = crate::embit::read_embit_sessions(&executable, Path::new(cwd), &env, 30);
+        let current_id = pane
+            .pointer("/agentSession/id")
+            .and_then(Value::as_str)
+            .filter(|_| {
+                pane.pointer("/agentSession/agent").and_then(Value::as_str) == Some("embit")
+            });
+        let candidate = sessions.iter().find(|session| {
+            let session_id = session
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let updated_at = session
+                .get("updatedAt")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            !track.baseline.contains(session_id)
+                && Some(session_id) != current_id
+                && (updated_at == 0
+                    || track.started_at == 0
+                    || updated_at >= track.started_at.saturating_sub(5000))
+        });
+        let Some(candidate) = candidate else {
+            continue;
+        };
+        let patch = json!({
+            "agentSession": {
+                "agent": "embit",
+                "id": candidate.get("sessionId").cloned().unwrap_or(Value::Null),
+                "path": candidate.get("sessionDir").cloned().unwrap_or(Value::Null),
+                "source": "embit:session-index",
+                "updatedAt": now
+            },
+            "resumeSession": Value::Null
+        });
+        let _ = state.panes.update_runtime(id, &patch);
+    }
 }
 
 pub(crate) async fn refresh_after_override(
@@ -339,4 +596,53 @@ pub(crate) async fn refresh_after_override(
         state.panes.update_runtime(id, &Value::Object(patch))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sessions::build_catalog_index;
+
+    #[test]
+    fn program_status_overrides_identity_and_status_when_app_matches() {
+        let pane = json!({
+            "id": "p1",
+            "running": true,
+            "title": "Shell",
+            "status": "idle",
+            "statusSource": "shell",
+            "agent": null,
+            "programStatus": {
+                "state": "working",
+                "app": "claude",
+                "kind": null,
+                "progress": 50,
+                "title": null,
+                "message": "reading files",
+                "updatedAt": 1000
+            },
+            "programStatusChildren": []
+        });
+        let index = build_catalog_index(&json!({
+            "adapters": [{"id": "claude", "name": "Claude", "command": "claude"}]
+        }));
+        let mut pending = HashMap::new();
+        let patch = build_patch(
+            &pane,
+            &ProcessMap::new(),
+            &index,
+            &HashMap::new(),
+            "",
+            &mut pending,
+            false,
+            1000,
+        );
+        assert_eq!(patch["agent"]["id"], "claude");
+        assert_eq!(patch["agent"]["source"], "program-status");
+        assert_eq!(patch["agent"]["via"], "osc7501");
+        assert_eq!(patch["status"], "working");
+        assert_eq!(patch["statusSource"], "program-status");
+        assert_eq!(patch["statusVisible"], true);
+        assert_eq!(patch["statusMessage"], "reading files");
+    }
 }

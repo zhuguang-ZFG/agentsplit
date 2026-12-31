@@ -232,6 +232,7 @@ pub(crate) async fn select_remote_workspace(
             true,
             needs_probe.len().min(6),
             runner,
+            None,
         )
         .await;
         let _ = probes;

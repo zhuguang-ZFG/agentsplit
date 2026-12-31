@@ -417,6 +417,9 @@ async fn spawn(state: &AppState, body: &Value) -> ApiResult<Output> {
             options.title = adapter["name"].as_str().unwrap_or("Agent").into();
         }
     }
+    if options.adapter_id == "embit" {
+        options.embit_session_baseline = crate::pane_identity::embit_baseline(state, &options.cwd);
+    }
     let manager = state.panes.clone();
     let pane = tokio::task::spawn_blocking(move || manager.spawn(options)).await??;
     Ok(created(json!({"pane":pane})))
@@ -550,9 +553,23 @@ async fn pane_action(
             Ok(ok(response))
         }
         ("POST", "restart") => {
+            let current = state.panes.get(id)?;
+            let baseline =
+                if current.get("requestedAdapterId").and_then(Value::as_str) == Some("embit") {
+                    current
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .map(|cwd| {
+                            crate::pane_identity::embit_baseline(state, std::path::Path::new(cwd))
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
             let manager = state.panes.clone();
             let id = id.to_string();
-            let pane = tokio::task::spawn_blocking(move || manager.restart(&id)).await??;
+            let pane =
+                tokio::task::spawn_blocking(move || manager.restart(&id, baseline)).await??;
             Ok(ok(json!({"pane":pane})))
         }
         ("POST", "resize") => {

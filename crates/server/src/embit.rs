@@ -12,7 +12,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     future::Future,
-    io::Write,
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
@@ -24,6 +24,10 @@ const CREDENTIAL_ENTROPY: &str = "Embit.credentials.v1";
 const RUNTIME_LAYOUTS: &[&str] = &["embit", "kimi-code"];
 const DEFAULT_MAGPIE_URL: &str = "http://127.0.0.1:3425";
 const MODEL_RESPONSE_LIMIT: usize = 1024 * 1024;
+const MAX_SESSION_INDEX_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_SESSION_INDEX_READ: u64 = 512 * 1024;
+static SESSION_ID_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_.:-]{1,200}$").expect("embit session id pattern"));
 
 static MODEL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[A-Za-z0-9_.@+:/\[\]][A-Za-z0-9_.@+:/\[\]-]{0,199}$")
@@ -114,6 +118,130 @@ fn js_truthy(value: &Value) -> bool {
 
 fn project_home(executable: &Path, cwd: &Path, env: &HashMap<String, String>) -> PathBuf {
     crate::mcp_injection::embit_project_home(executable, &display(cwd), env)
+}
+
+fn index_link_count(metadata: &fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.nlink()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        1
+    }
+}
+
+pub(crate) fn read_embit_sessions(
+    executable: &Path,
+    cwd: &Path,
+    env: &HashMap<String, String>,
+    limit: usize,
+) -> Vec<Value> {
+    if executable.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    let project_path = if cwd.as_os_str().is_empty() {
+        resolve_path(Path::new("."))
+    } else {
+        resolve_path(cwd)
+    };
+    let project = project_home(executable, &project_path, env);
+    let file = project.join("session_index.jsonl");
+    let Ok(stat) = fs::symlink_metadata(&file) else {
+        return Vec::new();
+    };
+    if !stat.is_file()
+        || stat.file_type().is_symlink()
+        || index_link_count(&stat) != 1
+        || stat.len() > MAX_SESSION_INDEX_BYTES
+    {
+        return Vec::new();
+    }
+    let mut partial_first_line = false;
+    let text = if stat.len() <= MAX_SESSION_INDEX_READ {
+        match fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(_) => return Vec::new(),
+        }
+    } else {
+        let Ok(mut handle) = fs::File::open(&file) else {
+            return Vec::new();
+        };
+        let start = stat.len() - MAX_SESSION_INDEX_READ;
+        let mut previous = [0u8; 1];
+        if handle.seek(SeekFrom::Start(start - 1)).is_err()
+            || handle.read_exact(&mut previous).is_err()
+        {
+            return Vec::new();
+        }
+        partial_first_line = previous[0] != b'\n';
+        let mut buffer = vec![0u8; MAX_SESSION_INDEX_READ as usize];
+        let Ok(bytes) = handle.read(&mut buffer) else {
+            return Vec::new();
+        };
+        buffer.truncate(bytes);
+        String::from_utf8_lossy(&buffer).into_owned()
+    };
+    let mut lines: Vec<&str> = text
+        .split('\n')
+        .map(|line| line.trim_end_matches('\r'))
+        .collect();
+    if partial_first_line && !lines.is_empty() {
+        lines.remove(0);
+    }
+    let project_key = comparable_path_key(&display(&project_path));
+    let mut seen = HashSet::new();
+    let mut sessions = Vec::new();
+    let max = if limit == 0 { 20 } else { limit.clamp(1, 200) };
+    for line in lines.iter().rev() {
+        if sessions.len() >= max {
+            break;
+        }
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(session_id) = entry.get("sessionId").and_then(Value::as_str) else {
+            continue;
+        };
+        let session_id = session_id.trim();
+        if !SESSION_ID_RE.is_match(session_id) || seen.contains(session_id) {
+            continue;
+        }
+        let work_dir = entry.get("workDir").and_then(Value::as_str).unwrap_or("");
+        if work_dir.is_empty() || comparable_path_key(work_dir) != project_key {
+            continue;
+        }
+        seen.insert(session_id.to_string());
+        let session_dir = entry
+            .get("sessionDir")
+            .and_then(Value::as_str)
+            .filter(|value| {
+                Path::new(value).is_absolute()
+                    || (cfg!(windows) && (value.starts_with('/') || value.starts_with('\\')))
+            })
+            .map(str::to_string);
+        let updated_at = session_dir
+            .as_deref()
+            .and_then(|dir| fs::metadata(dir).ok())
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or(0);
+        sessions.push(json!({
+            "sessionId": session_id,
+            "sessionDir": session_dir,
+            "workDir": work_dir,
+            "clientKind": entry.get("clientKind").and_then(Value::as_str),
+            "updatedAt": updated_at
+        }));
+    }
+    sessions
 }
 
 fn agent_root(executable: &Path) -> PathBuf {
@@ -3476,6 +3604,114 @@ pattern = "mcp__embit__project_inspect"
 
     #[cfg(not(unix))]
     fn make_executable(_path: &Path) {}
+
+    fn session_index_fixture() -> (
+        tempfile::TempDir,
+        PathBuf,
+        PathBuf,
+        HashMap<String, String>,
+        PathBuf,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("bin").join("embit");
+        let work = root.path().join("work");
+        let home = root.path().join("home");
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let env = env_with(&[("EMBIT_HOME", home.to_str().unwrap())]);
+        let project = crate::mcp_injection::embit_project_home(&executable, &display(&work), &env);
+        (root, executable, work, env, project)
+    }
+
+    #[test]
+    fn reads_newest_matching_embit_sessions() {
+        let (root, executable, work, env, project) = session_index_fixture();
+        let session_one = root.path().join("sessions").join("one");
+        let session_two = root.path().join("sessions").join("two");
+        fs::create_dir_all(&session_one).unwrap();
+        fs::create_dir_all(&session_two).unwrap();
+        let work_text = display(&work);
+        let entries = [
+            json!({
+                "sessionId": "session-one",
+                "workDir": work_text,
+                "sessionDir": display(&session_one),
+                "clientKind": "ui"
+            }),
+            json!({"sessionId": "session-one", "workDir": root.path().join("elsewhere"), "sessionDir": display(&session_two)}),
+            json!({
+                "sessionId": "session-two",
+                "workDir": work_text,
+                "sessionDir": display(&session_two),
+                "clientKind": "cli"
+            }),
+            json!({"sessionId": "session-two", "workDir": work_text, "sessionDir": display(&session_one)}),
+            json!({"sessionId": "../escape", "workDir": work_text, "sessionDir": display(&session_one)}),
+        ];
+        let mut lines: Vec<String> = entries.iter().map(ToString::to_string).collect();
+        lines.insert(2, "not json".to_string());
+        write_file(
+            &project.join("session_index.jsonl"),
+            &format!("{}\n", lines.join("\n")),
+        );
+        let sessions = read_embit_sessions(&executable, &work, &env, 10);
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0]["sessionId"], "session-two");
+        assert_eq!(sessions[0]["clientKind"], Value::Null);
+        assert_eq!(sessions[0]["sessionDir"], display(&session_one));
+        assert!(sessions[0]["updatedAt"].as_u64().unwrap() > 0);
+        assert_eq!(sessions[1]["sessionId"], "session-one");
+        assert_eq!(sessions[1]["clientKind"], "ui");
+        assert_eq!(sessions[1]["sessionDir"], display(&session_one));
+        let limited = read_embit_sessions(&executable, &work, &env, 1);
+        assert_eq!(limited.len(), 1);
+        assert_eq!(limited[0]["sessionId"], "session-two");
+    }
+
+    #[test]
+    fn embit_session_index_tail_skips_partial_line() {
+        let (_root, executable, work, env, project) = session_index_fixture();
+        let session_dir = project.join("session-final");
+        fs::create_dir_all(&session_dir).unwrap();
+        let mut content = "x".repeat(MAX_SESSION_INDEX_READ as usize + 4096);
+        content.push('\n');
+        content.push_str(
+            &json!({
+                "sessionId": "final-session",
+                "workDir": display(&work),
+                "sessionDir": display(&session_dir)
+            })
+            .to_string(),
+        );
+        content.push('\n');
+        write_file(&project.join("session_index.jsonl"), &content);
+        let sessions = read_embit_sessions(&executable, &work, &env, 10);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0]["sessionId"], "final-session");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn embit_session_index_rejects_hardlinks() {
+        let (root, executable, work, env, project) = session_index_fixture();
+        let session_dir = root.path().join("hardlink-session");
+        fs::create_dir_all(&session_dir).unwrap();
+        let index = project.join("session_index.jsonl");
+        write_file(
+            &index,
+            &format!(
+                "{}\n",
+                json!({
+                    "sessionId": "linked-session",
+                    "workDir": display(&work),
+                    "sessionDir": display(&session_dir)
+                })
+            ),
+        );
+        let sibling = project.join("session_index_copy.jsonl");
+        fs::hard_link(&index, &sibling).unwrap();
+        assert!(read_embit_sessions(&executable, &work, &env, 10).is_empty());
+    }
 
     struct Fixture {
         _temp: tempfile::TempDir,

@@ -713,6 +713,7 @@ pub(crate) async fn start_remote_job(
     queue_timeout_ms: u64,
     causation_depth: Option<Value>,
     on_settled: Option<RemoteJobSettled>,
+    automation_hook: Option<crate::automation::EventSink>,
 ) -> ApiResult<Value> {
     let workspace_id = workspace
         .get("id")
@@ -1020,6 +1021,45 @@ pub(crate) async fn start_remote_job(
         prune_jobs(&home_owned);
         if let Some(on_settled) = on_settled {
             on_settled();
+        }
+        if status != "done"
+            && let Some(automation_hook) = automation_hook
+        {
+            let role = job
+                .get("workspace")
+                .and_then(|workspace| workspace.get("role"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let mut event = Map::new();
+            event.insert("type".into(), json!("remote.job.failed"));
+            event.insert("id".into(), json!(format!("job:{job_id_task}:{status}")));
+            event.insert("workspaceId".into(), json!(workspace_id_task));
+            if !role.is_empty() {
+                event.insert("role".into(), json!(role));
+            }
+            event.insert("jobId".into(), json!(job_id_task));
+            event.insert("status".into(), json!(status));
+            event.insert(
+                "command".into(),
+                job.get("commandPreview").cloned().unwrap_or(json!("")),
+            );
+            if let Some(depth) = job
+                .get("causationDepth")
+                .filter(|value| value.as_i64().is_some())
+            {
+                event.insert("causationDepth".into(), depth.clone());
+            }
+            event.insert(
+                "payload".into(),
+                json!({
+                    "exitCode": job.get("exitCode").cloned().unwrap_or(Value::Null),
+                    "failureKind": job.get("failureKind").cloned().unwrap_or(json!("exit")),
+                    "error": job.get("error").cloned().unwrap_or(json!("")),
+                    "durationMs": job.get("durationMs").cloned().unwrap_or(json!(0)),
+                }),
+            );
+            automation_hook(Value::Object(event));
         }
     });
     prune_jobs(home);

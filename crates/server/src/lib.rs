@@ -5,6 +5,7 @@ mod agent_resources;
 mod agent_status;
 mod agents;
 mod audit;
+mod automation;
 #[cfg_attr(not(test), allow(dead_code))]
 mod automation_store;
 mod bundle;
@@ -153,18 +154,22 @@ pub async fn serve(
             let _ = auto_state.magpie.start(&auto_state).await;
         });
     }
+    let automation_background = state.spawn_background_services();
     let monitor_state = state.clone();
     let monitor = tokio::spawn(async move {
-        let mut pending = std::collections::HashMap::new();
+        let mut tracks = crate::pane_identity::MonitorState::default();
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-            crate::pane_identity::refresh_all_panes(&monitor_state, &mut pending).await;
+            crate::pane_identity::refresh_all_panes(&monitor_state, &mut tracks).await;
         }
     });
     let result = axum::serve(listener, build_app(state))
         .with_graceful_shutdown(stop)
         .await;
     monitor.abort();
+    if let Some(task) = automation_background {
+        task.abort();
+    }
     manager.close_all();
     result
 }

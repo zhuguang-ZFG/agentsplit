@@ -1,3 +1,4 @@
+use crate::program_status::{PROGRAM_STATUS_QUERY_REPLY, ProgramStatusOp, ProgramStatusScanner};
 use crate::queries::{Callbacks, QueryFilter};
 use crate::recording::CastRecorder;
 use crate::{Replay, ReplayBuffer, utf8::Utf8Decoder};
@@ -55,6 +56,7 @@ pub struct SpawnOptions {
     pub cols: u16,
     pub rows: u16,
     pub env: BTreeMap<String, String>,
+    pub embit_session_baseline: Vec<String>,
 }
 
 impl SpawnOptions {
@@ -77,6 +79,7 @@ impl SpawnOptions {
             cols: 100,
             rows: 30,
             env: BTreeMap::new(),
+            embit_session_baseline: Vec::new(),
         }
     }
 }
@@ -90,6 +93,8 @@ struct ScreenState {
     meta: Value,
     parser: vt100::Parser<Callbacks>,
     query_filter: QueryFilter,
+    program_status: ProgramStatusScanner,
+    program_status_children: Vec<Value>,
     replay: ReplayBuffer,
     generation: u64,
     recorder: CastRecorder,
@@ -119,6 +124,30 @@ impl Session {
         let mut state = self.state.lock().unwrap();
         if self.closed.load(Ordering::Acquire) {
             return;
+        }
+        let status_events = state.program_status.push(&text);
+        if status_events.queries > 0 {
+            for _ in 0..status_events.queries {
+                state
+                    .parser
+                    .callbacks_mut()
+                    .replies
+                    .push(PROGRAM_STATUS_QUERY_REPLY.as_bytes().to_vec());
+            }
+        }
+        if !status_events.ops.is_empty() {
+            let mut children = std::mem::take(&mut state.program_status_children);
+            for op in status_events.ops {
+                match op {
+                    ProgramStatusOp::Report(report) => {
+                        apply_program_status(&mut state.meta, &mut children, &report, now_millis());
+                    }
+                    ProgramStatusOp::Prompt => {
+                        clear_transient_program_status(&mut state.meta, &mut children);
+                    }
+                }
+            }
+            state.program_status_children = children;
         }
         state.parser.process(text.as_bytes());
         let replies = std::mem::take(&mut state.parser.callbacks_mut().replies);
@@ -351,7 +380,7 @@ impl PaneManager {
                 0,
             )
         });
-        let meta = json!({
+        let mut meta = json!({
             "id":id,"title":options.title,"cwd":display_path(&cwd),"projectPath":options.project_path,
             "requestedAdapterId":options.adapter_id,"command":options.program,"scriptCommand":options.initial_command,
             "cols":options.cols,"rows":options.rows,"pid":child.process_id(),"processGeneration":generation,
@@ -363,6 +392,9 @@ impl PaneManager {
             "remote":null,"mcpWarning":null,"shellProfileId":"default","commandRunning":false,
             "shell":{"label":"Shell","kind":if cfg!(windows) {"powershell"} else {"posix"},"profileId":"default"}
         });
+        meta["embitSessionBaseline"] = json!(options.embit_session_baseline);
+        meta["lastEmbitSessionCheck"] = json!(0);
+        meta["embitSessionAttempts"] = json!(0);
         let recorder = CastRecorder::new(
             options.cols,
             options.rows,
@@ -379,6 +411,8 @@ impl PaneManager {
                     Callbacks::default(),
                 ),
                 query_filter: QueryFilter::default(),
+                program_status: ProgramStatusScanner::default(),
+                program_status_children: Vec::new(),
                 replay,
                 generation,
                 recorder,
@@ -422,9 +456,11 @@ impl PaneManager {
         }
         Ok(meta)
     }
-    pub fn restart(&self, id: &str) -> Result<Value> {
+    pub fn restart(&self, id: &str, embit_session_baseline: Vec<String>) -> Result<Value> {
         let previous = self.pane(id)?;
         previous.stop();
+        let mut options = previous.options.clone();
+        options.embit_session_baseline = embit_session_baseline;
         let (generation, restarts, replay) = {
             let mut state = previous.state.lock().unwrap();
             state.meta["running"] = false.into();
@@ -447,10 +483,7 @@ impl PaneManager {
             .inner
             .events
             .send(json!({"type":"pane-reset","paneId":id}));
-        self.spawn_inner(
-            previous.options.clone(),
-            Some((id.into(), generation, replay, restarts)),
-        )
+        self.spawn_inner(options, Some((id.into(), generation, replay, restarts)))
     }
     pub fn write(&self, id: &str, text: &str, generation: Option<u64>) -> Result<()> {
         if text.is_empty() || text.len() > 1024 * 1024 {
@@ -739,6 +772,138 @@ impl PaneManager {
     }
 }
 
+fn sync_program_status_children(meta: &mut Value, children: &[Value]) {
+    let mut sorted: Vec<&Value> = children.iter().collect();
+    sorted.sort_by(|left, right| {
+        left.get("receivedAt")
+            .and_then(Value::as_u64)
+            .cmp(&right.get("receivedAt").and_then(Value::as_u64))
+            .then_with(|| {
+                left.get("id")
+                    .and_then(Value::as_str)
+                    .cmp(&right.get("id").and_then(Value::as_str))
+            })
+    });
+    let list: Vec<Value> = sorted
+        .into_iter()
+        .map(|child| {
+            json!({
+                "id": child.get("id").cloned().unwrap_or(Value::Null),
+                "state": child.get("state").cloned().unwrap_or(Value::Null),
+                "app": child.get("app").cloned().unwrap_or(Value::Null),
+                "kind": child.get("kind").cloned().unwrap_or(Value::Null),
+                "progress": child.get("progress").cloned().unwrap_or(Value::Null),
+                "title": child.get("title").cloned().unwrap_or(Value::Null),
+                "message": child.get("message").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    meta["programStatusChildren"] = Value::Array(list);
+}
+
+fn clear_transient_program_status(meta: &mut Value, children: &mut Vec<Value>) -> bool {
+    let raw_state = meta
+        .pointer("/programStatus/state")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if matches!(raw_state, "done" | "error") {
+        return false;
+    }
+    if meta["programStatus"].is_null() && children.is_empty() {
+        return false;
+    }
+    meta["programStatus"] = Value::Null;
+    children.clear();
+    sync_program_status_children(meta, children);
+    true
+}
+
+fn apply_program_status(meta: &mut Value, children: &mut Vec<Value>, report: &Value, now: u64) {
+    let report_id = report
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty());
+    if report.get("type").and_then(Value::as_str) == Some("clear") {
+        if let Some(id) = report_id {
+            children.retain(|child| child.get("id").and_then(Value::as_str) != Some(id));
+            sync_program_status_children(meta, children);
+        } else {
+            meta["programStatus"] = Value::Null;
+            children.clear();
+            sync_program_status_children(meta, children);
+        }
+        return;
+    }
+    let Some(raw_state) = report.get("state").and_then(Value::as_str) else {
+        return;
+    };
+    if !["idle", "working", "done", "blocked", "error"].contains(&raw_state) {
+        return;
+    }
+    let mapped = match raw_state {
+        "working" => "working",
+        "blocked" => "blocked",
+        _ => "idle",
+    };
+    let app = report.get("app").cloned().unwrap_or(Value::Null);
+    let kind = report.get("kind").cloned().unwrap_or(Value::Null);
+    let progress = report.get("progress").cloned().unwrap_or(Value::Null);
+    let title = report.get("title").cloned().unwrap_or(Value::Null);
+    let message = report.get("message").cloned().unwrap_or(Value::Null);
+    if let Some(id) = report_id {
+        let child = json!({
+            "id": id,
+            "rawState": raw_state,
+            "state": mapped,
+            "app": app,
+            "kind": kind,
+            "progress": progress,
+            "title": title,
+            "message": message,
+            "receivedAt": now
+        });
+        if let Some(existing) = children
+            .iter_mut()
+            .find(|child| child.get("id").and_then(Value::as_str) == Some(id))
+        {
+            *existing = child;
+        } else {
+            if children.len() >= 16 {
+                let oldest = children
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(index, child)| {
+                        (
+                            child.get("receivedAt").and_then(Value::as_u64).unwrap_or(0),
+                            *index,
+                        )
+                    })
+                    .map(|(index, _)| index);
+                if let Some(index) = oldest {
+                    children.remove(index);
+                }
+            }
+            children.push(child);
+        }
+        sync_program_status_children(meta, children);
+        return;
+    }
+    let mut root = serde_json::Map::new();
+    root.insert("state".into(), json!(raw_state));
+    root.insert("app".into(), app);
+    root.insert("kind".into(), kind);
+    root.insert("progress".into(), progress);
+    root.insert("title".into(), title);
+    root.insert("message".into(), message);
+    root.insert("updatedAt".into(), json!(now));
+    if let Some(hints) = report.get("hints").and_then(Value::as_object)
+        && !hints.is_empty()
+    {
+        root.insert("hints".into(), Value::Object(hints.clone()));
+    }
+    meta["programStatus"] = Value::Object(root);
+}
+
 fn sync_recorder_title(state: &mut ScreenState) {
     let title = state
         .meta
@@ -782,6 +947,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn embit_baseline_metadata_resets_on_spawn_and_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = PaneManager::new(2);
+        let mut options = SpawnOptions::shell(temp.path().to_path_buf());
+        options.embit_session_baseline = vec!["old-session".into()];
+        let pane = manager.spawn(options).unwrap();
+        assert_eq!(pane["embitSessionBaseline"], json!(["old-session"]));
+        assert_eq!(pane["embitSessionAttempts"], 0);
+        assert_eq!(pane["lastEmbitSessionCheck"], 0);
+        let id = pane["id"].as_str().unwrap().to_string();
+        let restarted = manager.restart(&id, vec!["new-session".into()]).unwrap();
+        assert_eq!(restarted["embitSessionBaseline"], json!(["new-session"]));
+        assert_eq!(restarted["embitSessionAttempts"], 0);
+        assert_eq!(restarted["lastEmbitSessionCheck"], 0);
+        manager.remove(&id).unwrap();
+    }
+
+    #[test]
     fn recording_captures_shell_output_and_tracks_resize() {
         let temp = tempfile::tempdir().unwrap();
         let manager = PaneManager::new(2);
@@ -819,6 +1002,101 @@ mod tests {
         assert!(!recording["frames"].as_array().unwrap().is_empty());
         manager.remove(&id).unwrap();
         assert_eq!(manager.recording(&id).unwrap_err().code, "NOT_FOUND");
+    }
+
+    #[test]
+    fn program_status_metadata_tracks_root_children_and_clear() {
+        let mut meta = json!({"programStatus": Value::Null, "programStatusChildren": []});
+        let mut children = Vec::new();
+        apply_program_status(
+            &mut meta,
+            &mut children,
+            &json!({
+                "type": "report",
+                "state": "working",
+                "app": "claude",
+                "kind": Value::Null,
+                "progress": 50,
+                "title": Value::Null,
+                "message": "reading",
+                "hints": {"context": 40}
+            }),
+            1000,
+        );
+        assert_eq!(meta["programStatus"]["state"], "working");
+        assert_eq!(meta["programStatus"]["progress"], 50);
+        assert_eq!(meta["programStatus"]["updatedAt"], 1000);
+        assert_eq!(meta["programStatus"]["hints"]["context"], 40);
+        apply_program_status(
+            &mut meta,
+            &mut children,
+            &json!({
+                "type": "report",
+                "id": "child1",
+                "state": "blocked",
+                "app": "claude",
+                "kind": "permission",
+                "progress": 30,
+                "title": Value::Null,
+                "message": "Approve?"
+            }),
+            1001,
+        );
+        assert_eq!(meta["programStatus"]["state"], "working");
+        assert_eq!(meta["programStatusChildren"][0]["id"], "child1");
+        assert_eq!(meta["programStatusChildren"][0]["state"], "blocked");
+        assert_eq!(meta["programStatusChildren"][0]["kind"], "permission");
+        assert!(meta["programStatusChildren"][0].get("receivedAt").is_none());
+        apply_program_status(
+            &mut meta,
+            &mut children,
+            &json!({"type": "clear", "id": "child1"}),
+            1002,
+        );
+        assert_eq!(meta["programStatusChildren"], json!([]));
+        apply_program_status(&mut meta, &mut children, &json!({"type": "clear"}), 1003);
+        assert_eq!(meta["programStatus"], Value::Null);
+        assert_eq!(meta["programStatusChildren"], json!([]));
+
+        apply_program_status(
+            &mut meta,
+            &mut children,
+            &json!({
+                "type": "report",
+                "state": "working",
+                "app": "claude",
+                "kind": Value::Null,
+                "progress": 10,
+                "title": Value::Null,
+                "message": Value::Null
+            }),
+            1004,
+        );
+        apply_program_status(
+            &mut meta,
+            &mut children,
+            &json!({"type": "report", "id": "child", "state": "working"}),
+            1005,
+        );
+        assert!(clear_transient_program_status(&mut meta, &mut children));
+        assert_eq!(meta["programStatus"], Value::Null);
+        assert_eq!(meta["programStatusChildren"], json!([]));
+        apply_program_status(
+            &mut meta,
+            &mut children,
+            &json!({
+                "type": "report",
+                "state": "done",
+                "app": "claude",
+                "kind": Value::Null,
+                "progress": Value::Null,
+                "title": Value::Null,
+                "message": Value::Null
+            }),
+            1006,
+        );
+        assert!(!clear_transient_program_status(&mut meta, &mut children));
+        assert_eq!(meta["programStatus"]["state"], "done");
     }
 
     #[test]

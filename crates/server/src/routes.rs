@@ -344,6 +344,11 @@ async fn handle(state: AppState, request: Request) -> ApiResult<Output> {
             .await
             .map(ok);
     }
+    if let Some(result) =
+        crate::automation::handle(&state, &method, &path, &query, &body, mcp).await
+    {
+        return result;
+    }
     if path == "/api/tasks" || path.starts_with("/api/tasks/") {
         return crate::tasks::handle(&state, &method, &path, &query, &body).await;
     }

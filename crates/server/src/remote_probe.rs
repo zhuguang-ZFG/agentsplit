@@ -275,6 +275,7 @@ pub(crate) async fn probe_remote_workspace(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn probe_remote_workspaces(
     workspaces: &[Value],
     env: &HashMap<String, String>,
@@ -283,6 +284,7 @@ pub(crate) async fn probe_remote_workspaces(
     record: bool,
     concurrency: usize,
     runner: &RemoteRunner<'_>,
+    automation_hook: Option<crate::automation::EventSink>,
 ) -> Vec<Value> {
     let list: Vec<Value> = workspaces
         .iter()
@@ -299,10 +301,13 @@ pub(crate) async fn probe_remote_workspaces(
         .collect();
     let workers = concurrency.max(1).min(list.len().max(1));
     let results: Vec<(usize, Value)> = futures_util::stream::iter(list.into_iter().enumerate())
-        .map(|(index, workspace)| async move {
-            let health =
-                match probe_remote_workspace(&workspace, env, timeout_ms, force, record, runner)
-                    .await
+        .map(|(index, workspace)| {
+            let automation_hook = automation_hook.clone();
+            async move {
+                let health = match probe_remote_workspace(
+                    &workspace, env, timeout_ms, force, record, runner,
+                )
+                .await
                 {
                     Ok(health) => health,
                     Err(failure) => {
@@ -335,24 +340,56 @@ pub(crate) async fn probe_remote_workspaces(
                         health
                     }
                 };
-            let mut entry = Map::new();
-            entry.insert(
-                "workspaceId".into(),
-                workspace.get("id").cloned().unwrap_or(Value::Null),
-            );
-            entry.insert(
-                "name".into(),
-                workspace.get("name").cloned().unwrap_or(Value::Null),
-            );
-            if let Some(role) = workspace.get("role").filter(|value| match value {
-                Value::String(text) => !text.is_empty(),
-                Value::Null => false,
-                _ => true,
-            }) {
-                entry.insert("role".into(), role.clone());
+                if record
+                    && health.get("status").and_then(Value::as_str) == Some("unhealthy")
+                    && let Some(automation_hook) = &automation_hook
+                {
+                    let id = workspace.get("id").and_then(Value::as_str).unwrap_or("");
+                    let mut event = Map::new();
+                    event.insert("type".into(), json!("remote.node.unhealthy"));
+                    event.insert(
+                        "id".into(),
+                        json!(format!("node:{id}:{}", now_ms() / 300_000)),
+                    );
+                    event.insert("workspaceId".into(), json!(id));
+                    if let Some(role) = workspace
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.is_empty())
+                    {
+                        event.insert("role".into(), json!(role));
+                    }
+                    event.insert("status".into(), json!("unhealthy"));
+                    event.insert(
+                    "payload".into(),
+                    json!({
+                        "name": workspace.get("name").cloned().unwrap_or(Value::Null),
+                        "error": health.get("error").cloned().unwrap_or(json!("")),
+                        "failureKind": health.get("failureKind").cloned().unwrap_or(json!("ssh")),
+                        "latencyMs": health.get("latencyMs").cloned().unwrap_or(Value::Null),
+                    }),
+                );
+                    automation_hook(Value::Object(event));
+                }
+                let mut entry = Map::new();
+                entry.insert(
+                    "workspaceId".into(),
+                    workspace.get("id").cloned().unwrap_or(Value::Null),
+                );
+                entry.insert(
+                    "name".into(),
+                    workspace.get("name").cloned().unwrap_or(Value::Null),
+                );
+                if let Some(role) = workspace.get("role").filter(|value| match value {
+                    Value::String(text) => !text.is_empty(),
+                    Value::Null => false,
+                    _ => true,
+                }) {
+                    entry.insert("role".into(), role.clone());
+                }
+                entry.insert("health".into(), health);
+                (index, Value::Object(entry))
             }
-            entry.insert("health".into(), health);
-            (index, Value::Object(entry))
         })
         .buffer_unordered(workers)
         .collect()
@@ -432,7 +469,17 @@ async fn handle_with_runner(
             }
         }
     };
-    let results = probe_remote_workspaces(&targets, env, timeout, force, true, 6, runner).await;
+    let results = probe_remote_workspaces(
+        &targets,
+        env,
+        timeout,
+        force,
+        true,
+        6,
+        runner,
+        Some(crate::automation::event_sink(state)),
+    )
+    .await;
     Ok(ok(json!({
         "ok": true,
         "probedAt": now_ms(),
