@@ -690,32 +690,38 @@ impl PaneManager {
                 "Invalid runtime metadata",
             ));
         };
+        apply_runtime_patch(&mut pane.state.lock().unwrap().meta, patch);
+        pane.publish_meta();
+        self.get(id)
+    }
+    pub fn update_runtime_if_process(
+        &self,
+        id: &str,
+        generation: u64,
+        created_at: u64,
+        patch: &Value,
+    ) -> Result<Value> {
+        let pane = self.pane(id)?;
+        let Some(patch) = patch.as_object() else {
+            return Err(TerminalError::new(
+                "INVALID_ARGUMENTS",
+                400,
+                "Invalid runtime metadata",
+            ));
+        };
         {
             let mut state = pane.state.lock().unwrap();
-            for key in [
-                "agent",
-                "agentOverride",
-                "manualAgentId",
-                "agentSession",
-                "resumeSession",
-                "status",
-                "statusSource",
-                "statusRule",
-                "statusVisible",
-                "statusMessage",
-                "programStatus",
-                "programStatusChildren",
-                "screenHints",
-                "delegatePending",
-                "stateChangedAt",
-                "running",
-                "exitCode",
-                "restarts",
-            ] {
-                if let Some(value) = patch.get(key) {
-                    state.meta[key] = value.clone();
-                }
+            if state.meta["running"] != true
+                || state.meta["processGeneration"].as_u64() != Some(generation)
+                || state.meta["createdAt"].as_u64() != Some(created_at)
+            {
+                return Err(TerminalError::new(
+                    "PANE_PROCESS_CHANGED",
+                    409,
+                    "窗格进程已变化",
+                ));
             }
+            apply_runtime_patch(&mut state.meta, patch);
         }
         pane.publish_meta();
         self.get(id)
@@ -942,6 +948,33 @@ pub fn display_path(path: &std::path::Path) -> String {
         .to_string()
 }
 
+fn apply_runtime_patch(meta: &mut Value, patch: &serde_json::Map<String, Value>) {
+    for key in [
+        "agent",
+        "agentOverride",
+        "manualAgentId",
+        "agentSession",
+        "resumeSession",
+        "status",
+        "statusSource",
+        "statusRule",
+        "statusVisible",
+        "statusMessage",
+        "programStatus",
+        "programStatusChildren",
+        "screenHints",
+        "delegatePending",
+        "stateChangedAt",
+        "running",
+        "exitCode",
+        "restarts",
+    ] {
+        if let Some(value) = patch.get(key) {
+            meta[key] = value.clone();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -961,6 +994,27 @@ mod tests {
         assert_eq!(restarted["embitSessionBaseline"], json!(["new-session"]));
         assert_eq!(restarted["embitSessionAttempts"], 0);
         assert_eq!(restarted["lastEmbitSessionCheck"], 0);
+        let generation = restarted["processGeneration"].as_u64().unwrap();
+        let created_at = restarted["createdAt"].as_u64().unwrap();
+        let error = manager
+            .update_runtime_if_process(
+                &id,
+                generation - 1,
+                created_at,
+                &json!({"agentSession": {"agent": "embit"}}),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "PANE_PROCESS_CHANGED");
+        assert_eq!(manager.get(&id).unwrap()["agentSession"], Value::Null);
+        manager
+            .update_runtime_if_process(
+                &id,
+                generation,
+                created_at,
+                &json!({"agentSession": {"agent": "embit", "id": "session"}}),
+            )
+            .unwrap();
+        assert_eq!(manager.get(&id).unwrap()["agentSession"]["id"], "session");
         manager.remove(&id).unwrap();
     }
 

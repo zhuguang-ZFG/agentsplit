@@ -1,13 +1,14 @@
 # AgentSplit 交接文档
 
 > 最后更新：2026-12-31  
-> 分支：`main` · 当前运行时代码基线：`e0c7be2`（Rust 全量迁移与 remote-sync / remote-worker 收口）
+> 分支：`main` · 当前运行时代码基线：`9bdf948`（remote / automation / OSC 7501 / Embit 会话索引迁移收口）
 > 产品说明见 `README.md`；架构评审见 `docs/architecture-review-2026-12-26.md`；实现记录见 `docs/implementation-2026-12-26.md`；Rust 迁移记录见 `docs/rewrite/native-migration.md`。
 
 ## 1. 当前状态
 
 - 应用版本：`0.1.35`。
 - **2026-12-31 Rust 迁移交接（基线 `e0c7be2`）**：
+  - 2026-12-31 收口 `9bdf948`：remote / automation / OSC 7501 / Embit 会话索引与窗格身份跟踪已提交并推送；`npm run native:check` 全量通过（fmt / 严格 Clippy / 工作区测试，含真实 PTY、HTTP/WS、自动化路由、Embit 会话读取与 pane baseline 测试）；release server / desktop 已重建，`scripts/native-smoke.mjs` 的 server 与 desktop（启动、鉴权 API、随包资源、MCP、gracefulExit）均通过；桌面与开始菜单快捷方式已回读并指向 `D:\Users\cmd\target\release\agentsplit-desktop.exe`，更新前备份在 `tmp/local-shortcuts/20261231-095300-634-9bdf948/`。`task_verify run` 对改动 Rust 文件返回 `unverified`（项目检查仅覆盖 JS 路径），新增测试基线待审阅后由下一轮接管；视觉与真实交互仍未验收。
   - `npm run native:build` 与 `npm run native:desktop:build` 通过；`target/release/agentsplit-native.exe`、`target/release/agentsplit-desktop.exe`、`target/release/agentsplit-mcp-native.exe` 与 `target/release/native-assets/` 已由当前代码重建。
   - `scripts/native-smoke.mjs` 的 release server / desktop 启动、鉴权 API、随包资源、MCP 发现与桌面 graceful exit 通过；desktop smoke 清理临时目录时曾出现一次 `EBUSY`，已清理。视觉、拖放、托盘、通知点击与真实远端 SSH/Docker 主机未验收。
   - remote-sync / remote-fetch / remote-worker 收尾：修复 JS truthy 路径回退、`..` 越界删除、本地路径词法规范化、Git diff 顺序、增量归档回退、marker 脚本与 sync 活动 `timedOut`；`cargo test -p agentsplit-server remote_` 48 passed，`cargo clippy -p agentsplit-server --all-targets -- -D warnings` 与 `cargo check -p agentsplit-server --all-targets` 通过；隔离 HTTP smoke（fake SSH）验证 worker list/capabilities/run/status 与 remote-sync worktree 同步。`task_verify` 当前项目未配置检查，状态为 `unverified`（新增 inline 测试待 review 后建立基线）。

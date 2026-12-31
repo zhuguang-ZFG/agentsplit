@@ -545,6 +545,17 @@ fn track_embit_sessions(state: &AppState, tracks: &mut HashMap<String, EmbitTrac
         let Some(candidate) = candidate else {
             continue;
         };
+        let Ok(current) = state.panes.get(id) else {
+            continue;
+        };
+        if current.get("running") != Some(&Value::Bool(true))
+            || current.get("processGeneration").and_then(Value::as_u64) != Some(generation)
+            || current.get("createdAt").and_then(Value::as_u64) != Some(started_at)
+            || has_clean_embit_session(&current)
+            || has_other_embit_pane(&state.panes.list(), &current)
+        {
+            continue;
+        }
         let patch = json!({
             "agentSession": {
                 "agent": "embit",
@@ -555,7 +566,9 @@ fn track_embit_sessions(state: &AppState, tracks: &mut HashMap<String, EmbitTrac
             },
             "resumeSession": Value::Null
         });
-        let _ = state.panes.update_runtime(id, &patch);
+        let _ = state
+            .panes
+            .update_runtime_if_process(id, generation, started_at, &patch);
     }
 }
 

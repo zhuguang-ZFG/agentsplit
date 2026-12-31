@@ -120,15 +120,33 @@ fn project_home(executable: &Path, cwd: &Path, env: &HashMap<String, String>) ->
     crate::mcp_injection::embit_project_home(executable, &display(cwd), env)
 }
 
-fn index_link_count(metadata: &fs::Metadata) -> u64 {
+fn index_link_count(path: &Path, metadata: &fs::Metadata) -> u64 {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         metadata.nlink()
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         let _ = metadata;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        match std::process::Command::new("fsutil")
+            .args(["hardlink", "list"])
+            .arg(path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .count() as u64,
+            _ => 0,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, metadata);
         1
     }
 }
@@ -154,15 +172,15 @@ pub(crate) fn read_embit_sessions(
     };
     if !stat.is_file()
         || stat.file_type().is_symlink()
-        || index_link_count(&stat) != 1
+        || index_link_count(&file, &stat) != 1
         || stat.len() > MAX_SESSION_INDEX_BYTES
     {
         return Vec::new();
     }
     let mut partial_first_line = false;
     let text = if stat.len() <= MAX_SESSION_INDEX_READ {
-        match fs::read_to_string(&file) {
-            Ok(text) => text,
+        match fs::read(&file) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
             Err(_) => return Vec::new(),
         }
     } else {
@@ -3690,7 +3708,6 @@ pattern = "mcp__embit__project_inspect"
         assert_eq!(sessions[0]["sessionId"], "final-session");
     }
 
-    #[cfg(unix)]
     #[test]
     fn embit_session_index_rejects_hardlinks() {
         let (root, executable, work, env, project) = session_index_fixture();
@@ -3711,6 +3728,29 @@ pattern = "mcp__embit__project_inspect"
         let sibling = project.join("session_index_copy.jsonl");
         fs::hard_link(&index, &sibling).unwrap();
         assert!(read_embit_sessions(&executable, &work, &env, 10).is_empty());
+    }
+
+    #[test]
+    fn embit_session_index_lossy_decodes_invalid_utf8() {
+        let (root, executable, work, env, project) = session_index_fixture();
+        let session_dir = root.path().join("lossy-session");
+        fs::create_dir_all(&session_dir).unwrap();
+        let mut bytes = vec![0xff, b'\n'];
+        bytes.extend_from_slice(
+            json!({
+                "sessionId": "lossy-session",
+                "workDir": display(&work),
+                "sessionDir": display(&session_dir)
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        bytes.push(b'\n');
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("session_index.jsonl"), bytes).unwrap();
+        let sessions = read_embit_sessions(&executable, &work, &env, 10);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0]["sessionId"], "lossy-session");
     }
 
     struct Fixture {

@@ -126,7 +126,7 @@ npm run native:dist -- --bundles nsis
 
 - `crates/server/src/embit.rs` 新增 `read_embit_sessions`，迁移 `src/embit.js` 的 `readEmbitSessions`：按 `EMBIT_HOME` / 安装根定位项目 `session_index.jsonl`，拒绝符号链接、非普通文件、超 4 MiB 与 Unix 硬链接；尾部读取上限 512 KiB 并正确处理截断首行、`\r\n`、逆序去重、sessionId 正则、`workDir` 路径键匹配、`sessionDir` 绝对路径校验与目录 mtime 作为 `updatedAt`，limit 钳制 1–200（0 默认 20）。新增 3 项单元测试覆盖匹配 / 去重 / 窗口截断 / 硬链接拒绝。
 - `crates/server/src/routes/panes.rs` 在 Embit 窗格启动与重启前捕获会话基线并写入 pane 元数据；`crates/terminal/src/session.rs` 保存 `embitSessionBaseline` / `embitSessionAttempts` / `lastEmbitSessionCheck` 并在重启时重置；`crates/server/src/pane_identity.rs` 的 `track_embit_sessions` 在运行中的 Embit 窗格上按 1.2 s 起、1.35 倍退避（上限 15 s、最多 80 次）读取最近 30 条会话，跳过已有 clean session 与同目录其他 Embit 窗格，排除基线与当前 ID 后按 startedAt（含 5 s 容差）匹配并写入 `agentSession`（source `embit:session-index`）且清空 `resumeSession`。
-- 验证：`cargo test -p agentsplit-server --lib embit::tests::` 11 passed；`cargo test -p agentsplit-terminal embit_baseline_metadata_resets_on_spawn_and_restart` passed；新增测试审阅后基线待重置，`task_verify` 对这些 Rust 文件返回 `unverified`；启动期 Magpie 环境注入仍待补。
+- 验证：`cargo test -p agentsplit-server --lib embit::tests::` 11 passed；`cargo test -p agentsplit-terminal embit_baseline_metadata_resets_on_spawn_and_restart` passed；`npm run native:check` 全量通过（fmt / 严格 Clippy / 工作区测试）；release server / desktop 重建后 `scripts/native-smoke.mjs` server 与 desktop smoke 通过；`task_verify run` 对这些 Rust 文件返回 `unverified`（项目检查仅覆盖 JS 路径）；启动期 Magpie 环境注入仍待补。
 
 ## 待完成的对等功能
 
