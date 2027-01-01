@@ -23,6 +23,8 @@
 | passed（定向，代码审查修复） | 五项审查缺陷（未提交） | 最终源码 `cargo test --workspace --locked --offline` 333 passed / 34 suites（71.57 s）；`copy_dir_all` 1/1、`agentsplit-terminal` lib 25/25、真实 PTY 4/4、server `websocket` 3/3、`read_agent_name` 2/2、`node --test tests/review-fixes.test.js` 12/12、`cargo fmt --all -- --check` 与 `cargo clippy -p agentsplit-server --all-targets --locked --offline -- -D warnings` 均通过。 |
 | unverified | `task_verify run` | 返回 `not-required`、`checks: []`，未执行配置检查，不作为通过证据；新增/修改的回归测试仍需 review 建立基线。 |
 
+代码审查五项修复与当前迁移工作树已提交并推送到 `origin/main`：`b2d79b5`（`feat(native): complete Rust native migration and harden review findings`）；提交后工作树干净。
+
 ### 本轮对等进展
 
 - **2027-01-01 代码审查五项修复（未提交）**：对照 `docs/code-review-2027-01-01.md` 修复：1) `remote_fetch.rs::copy_dir_all` 拒绝目标路径链接/重解析点，硬链接文件通过临时文件替换且不截断外部目标，并补 junction / 文件链接 / 硬链接测试（同时修正测试 helper 的 Windows `mklink` 参数与 clippy）；2) `queries.rs` / `session.rs` 解析任意分块 OSC 7 更新本地 pane `cwd`、保留既有 `projectPath` 语义并跳过远程窗格，补真实 PowerShell PTY 测试；3) `mcp/external.rs::read_agent_name` 改为有界按行读取并按 UTF-8 安全处理，补跨越旧 4096 字节边界的中文用例；4) `session.rs` / `websocket.rs` 接入 `client_id`，最近输入客户端持有 PTY 尺寸归属、其他客户端 resize 被忽略、断连释放归属，补两 WebSocket 客户端测试；5) `src/shell-integration.js` 的 Clink 目录报告改用独立 `ESC ]7;`，不再误发为 OSC 133 子命令。未修改默认入口或发布配置；剩余 QA 矩阵与原生迁移验收仍未放行。
