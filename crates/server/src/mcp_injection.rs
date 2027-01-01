@@ -809,7 +809,10 @@ fn resolve_optional_path(value: Option<&Value>) -> String {
 }
 
 fn mcp_launch_spec(state: &AppState) -> Value {
-    let config_dir = state.config.home.clone();
+    mcp_launch_spec_for_home(&state.config.home)
+}
+
+fn mcp_launch_spec_for_home(config_dir: &Path) -> Value {
     let current = std::env::current_exe().unwrap_or_default();
     let sibling = if cfg!(windows) {
         "agentsplit-mcp-native.exe"
@@ -857,6 +860,19 @@ fn write_config(path: &Path, text: &str) -> ApiResult<()> {
         write_atomic(path, text, 0o600)?;
     }
     Ok(())
+}
+
+/// Best-effort standalone WorkBuddy MCP config, mirroring
+/// `prepareAgentMcpConfig(...).claudeFile` in `src/agent-mcp-config.js`.
+pub(crate) fn prepare_claude_mcp_config(home: &Path) -> Option<PathBuf> {
+    let file = home.join("agent-mcp").join("claude.json");
+    let spec = mcp_launch_spec_for_home(home);
+    write_config(
+        &file,
+        &json!({"mcpServers":{"agentsplit":spec}}).to_string(),
+    )
+    .ok()?;
+    Some(file)
 }
 
 fn opencode_config(existing: &str, spec: &Value) -> ApiResult<String> {

@@ -297,3 +297,164 @@ async fn cli_matches_legacy_commands_and_status_shape() {
     server.await.unwrap();
     drop(registration);
 }
+
+#[tokio::test]
+async fn standalone_external_agents_match_legacy_workbuddy_and_zcode_contract() {
+    use std::path::{Path, PathBuf};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let home = temp.path().join("home");
+    let wb_config = temp.path().join("workbuddy-config");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let plugin_dir = wb_config
+        .join("plugins")
+        .join("marketplaces")
+        .join("experts")
+        .join("plugins")
+        .join("demo-experts");
+    std::fs::create_dir_all(plugin_dir.join("agents")).unwrap();
+    std::fs::write(
+        plugin_dir.join("agents").join("demo-expert.md"),
+        "---\nname: demo-expert\n---\n",
+    )
+    .unwrap();
+    let fake = temp.path().join("fake-external-agent.js");
+    std::fs::write(
+        &fake,
+        [
+            "const fs = require('node:fs');",
+            "const args = process.argv.slice(2);",
+            "const prompt = args[args.indexOf('-p') + 1] || '';",
+            "if (prompt.includes('FAIL_AUTH')) {",
+            "  process.stderr.write('Authentication required. Please use /login command\\n');",
+            "  process.exit(0);",
+            "}",
+            "let mcpConfig = null;",
+            "const at = args.indexOf('--mcp-config');",
+            "if (at >= 0 && fs.existsSync(args[at + 1])) {",
+            "  mcpConfig = JSON.parse(fs.readFileSync(args[at + 1], 'utf8'));",
+            "}",
+            "process.stdout.write(JSON.stringify({ argv: args, cwd: process.cwd(), mcpConfig }) + '\\n');",
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+
+    let call_external = |name: &'static str, args: Value| {
+        let home = home.clone();
+        let fake = fake.clone();
+        let wb_config = wb_config.clone();
+        async move {
+            let output = cli_process(&home, &["call", name, &args.to_string()])
+                .env("AGENTSPLIT_WORKBUDDY_CLI", &fake)
+                .env("AGENTSPLIT_ZCODE_CLI", &fake)
+                .env("WORKBUDDY_CONFIG_DIR", &wb_config)
+                .output()
+                .await
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        }
+    };
+
+    let workbuddy = call_external(
+        "run_workbuddy",
+        json!({"prompt":"hello workbuddy","cwd":root}),
+    )
+    .await;
+    assert_eq!(workbuddy["ok"], true, "{workbuddy}");
+    let wb_object = workbuddy.as_object().unwrap();
+    for absent in ["cancelled", "error", "hint"] {
+        assert!(
+            !wb_object.contains_key(absent),
+            "legacy success omits {absent}: {workbuddy}"
+        );
+    }
+    let wb_argv = workbuddy["output"]["argv"].as_array().unwrap();
+    let mcp_flag = wb_argv
+        .iter()
+        .position(|value| value == "--mcp-config")
+        .expect("WorkBuddy must receive --mcp-config");
+    let mcp_file = PathBuf::from(wb_argv[mcp_flag + 1].as_str().unwrap());
+    assert_eq!(mcp_file, home.join("agent-mcp").join("claude.json"));
+    assert!(mcp_file.is_file());
+    let mcp_config = &workbuddy["output"]["mcpConfig"];
+    let server = &mcp_config["mcpServers"]["agentsplit"];
+    assert!(
+        server["command"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
+    );
+    assert_eq!(
+        PathBuf::from(server["env"]["AGENTSPLIT_HOME"].as_str().unwrap()),
+        home
+    );
+    let wb_cwd = workbuddy["output"]["cwd"].as_str().unwrap();
+    assert!(!wb_cwd.starts_with(r"\\?\"));
+    assert_eq!(
+        Path::new(wb_cwd).canonicalize().unwrap(),
+        root.canonicalize().unwrap()
+    );
+
+    let zcode = call_external("run_zcode", json!({"prompt":"hello zcode","cwd":root})).await;
+    assert_eq!(zcode["ok"], true, "{zcode}");
+    let zc_object = zcode.as_object().unwrap();
+    for absent in ["cancelled", "error", "hint"] {
+        assert!(
+            !zc_object.contains_key(absent),
+            "legacy success omits {absent}: {zcode}"
+        );
+    }
+    let zc_argv = zcode["output"]["argv"].as_array().unwrap();
+    assert_eq!(
+        zc_argv
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["-p", "hello zcode", "--json", "--cwd", wb_cwd]
+    );
+    assert!(!zc_argv.iter().any(|value| value == "--mcp-config"));
+
+    let expert = call_external(
+        "run_workbuddy",
+        json!({"prompt":"expert workbuddy","cwd":root,"expert":"demo-expert"}),
+    )
+    .await;
+    assert_eq!(expert["ok"], true, "{expert}");
+    let expert_argv = expert["output"]["argv"].as_array().unwrap();
+    let agent_flag = expert_argv
+        .iter()
+        .position(|value| value == "--agent")
+        .expect("expert must select --agent");
+    assert_eq!(expert_argv[agent_flag + 1], "demo-expert");
+    let plugin_flag = expert_argv
+        .iter()
+        .position(|value| value == "--plugin-dir")
+        .expect("expert must pass --plugin-dir");
+    assert_eq!(
+        PathBuf::from(expert_argv[plugin_flag + 1].as_str().unwrap()),
+        plugin_dir
+    );
+    let expert_mcp_flag = expert_argv
+        .iter()
+        .position(|value| value == "--mcp-config")
+        .unwrap();
+    assert!(expert_mcp_flag < agent_flag);
+
+    let auth = call_external("run_workbuddy", json!({"prompt":"FAIL_AUTH","cwd":root})).await;
+    assert_eq!(auth["ok"], false);
+    assert!(
+        auth["hint"]
+            .as_str()
+            .is_some_and(|value| value.contains("登录"))
+    );
+    assert!(auth.get("error").is_none());
+    assert!(auth.get("cancelled").is_none());
+}

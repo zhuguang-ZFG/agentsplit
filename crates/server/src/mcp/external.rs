@@ -49,19 +49,45 @@ pub(crate) struct ExternalRunResult {
 }
 
 pub(super) async fn run(name: &str, args: &Value, home: &Path) -> ApiResult<Value> {
-    let result = run_external_agent(name, args, home).await?;
-    Ok(json!({
-        "agent": result.agent,
-        "ok": result.ok,
-        "exitCode": result.exit_code,
-        "timedOut": result.timed_out,
-        "cancelled": result.cancelled,
-        "durationMs": result.duration_ms,
-        "output": result.output,
-        "stderr": result.stderr,
-        "error": result.error,
-        "hint": result.hint,
-    }))
+    let prepared;
+    let input = if normalize_agent_name(name) == "workbuddy" && args.get("mcpConfigFile").is_none()
+    {
+        match crate::mcp_injection::prepare_claude_mcp_config(home) {
+            Some(file) => {
+                let mut object = args.as_object().cloned().unwrap_or_default();
+                object.insert(
+                    "mcpConfigFile".into(),
+                    Value::String(crate::state::display_path(&file)),
+                );
+                prepared = Value::Object(object);
+                &prepared
+            }
+            None => args,
+        }
+    } else {
+        args
+    };
+    let result = run_external_agent(name, input, home).await?;
+    let mut payload = serde_json::Map::new();
+    payload.insert("agent".into(), json!(result.agent));
+    payload.insert("ok".into(), json!(result.ok));
+    payload.insert("exitCode".into(), json!(result.exit_code));
+    payload.insert("timedOut".into(), json!(result.timed_out));
+    if result.cancelled {
+        payload.insert("cancelled".into(), json!(true));
+    }
+    payload.insert("durationMs".into(), json!(result.duration_ms));
+    payload.insert("output".into(), result.output);
+    payload.insert("stderr".into(), json!(result.stderr));
+    if result.cancelled
+        && let Some(error) = result.error
+    {
+        payload.insert("error".into(), json!(error));
+    }
+    if let Some(hint) = result.hint {
+        payload.insert("hint".into(), json!(hint));
+    }
+    Ok(Value::Object(payload))
 }
 
 pub(super) async fn record_standalone_audit(
@@ -128,7 +154,7 @@ pub(crate) async fn run_external_agent_with_progress(
         .and_then(Value::as_str)
         .ok_or_else(|| ApiError::invalid("prompt 须为字符串"))?;
     if prompt.trim().is_empty()
-        || prompt.chars().count() > MAX_PROMPT_CHARS
+        || prompt.encode_utf16().count() > MAX_PROMPT_CHARS
         || prompt.contains('\0')
     {
         return Err(ApiError::invalid(format!(
@@ -140,32 +166,23 @@ pub(crate) async fn run_external_agent_with_progress(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let cwd = match cwd_raw {
-        Some(value) => {
-            let p = PathBuf::from(value);
-            let abs = if p.is_absolute() {
-                p
-            } else {
-                std::env::current_dir()
-                    .unwrap_or_else(|_| PathBuf::from("."))
-                    .join(p)
-            };
-            abs.canonicalize().unwrap_or(abs)
-        }
-        None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-    };
+    let cwd = cwd_raw
+        .map(PathBuf::from)
+        .map(|path| std::path::absolute(&path).unwrap_or(path))
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let cwd_text = crate::state::display_path(&cwd);
     let meta = fs::metadata(&cwd).map_err(|_| {
         ApiError::new(
             400,
             "INVALID_ARGUMENTS",
-            format!("cwd 不是有效目录：{}", cwd.display()),
+            format!("cwd 不是有效目录：{cwd_text}"),
         )
     })?;
     if !meta.is_dir() {
         return Err(ApiError::new(
             400,
             "INVALID_ARGUMENTS",
-            format!("cwd 不是有效目录：{}", cwd.display()),
+            format!("cwd 不是有效目录：{cwd_text}"),
         ));
     }
     let timeout_ms = clamp_timeout(input.get("timeoutMs"));
@@ -236,14 +253,14 @@ pub(crate) async fn run_external_agent_with_progress(
         }
         if !plugin_dir.is_empty() {
             let resolved = PathBuf::from(&plugin_dir);
-            let resolved = resolved.canonicalize().unwrap_or(resolved);
+            let resolved = std::path::absolute(&resolved).unwrap_or(resolved);
             if !resolved.is_dir() {
                 return Err(ApiError::invalid(format!(
                     "pluginDir 不是有效目录：{plugin_dir}"
                 )));
             }
             cmd_args.push("--plugin-dir".into());
-            cmd_args.push(resolved.to_string_lossy().to_string());
+            cmd_args.push(crate::state::display_path(&resolved));
         }
         cmd_args.push("-p".into());
         cmd_args.push(prompt.to_string());
@@ -285,7 +302,7 @@ pub(crate) async fn run_external_agent_with_progress(
         cmd_args.push(prompt.to_string());
         cmd_args.push("--json".into());
         cmd_args.push("--cwd".into());
-        cmd_args.push(cwd.to_string_lossy().to_string());
+        cmd_args.push(cwd_text.clone());
         if let Some(mode) = input.get("mode") {
             let mode = mode
                 .as_str()
