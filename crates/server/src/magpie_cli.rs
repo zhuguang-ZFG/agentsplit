@@ -24,7 +24,11 @@ fn env_value(key: &str) -> Option<String> {
 
 fn platform_folder() -> &'static str {
     if cfg!(windows) {
-        "win32-x64"
+        if cfg!(target_arch = "aarch64") {
+            "win32-arm64"
+        } else {
+            "win32-x64"
+        }
     } else if cfg!(target_os = "macos") {
         if cfg!(target_arch = "aarch64") {
             "darwin-arm64"
@@ -46,10 +50,13 @@ fn executable_name() -> &'static str {
     }
 }
 
-fn bundled_roots(_state: &AppState) -> Vec<PathBuf> {
+fn bundled_roots(state: &AppState) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(resources) = env_value("AGENTSPLIT_RESOURCES_PATH") {
         roots.push(PathBuf::from(resources).join("magpie"));
+    }
+    if let Some(assets) = state.config.assets_dir.parent() {
+        roots.push(assets.join("magpie"));
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()
@@ -57,13 +64,13 @@ fn bundled_roots(_state: &AppState) -> Vec<PathBuf> {
         roots.push(parent.join("magpie"));
         roots.push(parent.join("resources").join("magpie"));
     }
+    #[cfg(debug_assertions)]
     roots.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/magpie"));
     roots
 }
 
 pub(crate) struct MagpieExecutable {
     pub(crate) path: PathBuf,
-    #[allow(dead_code)]
     pub(crate) bundled: bool,
 }
 
@@ -144,24 +151,11 @@ pub(crate) fn resolve_magpie_url() -> String {
     DEFAULT_URL.to_string()
 }
 
-#[allow(dead_code)]
-pub(crate) fn read_bundled_version(state: &AppState) -> Option<String> {
-    for root in bundled_roots(state) {
-        let Ok(text) = std::fs::read_to_string(root.join("version.json")) else {
-            continue;
-        };
-        let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        if let Some(version) = parsed
-            .get("version")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-        {
-            return Some(version.to_string());
-        }
-    }
-    None
+pub(crate) fn read_bundled_version(executable: &MagpieExecutable) -> Option<String> {
+    let root = executable.path.parent()?.parent()?;
+    let bytes = std::fs::read(root.join("version.json")).ok()?;
+    let manifest: Value = serde_json::from_slice(&bytes).ok()?;
+    Some(manifest["version"].as_str()?.to_owned())
 }
 
 #[allow(dead_code)]

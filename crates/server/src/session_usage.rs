@@ -836,7 +836,7 @@ fn encode_claude_project_dir(cwd: &str) -> String {
         .collect()
 }
 
-fn valid_session_id(id: &str) -> bool {
+pub(crate) fn valid_session_id(id: &str) -> bool {
     let mut chars = id.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -952,7 +952,11 @@ fn parse_claude_session_head(head: &str, target_key: &str) -> Option<f64> {
     (comparable_path_key(&cwd) == target_key).then_some(first_timestamp)
 }
 
-fn read_claude_sessions(cwd: &Path, env: &SessionUsageEnv, limit: usize) -> Vec<Session> {
+pub(crate) fn read_claude_sessions(
+    cwd: &Path,
+    env: &SessionUsageEnv,
+    limit: usize,
+) -> Vec<Session> {
     let target_key = comparable_path_key(&cwd.to_string_lossy());
     let dir = env
         .claude_config_dir()
@@ -1121,7 +1125,7 @@ fn codex_session_from_meta(
     Some((session_id, created_ms))
 }
 
-fn read_codex_history(cwd: &Path, env: &SessionUsageEnv, limit: usize) -> Vec<Session> {
+pub(crate) fn read_codex_history(cwd: &Path, env: &SessionUsageEnv, limit: usize) -> Vec<Session> {
     let target_key = comparable_path_key(&cwd.to_string_lossy());
     let root = env.codex_home().join("sessions");
     let mut seen_files = HashSet::new();

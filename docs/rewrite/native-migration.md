@@ -2,9 +2,74 @@
 
 用户已确认覆盖整个项目。目标为 Tauri 桌面宿主和 Rust 应用服务；现有 HTTP、WebSocket、CLI / MCP 行为、用户数据和界面功能均属于迁移范围。当前仍在实施中，尚未达到全量切换条件。
 
+## 2027-01-01 对等修复与验收状态
+
+**不切换默认入口，不放行原生正式发布。** 当前工作树为 `main` 的 `65e88ee` 加未提交改动。配置门禁通过；三个 MCP 发布阻断（`create_checkpoint`、`agent_comparison`、`run_workbuddy`/`run_zcode` 审计）已修复并在当前签名 NSIS 预览包解包版验证。本地证书签名的安装/同版本重装/卸载和文本/PNG 剪贴板已实测；全量 106 工具成功矩阵、真实外部服务、通知展示/点击、物理多屏、跨版本升级、公共 CA 签名与跨平台 CI 仍未验收，不能写成迁移完成。
+
+### 门禁与独立验证（分开报告）
+
+| 状态 | 范围 | 实际结果 |
+|---|---|---|
+| passed | `task_verify run` | fingerprint `6912541f0c23a4d89c9ea0416f2638f3c7e8104f4ccff53416499b499b70d834`：`agentsplit-rust-check` 通过，exit 0，74,755 ms。未修改 runner、policy 或超时。 |
+| passed（独立，不是门禁） | `cargo test --workspace --locked` | Rust `1.95.0` 上最终源码运行通过：34 suites，324 passed，0 failed（含打包后补入的 3 条旧数据回归）。`cargo fmt --all -- --check` 通过。 |
+| passed（独立，不是门禁） | `cargo clippy -p agentsplit-server --all-targets --locked -- -D warnings` | 通过（18.93 s）。 |
+| passed（独立，不是门禁） | `node scripts/check.mjs` | 最终源码运行通过：926 tests，923 pass，3 skipped，0 fail；输出在 `tmp/js-check-final.log`。 |
+| unverified | 发布 / 全量对等 | 门禁通过不等于迁移完成；13 个工具的有效成功样本、真实外部服务、通知展示/点击、物理多屏、跨版本升级、公共 CA 签名与跨平台 CI 仍未解决。 |
+
+此前门禁在冷缓存/资源紧张时出现 timeout 与 exit 101（曾观察到 rustc 内存分配失败、页面文件不足及 E0786/E0463/E0460）。本轮未放宽配置，使用同一 `D:\cargo-target` 缓存并按门禁工作目录预热后，原样运行通过。
+
+仅更新本两份验收文档后，`task_verify run` 返回 `not-required`、`checks:[]`、`documentation` 仅列出 `docs/handoff.md` 与 `docs/rewrite/native-migration.md`；这是未触发代码检查，不是新的通过结果，也不替代上面的代码树门禁记录。
+
+仓库新增 `rust-toolchain.toml` 固定 `1.95`：本机默认 `stable` 在检查期间被 rustup 更新到 `1.101.0` 且曾出现目录不完整；项目要求 Rust ≥1.95。未修改用户全局 rustup 配置。
+
+### 旧工程工作区：旧文件可读，迁移/回滚已隔离验证
+
+`crates/server/src/routes/workspaces.rs` 现在以 `project-workspaces.json` 为主文件，并把 `workspaces.json` 作为预览版输入；`crates/persistence/src/lib.rs` 新增只读快照（`with_snapshot`），读取 v1 快照或损坏文件时不改写、不隔离源文件，写入仍严格校验。
+
+- 使用 [v0.1.35 脱敏夹具](r0/fixtures/v0.1.35/README.md) 启动：旧 JS、Rust `/api/` 与 `/api/v1/` 对 11 条 GET（设置、客户端偏好、工程工作区、任务、工作台、便笺、记忆、自动化、远程工作区、普通与 learned 知识文档）逐项一致（排除运行时/路径字段）；只有 `workbench.json` 因跨日回滚在两端都被更新，其余夹具读取不改字节。
+- 用原生 API/CLI 写入 10 个可变夹具文件（`settings.json`、`client-prefs.json`、`project-workspaces.json`、`task-board.json`、`workbench.json`、`workbench-notes.json`、`memory/<project-hash>.json`、`automation.json`、`remote-workspaces.json`、`knowledge/example.md`），重启后原生与旧 JS 交叉读取一致；从独立快照恢复后两端回到原值，learned 笔记未改写。
+- 上一 NSIS 预览包验证（不含本轮 MCP 修复）：两份文件并存时按项目 key 合并，较新 `updatedAt` 优先并生成相应的 `.bak-<uuid>`；20 路并发首写全部保留（夹具合计 22 个工程、2 个备份）；第二个原生实例被实例锁拒绝且不丢原 session；40 个工程时淘汰最旧项；8 组损坏/错误输入、`WORKSPACES_CORRUPT` / `STORE_VERSION_AHEAD`、备份冲突 409、超限写入 413（原字节保留）及 v1 只读不改字节均通过。恢复备份后旧版 Node 服务能读取，原生重启也读到原窗格。
+- v2 `panes.json` 旧夹具在缺少 Codex 适配器的隔离环境：旧 JS 与原生都跳过不可用 Codex、只恢复可用 shell `p1`；关停后落盘 1 个窗格并保留原始 `.bak`，第二次启动结果一致；恢复原文件后字节一致。
+- 已知差异不变：损坏主文件时原生 GET 返回 `workspace:null` 且不改字节，旧 JS 非严格读取会隔离为 `.corrupt-*`；500 个活跃 MCP 写桶后原生 429，旧 JS 404。
+- 仍未验证：真实用户目录/真实旧数据、跨旧版 Electron 桌面回滚，以及多个独立进程同时写同一工作区的压力（本轮并发为单服务 HTTP 请求，第二实例被锁阻断）。
+
+### HTTP：鉴权、路径错误、审计和 OPTIONS 已复核
+
+- 9 个代表性路径的旧 JS、Rust `/api/`、Rust `/api/v1/` 鉴权矩阵（有效/无效项目路径、缺失/无效/只读/写令牌）输出一致；覆盖 `agent-comparison/archive`、`checkpoints`、`delegation-archive`、`git/changes`、`project-budgets`、`remote-workspaces`、`session-history`、`tasks`、`worktree-risks`。
+- 错误契约与旧 JS 对齐：Git/Session History 无效相对路径返回无 `code` 的 400，缺失工程目录的 `GET /api/worktree-risks` 返回 400（不再返回 200 `checked:false`），检查点缺失目录返回 400 `INVALID_PATH`。窗口/相对路径解析按进程 cwd 与旧 `path.resolve` 的语义对照；探针脚本中旧、Rust 启动 cwd 不同时，路径文本的差异属于探针 cwd 差异。
+- 写审计：12 个并发 MCP `POST /api/tasks?path=...` 全部带 `project` 落入 JSONL；按项目筛选命中 12/12，12 个不同 `reqId`，未写入请求标题或令牌。
+- 带令牌 `OPTIONS /api/settings` 现返回 405；方法表仍由构建时 `route-methods.json` 提供。
+- **保留的容量保护**：500 个活跃 MCP 写桶之后，原生仍拒绝新桶（429），旧 JS 会进入路由（404）；这是已知的有意差异，需单独评审后再决定是否放宽。
+- 本次没有重跑全部 239 路由的完整成功分支、WebSocket 与所有领域路由对等矩阵；旧文档中的“230 个明确组合 + 9 个通配入口”只能作为历史批次结果。
+
+### MCP / CLI：三个发布阻断已修复，完整成功矩阵仍未验收
+
+对照 `bin/agentsplit-mcp.js`、旧 JS 与当前源码构建的原生 `agentsplit-mcp-native` / `agentsplit-native`（CLI + stdio，隔离 HOME）；NSIS 条目标注为上一预览包结果：
+
+- **本轮修复与验证**：
+  - `create_checkpoint`：`crates/server/src/mcp.rs` 的原生校验改为公开 schema 的 `path` + `label`（不再要求 `id`）。当前调试构建上原生 CLI 与 stdio 创建成功、`list_checkpoints` 可见；旧 JS CLI 对同一服务也能创建。
+  - `agent_comparison`：`crates/server/src/mcp/operations.rs` 的 `PANE_NOT_FOUND` 文案恢复为 `窗格不存在或不是 Agent：<paneId>`；原生 CLI 与旧 JS CLI 输出逐字段一致（404 / `PANE_NOT_FOUND`）。
+  - `run_workbuddy` / `run_zcode`：`crates/server/src/mcp.rs::run_standalone` 在参数校验与执行前后统一包装，`crates/server/src/mcp/external.rs::record_standalone_audit` 以 best effort 写入 `actor:"mcp"`、`method:"TOOL"`、`route`、`status`（成功 200、参数/执行失败 500、`EXPERT_NOT_FOUND` 400）、`durationMs`、`project`、`target`、`summary`。隔离 HOME 下，原生 CLI 与 stdio 的无效 `cwd` 失败记录（各 2 条）与假 CLI 成功记录（各 2 条）均与旧 JS 的行字段逐项一致。
+- **NSIS 预览包复验**：新构建的签名包解包后，`scripts/native-smoke.mjs` 的 server/desktop 均通过启动、鉴权 API、随包资源、Magpie、打包 MCP 和 graceful exit；解包版上 `create_checkpoint` 的 CLI/stdio 创建与 `list_checkpoints`、`agent_comparison` 的 `PANE_NOT_FOUND` 文案、`run_workbuddy`/`run_zcode` 的 CLI（2 条）与 stdio（4 条）失败审计均已复验。上一 NSIS 预览包（不含本轮修复）的基础契约也保持：`initialize`/discover 指令 8,642 字符，`tools/list` 106 个工具与旧 JS schema 一致；CLI `status` 为 `0.1.35`；原生创建的任务能被旧 JS CLI 读取；远程工作区保存/列出/删除经 HTTP 验证；15 个非法 `remote_workspaces` 组合不产生写入；31 个 SSH/Docker 目标输入一致；19 条路径/模板用例与旧 JS 对齐（15 个规范化 key，UNC 独立）。新包未重跑这一整套基础矩阵。
+- **有效调用覆盖**：原有隔离原生服务上 90/106 个工具至少有 1 个 `tools/call` 成功样本；本轮对 `create_checkpoint`、`run_workbuddy`、`run_zcode` 补做了定点有效调用，完整 106 工具矩阵仍未重跑。其余尚无有效成功样本的 13 个工具为：`delegate_prompt`、`delegate_batch`、`call_agent`、`agent_comparison`、`preview_dispatch`、`dispatch_tasks`、`review_diff`、`replan_run`、`report_step_result`、`remote_exec`、`remote_probe`、`remote_sync`、`remote_fetch`。其中 `run_workbuddy` / `run_zcode` 的成功返回可选字段、WorkBuddy 的 `--mcp-config` 注入与 ZCode 的 `--cwd` 文本仍与旧 JS 有差异，尚未作为全量成功对等通过。
+- **已有对齐**：此前 full 档 106 工具单样本矩阵的 85/85 错误响应 JSON 一致；未知档位对 106 工具均返回 403 `TOOL_NOT_IN_PROFILE`；stdio 的批请求、重复 `ping` 夹通知、空白行、`id:null`、未知方法/工具、`params` 为 null、`arguments` 为 null/数组/未知字段、`list_panes` 忽略未知字段均对齐；CLI 除无效 JSON 解析器措辞外与旧版一致。`initialize`/`server/discover` 的说明文本由 `build.rs` 从 `src/mcp-instructions.js` 编译期提取，未复制第二份源。
+- **保留差异**：普通请求后立即关闭 stdin 时，旧 JS 立即取消在途请求，原生保留最多 1,200 ms 收尾窗口以兼容既有测试；`list_attention` 长轮询 EOF 两端均不输出结果。另有 500 活跃 MCP 写桶的限流差异见 HTTP 节。
+- **仍未验证**：13 个工具的有效参数副作用、未知/额外工具组合在所有 profile 下的真实远端调用、真实 GitHub/SSH/Docker 与全部 239 路由成功分支。
+
+### 桌面与发布：预览包交互已测，正式发布仍不放行
+
+- **当前 NSIS 预览包**：`target/release/bundle/nsis/AgentSplit_0.1.35_x64-setup.exe` 58,102,912 字节，SHA-256 `71dfd3f51b1f0fd06688e93c2e615c16bb8de00806be6a73ce7648b1fedf60d0`，Authenticode 状态 `Valid`，签名者 `CN=AgentSplit Local Code Signing`（本地用户信任证书，非公共 CA）；安装后的 `agentsplit-desktop.exe` 仍为 `NotSigned`。7-Zip 可解出 115 个文件。此前旧预览包为 58,260,145 字节、SHA-256 `5bac81cbcd7ada69fb0221c164100ed301fea1ab90defc00380803b142a62eb7`。
+- **当前包 smoke 与安装/卸载**：`scripts/native-smoke.mjs` 对新解包版服务和桌面内核均通过启动、鉴权 API、随包资源、Magpie、打包 MCP 和 graceful exit；该脚本自身输出 `visualAcceptance:not-tested`。使用 `/S` 安装签名包成功，同版本 `/S` 重装成功；`uninstall.exe /S` 返回 0，`%LOCALAPPDATA%\AgentSplit` 与卸载注册项均移除。操作前备份的桌面/开始菜单快捷方式已恢复原目标。**跨版本升级、公共 CA 正式签名和未签名 exe 的签名链仍待验收**。
+- **桌面交互（上一预览包 `5bac…` 实测）**：托盘菜单经 MSAA 触发 `desktop-tray-action` 的 command-palette、settings、new-pane、pick-project、settings-update、magpie-manage、switch-project 七项；主窗口隐藏/显示保持同一 HWND；退出返回 0 且清理 session；更新检查为未配置（`unconfigured` / `UPDATE_NOT_CONFIGURED`），未执行更新；快速切换工程子菜单实际切入 `QA-Second` 并更新工程标签。
+- **多窗口与拖放（上一预览包 `5bac…` 实测）**：托盘“新建窗口”生成独立 `windowId` 的第二窗口且终端可见，关闭副窗后回到 main；主副窗口均通过真实 OLE `CF_HDROP` 拖到终端，目标窗格各仅写入一次（`terminalCount=1`），事件与 path map 只落在目标窗口（副窗用例中主窗 path map 为空）。
+- **系统快捷键（上一预览包 `5bac…` 实测）**：5 个组合（键码 84/70/38/40/48）共 8 次真实按键使始终置顶、全屏和缩放在 110%/100%/90% 间按预期切换，测试后全局注册取消。
+- **剪贴板（当前包解包版，隔离 HOME）**：`writeClipboard` / `readClipboard` 文本往返通过，宿主 PowerShell 读取一致；宿主设置 9×6 位图后 `readClipboardImage` 返回 PNG，解码像素 `FF6E505A` / `FF0A141E` 校验通过。测试前保存用户原剪贴板文本（15 字节），完成后恢复并校验一致。
+- **通知（当前包解包版与安装版）**：`notify` RPC 返回成功；在 `ToastEnabled=0` 以及临时设为 1 两种情况下均未捕获 Shell 通知窗口或点击回调（`invoked:false, seen:0, callback:false`），临时值已恢复为 0。通知展示/点击仍未验收。
+- **环境限制/未测**：物理双屏（当前机器仅 1 个 `DISPLAY1`）、真实 GitHub/SSH/Docker、真实用户数据、Linux/macOS CI、跨版本升级、公共 CA 正式签名、自动更新签名与正式分发均未验收。**unverified**：发布门禁、默认入口切换；仓库 `package.json` 的 `main`/`start` 仍指向 Electron。
+
 ## 运行
 
-需要 Rust 1.95 或更高版本，以及平台原生编译工具。Windows 桌面使用 WebView2。Node 仅用于构建渲染资产、导出兼容元数据和运行旧系统对照测试。
+需要 Rust 1.95 或更高版本，以及平台原生编译工具。Windows 桌面使用 WebView2。原生构建使用 Node 准备渲染资产和兼容元数据；旧系统对照与部分项目诊断也会调用 Node。
 
 ```sh
 npm ci
@@ -18,11 +83,11 @@ npm run native:mcp -- list
 npm run native:dist -- --bundles nsis
 ```
 
-也可直接使用 Cargo：`cargo test --workspace --locked`。桌面二进制需要 `--features desktop -p agentsplit-desktop`。构建产物位于仓库 `target/`，不会复用外部 target 目录。
+也可直接使用 Cargo：`cargo test --workspace --locked`。桌面二进制需要 `--features desktop -p agentsplit-desktop`。`scripts/native.mjs` 强制使用仓库 `target/`；直接调用 Cargo 和 `task_verify` 则取各自进程的环境，两者不一定复用原生脚本的构建缓存。
 
 服务支持 `AGENTSPLIT_HOME`、`AGENTSPLIT_TOKEN`、`AGENTSPLIT_READ_TOKEN`、`--cwd`、`--host` 和 `--port`。上面的开发服务命令仅绑定回环并显式关闭 token；需要鉴权时设置 `AGENTSPLIT_TOKEN` 并省略 `--no-token`。桌面端自行生成并传递本次运行的 token。对照测试应使用隔离的 `AGENTSPLIT_HOME`；旧版和原生版不应同时修改同一份用户数据。
 
-## 已实现的代码范围
+## 历史实现与分批验证（不代表当前放行状态）
 
 | crate | 当前内容 | 验证状态 |
 |---|---|---|
@@ -91,12 +156,12 @@ npm run native:dist -- --bundles nsis
 - 代码智能：`crates/projects/src/code_index.rs` 与 `test_impact.rs` 移植受限本地索引、符号 / 引用 / 搜索 / 影响、测试影响、堆栈与失败测试解析和有界修复计划；8 条 REST 路由及 MCP `code_intelligence` 全部 action 已接线。新增 5 项集成测试覆盖索引截断、Git 变更回退、file URI 解析和 MCP 映射；逐语言符号边界、locale 排序、特殊 URI 与旧数据差分仍待补齐。
 - 记忆：工程 / 全局作用域、旧工程键、去重、置信度 / 过期、secret 拒绝、召回和删除，验证重载。完整旧数据与全部清洗规则尚待对照。
 - 知识库：Markdown CRUD / 移动、哈希冲突、历史、搜索 / 标签 / 文件夹筛选和分页；文档 IO 使用目录能力边界；MCP 写知识库返回 403。已验证路径约束、冲突、历史和搜索。精确排名、摘要 / facets / 字数及外部编辑并发等完整旧行为尚未对等验收。
-- MCP：原生 agentsplit-mcp-native 可执行文件、stdio JSON-RPC、并发 / 取消、profile 与 schema 校验、CLI list / status / call、鉴权 HTTP 桥和服务发现。当前公布 56 个已接线工具（含 `code_intelligence`、`task_monitor`、`audit_log`、`agent_collab`、`git_fetch/pull/merge`、`worktree_list/create/prune`、`close_pane/restart_pane`、`model_route`、`agent_metrics`、`record_task_review`、`create_task_fix`、`recheck_task_findings`、`list_task_findings`、`project_budget`、`verify`、`get_diagnostics`、`apply_patch`、`repo_map`、`diagnostics_bundle`、`session_history`、`session_detail`、`session_usage`、`reflect`），不代表旧工具清单已全量迁移。真实子进程测试覆盖握手、工具清单、调用写入、错误响应、profile / token 拒绝；预算 / 用量工具由新增集成断言覆盖；`session_history` / `session_detail` / `verify` / `get_diagnostics` / `apply_patch` / `repo_map` / `diagnostics_bundle` / `reflect` / `agent_metrics` 已通过 CLI 冒烟调用；发现注册测试覆盖同目录互斥与匹配 serverId 清理。pane 摘要、写操作后的自动诊断注入及其余工具仍待对等。
+- MCP：原生 `agentsplit-mcp-native`、stdio JSON-RPC、并发 / 取消、profile 与 schema 校验、CLI list / status / call、鉴权 HTTP 桥和服务发现已接线。`data/mcp.json` 中的 106 个工具名均已覆盖于 Rust `ROUTES` / `CUSTOM_TOOLS`；直接比较旧 JS `tools/list` 与 native `data/mcp.json`，106 个工具的 description 和 `inputSchema` 全部一致，core / executor / planner / reviewer / full profile 工具集合也逐项一致（35 / 43 / 53 / 20 / 106）。Rust validator 已对齐 JS UTF-16 字符长度与整数值 `1.0` 的判定；JSON-RPC envelope 现有 `resultType` 与缓存字段，未知 tool 返回 `-32602`。这些覆盖仍不替代每个 handler 的有效 / 错误参数、错误码和返回值旧实现差分；MCP 对等仍需逐工具验收。既有真实子进程 / 集成测试覆盖握手、工具调用、写入、错误、profile / token 拒绝、预算 / 用量及多项工具行为。
 - 打包：native:dist 构建服务、MCP 和 Tauri 桌面，携带网页 / xterm 资源；修复 Windows PATH 大小写重复及构建 hook 的 cwd 问题。独立服务按安装位置查找资源，不依赖源码目录。Windows NSIS 预览产物位于 target/release/bundle/nsis/AgentSplit_0.1.35_x64-setup.exe。
 - 启动：已从 NSIS 解包目录用独立临时 AGENTSPLIT_HOME 启动桌面与服务，验证鉴权 API、桌面 getInfo RPC、首页、app.js、xterm JS / CSS、随包 MCP 发现和任务读取、桌面 stopDaemon 完整退出及发现文件清理。可复用 scripts/native-smoke.mjs。解包启动不等同于安装向导、系统注册、快捷方式、升级或卸载验收。
 - CI：工作区检查矩阵为 Windows / Linux / macOS；Windows 桌面严格 Clippy；手动工作流构建 NSIS、解包执行 smoke 并上传 preview artifact。尚未执行远端 CI，也未切换正式发布或配置更新签名。
 
-最终预览包：8,107,571 字节，SHA-256 为 D5221DD257C7576CB8073D8087D6FAF318FA9B4E3ACBC93E94CECC79B9B94EB5。从全新 tmp/native-installer-acceptance-verified/ 解包目录执行服务及桌面 smoke 均通过；桌面完整退出返回 0，native-session.json 已移除。
+早期预览包：8,107,571 字节，SHA-256 为 D5221DD257C7576CB8073D8087D6FAF318FA9B4E3ACBC93E94CECC79B9B94EB5。从全新 tmp/native-installer-acceptance-verified/ 解包目录执行服务及桌面 smoke 均通过；桌面完整退出返回 0，native-session.json 已移除。此包不是下方 12 月 31 日的 NSIS 预览包。
 
 本机 GUI 验收工具不可用：执行 orca skills get computer-use --json 返回“无法将 ‘orca’ 项识别为 cmdlet、函数、脚本文件或可运行程序的名称”。未进行视觉、拖放、剪贴板、托盘或通知点击的真实交互验收，不能将构建 / HTTP 检查替代这些验收。
 
@@ -128,14 +193,64 @@ npm run native:dist -- --bundles nsis
 - `crates/server/src/routes/panes.rs` 在 Embit 窗格启动与重启前捕获会话基线并写入 pane 元数据；`crates/terminal/src/session.rs` 保存 `embitSessionBaseline` / `embitSessionAttempts` / `lastEmbitSessionCheck` 并在重启时重置；`crates/server/src/pane_identity.rs` 的 `track_embit_sessions` 在运行中的 Embit 窗格上按 1.2 s 起、1.35 倍退避（上限 15 s、最多 80 次）读取最近 30 条会话，跳过已有 clean session 与同目录其他 Embit 窗格，排除基线与当前 ID 后按 startedAt（含 5 s 容差）匹配并写入 `agentSession`（source `embit:session-index`）且清空 `resumeSession`。
 - 验证：`cargo test -p agentsplit-server --lib embit::tests::` 11 passed；`cargo test -p agentsplit-terminal embit_baseline_metadata_resets_on_spawn_and_restart` passed；`npm run native:check` 全量通过（fmt / 严格 Clippy / 工作区测试）；release server / desktop 重建后 `scripts/native-smoke.mjs` server 与 desktop smoke 通过；`task_verify run` 对这些 Rust 文件返回 `unverified`（项目检查仅覆盖 JS 路径）；启动期 Magpie 环境注入仍待补。
 
+## 2026-12-31 终端 OSC 133 / 633 命令标记模型与启动期 Magpie 环境注入
+
+- 新增 `crates/terminal/src/command_marks.rs` 并接入 `crates/terminal/src/session.rs`、`crates/terminal/src/replay.rs`：迁移 `src/command-marks.js` 与 `src/pane-manager.js` 的完整命令标记模型：流式扫描 `133;A/B/C/D` 与 `633;A/B/C/D`（跨 chunk 缓冲、4 KiB 上限、BEL / ST 终止、D 退出码仅接受 -2147483648..2147483647 的 1–10 位整数）、保留有序 write / mark 操作、提示符瞬态程序状态清理、命令文本捕获（光标所在行与上一行、按 `promptColumns` 截取、600 字符上限）、A 到达时回收未收到 D 的运行命令、重复 C 不重复回收、100 条历史上限、`with_next_id` 在重启后延续序号；快照按当前可见行映射 `line` / `endLine` 并在 `commandMarks` 字段随 replay snapshot 返回，重启清空标记历史。
+- `crates/server/src/embit.rs` 新增 `embit_magpie_runtime_env`，`crates/server/src/magpie_manager.rs` 新增按传入环境解析 Magpie API key 的 `resolve_api_key_for`；`crates/server/src/routes/panes.rs` 在 Embit 窗格启动时若项目 `config.toml` 指向 Magpie 网关，则注入配置的 `api_key_env`（非法时回退 `EMBIT_API_KEY`）与解析后的 key。
+- 验证：`cargo test -p agentsplit-terminal --lib` 20 passed；`cargo test -p agentsplit-server --lib embit::tests::embit_magpie_runtime_env` passed；`npm run native:check` 全量通过；`npm run check` 通过；`task_verify run` 对 Rust 改动返回 `unverified`（项目检查仅覆盖 JS 路径）。
+
+## 2026-12-31 Windows 原生桌面交互与 NSIS 预览验收
+
+- 修复真实 Windows 文件拖放：`tauri::WebviewWindow` 的 drop 作为 `WindowEvent::DragDrop` 路由；此前只监听 `on_webview_event`，不会将拖放送到文件插入桥。现在由 `on_window_event` 复用同一事件发布逻辑，并保持应用窗口标签、路径与物理坐标。
+- 在解包的 NSIS 预览程序上使用隔离 Windows Forms OLE `CF_HDROP` 源完成跨进程端到端实测：接收 `enter` / `over` / `drop`，`windowLabel=main`，路径与物理落点一致，真实 PowerShell 窗格只插入一次文件名，`getPathForFile` 可解析完整路径。另以真实副窗作为 drop 目标时，事件携带该副窗标签、副窗 path map 收到完整路径、主窗 path map 仍为空。两个窗口都渲染共享 pane `p1`，不能把相同 screen 状态误判为 drop 事件泄漏。使用的是受控 Windows Forms OLE 源，不是手工拖动 Windows 资源管理器的声明。
+- NSIS 预览包构建与解包检查通过：115 个文件，57,984,678 字节，SHA-256 `7a24cbbff37b2b1b56a03b6658b0c3c76a57a43fdf951a684aa3273ae4408b2e`。桌面 EXE 与构建产物仅有 Tauri 的 `UNK` → `NSS` 三字节包类型标记差异；native 与 MCP 两个 sidecar 逐字节一致。解包版服务、桌面与当前 release desktop 的 startup、鉴权 API、随包资源、随包 Magpie、MCP、graceful exit smoke 均通过。该产物是未签名 NSIS 预览包，不代表安装、升级、卸载或正式分发验收。
+- 实际 WebView2 页面的 workspace / settings / command palette 分别通过 axe-core 4.14.1：37 / 43 / 41 项规则通过，0 violations；axe 报告 incomplete 2 / 4 / 3 项，不能表述为完全可访问性认证。深浅主题及持久化、缩放 125% → 100%、全屏文本、命令面板、单屏 `1 / 1` 与主窗复位已实测；保存对话框写入隔离文件 1,048,601 字节，保存取消与目录选择取消均返回取消状态；物理双屏未测。
+- 本轮质量检查：native metadata、`cargo fmt --check`、workspace 与 desktop 严格 Clippy、desktop 锁定测试 4/4、workspace locked tests 313/313 通过；Node desktop bridge 3/3 通过。`task_verify run` 的实际状态与输入清单以本轮交接记录为准；没有改测试、runner 输入或策略。
+- 默认入口不切换：`package.json` 的 `main` / `start` 仍指向 Electron；原生功能对等、239 条接口的全部行为矩阵、旧用户数据差分、真实 GitHub / SSH / Docker、通知激活 / 全部托盘动作 / PNG 剪贴板，以及安装升级卸载、签名与 Linux / macOS 尚未完成或未验证。
+
+## 2026-12-31 原生诊断包客户端错误采集
+
+- `public/app.js` 沿用现有 error boundary 和 toast，非阻塞调用同源 `POST /api/diagnostics`；上报失败吞掉，不产生未处理 rejection，也不递归报告。没有外部遥测或持久化客户端错误。
+- Rust 只接受对象型 `clientError`，用现有 `sanitize_audit_text` 清理控制字符和常见密钥形状，内存保留最近 20 条并由 `diagnostics/bundle` 返回；错误日志环由既有 `AppState.logs` 继续提供。
+- 当时的 `npm run native:check`、`public/app.js` 语法检查、ESLint 和 `tests/error-boundary.test.js` 通过。隔离启动的是重建后的 `target/release` 桌面，不是较早的 NSIS。22 条上报裁剪为 20 条；在真实 WebView2 派发的受控 `ErrorEvent` 到达诊断 bundle，Bearer / `token=` 已脱敏，非对象输入返回 400。该批没有修改测试、runner 输入或策略。
+- `task_verify run` 本轮 `agentsplit-check` 通过；`agentsplit-rust-check` 配置命令 `cargo test --workspace --locked` 两次均超时（最新 35.4 s），所以该工具最终状态为 `failed`，不是全绿。相同命令由 `npm run native:check` 跑完且通过；未放宽配置或增加测试超时。
+
+## 2026-12-31 Rust settings Number 兼容
+
+- DeepSeek V4.1 Flash 修改 `crates/server/src/settings.rs::to_number`，实现 JS 风格十六 / 二进制 / 八进制字符串和数组字符串化；Rust 路由允许非数字 JSON 类型进入现有归一化器。为恢复旧接口行为，删除 `validate_settings` 对 4 个数值设置的负值前置拒绝，更新 `crates/server/tests/http.rs::settings_clamp_negative_numeric_values_like_legacy_js` 验证通过 HTTP 写入后由现有归一化器 clamp；未加依赖或修改 runner / policy。
+- 旧 Node `normalizeSettings` 与 release Rust `/api/settings` 对照一致：Radix 字符串输出 `16 / 1000 / 2 / 1000`；数组 / 布尔 / null / object 样例输出 `10 / 1000 / 2 / 1000`、`16 / 1000 / 1 / 10000`、`13 / 1000 / 1.2 / 1000`。HTTP 测试验证负 JSON 数字写入成功并按字段下界 clamp：字体 10、scrollback 1000、行高 1、通知阈值 1000。
+- 修改后定向 HTTP 测试 1/1、`cargo test --workspace --locked` 309 passed / 34 suites、`cargo fmt --all -- --check` 和 `cargo clippy -p agentsplit-server --all-targets --locked -- -D warnings` 均通过。`task_verify` 先前运行超时 120.358 s；本次变更后因修改的 `crates/server/tests/http.rs` 返回 `unverified` / `verification-inputs-changed-review-required`，不是通过。没有修改 runner 或 policy。
+
+## 2026-12-31 MCP 参数校验兼容
+
+- 旧 JS MCP handlers 用 `String.length`（UTF-16 code units）校验字符串边界，并用 `Number.isInteger` 检查整数参数；Serde JSON 把词法 `1.0` 解析为浮点变体，`as_i64()` / `as_u64()` 均返回 `None`，与旧 JS 接受 `1.0` 的行为不同。
+- `crates/server/src/mcp.rs::validate` 现在按 UTF-16 code units 校验 `minLength` / `maxLength`，并接受有限且 `fract() == 0` 的数字。`mcp::tests::schema_string_lengths_match_legacy_javascript_utf16_units` 覆盖 emoji 的长度边界；`mcp::tests::schema_integer_accepts_integral_json_floats_like_javascript` 覆盖 `1.0` 接受、`1.5` 拒绝。没有修改 MCP tool schema 或返回结构。
+- 验证：定向 schema 测试 2/2、`cargo test --workspace --locked` 311 passed / 34 suites、`cargo fmt --all -- --check`、`cargo clippy -p agentsplit-server --all-targets --locked -- -D warnings` 均通过。`task_verify run` 仍因 `crates/server/tests/http.rs` 为修改过的验证输入返回 `unverified` / `verification-inputs-changed-review-required`；它未运行配置检查。Rust MCP `tool_map` 未返回 `delegate_prompt`，但源码中的 `CUSTOM_TOOLS` 与 `extra_tool` 明确包含该工具；逐工具参数、错误和返回值差分仍未完成。
+
+## 2026-12-31 MCP JSON-RPC envelope 兼容
+
+- 官方 `2026-07-28` MCP schema 要求 `server/discover` / `tools/list` 返回 `resultType`、`ttlMs`、`cacheScope`；`tools/call` 结果必须含 `resultType`。旧 JS 已返回这些字段，Rust 原先缺失。`tools/call` 找不到工具属于协议级错误，不是工具执行结果。
+- `crates/server/src/mcp.rs::handle` 已补齐发现 / 列表缓存字段与 supported versions；成功和工具失败的 `tools/call` 增加 `resultType=complete`；未知 tool 返回 JSON-RPC `-32602`。工具级错误文本会按 legacy wrapper 输出 `error` / `code`；本地 `INVALID_ARGUMENTS` 省略 status，HTTP API 错误保留 status（包括 API 返回的 `INVALID_ARGUMENTS`），内部 `details` 不写入工具文本；stdio 测试验证 `PANE_NOT_FOUND` 的 404 与远程工作区 `INVALID_REMOTE` 的 400。保留已有 `structuredContent`、`serverInfo` 与发现工具列表字段；`initialize` 补上旧实现的 `tools.listChanged=false`。
+- 验证：`stdio_process_discovers_authenticated_server_and_calls_tools` 通过（`crates/server/tests/mcp.rs` 2/2）；`cargo test --workspace --locked` 311 passed / 34 suites；`cargo fmt --all -- --check` 与 server all-targets 严格 Clippy 通过。`task_verify run` 因修改的 `crates/server/tests/mcp.rs` 需要验证输入审阅而返回 `unverified`，配置检查未执行。
+- `remote_workspaces` MCP 工具已按旧 JS 补齐可选参数校验：字符串按 UTF-16 上限检查（`id` 200、`name` 80、`role` 40、路径 2048/4096）、`save` 白名单转发，`open` 校验 `projectPath` 2048，缺失工作区返回 `远程工作区不存在：{id}` / `WORKSPACE_NOT_FOUND`。
+- extra MCP 工具参数映射：`comparison_archive` / `delegation_history` 按 legacy 校验 `projectPath` / `action` / `limit` 并发送 GET/DELETE query；`preview_dispatch` 校验 1–6 个非空 `taskIds`；`dispatch_tasks` 校验 revision / items / prompts，只转发白名单 plan 字段与显式 prompt；`checkpoint_diff` / `restore_checkpoint` 校验长度、files、confirmRemove、hunk 并重建 preview；`webhook_outbox` 按 action 发送 GET 或最小 POST body，retry 要求 id；`remote_job` 默认 action 改为 status，按 legacy `str` 截断语义并发送最小 query / body。
+- 远程 MCP 工具请求映射：`crates/server/src/mcp/operations.rs` 对齐 `remote_exec`、`remote_probe`、`remote_sync`、`remote_worker`、`remote_fetch` 与 `review_diff` 的 legacy 参数校验、UTF-16 截断、字段白名单和请求超时；`remote_exec` 同步 600 秒 / 后台 3600 秒上限及 selector / 空命令错误已锁定。新增 mock HTTP 测试断言 GET/POST 路径、query 与 body。
+- 验证：`crates/server/tests/mcp_extended.rs` 3/3、`crates/server/tests/mcp.rs` 2/2；`cargo test --workspace --locked` 313 passed / 34 suites；fmt 与 server strict Clippy 通过。`task_verify run` 因 `crates/server/tests/mcp_extended.rs` 为修改过的验证输入返回 `unverified` / `verification-inputs-changed-review-required`，配置检查未执行；其余工具行为仍待逐项差分。
+- MCP CLI 对等：`cli` 现支持 `serve`，`list` / `status` / `call` 输出 pretty JSON；`status` 恢复 `{baseUrl, source, version, panes, externalAgents}` 形状并记录 discovery source；`call` 空参数按 `{}`、支持 `@file` / `-`，参数和命令错误返回退出码 2，工具错误输出 `{error, status, code}` 到 stderr 并返回 1；`mcp_main` 透传退出码。
+- 验证：`mcp` 3/3、`mcp_extended` 3/3、`cargo test --workspace --locked` 314 passed / 34 suites、fmt 与 server strict Clippy 通过。`task_verify run` 因 `crates/server/tests/mcp.rs`、`crates/server/tests/mcp_extended.rs` 为修改过的验证输入返回 `unverified` / `verification-inputs-changed-review-required`，配置检查未执行；真实旧数据、跨平台和剩余工具差分仍未完成。
+- MCP 字符串截断：`mcp.rs::clipped` 与自定义工具内同名 helper 统一按旧 JS `str` 的 trim + UTF-16 code unit 截断；新增 `clipped_uses_legacy_utf16_units_after_trim` 边界测试。`cargo test --workspace --locked` 315 passed / 34 suites，fmt 与 server strict Clippy 通过；`task_verify run` 仍因上述修改过的测试输入返回 `unverified`，配置检查未执行。
+- MCP query / model_route：`api_with_timeout` 的 GET/DELETE query 跳过空字符串；`code_intelligence diagnose` 使用 60 秒超时；`model_route` route 始终带 `executorModel` 并使用 60 秒超时，outcome 接受整数值 JSON 浮点并归一为整数；`agent_collab` 保留原始 `replyTo`，ack 缺 id 返回旧版错误。mock HTTP 测试覆盖空 query、默认 route body 与 `durationMs: 1.0`；`mcp` 3/3、`mcp_extended` 3/3、workspace 315 passed / 34 suites、fmt 与 server strict Clippy 通过；`task_verify run` 仍因修改过的测试输入返回 `unverified`，配置检查未执行。
+- MCP 工具参数与返回形状进一步对等：API 默认超时 30 秒与显式工具超时对齐；布尔 query 使用 `1` / 省略 false；`list_tasks` 本地过滤并保留 activity；`list_panes` 返回旧版 paneSummary 字段顺序和默认值；create/update task 恢复 readyTasks / 字段白名单；goal/run 使用 `缺少必填参数` 及旧 timeout / body 规则；review decisions 保留原文并按 UTF-16 校验；共享 `encode_uri_component` 统一用于 panes 和 MCP 路径段，`%20` 不再变成 `+`；`wait_for_pane` 首次 `timeoutMs=0`；委托字符串与整数 helper 对齐 JS 语义。
+- 验证：36 个 extra MCP 工具请求差分、15 个 CLI 请求/过滤用例、7 个 goal/run 用例、4 个复审用例、8 个 pane/task JSON 对比均已运行；`node scripts/native.mjs check` 通过（metadata、fmt、workspace strict Clippy、全 workspace 测试；server lib 197 项）；`mcp` 3/3、`mcp_extended` 3/3。真实旧数据、外部服务与跨平台验收仍未完成。
+
 ## 待完成的对等功能
 
-- 终端：扩展状态与恢复会话、滚动历史、工作区持久化（OSC 7501 解析 / 查询回复 / 根与子状态元数据 / 身份与状态覆盖 / 提示符瞬态清理已迁移；完整 133 / 633 命令标记模型、Pi / Embit MCP 注入、export-cast、窗格资源与进程采样、进程 / 标题 / 屏幕 Agent 检测与 manifest 状态、`agentOverride` 已迁移）。
-- 工程：Git / worktree 剩余对等与预检、GitHub 真实账户与集成验收；诊断包日志环与客户端错误采集仍待补。`crates/server/src/repo_map.rs` 已移植 `buildPlannerRepoContext` 的有界 focus 排序摘要（token 拆分 / 停用词 / 中文二元组、命中源码与符号优先、`src/` 等布局排序、根目录文件、字符预算与空输入边界），并补充单元测试；尚未接入自治 orchestrator 的调用点。
-- 领域服务：自治 / 主动事件与知识 / 记忆完整对等、网关与 Provider（NewAPI 渠道管理、OMP / Pi 状态、CCS、Magpie quota / usage / select-model / 插件管理 / Provider 管理 / Profile 管理 / 生命周期与日志、Embit 配置 / 凭据 / 诊断 / 模型测试 / 会话索引读取与窗格身份跟踪已迁移；启动期 Magpie 环境注入仍待补）、远程节点 / 文件 / 执行；OpenCode SQLite 用量与用量索引缓存；代码智能的逐语言边界与旧数据差分。
--  路由缺口：`/api/automation/*`、`/api/remote-workspaces`、`/api/remote-files/*`、`/api/remote-import`、`/api/remote-probe`、`/api/remote-exec`、`/api/remote-jobs*`、`/api/remote-sync`、`/api/remote-fetch` 与 `/api/remote-worker` 已迁移；剩余路由见上述待完成项。
-- 设置：`/api/settings` 旧严格范围校验与 JS 钳制规则的差异清理、敏感字段处理对等（凭据保险库 DPAPI / AES-256-GCM、`webhookUrl` 入库 / 解析与旧设置明文迁移已迁移）。
-- 桌面：全局快捷键、文件拖放实测、通知点击、托盘全部动作、自动更新签名和分发源、守护恢复、安装 / 升级 / 卸载；PNG 剪贴板仍需桌面实测。
+- 终端：扩展状态与恢复会话、滚动历史、工作区持久化；Pi / Embit MCP 注入、export-cast、窗格资源与进程采样、进程 / 标题 / 屏幕 Agent 检测与 manifest 状态、`agentOverride` 已迁移；完整 OSC 133 / 633 命令标记模型已迁移。
+- 工程：Git / worktree 剩余对等与预检、GitHub 真实账户与集成验收。`crates/server/src/repo_map.rs` 已移植 `buildPlannerRepoContext` 的有界 focus 排序摘要，并已由 `crates/server/src/autonomy/llm.rs` 接入计划提示。诊断 bundle 的 Rust 日志环已存在；本轮补齐前端客户端错误的本机上报与 `clientErrors` 采集，完整 GitHub / 旧数据差分仍待验收。
+- 领域服务：自治 / 主动事件与知识 / 记忆完整对等、网关与 Provider（NewAPI 渠道管理、OMP / Pi 状态、CCS、Magpie quota / usage / select-model / 插件管理 / Provider 管理 / Profile 管理 / 生命周期与日志、Embit 配置 / 凭据 / 诊断 / 模型测试 / 会话索引读取与窗格身份跟踪、启动期 Magpie 环境注入已迁移）、远程节点 / 文件 / 执行；OpenCode SQLite 用量与用量索引缓存；代码智能的逐语言边界与旧数据差分。
+- 路由与存储：工程布局新旧文件名不一致；风险检查、审计项目筛选、错误字段与限流边界见顶部验收结果。方法表匹配不能代替业务验收。
+- 设置：凭据保险库 DPAPI / AES-256-GCM、`webhookUrl` 入库 / 解析与旧设置明文迁移已迁移；Rust 数值归一化已兼容 JS `Number()` 的 radix 字符串和 JSON 数组 / 布尔 / null/object 输入。`PUT /api/settings` 的负数数值设置现由归一化器 clamp 到与旧 JS 相同的下界；HTTP 测试覆盖字体、scrollback、行高和通知阈值。该契约差异已修复，其他设置和路由差异仍待逐项核验。
+- 桌面：Windows 全局快捷键、主 / 副窗口状态隔离和恢复、深浅主题、缩放 / 全屏 / 单屏定位、文件保存 / 选择目录取消及原生文件拖放至真实终端已有交互证据；本轮拖放修复后已用解包 NSIS 预览版复验。托盘全部动作、通知点击、PNG 剪贴板、自动更新签名和正式分发、守护恢复、真实安装 / 升级 / 卸载尚未验收；剪贴板未动，因为用户剪贴板当时已有内容。
 - 入口：完整原生 CLI / MCP 工具清单与参数 / 返回值对等、守护、默认启动和正式发布链路切换。
 - 验收：239 条路由及所有行为矩阵条目、真实旧数据、UI 与可访问性、性能、安装后启动、macOS / Linux 与回滚演练；预算、会话用量与会话历史仍需真实旧数据与旧实现逐项差分。
 

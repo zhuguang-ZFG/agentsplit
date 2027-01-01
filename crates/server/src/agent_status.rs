@@ -1189,7 +1189,7 @@ fn resolve_zcode(config_dir: &Path) -> Result<ExternalResolution, (String, Strin
     ))
 }
 
-fn describe_external_agents(config_dir: &Path) -> Value {
+pub(crate) fn describe_external_agents(config_dir: &Path) -> Value {
     let mut result = Map::new();
     let workbuddy = match resolve_workbuddy() {
         Ok(resolved) => json!({

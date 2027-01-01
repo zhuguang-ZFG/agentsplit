@@ -667,6 +667,64 @@ fn command_value(value: &Value) -> String {
     }
 }
 
+/// Emit one opaque, redacted `verify.failed` host event for a failed verification.
+///
+/// Legacy reference: `src/autonomy/verify-failure-event.js`.
+pub(crate) fn emit_verify_failure(
+    state: &AppState,
+    project_path: &str,
+    result: &Value,
+    checks: Option<&[Value]>,
+) {
+    if project_path.is_empty() || result.get("ok") != Some(&Value::Bool(false)) {
+        return;
+    }
+    let list: &[Value] = match checks {
+        Some(items) => items,
+        None => result
+            .get("checks")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]),
+    };
+    let failed = list
+        .iter()
+        .find(|check| check.get("ok") != Some(&Value::Bool(true)))
+        .or_else(|| list.first())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let output_tail = failed
+        .get("outputTail")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let tail: String = output_tail
+        .chars()
+        .rev()
+        .take(1200)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let event = json!({
+        "type": "verify.failed",
+        "id": format!("verify:{}", uuid::Uuid::new_v4()),
+        "projectPath": project_path,
+        "workspaceId": result.pointer("/workspace/id").and_then(Value::as_str).unwrap_or(""),
+        "role": result.pointer("/workspace/role").and_then(Value::as_str).unwrap_or(""),
+        "command": crate::audit::sanitize_audit_text(
+            failed.get("command").and_then(Value::as_str).unwrap_or(""),
+            500,
+        ),
+        "status": "failed",
+        "payload": {
+            "exitCode": failed.get("exitCode").cloned().unwrap_or(Value::Null),
+            "durationMs": result.get("durationMs").cloned().unwrap_or(Value::Null),
+            "outputTail": crate::audit::sanitize_audit_text(&tail, 1200),
+        }
+    });
+    crate::automation::event_sink(state)(event);
+}
+
 fn number_value(value: Option<&Value>) -> Option<f64> {
     let parsed = match value? {
         Value::Number(number) => number.as_f64()?,
@@ -731,45 +789,8 @@ pub(crate) async fn handle(state: &AppState, method: &Method, body: &Value) -> A
         .map(|duration| duration.as_secs_f64() * 1000.0)
         .unwrap_or(0.0);
     let result = run_verification(&target, &commands, timeout_ms).await?;
-    if result.get("ok") != Some(&Value::Bool(true)) && has_project_checks {
-        let failed = result
-            .get("checks")
-            .and_then(Value::as_array)
-            .and_then(|checks| {
-                checks
-                    .iter()
-                    .find(|check| check.get("ok") != Some(&Value::Bool(true)))
-            })
-            .cloned()
-            .unwrap_or(Value::Null);
-        let output_tail = failed
-            .get("outputTail")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let tail: String = output_tail
-            .chars()
-            .rev()
-            .take(1200)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        let event = json!({
-            "type": "verify.failed",
-            "id": format!("verify:{}", uuid::Uuid::new_v4()),
-            "projectPath": target.to_string_lossy(),
-            "command": crate::audit::sanitize_audit_text(
-                failed.get("command").and_then(Value::as_str).unwrap_or(""),
-                500,
-            ),
-            "status": "failed",
-            "payload": {
-                "exitCode": failed.get("exitCode").cloned().unwrap_or(Value::Null),
-                "durationMs": result.get("durationMs").cloned().unwrap_or(json!(0)),
-                "outputTail": crate::audit::sanitize_audit_text(&tail, 1200),
-            }
-        });
-        crate::automation::event_sink(state)(event);
+    if result.get("ok") != Some(&Value::Bool(true)) {
+        emit_verify_failure(state, &target.to_string_lossy(), &result, None);
     }
     if body.get("experience") != Some(&Value::Bool(false)) && has_project_checks {
         let project = target.to_string_lossy().to_string();

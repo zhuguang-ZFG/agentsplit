@@ -538,25 +538,6 @@ pub(crate) fn import_templates(
 }
 
 /// Resolve allowed shell profiles for template validation.
-/// Native has no shell-profile registry yet; legacy defaults come from
-/// `src/shell-profiles.js`. We mirror the platform defaults: on Windows
-/// allow default/pwsh/windows-powershell/cmd/git-bash/wsl; on POSIX
-/// allow default/bash/zsh/fish. The "default" profile is always allowed.
-fn default_shell_profile_ids() -> HashSet<String> {
-    let mut set = HashSet::new();
-    set.insert("default".to_string());
-    if cfg!(windows) {
-        for id in ["pwsh", "windows-powershell", "cmd", "git-bash", "wsl"] {
-            set.insert(id.to_string());
-        }
-    } else {
-        for id in ["bash", "zsh", "fish"] {
-            set.insert(id.to_string());
-        }
-    }
-    set
-}
-
 fn allowed_adapter_ids(state: &AppState) -> HashSet<String> {
     let mut set = HashSet::new();
     set.insert("shell".to_string());
@@ -692,7 +673,11 @@ pub(super) async fn handle(
     let file = file_path(state);
     let max_panes = state.config.max_panes;
     let allowed_adapters = allowed_adapter_ids(state);
-    let allowed_shell_profiles = default_shell_profile_ids();
+    let allowed_shell_profiles = state
+        .shell_profiles
+        .iter()
+        .map(|profile| profile.id.to_owned())
+        .collect::<HashSet<_>>();
 
     if path == "/api/templates" {
         let method = method.clone();

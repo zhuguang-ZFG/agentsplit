@@ -100,13 +100,18 @@ impl JsonStore {
         &self.spec.file
     }
     pub fn read(&self) -> Result<Value> {
-        self.locked(|| self.read_unlocked())
+        self.locked(|| self.read_unlocked(true))
+    }
+    /// Read and validate under the store lock without rewriting or quarantining the
+    /// source. A migration can publish to another store before retiring this file.
+    pub fn with_snapshot<T>(&self, inspect: impl FnOnce(Value) -> Result<T>) -> Result<T> {
+        self.locked(|| inspect(self.read_unlocked(false)?))
     }
     pub fn write(&self, value: Value) -> Result<Value> {
         self.locked(|| self.write_unlocked(value))
     }
     pub fn update(&self, change: impl FnOnce(Value) -> Result<Value>) -> Result<Value> {
-        self.locked(|| self.write_unlocked(change(self.read_unlocked()?)?))
+        self.locked(|| self.write_unlocked(change(self.read_unlocked(true)?)?))
     }
     pub fn reset(&self) -> Result<Value> {
         self.write(self.spec.defaults.clone())
@@ -188,7 +193,7 @@ impl JsonStore {
         Ok(bytes)
     }
 
-    fn read_unlocked(&self) -> Result<Value> {
+    fn read_unlocked(&self, persist: bool) -> Result<Value> {
         // Inspect the I/O kind before converting it into the public store error.
         match fs::metadata(self.file()) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -200,7 +205,14 @@ impl JsonStore {
         let raw = self.read_bounded(self.file())?;
         let parsed = match serde_json::from_slice::<Value>(&raw) {
             Ok(value) if value.is_object() => value,
-            _ => return self.repair_corrupt(),
+            _ if persist && self.spec.quarantine => return self.repair_corrupt(),
+            _ => {
+                return Err(StoreError::new(
+                    "STORE_CORRUPT",
+                    500,
+                    "Store contains invalid JSON data",
+                ));
+            }
         };
         let Some(target) = self.spec.version else {
             return self.checked(parsed);
@@ -225,7 +237,7 @@ impl JsonStore {
             value = migrate(value)?;
         }
         let checked = self.checked(value)?;
-        if from < target {
+        if persist && from < target {
             // Refuse migration when the recovery copy cannot be secured.
             let backup = suffix(self.file(), &format!(".bak-v{from}"));
             let mut temp = tempfile::Builder::new()
@@ -253,13 +265,6 @@ impl JsonStore {
     }
 
     fn repair_corrupt(&self) -> Result<Value> {
-        if !self.spec.quarantine {
-            return Err(StoreError::new(
-                "STORE_CORRUPT",
-                500,
-                "Store contains invalid JSON data",
-            ));
-        }
         let fallback = self.checked(self.spec.defaults.clone())?;
         let mut name = self.file().file_name().unwrap().to_os_string();
         name.push(".corrupt-");

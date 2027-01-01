@@ -74,6 +74,21 @@ async fn health_is_public_state_requires_auth_and_protocol_alias_is_compatible()
 }
 
 #[tokio::test]
+async fn missing_native_pane_is_not_a_method_mismatch() {
+    let temporary = tempfile::tempdir().unwrap();
+    let app = app(&temporary);
+    for url in ["/api/panes/missing", "/api/v1/panes/missing"] {
+        let (status, missing) = call(app.clone(), "GET", url, "native-test-token", json!({})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(missing["code"], "NOT_FOUND");
+        assert!(missing.get("allowed").is_none());
+        let (status, wrong) = call(app.clone(), "PUT", url, "native-test-token", json!({})).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(wrong["allowed"], "DELETE, PATCH");
+    }
+}
+
+#[tokio::test]
 async fn read_scope_can_read_but_cannot_modify_settings() {
     let temporary = tempfile::tempdir().unwrap();
     let app = app(&temporary);
@@ -145,7 +160,7 @@ async fn hostile_hosts_and_origins_are_rejected_before_serving_data() {
 }
 
 #[tokio::test]
-async fn invalid_settings_do_not_overwrite_last_good_value() {
+async fn settings_clamp_negative_numeric_values_like_legacy_js() {
     let temporary = tempfile::tempdir().unwrap();
     let app = app(&temporary);
     assert_eq!(
@@ -166,18 +181,25 @@ async fn invalid_settings_do_not_overwrite_last_good_value() {
             "PUT",
             "/api/settings",
             "native-test-token",
-            json!({"terminalFontSize":-10})
+            json!({
+                "terminalFontSize":-10,
+                "terminalScrollback":-10,
+                "terminalLineHeight":-0.4,
+                "commandNotifyThresholdMs":-1
+            })
         )
         .await
         .0,
-        400
+        200
     );
-    assert_eq!(
-        call(app, "GET", "/api/settings", "native-test-token", json!({}))
-            .await
-            .1["settings"]["terminalFontSize"],
-        18
-    );
+    let settings = call(app, "GET", "/api/settings", "native-test-token", json!({}))
+        .await
+        .1["settings"]
+        .clone();
+    assert_eq!(settings["terminalFontSize"], 10);
+    assert_eq!(settings["terminalScrollback"], 1000);
+    assert_eq!(settings["terminalLineHeight"], 1);
+    assert_eq!(settings["commandNotifyThresholdMs"], 1000);
 }
 
 #[tokio::test]

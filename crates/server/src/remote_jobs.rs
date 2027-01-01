@@ -918,7 +918,7 @@ pub(crate) async fn start_remote_job(
                 error_message = Some(format!("remote job {status}"));
             }
         }
-        {
+        let meta_persisted = {
             let _state = JOB_STATE_LOCK
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
@@ -960,16 +960,16 @@ pub(crate) async fn start_remote_job(
                     }
                 }
             }
-            let mut persisted = false;
+            let mut meta_persisted = false;
             for _ in 0..2 {
                 if write_job_file(&files_meta, &job).is_ok() {
-                    persisted = true;
+                    meta_persisted = true;
                     break;
                 }
             }
-            if !persisted {
+            if !meta_persisted {
                 let pending = PathBuf::from(format!("{}.pending", files_meta.to_string_lossy()));
-                let _ = write_job_file(&pending, &job);
+                meta_persisted = write_job_file(&pending, &job).is_ok();
             }
             ACTIVE_JOBS
                 .lock()
@@ -993,7 +993,9 @@ pub(crate) async fn start_remote_job(
                     }),
                 );
             }
-        }
+            meta_persisted
+        };
+
         let mut activity_result = Map::new();
         activity_result.insert("ok".into(), json!(status == "done"));
         activity_result.insert(
@@ -1023,6 +1025,7 @@ pub(crate) async fn start_remote_job(
             on_settled();
         }
         if status != "done"
+            && meta_persisted
             && let Some(automation_hook) = automation_hook
         {
             let role = job

@@ -784,6 +784,13 @@ pub(crate) async fn handle(state: &AppState, method: &Method, body: &Value) -> A
     if *method != Method::POST {
         return Err(ApiError::new(405, "METHOD_NOT_ALLOWED", "不支持的请求方法"));
     }
+    if let Some(client_error) = body.get("clientError") {
+        if !client_error.is_object() {
+            return Err(ApiError::invalid("clientError must be an object"));
+        }
+        state.record_client_error(client_error);
+        return Ok(json!({"ok": true}));
+    }
     let raw = body
         .get("path")
         .filter(|value| js_truthy(value))

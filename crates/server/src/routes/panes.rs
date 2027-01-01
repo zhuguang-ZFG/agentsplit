@@ -1,6 +1,6 @@
 use super::{Output, Query, created, integer, ok, text};
 use crate::{
-    ApiError, ApiResult, AppState,
+    ApiError, ApiResult, AppState, encode_uri_component,
     state::{display_path, find_executable},
     task_dispatch::{comparison_target, is_available_agent, matches_target},
     task_dispatch_route::enrich_prompts,
@@ -101,21 +101,6 @@ fn asciicast_filename(
     let base = single_dash.trim_matches('-');
     let base = if base.is_empty() { "terminal" } else { base };
     format!("{base}-{stamp}.cast")
-}
-
-fn encode_uri_component(value: &str) -> String {
-    let mut out = String::new();
-    for &byte in value.as_bytes() {
-        let ch = byte as char;
-        if ch.is_ascii_alphanumeric()
-            || matches!(ch, '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')')
-        {
-            out.push(ch);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 fn cast_response(state: &AppState, pane_id: &str) -> crate::ApiResult<Response> {
@@ -372,21 +357,100 @@ async fn panes_resources(state: &AppState, query: &Query) -> ApiResult<Output> {
     Ok(ok(payload))
 }
 async fn spawn(state: &AppState, body: &Value) -> ApiResult<Output> {
-    let cwd = text(body, "cwd")?
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| state.config.cwd.clone());
+    let pane = launch(state, body, None).await?;
+    Ok(created(json!({"pane":pane})))
+}
+
+pub(crate) async fn restart(state: &AppState, current: &Value) -> ApiResult<Value> {
+    let mut body = crate::pane_store::launch_body(&crate::pane_store::persisted(current));
+    body["magpieModel"] = current["magpieModel"].clone();
+    let id = current["id"].as_str().ok_or_else(ApiError::not_found)?;
+    let generation = current["processGeneration"]
+        .as_u64()
+        .ok_or_else(ApiError::not_found)?;
+    launch(state, &body, Some((id.to_owned(), generation))).await
+}
+
+async fn launch(
+    state: &AppState,
+    body: &Value,
+    restart: Option<(String, u64)>,
+) -> ApiResult<Value> {
+    let backend = state.clone();
+    let request = body.clone();
+    let mut options =
+        tokio::task::spawn_blocking(move || launch_options(&backend, &request)).await??;
+    if options.adapter_id == "embit" {
+        crate::embit::prepare_launch(state, body, &mut options).await?;
+    }
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || {
+        state.start_pane(options, |options| match restart {
+            Some((id, generation)) => state.panes.restart_with_options(&id, generation, options),
+            None => state.panes.spawn(options),
+        })
+    })
+    .await?
+}
+
+pub(crate) fn launch_options(state: &AppState, body: &Value) -> ApiResult<SpawnOptions> {
+    let cwd = agentsplit_projects::resolve_directory(
+        text(body, "cwd")?.unwrap_or_default(),
+        &state.config.cwd,
+    )?;
     let mut options = SpawnOptions::shell(cwd);
     options.cols = integer(body, "cols", 100)?;
     options.rows = integer(body, "rows", 30)?;
-    options.title = text(body, "title")?
-        .unwrap_or("Shell")
-        .chars()
-        .take(128)
-        .collect();
-    options.project_path = text(body, "projectPath")?.map(str::to_string);
-    options.adapter_id = text(body, "adapterId")?.unwrap_or("shell").to_string();
-    options.initial_command = text(body, "initialCommand")?.map(str::to_string);
-    if options.adapter_id != "shell" {
+    if !(2..=500).contains(&options.cols) || !(1..=300).contains(&options.rows) {
+        return Err(ApiError::invalid("Invalid terminal dimensions"));
+    }
+    options.project_path = text(body, "projectPath")?.map(str::to_owned);
+    options.adapter_id = text(body, "adapterId")?
+        .filter(|v| !v.is_empty())
+        .unwrap_or("shell")
+        .to_string();
+    let title = text(body, "title")?
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    if let Some(title) = title {
+        options.title = title.chars().take(80).collect();
+    }
+    let remote = body.get("remote").filter(|v| !v.is_null() && *v != "");
+    let initial = text(body, "initialCommand")?
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    if initial.is_some() && (options.adapter_id != "shell" || remote.is_some()) {
+        return Err(ApiError::new(
+            400,
+            "INITIAL_COMMAND_UNSUPPORTED",
+            "仅本地 shell 窗格支持 initialCommand",
+        ));
+    }
+    if initial.is_some_and(|v| v.encode_utf16().count() > 2000) {
+        return Err(ApiError::new(
+            400,
+            "INITIAL_COMMAND_TOO_LONG",
+            "initialCommand 最多 2000 个字符",
+        ));
+    }
+    if let Some(target) = remote {
+        if options.adapter_id != "shell" {
+            return Err(ApiError::new(
+                400,
+                "REMOTE_REQUIRES_SHELL",
+                "远程工作区仅支持 shell 窗格",
+            ));
+        }
+        options.remote = super::workspaces::normalize_remote_target(target)?;
+        (options.program, options.args) = crate::remote_ssh::terminal_invocation(&options.remote);
+        if title.is_none() {
+            options.title = crate::remote_workspaces::default_remote_title(&options.remote);
+        }
+    } else if options.adapter_id == "shell" {
+        options.initial_command = initial.map(str::to_owned);
+        crate::shell::select(state, &mut options, text(body, "shellProfileId")?)?;
+        crate::shell::configure(state, &mut options)?;
+    } else {
         let adapter = state.catalog()["adapters"]
             .as_array()
             .unwrap()
@@ -394,39 +458,179 @@ async fn spawn(state: &AppState, body: &Value) -> ApiResult<Output> {
             .find(|adapter| adapter["id"] == options.adapter_id)
             .cloned()
             .ok_or_else(|| ApiError::invalid("未知 Agent"))?;
-        let executable = adapter
-            .get("path")
-            .and_then(Value::as_str)
+        let executable = adapter["path"]
+            .as_str()
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
             .or_else(|| find_executable(adapter["command"].as_str().unwrap_or("")))
-            .ok_or_else(|| ApiError::new(400, "AGENT_UNAVAILABLE", "未检测到 Agent 可执行文件"))?;
+            .ok_or_else(|| {
+                if options.adapter_id == "embit" {
+                    ApiError::new(400, "EMBIT_UNAVAILABLE", "未检测到 Embit 可执行文件")
+                } else {
+                    ApiError::new(400, "AGENT_UNAVAILABLE", "未检测到 Agent 可执行文件")
+                }
+            })?;
+        if title.is_none() {
+            options.title = adapter["name"].as_str().unwrap_or("Agent").into();
+        }
         let mut command = if cfg!(windows) {
             format!("& {}", quote(&display_path(&executable)))
         } else {
             quote(&display_path(&executable))
         };
-        for argument in adapter["launchArgs"].as_array().into_iter().flatten() {
-            if let Some(argument) = argument.as_str() {
-                command.push(' ');
-                command.push_str(&quote(argument));
+        for argument in adapter["launchArgs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            command.push(' ');
+            command.push_str(&quote(argument));
+        }
+        if options.adapter_id == "omp"
+            && dirs::home_dir().is_some_and(|p| {
+                crate::task_execution::same_path(&display_path(&p), &display_path(&options.cwd))
+            })
+        {
+            command.push_str(" --allow-home");
+        }
+        let mut session_args = String::new();
+        append_session(
+            &mut options,
+            &adapter,
+            &body["resumeSession"],
+            &mut session_args,
+        )?;
+        if options.adapter_id != "codex" {
+            command.push_str(&session_args);
+        }
+        match crate::mcp_injection::launch_args(state, &mut options) {
+            Ok(args) => {
+                for arg in args {
+                    command.push(' ');
+                    command.push_str(&quote(&arg));
+                }
             }
+            Err(err) => options.mcp_warning = Some(err.to_string()),
+        }
+        if options.adapter_id == "codex" {
+            command.push_str(&session_args);
         }
         options.initial_command = Some(command);
-        if body.get("title").is_none() {
-            options.title = adapter["name"].as_str().unwrap_or("Agent").into();
-        }
+        crate::shell::configure(state, &mut options)?;
     }
-    if options.adapter_id == "embit" {
-        options.embit_session_baseline = crate::pane_identity::embit_baseline(state, &options.cwd);
-    }
-    let manager = state.panes.clone();
-    let pane = tokio::task::spawn_blocking(move || manager.spawn(options)).await??;
-    Ok(created(json!({"pane":pane})))
+    Ok(options)
 }
+
+pub(crate) fn finalize_embit(state: &AppState, options: &mut SpawnOptions) -> ApiResult<()> {
+    let executable = state.catalog()["adapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == "embit")
+        .and_then(|v| v["path"].as_str())
+        .map(PathBuf::from)
+        .ok_or_else(|| ApiError::new(400, "EMBIT_UNAVAILABLE", "未检测到 Embit 可执行文件"))?;
+    options.embit_session_baseline = crate::pane_identity::embit_baseline(state, &options.cwd);
+    let env = std::env::vars().collect();
+    options.runtime_env = crate::embit::embit_magpie_runtime_env(&executable, &options.cwd, &env);
+    if crate::embit::needs_init(&executable, &options.cwd, &env) {
+        let program = quote(&display_path(&executable));
+        let command = options.initial_command.take().unwrap();
+        options.initial_command = Some(if cfg!(windows) {
+            format!("& {program} init --project .; if ($LASTEXITCODE -eq 0) {{ {command} }}")
+        } else {
+            format!("{program} init --project . && {command}")
+        });
+    }
+    Ok(())
+}
+
+fn append_session(
+    options: &mut SpawnOptions,
+    adapter: &Value,
+    resume: &Value,
+    command: &mut String,
+) -> ApiResult<()> {
+    let agent = options.adapter_id.as_str();
+    if !crate::agent_probe::RESUMABLE_AGENTS.contains(&agent) {
+        return Ok(());
+    }
+    let path = resume["path"]
+        .as_str()
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control));
+    let id = resume["id"]
+        .as_str()
+        .filter(|id| crate::session_usage::valid_session_id(id))
+        .or_else(|| {
+            if agent != "embit" {
+                return None;
+            }
+            let base = path?
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()?;
+            let suffix = base.strip_prefix("session_")?;
+            (!suffix.is_empty()
+                && suffix
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                && crate::session_usage::valid_session_id(base))
+            .then_some(base)
+        });
+    let spec = crate::agent_probe::resume_spec(adapter);
+    let fork = agent == "claude" && resume["fork"] == true;
+    let by_path = spec["pathFlag"].as_str().zip(path).filter(|(_, path)| {
+        let path = std::path::Path::new(path);
+        path.is_absolute() && path.is_file()
+    });
+    let by_id = spec["subcommand"]
+        .as_str()
+        .or_else(|| spec["idFlag"].as_str())
+        .zip(id);
+    if let Some((flag, value)) = by_path.or(by_id) {
+        if resume["agent"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty() && v != agent)
+        {
+            return Err(ApiError::invalid("会话与请求的 Agent 不匹配"));
+        }
+        command.push(' ');
+        if flag.ends_with('=') {
+            command.push_str(&quote(&format!("{flag}{value}")));
+        } else {
+            command.push_str(&quote(flag));
+            command.push(' ');
+            command.push_str(&quote(value));
+        }
+        let source = resume["source"]
+            .as_str()
+            .map(|s| s.chars().take(60).collect::<String>());
+        options.resume_session = json!({"agent":agent,"id":id,"path":path,"source":source,"fork":fork,"updatedAt":now_ms()});
+        if fork {
+            command.push_str(" --fork-session");
+            options.agent_session =
+                json!({"agent":"claude","source":"claude:fork-pending","updatedAt":now_ms()});
+        } else {
+            options.agent_session = options.resume_session.clone();
+        }
+    } else if resume.is_object() && (resume["id"].is_string() || resume["path"].is_string()) {
+        return Err(ApiError::invalid("无法恢复无效的 Agent 会话"));
+    } else if agent == "claude" {
+        let id = uuid::Uuid::new_v4().to_string();
+        command.push_str(&format!(" --session-id {id}"));
+        options.agent_session =
+            json!({"agent":agent,"id":id,"source":"claude:session-id","updatedAt":now_ms()});
+    }
+    Ok(())
+}
+
 fn quote(value: &str) -> String {
     if cfg!(windows) {
-        format!("'{}'", value.replace('\'', "''"))
+        format!(
+            "'{}'",
+            value.replace(['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'], "''")
+        )
     } else {
         format!("'{}'", value.replace('\'', "'\\''"))
     }
@@ -446,7 +650,7 @@ async fn pane_action(
     match (method.as_str(), parts.get(1).copied().unwrap_or("")) {
         ("GET", "") => Ok(ok(json!({"pane":state.panes.get(id)?}))),
         ("DELETE", "") => {
-            state.panes.remove(id)?;
+            state.remove_pane(id)?;
             Ok(ok(json!({"ok":true})))
         }
         ("PATCH", "") => patch_pane(state, id, body).await,
@@ -553,23 +757,7 @@ async fn pane_action(
             Ok(ok(response))
         }
         ("POST", "restart") => {
-            let current = state.panes.get(id)?;
-            let baseline =
-                if current.get("requestedAdapterId").and_then(Value::as_str) == Some("embit") {
-                    current
-                        .get("cwd")
-                        .and_then(Value::as_str)
-                        .map(|cwd| {
-                            crate::pane_identity::embit_baseline(state, std::path::Path::new(cwd))
-                        })
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-            let manager = state.panes.clone();
-            let id = id.to_string();
-            let pane =
-                tokio::task::spawn_blocking(move || manager.restart(&id, baseline)).await??;
+            let pane = restart(state, &state.panes.get(id)?).await?;
             Ok(ok(json!({"pane":pane})))
         }
         ("POST", "resize") => {
@@ -604,7 +792,7 @@ async fn pane_action(
             let released = state.panes.release_delegate_claim(id, token)?;
             Ok(ok(json!({"ok":true,"paneId":id,"released":released})))
         }
-        _ => Err(ApiError::not_found()),
+        _ => Err(super::unmatched(method, path)),
     }
 }
 async fn wait(state: &AppState, id: Option<&str>, query: &Query) -> ApiResult<Output> {

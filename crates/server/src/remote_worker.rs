@@ -94,7 +94,7 @@ async fn load_and_select(
         .unwrap_or_default();
     let selector = normalize_selector(body.get("workspaceId"), body.get("role"), body.get("name"))?;
     let selection =
-        select_remote_workspace(&workspaces, &selector, env, true, 8000, runner).await?;
+        select_remote_workspace(&workspaces, &selector, env, Some(state), 8000, runner).await?;
     Ok((
         selection.get("workspace").cloned().unwrap_or(Value::Null),
         selection.get("selectedBy").cloned().unwrap_or(Value::Null),
@@ -108,7 +108,16 @@ async fn worker_capabilities(
     runner: &RemoteRunner<'_>,
 ) -> ApiResult<Value> {
     let (workspace, selected_by) = load_and_select(state, body, env, runner).await?;
-    let health = probe_remote_workspace(&workspace, env, 12_000, true, true, runner).await?;
+    let health = probe_remote_workspace(
+        &workspace,
+        env,
+        12_000,
+        true,
+        true,
+        runner,
+        Some(crate::automation::event_sink(state)),
+    )
+    .await?;
     let ok = health.get("status").and_then(Value::as_str) == Some("healthy");
     let capabilities = health
         .get("capabilities")

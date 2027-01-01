@@ -115,6 +115,17 @@ pub(crate) fn ssh_invocation(
             args.push(value.into());
         }
     }
+    add_forwards(remote, &mut args);
+    args.push(destination(remote));
+    let command = env
+        .get("AGENTSPLIT_SSH")
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "ssh".to_string());
+    (command, args)
+}
+
+fn add_forwards(remote: &Value, args: &mut Vec<String>) {
     if let Some(forwards) = remote.get("forwards").and_then(Value::as_array) {
         for rule in forwards {
             let kind = rule.get("type").and_then(Value::as_str).unwrap_or("local");
@@ -146,19 +157,60 @@ pub(crate) fn ssh_invocation(
             }
         }
     }
+}
+
+fn destination(remote: &Value) -> String {
     let host = remote_string(remote, "host");
     let user = remote_string(remote, "user");
-    args.push(if user.is_empty() {
-        host.to_string()
+    if user.is_empty() {
+        host.to_owned()
     } else {
         format!("{user}@{host}")
-    });
-    let command = env
-        .get("AGENTSPLIT_SSH")
-        .filter(|value| !value.is_empty())
-        .cloned()
-        .unwrap_or_else(|| "ssh".to_string());
-    (command, args)
+    }
+}
+
+/// Interactive PTYs must not use the BatchMode/-T flags of the job runner.
+pub(crate) fn terminal_invocation(remote: &Value) -> (String, Vec<String>) {
+    let executable = |key, default: &str| {
+        std::env::var(key)
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default.to_owned())
+    };
+    if remote["kind"] == "ssh" {
+        let mut args = vec!["-t".to_string()];
+        add_forwards(remote, &mut args);
+        if let Some(port) = remote_port_text(remote.get("port")) {
+            args.extend(["-p".into(), port]);
+        }
+        let identity = remote_string(remote, "identityFile");
+        if !identity.is_empty() {
+            args.extend(["-i".into(), identity.to_owned()]);
+        }
+        args.push(destination(remote));
+        let cwd = remote_string(remote, "cwd");
+        if !cwd.is_empty() {
+            args.push(format!(
+                r#"cd -- {} && exec "${{SHELL:-/bin/sh}}" -l"#,
+                shell_quote(cwd)
+            ));
+        }
+        (executable("AGENTSPLIT_SSH", "ssh"), args)
+    } else {
+        let mut args = vec!["exec".into(), "-it".into()];
+        for (key, flag) in [("user", "-u"), ("workdir", "-w")] {
+            let value = remote_string(remote, key);
+            if !value.is_empty() {
+                args.extend([flag.into(), value.to_owned()]);
+            }
+        }
+        args.push(remote_string(remote, "container").to_owned());
+        let shell = remote_string(remote, "shell");
+        if !shell.is_empty() {
+            args.push(shell.to_owned());
+        }
+        (executable("AGENTSPLIT_DOCKER", "docker"), args)
+    }
 }
 
 /// Build an argv invocation for an SSH shell or a POSIX Docker container.

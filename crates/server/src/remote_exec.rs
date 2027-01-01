@@ -64,7 +64,7 @@ async fn execute_command(
         .unwrap_or_default();
     let selector = normalize_selector(body.get("workspaceId"), body.get("role"), body.get("name"))?;
     let selection =
-        select_remote_workspace(&workspaces, &selector, env, true, 8000, runner).await?;
+        select_remote_workspace(&workspaces, &selector, env, Some(state), 8000, runner).await?;
     let workspace = selection.get("workspace").cloned().unwrap_or(Value::Null);
     let remote_kind = workspace
         .get("remote")

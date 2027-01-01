@@ -92,25 +92,8 @@ fn comparable_path(value: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
-    let resolved = dunce_canonicalize_fallback(text);
-    if cfg!(windows) {
-        resolved.replace('/', "\\").to_lowercase()
-    } else {
-        resolved
-    }
-}
-
-fn dunce_canonicalize_fallback(value: &str) -> String {
-    let path = Path::new(value);
-    if let Ok(canonical) = path.canonicalize() {
-        return canonical.to_string_lossy().into_owned();
-    }
-    if path.is_absolute() {
-        return path.to_string_lossy().into_owned();
-    }
-    std::env::current_dir()
-        .map(|cwd| cwd.join(path).to_string_lossy().into_owned())
-        .unwrap_or_else(|_| value.to_string())
+    // Audit paths are untrusted labels, not filesystem handles (including UNC paths).
+    crate::session_usage::comparable_path_key(text)
 }
 
 pub fn audit_file_path(config_dir: &Path) -> PathBuf {
@@ -273,9 +256,10 @@ fn append_record_sync(file: &Path, record: &Value, max_bytes: u64) -> std::io::R
         options.mode(0o600);
     }
     let mut file_handle = options.open(file)?;
-    let line = serde_json::to_string(record).unwrap_or_else(|_| "{}".to_string());
-    file_handle.write_all(line.as_bytes())?;
-    file_handle.write_all(b"\n")?;
+    let mut line = serde_json::to_vec(record)?;
+    line.push(b'\n');
+    file_handle.lock()?;
+    file_handle.write_all(&line)?;
     file_handle.sync_data()?;
     Ok(())
 }

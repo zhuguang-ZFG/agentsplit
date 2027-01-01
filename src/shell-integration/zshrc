@@ -1,0 +1,4 @@
+__agentsplit_zdot="${AGENTSPLIT_ZDOTDIR_BASE:-$HOME}"
+if [ -r "$__agentsplit_zdot/.zshrc" ]; then . "$__agentsplit_zdot/.zshrc"; fi
+unset __agentsplit_zdot
+if [ -r "${AGENTSPLIT_OSC133_SCRIPT:-}" ]; then . "$AGENTSPLIT_OSC133_SCRIPT"; fi

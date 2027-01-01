@@ -1,5 +1,5 @@
 //! Redacted diagnostics bundle: versions, settings, data inventory, pane summaries,
-//! process-scan health, adapters, recent audit entries and log placeholders.
+//! process-scan health, adapters, recent audit entries and bounded service logs.
 use crate::{
     ApiError, ApiResult, AppState,
     audit::{read_audit_log, sanitize_audit_text},
@@ -17,6 +17,7 @@ const MAX_ARRAY: usize = 100;
 const KNOWN_DATA_FILES: &[&str] = &[
     "settings.json",
     "panes.json",
+    "native-panes.json",
     "task-board.json",
     "project-budgets.json",
     "webhook-outbox.json",
@@ -282,18 +283,18 @@ pub(crate) async fn build_bundle(state: &AppState) -> Value {
         },
         "configDir": if config_dir.is_empty() { Value::Null } else { json!(config_dir) },
         "env": {
-            "processScanDisabled": env_flag_disabled("AGENTSPLIT_PROCESS_SCAN"),
+            "processScanDisabled": !state.process_scan_enabled(),
             "herdrBridgeDisabled": env_flag_disabled("AGENTSPLIT_HERDR_BRIDGE"),
             "logLevel": std::env::var("AGENTSPLIT_LOG_LEVEL").ok(),
         },
         "settings": read_settings(&home),
         "files": list_data_files(&home),
-        "processScan": Value::Null,
+        "processScan": state.scan_health.lock().unwrap().clone(),
         "panes": panes,
         "adapters": adapter_summaries(&state.catalog()),
         "audit": audit,
-        "logs": [],
-        "clientErrors": [],
+        "logs": state.logs.lock().unwrap().iter().rev().take(MAX_ARRAY).rev().cloned().collect::<Vec<_>>(),
+        "clientErrors": state.client_errors(),
     });
     redact_for_diagnostics(&bundle, 0)
 }

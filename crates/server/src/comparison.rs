@@ -57,7 +57,7 @@ fn has_control_test(text: &str) -> bool {
     })
 }
 
-fn clean_text(value: &str, max: usize) -> String {
+pub(crate) fn clean_text(value: &str, max: usize) -> String {
     if value.is_empty() {
         return String::new();
     }

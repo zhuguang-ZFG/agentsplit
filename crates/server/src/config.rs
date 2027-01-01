@@ -14,6 +14,9 @@ pub struct ServerConfig {
     pub magpie_config_dir: Option<PathBuf>,
     pub gh_program: Option<String>,
     pub max_panes: usize,
+    pub restore_panes: bool,
+    pub open_browser: bool,
+    pub process_scan: bool,
     pub(crate) token: String,
     pub(crate) read_token: Option<String>,
     /// Optional test/embedding override for local session history roots.
@@ -42,6 +45,9 @@ impl Default for ServerConfig {
             magpie_config_dir: None,
             gh_program: None,
             max_panes: 6,
+            restore_panes: true,
+            open_browser: false,
+            process_scan: std::env::var("AGENTSPLIT_PROCESS_SCAN").as_deref() != Ok("0"),
             token: std::env::var("AGENTSPLIT_TOKEN").unwrap_or_else(|_| new_token()),
             read_token: std::env::var("AGENTSPLIT_READ_TOKEN")
                 .ok()
@@ -62,6 +68,15 @@ fn bundled_assets(executable: &std::path::Path) -> Option<PathBuf> {
 }
 
 impl ServerConfig {
+    // Wildcard bind addresses are not valid browser or MCP destinations.
+    pub(crate) fn client_address(&self) -> std::net::SocketAddr {
+        let host = match self.host {
+            IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+            IpAddr::V6(ip) if ip.is_unspecified() => std::net::Ipv6Addr::LOCALHOST.into(),
+            host => host,
+        };
+        std::net::SocketAddr::new(host, self.port)
+    }
     pub fn with_token(mut self, token: String) -> Self {
         self.token = token;
         self

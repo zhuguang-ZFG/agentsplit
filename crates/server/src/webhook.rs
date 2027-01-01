@@ -582,16 +582,15 @@ fn merge(target: &mut Value, patch: &Value) {
     }
 }
 
-async fn read_settings(state: &AppState) -> Value {
+async fn read_settings(state: &AppState) -> ApiResult<Value> {
+    let _guard = state.settings_lock.lock().await;
     let defaults: Value =
         serde_json::from_str(include_str!("../data/settings.json")).unwrap_or_else(|_| json!({}));
-    let stored = state
-        .read_store("settings.json", defaults.clone())
-        .await
-        .unwrap_or_else(|_| defaults.clone());
+    let mut stored = state.read_store("settings.json", defaults.clone()).await?;
+    crate::settings::resolve_settings_webhook(&state.config.home, &mut stored, false).await?;
     let mut merged = defaults;
     merge(&mut merged, &stored);
-    merged
+    Ok(merged)
 }
 
 fn outbox_summary(entries: Vec<Value>) -> Value {
@@ -637,7 +636,7 @@ pub(crate) async fn handle(
                     .unwrap_or_else(|| "drain".into());
                 match action.as_str() {
                     "drain" => {
-                        let settings = read_settings(state).await;
+                        let settings = read_settings(state).await?;
                         let home_drain = home.clone();
                         let result = webhook_outbox::drain_with(&home_drain, &settings).await;
                         let home_list = home.clone();
@@ -723,7 +722,7 @@ pub(crate) async fn handle(
             if *method != Method::POST {
                 return Err(ApiError::new(405, "METHOD_NOT_ALLOWED", "不支持的请求方法"));
             }
-            let current = read_settings(state).await;
+            let current = read_settings(state).await?;
             let candidate_value = match body.get("url").and_then(Value::as_str) {
                 Some(url) if !url.trim().is_empty() => json!(url),
                 _ => current.get("webhookUrl").cloned().unwrap_or(Value::Null),

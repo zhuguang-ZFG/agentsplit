@@ -1,6 +1,7 @@
 //! Task board v2: optimistic revisions, DAG validation, activity and review links.
 use crate::{
     ApiError, ApiResult, AppState,
+    routes::workspaces::{is_absolute_path, workspace_key},
     routes::{Output, Query, created, ok},
     task_execution,
 };
@@ -514,83 +515,22 @@ fn starter_templates() -> Value {
     serde_json::from_str(STARTER_TEMPLATES).unwrap()
 }
 
-fn is_absolute_path(value: &str) -> bool {
-    if cfg!(windows) {
-        let bytes = value.as_bytes();
-        value.starts_with('/')
-            || value.starts_with('\\')
-            || (bytes.len() >= 3
-                && bytes[0].is_ascii_alphabetic()
-                && bytes[1] == b':'
-                && (bytes[2] == b'/' || bytes[2] == b'\\'))
-    } else {
-        value.starts_with('/')
-    }
-}
-
-fn workspace_key(project: &str) -> String {
-    let text = project.trim();
-    if text.is_empty() {
-        return String::new();
-    }
-    if cfg!(windows) {
-        let text = text.replace('/', "\\");
-        let normalized = normalize_lexical(&text, '\\');
-        normalized.to_lowercase()
-    } else {
-        normalize_lexical(text, '/')
-    }
-}
-
-fn normalize_lexical(text: &str, separator: char) -> String {
-    let (prefix, rooted, rest) = if cfg!(windows) {
-        let bytes = text.as_bytes();
-        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-            (
-                text[..2].to_string(),
-                text[2..].starts_with(separator),
-                &text[2..],
-            )
-        } else if text.starts_with(separator) {
-            (String::new(), true, text)
-        } else {
-            (String::new(), false, text)
-        }
-    } else if text.starts_with(separator) {
-        (String::new(), true, text)
-    } else {
-        (String::new(), false, text)
+fn template_belongs_to(item: &Value, key: &str) -> bool {
+    let Some(saved) = item["projectKey"].as_str() else {
+        return false;
     };
-    let mut parts: Vec<&str> = Vec::new();
-    for part in rest.split(separator) {
-        match part {
-            "" | "." => {}
-            ".." => {
-                if parts.last().is_some_and(|last| *last != "..") {
-                    parts.pop();
-                } else if !rooted {
-                    parts.push("..");
-                }
-            }
-            value => parts.push(value),
-        }
-    }
-    let mut result = prefix;
-    if rooted {
-        result.push(separator);
-    }
-    result.push_str(&parts.join(&separator.to_string()));
-    if result.is_empty() {
-        separator.to_string()
-    } else {
-        result
-    }
+    // Early native builds retained the final separator on drive roots.
+    saved == key
+        || (cfg!(windows)
+            && key.len() == 2
+            && key.ends_with(':')
+            && saved.strip_suffix('\\') == Some(key))
 }
 
 fn template_project(board: &Value, key: &str) -> Vec<Value> {
     let mut templates = starter_templates().as_array().cloned().unwrap_or_default();
     for item in board["templates"].as_array().into_iter().flatten() {
-        if item["projectKey"].as_str() == Some(key) {
+        if template_belongs_to(item, key) {
             templates.push(item.clone());
         }
     }
@@ -783,8 +723,7 @@ fn change_templates(
         let templates = board["templates"].as_array_mut().unwrap();
         let before = templates.len();
         templates.retain(|item| {
-            !(item["id"].as_str() == Some(requested_id)
-                && item["projectKey"].as_str() == Some(key.as_str()))
+            !(item["id"].as_str() == Some(requested_id) && template_belongs_to(item, &key))
         });
         if templates.len() == before {
             return Err(StoreError::new("NOT_FOUND", 404, "本工程中没有此模板"));
@@ -817,10 +756,10 @@ fn change_templates(
             .unwrap()
             .iter_mut()
             .find(|item| {
-                item["id"].as_str() == Some(requested_id)
-                    && item["projectKey"].as_str() == Some(key.as_str())
+                item["id"].as_str() == Some(requested_id) && template_belongs_to(item, &key)
             })
             .ok_or_else(|| StoreError::new("NOT_FOUND", 404, "本工程中没有此模板"))?;
+        entry["projectKey"] = json!(key);
         entry["name"] = json!(trimmed);
         entry["steps"] = json!(steps);
         return Ok(json!({"id": requested_id}));
@@ -828,7 +767,7 @@ fn change_templates(
     let custom = board["templates"].as_array().unwrap();
     let project_count = custom
         .iter()
-        .filter(|item| item["projectKey"].as_str() == Some(key.as_str()))
+        .filter(|item| template_belongs_to(item, &key))
         .count();
     if project_count >= 30 || custom.len() >= 150 {
         return Err(StoreError::new(
@@ -854,7 +793,7 @@ async fn templates(
     let project = query.get("path").map(|value| value.trim()).unwrap_or("");
     if project.is_empty()
         || !is_absolute_path(project)
-        || project.chars().count() > 2048
+        || project.encode_utf16().count() > 2048
         || project.contains('\0')
     {
         return Err(ApiError::new(
@@ -947,10 +886,7 @@ pub(crate) async fn handle(
     query: &Query,
     body: &Value,
 ) -> ApiResult<Output> {
-    let raw_suffix = path
-        .strip_prefix("/api/tasks")
-        .unwrap_or("")
-        .trim_start_matches('/');
+    let raw_suffix = path.strip_prefix("/api/tasks/").unwrap_or("");
     let _task_guard = if *method != Method::GET {
         Some(TASK_MUTATIONS.lock().await)
     } else {
@@ -991,15 +927,11 @@ pub(crate) async fn handle(
     } else {
         raw_suffix
     };
-    if worktree_route && method != Method::POST {
+    if suffix.contains('/')
+        || (worktree_route && method != Method::POST)
+        || (!suffix.is_empty() && !worktree_route && method == Method::POST)
+    {
         return Err(ApiError::new(404, "NOT_FOUND", "任务接口不存在"));
-    }
-    if !worktree_route && suffix.contains('/') {
-        return Err(ApiError::new(
-            501,
-            "TASK_CAPABILITY_PENDING",
-            "此任务能力尚未迁移",
-        ));
     }
     if method == Method::GET {
         let board = state.read_store("task-board.json", defaults()).await?;
@@ -1011,9 +943,7 @@ pub(crate) async fn handle(
     if ![Method::POST, Method::PATCH, Method::PUT, Method::DELETE].contains(method) {
         return Err(ApiError::new(405, "METHOD_NOT_ALLOWED", "不支持的方法"));
     }
-    if (suffix.is_empty() && method != Method::POST)
-        || (!suffix.is_empty() && method == Method::POST && !worktree_route)
-    {
+    if suffix.is_empty() && method != Method::POST {
         return Err(ApiError::new(405, "METHOD_NOT_ALLOWED", "不支持的方法"));
     }
     let mut body = body.clone();
@@ -1358,4 +1288,30 @@ pub(crate) async fn handle(
     } else {
         ok(response)
     })
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editing_a_preview_drive_root_template_preserves_other_projects() {
+        let mut board = defaults();
+        board["templates"] = json!([
+            {"id":"build","projectKey":"e:","name":"Other"},
+            {"id":"build","projectKey":"d:\\","name":"Preview"},
+            {"id":"test","projectKey":"d:","name":"Legacy"}
+        ]);
+        let update = json!({
+            "action":"update","id":"build","name":"Compile","steps":[{"title":"Build"}]
+        });
+        change_templates(&mut board, "D:/src/..", &update, "").unwrap();
+        assert_eq!(board["templates"][1]["projectKey"], "d:");
+        assert_eq!(board["templates"][1]["name"], "Compile");
+
+        let delete = json!({"action":"delete","id":"build"});
+        change_templates(&mut board, "D:/", &delete, "").unwrap();
+        assert_eq!(board["templates"][0]["name"], "Other");
+        assert_eq!(board["templates"][1]["name"], "Legacy");
+    }
 }

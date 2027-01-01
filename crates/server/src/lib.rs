@@ -8,12 +8,15 @@ mod audit;
 mod automation;
 #[cfg_attr(not(test), allow(dead_code))]
 mod automation_store;
+mod autonomy;
 mod bundle;
 mod ccs;
+mod checkpoints;
 mod clipboard_image;
 mod comparison;
 pub mod config;
 mod config_backup;
+mod delegation_archive;
 pub mod desktop;
 mod diagnostics;
 pub mod discovery;
@@ -34,6 +37,7 @@ mod merge_desk;
 mod newapi;
 mod open_file;
 mod pane_identity;
+mod pane_store;
 mod patch;
 mod ports;
 mod process;
@@ -53,6 +57,7 @@ mod remote_worker;
 mod remote_workspace_select;
 mod remote_workspaces;
 mod repo_map;
+mod review_diff;
 mod root_groups;
 mod routes;
 mod secret_store;
@@ -62,6 +67,7 @@ mod session_index;
 mod session_usage;
 mod sessions;
 mod settings;
+mod shell;
 mod state;
 pub mod task_dispatch;
 mod task_dispatch_route;
@@ -73,6 +79,7 @@ mod verify;
 mod webhook;
 mod webhook_outbox;
 mod websocket;
+mod worktree_checks;
 pub use error::{ApiError, ApiResult};
 pub use session_usage::SessionUsageEnv;
 pub use state::AppState;
@@ -83,6 +90,20 @@ use axum::{
 };
 use tower_http::services::{ServeDir, ServeFile};
 
+fn encode_uri_component(value: &str) -> String {
+    let mut out = String::new();
+    for &byte in value.as_bytes() {
+        let ch = byte as char;
+        if ch.is_ascii_alphanumeric()
+            || matches!(ch, '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')')
+        {
+            out.push(ch);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
 pub fn build_app(state: AppState) -> Router {
     let assets = state.config.assets_dir.clone();
     let mut app = Router::new()
@@ -121,26 +142,74 @@ pub fn build_app(state: AppState) -> Router {
         .with_state(state)
 }
 
+// The opener only receives a private file path, never the token in argv.
+fn launch_browser(config: &config::ServerConfig) -> std::io::Result<()> {
+    use std::io::Write;
+    let address = config.client_address();
+    if config.token().is_empty() {
+        return open::that_detached(format!("http://{address}/"));
+    }
+    let token: String = url::form_urlencoded::byte_serialize(config.token().as_bytes()).collect();
+    let mut file = tempfile::Builder::new()
+        .prefix("agentsplit-open-")
+        .suffix(".html")
+        .tempfile()?;
+    write!(
+        file,
+        r#"<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><script>location.replace("http://{address}/#token={token}")</script>"#
+    )?;
+    let path = file.into_temp_path();
+    open::that_detached(&path)?;
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        drop(path);
+    });
+    Ok(())
+}
+
 pub async fn serve(
     config: config::ServerConfig,
-    stop: impl std::future::Future<Output = ()> + Send + 'static,
+    stop: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind((config.host, config.port)).await?;
     let mut config = config;
     config.port = listener.local_addr()?.port();
     let state = AppState::new(config).map_err(std::io::Error::other)?;
+    let _registration = discovery::Registration::new(&state).map_err(std::io::Error::other)?;
+    eprintln!(
+        "[agentsplit-native] listening on http://{}",
+        listener.local_addr()?
+    );
+    if state.config.token().is_empty() {
+        eprintln!("[agentsplit-native] 警告：访问令牌已禁用，本机其他用户可控制终端。");
+    } else {
+        eprintln!(
+            "[agentsplit-native] 登录信息保存在 {}",
+            state.config.home.join("native-session.json").display()
+        );
+    }
+    serve_listener(listener, state, stop).await
+}
+
+/// CLI and desktop share startup, pane ownership and graceful shutdown.
+pub async fn serve_listener(
+    listener: tokio::net::TcpListener,
+    state: AppState,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
     if let Err(error) = crate::settings::migrate_settings_secrets(&state.config.home).await {
         eprintln!(
             "[agentsplit-native] settings secret migration failed: {}",
             error.body.error
         );
     }
-    let _registration = discovery::Registration::new(&state).map_err(std::io::Error::other)?;
-    eprintln!(
-        "[agentsplit-native] listening on http://{}:{}",
-        state.config.host, state.config.port
-    );
-    let manager = state.panes.clone();
+    state.initialize_panes();
+    if state.config.open_browser
+        && let Err(error) = launch_browser(&state.config)
+    {
+        eprintln!("[agentsplit-native] 无法打开浏览器：{error}");
+    }
+    let owner = state.clone();
     let shutdown_signal = state.shutdown_signal.clone();
     let stop = async move {
         tokio::select! {
@@ -154,22 +223,14 @@ pub async fn serve(
             let _ = auto_state.magpie.start(&auto_state).await;
         });
     }
-    let automation_background = state.spawn_background_services();
-    let monitor_state = state.clone();
-    let monitor = tokio::spawn(async move {
-        let mut tracks = crate::pane_identity::MonitorState::default();
-        loop {
-            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-            crate::pane_identity::refresh_all_panes(&monitor_state, &mut tracks).await;
-        }
-    });
+    let automation_background = state.automation.spawn_background(state.clone());
     let result = axum::serve(listener, build_app(state))
         .with_graceful_shutdown(stop)
         .await;
-    monitor.abort();
     if let Some(task) = automation_background {
         task.abort();
     }
-    manager.close_all();
+    owner.shutdown_magpie().await;
+    owner.shutdown_panes(false);
     result
 }

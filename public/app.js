@@ -21624,12 +21624,19 @@ function toCamel(id) {
 function init() {
   cacheElements();
   installErrorBoundary({
-    onError: ({ message }) => showToast({
-      tone: 'error',
-      title: '界面错误',
-      text: String(message || '未知错误').slice(0, 200),
-      timeout: 6000,
-    }),
+    onError: (entry) => {
+      showToast({
+        tone: 'error',
+        title: '界面错误',
+        text: String(entry?.message || '未知错误').slice(0, 200),
+        timeout: 6000,
+      });
+      apiFetch('/api/diagnostics', {
+        method: 'POST',
+        body: { clientError: entry },
+        timeoutMs: 3000,
+      }).catch(() => {});
+    },
   });
   initToken();
   loadPrefs();

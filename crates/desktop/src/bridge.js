@@ -69,11 +69,18 @@
       if (event.windowLabel && event.windowLabel !== '__WINDOW_LABEL__') return;
       if (event.type === 'desktop-file-drop') {
         paths.clear();
-        for (const path of event.paths || []) paths.set(path.split(/[\/]/).pop(), path);
+        for (const path of event.paths || []) paths.set(path.split(/[\/\\]/).pop(), path);
       }
       const kind = String(event.type || '').replace(/^desktop-/, '');
       for (const callback of callbacks.get(kind) || []) {
-        try { callback(event.payload || {}); } catch { /* Isolate application callbacks. */ }
+        try {
+          if (kind === 'tray-action') {
+            const p = event.payload || {};
+            callback(typeof p === 'string' ? p : p.action, p.data || p.payload || {});
+          } else {
+            callback(event.payload || {});
+          }
+        } catch { /* Isolate application callbacks. */ }
       }
     });
     socket.addEventListener('close', () => { if (!closed) timer = window.setTimeout(connect, 1500); });

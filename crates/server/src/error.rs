@@ -21,8 +21,18 @@ impl ApiError {
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::new(400, "INVALID_ARGUMENTS", message)
     }
+    pub(crate) fn bad_request(message: impl Into<String>) -> Self {
+        let mut error = Self::invalid(message);
+        error.body.code = None;
+        error
+    }
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(500, "INTERNAL_ERROR", message)
+    }
+    pub(crate) fn method_not_allowed(allowed: &str) -> Self {
+        let mut error = Self::new(405, "METHOD_NOT_ALLOWED", "不支持的请求方法");
+        error.body.allowed = Some(allowed.to_owned());
+        error
     }
     pub fn not_found() -> Self {
         Self::new(404, "NOT_FOUND", "资源不存在")

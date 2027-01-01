@@ -12,6 +12,30 @@ function executable(candidates) {
   }) || '';
 }
 
+test('PowerShell preserves the original prompt and reports failure then success', { skip: process.platform !== 'win32' }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-shell-runtime-'));
+  try {
+    const info = ensureShellIntegrationScripts(root);
+    const script = info.files.find((f) => f.endsWith('agentsplit-powershell.ps1'));
+    const commands = [
+      "function global:prompt { 'qa> ' }",
+      '. $env:AGENTSPLIT_OSC133_SCRIPT',
+      '$global:__AgentSplitOsc133Active = $true',
+      "& $env:ComSpec /d /c 'exit 7'",
+      'prompt',
+      '$global:__AgentSplitOsc133Active = $true',
+      'Write-Output ok',
+      'prompt',
+    ];
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', commands.join('; ')], {
+      env: { ...process.env, AGENTSPLIT_OSC133_SCRIPT: script }, encoding: 'utf8', windowsHide: true,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.match(/\x1b\]133;D;\d+\x07/g), ['\x1b]133;D;7\x07', '\x1b]133;D;0\x07']);
+    assert.equal(result.stdout.split('\x1b]133;A\x07qa> \x1b]133;B\x07').length - 1, 2);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('bash emits OSC 133 marks from the generated script', (t) => {
   const bash = executable(process.platform === 'win32'
     ? [path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe')]

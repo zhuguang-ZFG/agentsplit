@@ -187,7 +187,7 @@ pub(crate) async fn select_remote_workspace(
     workspaces: &[Value],
     selector: &WorkspaceSelector,
     env: &HashMap<String, String>,
-    auto_probe: bool,
+    probe_state: Option<&crate::AppState>,
     timeout_ms: u64,
     runner: &RemoteRunner<'_>,
 ) -> ApiResult<Value> {
@@ -219,12 +219,12 @@ pub(crate) async fn select_remote_workspace(
         .iter()
         .filter(|workspace| {
             let id = workspace.get("id").and_then(Value::as_str).unwrap_or("");
-            auto_probe && !is_remote_health_fresh(&get_remote_health(id))
+            probe_state.is_some() && !is_remote_health_fresh(&get_remote_health(id))
         })
         .cloned()
         .collect();
     if !needs_probe.is_empty() {
-        let probes = probe_remote_workspaces(
+        probe_remote_workspaces(
             &needs_probe,
             env,
             timeout_ms,
@@ -232,10 +232,9 @@ pub(crate) async fn select_remote_workspace(
             true,
             needs_probe.len().min(6),
             runner,
-            None,
+            probe_state.map(crate::automation::event_sink),
         )
         .await;
-        let _ = probes;
     }
     let mut healthy: Vec<(Value, Value, Value)> = Vec::new();
     let mut failed: Vec<Value> = Vec::new();

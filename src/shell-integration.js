@@ -5,196 +5,21 @@ import { execFileSync } from 'node:child_process';
 import { findExecutable } from './catalog.js';
 import { writeFileAtomicSync } from './file-store.js';
 
-const POWERSHELL_SCRIPT = `# AgentSplit OSC 133 shell integration for PowerShell.
-if ($global:__AgentSplitOsc133Installed) { return }
-$global:__AgentSplitOsc133Installed = $true
-$global:__AgentSplitOsc133Esc = [string][char]27
-$global:__AgentSplitOsc133Bel = [string][char]7
-$global:__AgentSplitOsc133Active = $false
-$global:__AgentSplitOsc133Started = $null
-if (-not (Test-Path Function:\\__AgentSplitOsc133OriginalPrompt)) { $function:__AgentSplitOsc133OriginalPrompt = $function:prompt }
-function global:__AgentSplitOsc133Precmd {
-  $code = 0
-  if (-not $?) { if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { $code = $LASTEXITCODE } else { $code = 1 } }
-  if ($global:__AgentSplitOsc133Active) {
-    [Console]::Write($global:__AgentSplitOsc133Esc + ']133;D;' + $code + $global:__AgentSplitOsc133Bel)
-    $global:__AgentSplitOsc133Active = $false
-    $global:__AgentSplitOsc133Started = $null
-  }
+function shellScript(name) {
+  return fs.readFileSync(new URL(`./shell-integration/${name}`, import.meta.url), 'utf8');
 }
-function global:__AgentSplitOsc7 {
-  try {
-    $loc = Get-Location
-    $path = if ($loc.ProviderPath) { [string]$loc.ProviderPath } else { [string]$loc.Path }
-    if (-not $path) { return }
-    $path = $path -replace '\\\\', '/'
-    if ($path -match '^[A-Za-z]:/') {
-      $uri = 'file:///' + $path
-    } elseif ($path.StartsWith('//')) {
-      $uri = 'file:' + $path
-    } else {
-      $uri = 'file:///' + $path.TrimStart('/')
-    }
-    [Console]::Write($global:__AgentSplitOsc133Esc + ']7;' + $uri + $global:__AgentSplitOsc133Bel)
-  } catch {}
-}
-function global:prompt {
-  __AgentSplitOsc133Precmd
-  __AgentSplitOsc7
-  $basePrompt = [string](& $global:__AgentSplitOsc133OriginalPrompt)
-  return $global:__AgentSplitOsc133Esc + ']133;A' + $global:__AgentSplitOsc133Bel + $basePrompt + $global:__AgentSplitOsc133Esc + ']133;B' + $global:__AgentSplitOsc133Bel
-}
-try { Import-Module PSReadLine -ErrorAction SilentlyContinue | Out-Null } catch {}
-$__agentSplitHistoryHook = $false
-try {
-  $__agentSplitSetOption = Get-Command Set-PSReadLineOption -ErrorAction SilentlyContinue
-  if ($__agentSplitSetOption -and $__agentSplitSetOption.Parameters.ContainsKey('AddToHistoryHandler')) {
-    $global:__AgentSplitPrevHistoryHandler = $null
-    try { $global:__AgentSplitPrevHistoryHandler = (Get-PSReadLineOption).AddToHistoryHandler } catch {}
-    Set-PSReadLineOption -AddToHistoryHandler {
-      param($line)
-      if ($line -and $line.Trim().Length -gt 0) {
-        [Console]::Write($global:__AgentSplitOsc133Esc + ']133;C' + $global:__AgentSplitOsc133Bel)
-        $global:__AgentSplitOsc133Active = $true
-        $global:__AgentSplitOsc133Started = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-      }
-      if ($global:__AgentSplitPrevHistoryHandler) {
-        try {
-          if ($global:__AgentSplitPrevHistoryHandler -is [scriptblock]) {
-            return & $global:__AgentSplitPrevHistoryHandler $line
-          }
-          return $global:__AgentSplitPrevHistoryHandler.Invoke($line)
-        } catch {}
-      }
-      return $true
-    }
-    $__agentSplitHistoryHook = $true
-  }
-} catch { $__agentSplitHistoryHook = $false }
-if (-not $__agentSplitHistoryHook) {
-  if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
-    $__agentSplitEnter = $null
-    try { $__agentSplitEnter = Get-PSReadLineKeyHandler -Key Enter -ErrorAction SilentlyContinue } catch {}
-    if (-not $__agentSplitEnter -or $__agentSplitEnter.Function -eq 'AcceptLine') {
-      Set-PSReadLineKeyHandler -Key Enter -ScriptBlock {
-        $line = $null; $cursor = $null
-        [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
-        if ($line -and $line.Trim().Length -gt 0) {
-          [Console]::Write($global:__AgentSplitOsc133Esc + ']133;C' + $global:__AgentSplitOsc133Bel)
-          $global:__AgentSplitOsc133Active = $true
-          $global:__AgentSplitOsc133Started = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-        }
-        [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
-      }
-    }
-  } elseif ($Host.UI -and $Host.UI.RawUI -and [Environment]::UserInteractive) {
-    function global:PSConsoleHostReadLine {
-      $line = $Host.UI.ReadLine()
-      if ($line -and $line.Trim().Length -gt 0) {
-        [Console]::Write($global:__AgentSplitOsc133Esc + ']133;C' + $global:__AgentSplitOsc133Bel)
-        $global:__AgentSplitOsc133Active = $true
-        $global:__AgentSplitOsc133Started = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-      }
-      return $line
-    }
-  }
-}
-`;
-
-const POSIX_SCRIPT = `# AgentSplit OSC 133 shell integration for bash and zsh.
-if [ -n "\${AGENTSPLIT_OSC133_INSTALLED:-}" ]; then return 0 2>/dev/null || exit 0; fi
-AGENTSPLIT_OSC133_INSTALLED=1
-__agentsplit_osc133() { printf '\\033]133;%s\\007' "$1"; }
-__agentsplit_osc7() {
-  local p="\${PWD:-}"
-  if [ -z "$p" ]; then return 0; fi
-  if [ -n "\${MSYSTEM:-}" ] && command -v cygpath >/dev/null 2>&1; then
-    p="$(cygpath -m "$p" 2>/dev/null || printf '%s' "$p")"
-  fi
-  case "$p" in
-    /*) printf '\\033]7;file://localhost%s\\007' "$p" ;;
-    *) printf '\\033]7;file:///%s\\007' "$p" ;;
-  esac
-}
-if [ -n "\${ZSH_VERSION:-}" ]; then
-  __agentsplit_osc133_precmd() { local code=$?; __agentsplit_osc133 "D;$code"; __agentsplit_osc133 A; __agentsplit_osc7; }
-  __agentsplit_osc133_preexec() { __agentsplit_osc133 C; }
-  autoload -Uz add-zsh-hook 2>/dev/null
-  add-zsh-hook precmd __agentsplit_osc133_precmd 2>/dev/null
-  add-zsh-hook preexec __agentsplit_osc133_preexec 2>/dev/null
-  PROMPT="\${PROMPT}"$'\\033]133;B\\007'
-elif [ -n "\${BASH_VERSION:-}" ]; then
-  __agentsplit_osc133_precmd() { local code=$?; __agentsplit_osc133 "D;$code"; __agentsplit_osc133 A; __agentsplit_osc7; }
-  case "\${PROMPT_COMMAND:-}" in *__agentsplit_osc133_precmd*) ;; *) PROMPT_COMMAND="__agentsplit_osc133_precmd\${PROMPT_COMMAND:+; $PROMPT_COMMAND}" ;; esac
-  case "\${PS0:-}" in *133\\;C*) ;; *) PS0="\${PS0:-}"$'\\033]133;C\\007' ;; esac
-  PS1="\${PS1}"$'\\033]133;B\\007'
-fi
-`;
-const FISH_SCRIPT = `# AgentSplit OSC 133 integration for fish.
-if functions -q fish_prompt
-    functions --copy fish_prompt __agentsplit_original_fish_prompt
-else
-    function __agentsplit_original_fish_prompt
-        printf '%s> ' (prompt_pwd)
-    end
-end
-function __agentsplit_osc7
-    set -l p "$PWD"
-    if type -q cygpath
-        set p (cygpath -m "$PWD" 2>/dev/null)
-        if test (count $p) -eq 0
-            set p "$PWD"
-        end
-    end
-    if string match -q '/*' -- "$p"
-        printf '\\033]7;file://localhost%s\\007' "$p"
-    else
-        printf '\\033]7;file:///%s\\007' "$p"
-    end
-end
-function fish_prompt
-    __agentsplit_osc7
-    printf '\\033]133;A\\007'
-    __agentsplit_original_fish_prompt
-    printf '\\033]133;B\\007'
-end
-function __agentsplit_preexec --on-event fish_preexec
-    printf '\\033]133;C\\007'
-end
-function __agentsplit_postexec --on-event fish_postexec
-    printf '\\033]133;D;%s\\007' $status
-end
-`;
-const BASH_BOOTSTRAP = `# Interactive non-login bash loads ~/.bashrc. Fall back to the login profile
-# chain only when ~/.bashrc does not exist so profile-only setups still work.
-if [ -r "$HOME/.bashrc" ]; then
-  . "$HOME/.bashrc"
-else
-  if [ -r /etc/profile ]; then . /etc/profile; fi
-  if [ -r "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile"
-  elif [ -r "$HOME/.bash_login" ]; then . "$HOME/.bash_login"
-  elif [ -r "$HOME/.profile" ]; then . "$HOME/.profile"
-  fi
-fi
-if [ -r "\${AGENTSPLIT_OSC133_SCRIPT:-}" ]; then . "$AGENTSPLIT_OSC133_SCRIPT"; fi
-`;
-const ZSH_ZSHENV = `__agentsplit_zdot="\${AGENTSPLIT_ZDOTDIR_BASE:-$HOME}"
-if [ -r "$__agentsplit_zdot/.zshenv" ]; then . "$__agentsplit_zdot/.zshenv"; fi
-unset __agentsplit_zdot
-`;
-const ZSH_ZPROFILE = `__agentsplit_zdot="\${AGENTSPLIT_ZDOTDIR_BASE:-$HOME}"
-if [ -r "$__agentsplit_zdot/.zprofile" ]; then . "$__agentsplit_zdot/.zprofile"; fi
-unset __agentsplit_zdot
-`;
-const ZSH_ZSHRC = `__agentsplit_zdot="\${AGENTSPLIT_ZDOTDIR_BASE:-$HOME}"
-if [ -r "$__agentsplit_zdot/.zshrc" ]; then . "$__agentsplit_zdot/.zshrc"; fi
-unset __agentsplit_zdot
-if [ -r "\${AGENTSPLIT_OSC133_SCRIPT:-}" ]; then . "$AGENTSPLIT_OSC133_SCRIPT"; fi
-`;
+const POWERSHELL_SCRIPT = shellScript('agentsplit-powershell.ps1');
+const POSIX_SCRIPT = shellScript('agentsplit-posix.sh');
+const FISH_SCRIPT = shellScript('agentsplit-fish.fish');
+const BASH_BOOTSTRAP = shellScript('agentsplit-bash-bootstrap.sh');
+const ZSH_ZSHENV = shellScript('zshenv');
+const ZSH_ZPROFILE = shellScript('zprofile');
+const ZSH_ZSHRC = shellScript('zshrc');
 const CLINK_SCRIPT = `-- AgentSplit OSC 133 prompt integration for Clink / cmd. [agentsplit-managed]
 if not clink or not clink.promptfilter or not clink.onendedit then return end
 local esc, bel, active = string.char(27), string.char(7), false
 local function osc(payload) return esc .. ']133;' .. payload .. bel end
+local function osc7(payload) return esc .. ']7;' .. payload .. bel end
 local function cwd_uri()
   local p = os.getcwd and os.getcwd() or ''
   if not p or p == '' then return nil end
@@ -212,7 +37,7 @@ function prompt:filter(text)
     prefix, active = osc('D;' .. tostring(code)), false
   end
   local cwd = cwd_uri()
-  return prefix .. (cwd and osc('7;' .. cwd) or '') .. osc('A') .. text .. osc('B')
+  return prefix .. (cwd and osc7(cwd) or '') .. osc('A') .. text .. osc('B')
 end
 clink.onendedit(function(line) if line and line:match('%S') then clink.print(osc('C'), NONL); active = true end end)
 `;

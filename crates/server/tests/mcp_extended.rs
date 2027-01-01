@@ -6,11 +6,38 @@ use agentsplit_server::{
 use axum::{
     Router,
     body::{Body, to_bytes},
+    extract::{Request as AxumRequest, State},
     http::Request,
 };
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::Path,
+    process::Command,
+    sync::{Arc, Mutex},
+};
 use tower::ServiceExt;
+
+async fn record_mcp_api(
+    State(records): State<Arc<Mutex<Vec<Value>>>>,
+    request: AxumRequest,
+) -> axum::Json<Value> {
+    let method = request.method().to_string();
+    let uri = request.uri().clone();
+    let bytes = to_bytes(request.into_body(), usize::MAX).await.unwrap();
+    let body: Value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    records.lock().unwrap().push(json!({
+        "method": method,
+        "path": uri.path(),
+        "query": uri.query(),
+        "body": body,
+    }));
+    axum::Json(json!({"ok": true}))
+}
 
 fn config(root: &Path, home: &Path, port: u16) -> ServerConfig {
     let mut config = ServerConfig::default()
@@ -243,6 +270,46 @@ async fn mcp_extended_tools_are_profile_visible_and_callable() {
         .unwrap_or(0);
     assert!(removed >= 1, "clear result: {cleared}");
 
+    // remote_workspaces validates optional projectPath length and keeps the legacy missing-id message.
+    let saved_remote = client
+        .call(
+            "remote_workspaces",
+            &json!({
+                "action":"save",
+                "name":"Backend",
+                "remote":{"kind":"ssh","host":"example.com","cwd":"/srv/app"}
+            }),
+            "full",
+        )
+        .await
+        .unwrap();
+    let workspace_id = saved_remote["workspace"]["id"].as_str().unwrap();
+    let too_long_path = "x".repeat(2049);
+    let too_long = client
+        .call(
+            "remote_workspaces",
+            &json!({"action":"open","id":workspace_id,"projectPath":too_long_path}),
+            "full",
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(too_long.status, 400);
+    assert_eq!(too_long.body.error, "projectPath 超过 2048 字符");
+    let missing_workspace = client
+        .call(
+            "remote_workspaces",
+            &json!({"action":"open","id":"rw_missing"}),
+            "full",
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(missing_workspace.status, 404);
+    assert_eq!(missing_workspace.body.error, "远程工作区不存在：rw_missing");
+    assert_eq!(
+        missing_workspace.body.code.as_deref(),
+        Some("WORKSPACE_NOT_FOUND")
+    );
+
     let bad = client
         .call("agent_collab", &json!({"action":"nope"}), "full")
         .await;
@@ -386,6 +453,366 @@ async fn mcp_extended_tools_are_profile_visible_and_callable() {
         .call("restart_pane", &json!({"paneId": pane_id}), "full")
         .await;
     assert!(restarted.is_err(), "restart of closed pane should fail");
+
+    stop.send(()).unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn extra_mcp_tools_validate_legacy_arguments() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut server_config = config(&root, &home, port);
+    server_config.port = port;
+    let state = AppState::new(server_config).unwrap();
+    let app = build_app(state);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+    let client = Client::new(&format!("http://127.0.0.1:{port}"), "writer".into()).unwrap();
+
+    let archive_list = client
+        .call(
+            "comparison_archive",
+            &json!({"projectPath": root.to_string_lossy()}),
+            "full",
+        )
+        .await
+        .unwrap();
+    assert!(archive_list.is_object(), "{archive_list}");
+    let archive_clear = client
+        .call(
+            "comparison_archive",
+            &json!({"projectPath": root.to_string_lossy(), "action":"clear"}),
+            "full",
+        )
+        .await
+        .unwrap();
+    assert!(archive_clear.is_object(), "{archive_clear}");
+    let history_list = client
+        .call(
+            "delegation_history",
+            &json!({"projectPath": root.to_string_lossy()}),
+            "full",
+        )
+        .await
+        .unwrap();
+    assert!(history_list.is_object(), "{history_list}");
+    let history_clear = client
+        .call(
+            "delegation_history",
+            &json!({"projectPath": root.to_string_lossy(), "action":"clear"}),
+            "full",
+        )
+        .await
+        .unwrap();
+    assert!(history_clear.is_object(), "{history_clear}");
+
+    let missing_job = client
+        .call("remote_job", &json!({}), "full")
+        .await
+        .unwrap_err();
+    assert_eq!(missing_job.status, 400);
+    assert_eq!(missing_job.body.error, "jobId 必须是非空字符串");
+    let missing_outbox_id = client
+        .call("webhook_outbox", &json!({"action":"retry"}), "full")
+        .await
+        .unwrap_err();
+    assert_eq!(missing_outbox_id.status, 400);
+    assert_eq!(missing_outbox_id.body.error, "id 必须是非空字符串");
+    let empty_task_id = client
+        .call("preview_dispatch", &json!({"taskIds":[""]}), "full")
+        .await
+        .unwrap_err();
+    assert_eq!(empty_task_id.status, 400);
+    assert_eq!(empty_task_id.body.error, "taskIds 只能包含非空字符串");
+    let invalid_dispatch_item = client
+        .call(
+            "dispatch_tasks",
+            &json!({"revision":0,"items":[{}]}),
+            "full",
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(invalid_dispatch_item.status, 400);
+    assert_eq!(
+        invalid_dispatch_item.body.error,
+        "items 每项必须包含任务 id"
+    );
+    let empty_checkpoint_path = client
+        .call("checkpoint_diff", &json!({"path":"","id":"x"}), "full")
+        .await
+        .unwrap_err();
+    assert_eq!(empty_checkpoint_path.status, 400);
+    assert_eq!(empty_checkpoint_path.body.error, "path 必须是非空字符串");
+    let empty_restore_files = client
+        .call(
+            "restore_checkpoint",
+            &json!({"path":root.to_string_lossy(),"id":"x","files":[""]}),
+            "full",
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(empty_restore_files.status, 400);
+    assert_eq!(empty_restore_files.body.error, "files 只能包含非空字符串");
+    let empty_command = client
+        .call(
+            "remote_exec",
+            &json!({"command":"   ","workspaceId":"rw_test"}),
+            "full",
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(empty_command.status, 400);
+    assert_eq!(empty_command.body.error, "command 必须是非空字符串");
+    let missing_selector = client
+        .call("remote_exec", &json!({"command":"echo hi"}), "full")
+        .await
+        .unwrap_err();
+    assert_eq!(missing_selector.status, 400);
+    assert_eq!(
+        missing_selector.body.error,
+        "必须提供 workspaceId、role 或 name 之一"
+    );
+    let sync_timeout = client
+        .call(
+            "remote_exec",
+            &json!({"command":"echo hi","workspaceId":"rw_test","timeoutMs":700000}),
+            "full",
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(sync_timeout.status, 400);
+    assert_eq!(
+        sync_timeout.body.error,
+        "timeoutMs 必须是 1000–600000 的整数"
+    );
+
+    stop.send(()).unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn remote_mcp_tools_map_legacy_requests() {
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .fallback(record_mcp_api)
+        .with_state(records.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+    let client = Client::new(&format!("http://127.0.0.1:{port}"), "writer".into()).unwrap();
+
+    assert_eq!(
+        client
+            .call(
+                "remote_probe",
+                &json!({"role":" build ","timeoutMs":5000}),
+                "full"
+            )
+            .await
+            .unwrap(),
+        json!({"ok": true})
+    );
+    assert_eq!(
+        client
+            .call(
+                "remote_sync",
+                &json!({
+                    "workspaceId":" rw_1 ",
+                    "localPath":"/a ",
+                    "remotePath":" ",
+                    "queueTimeoutMs":0,
+                    "incremental":false
+                }),
+                "full"
+            )
+            .await
+            .unwrap(),
+        json!({"ok": true})
+    );
+    assert_eq!(
+        client
+            .call(
+                "remote_exec",
+                &json!({
+                    "workspaceId":" rw_1 ",
+                    "command":"echo hi",
+                    "background":true,
+                    "timeoutMs":60000,
+                    "queueTimeoutMs":1000
+                }),
+                "full"
+            )
+            .await
+            .unwrap(),
+        json!({"ok": true})
+    );
+    assert_eq!(
+        client
+            .call(
+                "remote_worker",
+                &json!({
+                    "action":"run",
+                    "workspaceId":" rw_1 ",
+                    "command":" echo hi ",
+                    "jobId":" rj_1 ",
+                    "source":"auto",
+                    "incremental":true
+                }),
+                "full"
+            )
+            .await
+            .unwrap(),
+        json!({"ok": true})
+    );
+    assert_eq!(
+        client
+            .call(
+                "remote_fetch",
+                &json!({"name":" node ","remotePath":" ","queueTimeoutMs":2000}),
+                "full"
+            )
+            .await
+            .unwrap(),
+        json!({"ok": true})
+    );
+    assert_eq!(
+        client
+            .call(
+                "review_diff",
+                &json!({"path":" /p ","timeoutMs":60000}),
+                "full"
+            )
+            .await
+            .unwrap(),
+        json!({"ok": true})
+    );
+    assert_eq!(
+        client
+            .call("code_intelligence", &json!({"action":"outline"}), "full")
+            .await
+            .unwrap(),
+        json!({"ok": true})
+    );
+    assert_eq!(
+        client
+            .call("model_route", &json!({"action":"route"}), "full")
+            .await
+            .unwrap(),
+        json!({"ok": true})
+    );
+    assert_eq!(
+        client
+            .call(
+                "model_route",
+                &json!({"action":"outcome","ok":true,"model":"m","durationMs":1.0}),
+                "full"
+            )
+            .await
+            .unwrap(),
+        json!({"ok": true})
+    );
+
+    let requests = records.lock().unwrap().clone();
+    assert_eq!(requests.len(), 9);
+    assert_eq!(requests[0]["method"], "GET");
+    assert_eq!(requests[0]["path"], "/api/remote-probe");
+    let query = requests[0]["query"].as_str().unwrap();
+    assert!(query.contains("role=build"), "{query}");
+    assert!(query.contains("timeoutMs=5000"), "{query}");
+    assert_eq!(requests[1]["method"], "POST");
+    assert_eq!(requests[1]["path"], "/api/remote-sync");
+    assert_eq!(
+        requests[1]["body"],
+        json!({
+            "workspaceId":"rw_1",
+            "localPath":"/a",
+            "remotePath":"",
+            "queueTimeoutMs":0,
+            "incremental":false
+        })
+    );
+    assert_eq!(requests[2]["path"], "/api/remote-exec");
+    assert_eq!(
+        requests[2]["body"],
+        json!({
+            "workspaceId":"rw_1",
+            "command":"echo hi",
+            "background":true,
+            "timeoutMs":60000,
+            "queueTimeoutMs":1000
+        })
+    );
+    assert_eq!(requests[3]["path"], "/api/remote-worker");
+    assert_eq!(
+        requests[3]["body"],
+        json!({
+            "action":"run",
+            "workspaceId":"rw_1",
+            "command":"echo hi",
+            "jobId":"rj_1",
+            "source":"auto",
+            "incremental":true
+        })
+    );
+    assert_eq!(requests[4]["path"], "/api/remote-fetch");
+    assert_eq!(
+        requests[4]["body"],
+        json!({"name":"node","remotePath":"","queueTimeoutMs":2000})
+    );
+    assert_eq!(requests[5]["path"], "/api/review-diff");
+    assert_eq!(
+        requests[5]["body"],
+        json!({"path":" /p ","timeoutMs":60000})
+    );
+    assert_eq!(requests[6]["method"], "GET");
+    assert_eq!(requests[6]["path"], "/api/code-index/outline");
+    assert!(requests[6]["query"].is_null(), "{}", requests[6]);
+    assert_eq!(requests[7]["path"], "/api/model-route");
+    assert_eq!(
+        requests[7]["body"],
+        json!({
+            "role":"executor",
+            "adapterId":null,
+            "executorModel":"",
+            "taskType":"general",
+            "escalate":false,
+            "difficulty":"auto",
+            "excludeModels":[]
+        })
+    );
+    assert_eq!(requests[8]["path"], "/api/model-outcome");
+    assert_eq!(
+        requests[8]["body"],
+        json!({
+            "model":"m",
+            "role":"executor",
+            "taskType":"general",
+            "ok":true,
+            "escalated":false,
+            "durationMs":1
+        })
+    );
 
     stop.send(()).unwrap();
     server.await.unwrap();

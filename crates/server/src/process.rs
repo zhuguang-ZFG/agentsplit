@@ -35,7 +35,46 @@ pub async fn capture(
     input: Option<&str>,
     seconds: u64,
 ) -> ApiResult<Captured> {
+    capture_in(program, args, cwd, input, seconds, None).await
+}
+
+pub(crate) fn isolate_git(command: &mut Command) {
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_QUARANTINE_PATH",
+        "GIT_PREFIX",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE",
+    ] {
+        command.env_remove(key);
+    }
+    command.env("GIT_OPTIONAL_LOCKS", "0");
+}
+
+pub(crate) async fn capture_in(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    input: Option<&str>,
+    seconds: u64,
+    git_env: Option<&[(String, String)]>,
+) -> ApiResult<Captured> {
     let mut command = Command::new(program);
+    if let Some(overrides) = git_env {
+        isolate_git(&mut command);
+        for (key, value) in overrides {
+            command.env(key, value);
+        }
+    }
     command
         .args(args)
         .current_dir(cwd)

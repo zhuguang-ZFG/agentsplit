@@ -237,6 +237,113 @@ async fn real_transport_preserves_unicode_reconnect_replay_and_process_generatio
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resize_ownership_follows_input_client_and_releases_on_disconnect() {
+    let server = Server::start().await;
+    let (status, response) = server
+        .request(
+            "POST",
+            "/api/panes",
+            json!({"adapterId":"shell","cols":100,"rows":30}),
+        )
+        .await;
+    assert_eq!(status, 201, "{response}");
+    let id = response["pane"]["id"].as_str().unwrap().to_string();
+    let mut socket_a = server.socket().await;
+    until(&mut socket_a, |event| event["type"] == "hello").await;
+    send(&mut socket_a, json!({"type":"attach","seqs":{}})).await;
+    until(&mut socket_a, |event| event["type"] == "sync").await;
+    let mut socket_b = server.socket().await;
+    until(&mut socket_b, |event| event["type"] == "hello").await;
+    send(&mut socket_b, json!({"type":"attach","seqs":{}})).await;
+    until(&mut socket_b, |event| event["type"] == "sync").await;
+
+    send(
+        &mut socket_a,
+        json!({"type":"input","paneId":id,"data":echo("owner-a")}),
+    )
+    .await;
+    until(&mut socket_a, |event| {
+        event["type"] == "output"
+            && event["data"]
+                .as_str()
+                .is_some_and(|data| data.contains("native_你好_owner-a"))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    send(
+        &mut socket_b,
+        json!({"type":"resize","paneId":id,"cols":80,"rows":24}),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let pane = server.state.panes.get(&id).unwrap();
+    assert_eq!(pane["cols"], 100);
+    assert_eq!(pane["rows"], 30);
+
+    send(
+        &mut socket_a,
+        json!({"type":"resize","paneId":id,"cols":120,"rows":40}),
+    )
+    .await;
+    until(&mut socket_b, |event| {
+        event["type"] == "pane" && event["pane"]["cols"] == 120 && event["pane"]["rows"] == 40
+    })
+    .await;
+
+    send(
+        &mut socket_b,
+        json!({"type":"input","paneId":id,"data":echo("owner-b")}),
+    )
+    .await;
+    until(&mut socket_b, |event| {
+        event["type"] == "output"
+            && event["data"]
+                .as_str()
+                .is_some_and(|data| data.contains("native_你好_owner-b"))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    send(
+        &mut socket_a,
+        json!({"type":"resize","paneId":id,"cols":70,"rows":20}),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let pane = server.state.panes.get(&id).unwrap();
+    assert_eq!(pane["cols"], 120);
+    assert_eq!(pane["rows"], 40);
+
+    send(
+        &mut socket_b,
+        json!({"type":"resize","paneId":id,"cols":90,"rows":25}),
+    )
+    .await;
+    until(&mut socket_a, |event| {
+        event["type"] == "pane" && event["pane"]["cols"] == 90 && event["pane"]["rows"] == 25
+    })
+    .await;
+
+    socket_b.close(None).await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        send(
+            &mut socket_a,
+            json!({"type":"resize","paneId":id,"cols":80,"rows":24}),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let pane = server.state.panes.get(&id).unwrap();
+        if pane["cols"] == 80 && pane["rows"] == 24 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "disconnect never released resize ownership: {pane}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn websocket_accepts_token_browser_subprotocol_and_selects_agentsplit() {
     let server = Server::start().await;
     let uri: tokio_tungstenite::tungstenite::http::Uri =

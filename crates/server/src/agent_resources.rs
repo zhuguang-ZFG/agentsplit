@@ -256,7 +256,7 @@ fn inside_dir(parent: &Path, child: &Path) -> bool {
 
 // --- Skill artifact recovery and cleanup ---
 
-fn process_alive(pid: u32) -> bool {
+pub(crate) fn process_alive(pid: u32) -> bool {
     if pid == std::process::id() {
         return true;
     }

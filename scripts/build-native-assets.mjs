@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const destination = path.join(root, 'dist/native-assets');
+await fs.rm(path.join(destination, 'magpie'), { recursive: true, force: true });
 await fs.mkdir(destination, { recursive: true });
 await fs.cp(path.join(root, 'public'), path.join(destination, 'public'), { recursive: true });
 for (const [name, directory, file] of [

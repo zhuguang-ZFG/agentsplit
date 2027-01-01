@@ -1,3 +1,4 @@
+use crate::command_marks::{CommandMarkOp, CommandMarkScanner, CommandMarkTracker};
 use crate::program_status::{PROGRAM_STATUS_QUERY_REPLY, ProgramStatusOp, ProgramStatusScanner};
 use crate::queries::{Callbacks, QueryFilter};
 use crate::recording::CastRecorder;
@@ -6,12 +7,12 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fmt,
+    fmt, fs,
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
     time::{SystemTime, UNIX_EPOCH},
@@ -56,6 +57,14 @@ pub struct SpawnOptions {
     pub cols: u16,
     pub rows: u16,
     pub env: BTreeMap<String, String>,
+    /// A per-launch fallback, never copied into the retained restart options.
+    pub runtime_env: Option<(String, String)>,
+    pub magpie_model: Option<String>,
+    pub mcp_warning: Option<String>,
+    pub shell_profile: Value,
+    pub resume_session: Value,
+    pub agent_session: Value,
+    pub remote: Value,
     pub embit_session_baseline: Vec<String>,
 }
 
@@ -79,6 +88,13 @@ impl SpawnOptions {
             cols: 100,
             rows: 30,
             env: BTreeMap::new(),
+            runtime_env: None,
+            magpie_model: None,
+            mcp_warning: None,
+            shell_profile: json!({"id":"default","label":"Shell","kind":if cfg!(windows){"powershell"}else{"posix"}}),
+            resume_session: Value::Null,
+            agent_session: Value::Null,
+            remote: Value::Null,
             embit_session_baseline: Vec::new(),
         }
     }
@@ -95,16 +111,47 @@ struct ScreenState {
     query_filter: QueryFilter,
     program_status: ProgramStatusScanner,
     program_status_children: Vec<Value>,
+    command_scanner: CommandMarkScanner,
+    command_marks: CommandMarkTracker,
     replay: ReplayBuffer,
     generation: u64,
     recorder: CastRecorder,
 }
+
+fn apply_command_ops(state: &mut ScreenState, ops: Vec<CommandMarkOp>) -> bool {
+    let mut changed = false;
+    for op in ops {
+        match op {
+            CommandMarkOp::Write(data) => state
+                .command_marks
+                .write(&mut state.parser, data.as_bytes()),
+            CommandMarkOp::Mark(mark) => {
+                state
+                    .command_marks
+                    .handle(&mark, state.parser.screen_mut(), now_millis());
+                changed = true;
+            }
+        }
+    }
+    if !changed {
+        return false;
+    }
+    let (running, failure) = state.command_marks.status();
+    if state.meta["commandRunning"] == running && state.meta["commandFailure"] == failure {
+        return false;
+    }
+    state.meta["commandRunning"] = running.into();
+    state.meta["commandFailure"] = failure;
+    true
+}
+
 struct Session {
     state: Mutex<ScreenState>,
     control: Mutex<Option<Control>>,
     events: broadcast::Sender<Value>,
     version: watch::Sender<u64>,
     closed: AtomicBool,
+    input_owner: Mutex<Option<String>>,
     options: SpawnOptions,
 }
 
@@ -135,7 +182,8 @@ impl Session {
                     .push(PROGRAM_STATUS_QUERY_REPLY.as_bytes().to_vec());
             }
         }
-        if !status_events.ops.is_empty() {
+        let mut publish = !status_events.ops.is_empty();
+        if publish {
             let mut children = std::mem::take(&mut state.program_status_children);
             for op in status_events.ops {
                 match op {
@@ -149,10 +197,23 @@ impl Session {
             }
             state.program_status_children = children;
         }
-        state.parser.process(text.as_bytes());
+        if state.command_scanner.is_pending() || text.contains("\x1b]") || text.ends_with('\x1b') {
+            let command_ops = state.command_scanner.push(&text);
+            publish |= apply_command_ops(&mut state, command_ops);
+        } else {
+            let ScreenState {
+                command_marks,
+                parser,
+                ..
+            } = &mut *state;
+            command_marks.write(parser, text.as_bytes());
+        }
         let replies = std::mem::take(&mut state.parser.callbacks_mut().replies);
         if let Some(title) = state.parser.callbacks_mut().title.take() {
             state.meta["terminalTitle"] = title.into();
+        }
+        if let Some(cwd) = state.parser.callbacks_mut().cwd.take() {
+            publish |= apply_terminal_cwd(&mut state.meta, &cwd);
         }
         let display = state.query_filter.push(&text);
         if !display.is_empty() {
@@ -164,6 +225,9 @@ impl Session {
                 .send(json!({"type":"output","paneId":state.meta["id"],"data":display,"seq":seq}));
         }
         drop(state);
+        if publish {
+            self.publish_meta();
+        }
         if !replies.is_empty()
             && let Some(control) = self.control.lock().unwrap().as_mut()
         {
@@ -188,6 +252,8 @@ impl Session {
         if self.closed.load(Ordering::Acquire) {
             return;
         }
+        let pending_commands = state.command_scanner.flush();
+        apply_command_ops(&mut state, pending_commands);
         let display = state.query_filter.finish();
         if !display.is_empty() {
             let seq = state.replay.append(display.clone());
@@ -218,6 +284,7 @@ struct ManagerInner {
     panes: Mutex<BTreeMap<String, Arc<Session>>>,
     claims: Mutex<BTreeMap<String, Claim>>,
     next_id: AtomicU64,
+    scrollback: AtomicUsize,
     max_panes: usize,
     events: broadcast::Sender<Value>,
     version: watch::Sender<u64>,
@@ -243,6 +310,7 @@ impl PaneManager {
                 panes: Mutex::new(BTreeMap::new()),
                 claims: Mutex::new(BTreeMap::new()),
                 next_id: AtomicU64::new(1),
+                scrollback: AtomicUsize::new(8000),
                 max_panes: max_panes.clamp(1, 24),
                 events,
                 version,
@@ -316,13 +384,38 @@ impl PaneManager {
         Ok(self.pane(id)?.state.lock().unwrap().meta.clone())
     }
 
-    pub fn spawn(&self, options: SpawnOptions) -> Result<Value> {
-        self.spawn_inner(options, None)
+    pub fn set_scrollback(&self, lines: usize) {
+        self.inner
+            .scrollback
+            .store(lines.clamp(1000, 50_000), Ordering::Relaxed);
     }
-    fn spawn_inner(
+
+    pub fn spawn(&self, options: SpawnOptions) -> Result<Value> {
+        self.spawn_inner(options, None, None)
+    }
+
+    pub fn restore(
         &self,
         options: SpawnOptions,
-        previous: Option<(String, u64, ReplayBuffer, u64)>,
+        id: &str,
+        history: Option<String>,
+    ) -> Result<Value> {
+        let number = id
+            .strip_prefix('p')
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|n| *n > 0 && *n <= u64::from(u32::MAX) && id == format!("p{n}"))
+            .ok_or_else(|| {
+                TerminalError::new("INVALID_ARGUMENTS", 400, "Invalid persisted pane id")
+            })?;
+        self.inner.next_id.fetch_max(number + 1, Ordering::Relaxed);
+        self.spawn_inner(options, None, Some((id, history)))
+    }
+
+    fn spawn_inner(
+        &self,
+        mut options: SpawnOptions,
+        previous: Option<(String, u64, ReplayBuffer, u64, u64)>,
+        restore: Option<(&str, Option<String>)>,
     ) -> Result<Value> {
         if !(2..=500).contains(&options.cols) || !(1..=300).contains(&options.rows) {
             return Err(TerminalError::new(
@@ -349,6 +442,26 @@ impl PaneManager {
         if previous.is_none() && panes.len() >= self.inner.max_panes {
             return Err(TerminalError::new("MAX_PANES", 409, "已达到最大窗格数"));
         }
+        let (id, generation, mut replay, restarts, mark_seq) = previous.unwrap_or_else(|| {
+            let id = restore.as_ref().map_or_else(
+                || format!("p{}", self.inner.next_id.fetch_add(1, Ordering::Relaxed)),
+                |(id, _)| (*id).to_owned(),
+            );
+            (id, 1, ReplayBuffer::new(2 * 1024 * 1024, 4096), 0, 0)
+        });
+        if (generation == 1 && panes.contains_key(&id))
+            || (generation > 1
+                && !panes.get(&id).is_some_and(|pane| {
+                    pane.closed.load(Ordering::Acquire)
+                        && pane.state.lock().unwrap().generation + 1 == generation
+                }))
+        {
+            return Err(TerminalError::new(
+                "PANE_PROCESS_CHANGED",
+                409,
+                "窗格进程已变化",
+            ));
+        }
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: options.rows,
@@ -365,6 +478,17 @@ impl PaneManager {
         for (name, value) in &options.env {
             command.env(name, value);
         }
+        // Credential overrides are PTY-only. The server rebuilds them on restart.
+        options.env.remove("EMBIT_API_KEY");
+        options.env.remove("OPENCODE_CONFIG_CONTENT");
+        if let Some((name, value)) = options.runtime_env.take()
+            && command
+                .get_env(&name)
+                .is_none_or(|existing| existing.is_empty())
+        {
+            command.env(name, value);
+        }
+        crate::child_env::isolate(&mut command, &id);
         let reader = pair.master.try_clone_reader().map_err(TerminalError::io)?;
         let writer = pair.master.take_writer().map_err(TerminalError::io)?;
         let mut child = pair
@@ -372,14 +496,18 @@ impl PaneManager {
             .spawn_command(command)
             .map_err(TerminalError::io)?;
         let killer = child.clone_killer();
-        let (id, generation, replay, restarts) = previous.unwrap_or_else(|| {
-            (
-                format!("p{}", self.inner.next_id.fetch_add(1, Ordering::Relaxed)),
-                1,
-                ReplayBuffer::new(2 * 1024 * 1024, 4096),
-                0,
-            )
-        });
+        let mut parser = vt100::Parser::new_with_callbacks(
+            options.rows,
+            options.cols,
+            self.inner.scrollback.load(Ordering::Relaxed),
+            Callbacks::default(),
+        );
+        if let Some((_, Some(history))) = restore {
+            // Previous output belongs only to the mirror/replay, never to PTY input or recording.
+            parser.process(history.as_bytes());
+            *parser.callbacks_mut() = Callbacks::default();
+            replay.append(history);
+        }
         let mut meta = json!({
             "id":id,"title":options.title,"cwd":display_path(&cwd),"projectPath":options.project_path,
             "requestedAdapterId":options.adapter_id,"command":options.program,"scriptCommand":options.initial_command,
@@ -387,11 +515,19 @@ impl PaneManager {
             "running":true,"exitCode":null,"restarts":restarts,"agent":null,"manualAgentId":null,
             "role":null,"modelHint":null,"status":"idle","statusSource":"none","statusRule":null,
             "statusVisible":false,"statusMessage":null,"programStatus":null,"programStatusChildren":[],
-            "agentSession":null,"resumeSession":null,"terminalTitle":null,"progress":null,
+            "agentSession":options.agent_session,"resumeSession":options.resume_session,"terminalTitle":null,"progress":null,
             "stateChangedAt":now_millis(),"createdAt":now_millis(),"inputLocked":false,"delegatePending":false,
-            "remote":null,"mcpWarning":null,"shellProfileId":"default","commandRunning":false,
-            "shell":{"label":"Shell","kind":if cfg!(windows) {"powershell"} else {"posix"},"profileId":"default"}
+            "remote":options.remote,"mcpWarning":options.mcp_warning
         });
+        let profile = &options.shell_profile;
+        meta["shellProfileId"] = profile["id"].clone();
+        meta["shell"] =
+            json!({"label":profile["label"],"kind":profile["kind"],"profileId":profile["id"]});
+        meta["commandRunning"] = false.into();
+        meta["commandFailure"] = Value::Null;
+        if let Some(model) = &options.magpie_model {
+            meta["magpieModel"] = json!(model);
+        }
         meta["embitSessionBaseline"] = json!(options.embit_session_baseline);
         meta["lastEmbitSessionCheck"] = json!(0);
         meta["embitSessionAttempts"] = json!(0);
@@ -404,15 +540,12 @@ impl PaneManager {
         let session = Arc::new(Session {
             state: Mutex::new(ScreenState {
                 meta: meta.clone(),
-                parser: vt100::Parser::new_with_callbacks(
-                    options.rows,
-                    options.cols,
-                    5000,
-                    Callbacks::default(),
-                ),
+                parser,
                 query_filter: QueryFilter::default(),
                 program_status: ProgramStatusScanner::default(),
                 program_status_children: Vec::new(),
+                command_scanner: CommandMarkScanner::default(),
+                command_marks: CommandMarkTracker::with_next_id(mark_seq),
                 replay,
                 generation,
                 recorder,
@@ -425,7 +558,8 @@ impl PaneManager {
             events: self.inner.events.clone(),
             version: self.inner.version.clone(),
             closed: AtomicBool::new(false),
-            options: options.clone(),
+            input_owner: Mutex::new(None),
+            options,
         });
         drop(pair.slave);
         panes.insert(id.clone(), session.clone());
@@ -450,19 +584,60 @@ impl PaneManager {
             }
             exited_session.publish_meta();
         });
-        if let Some(command) = options.initial_command {
-            // Command text is intentional shell input, never interpolated into a host command.
-            self.write(&id, &(command + "\r"), None)?;
+        if let Some(command) = &session.options.initial_command {
+            self.write(&id, &format!("{command}\r"), Some(generation))?;
         }
         Ok(meta)
     }
     pub fn restart(&self, id: &str, embit_session_baseline: Vec<String>) -> Result<Value> {
         let previous = self.pane(id)?;
-        previous.stop();
         let mut options = previous.options.clone();
         options.embit_session_baseline = embit_session_baseline;
-        let (generation, restarts, replay) = {
+        self.replace(id, previous, options)
+    }
+
+    pub fn restart_with_options(
+        &self,
+        id: &str,
+        generation: u64,
+        options: SpawnOptions,
+    ) -> Result<Value> {
+        let previous = self.pane(id)?;
+        if previous.state.lock().unwrap().generation != generation {
+            return Err(TerminalError::new(
+                "PANE_PROCESS_CHANGED",
+                409,
+                "窗格进程已变化",
+            ));
+        }
+        self.replace(id, previous, options)
+    }
+
+    fn replace(
+        &self,
+        id: &str,
+        previous: Arc<Session>,
+        mut options: SpawnOptions,
+    ) -> Result<Value> {
+        if previous.closed.swap(true, Ordering::AcqRel) {
+            return Err(TerminalError::new(
+                "PANE_PROCESS_CHANGED",
+                409,
+                "窗格进程已变化",
+            ));
+        }
+        previous.stop();
+        let (generation, restarts, replay, mark_seq) = {
             let mut state = previous.state.lock().unwrap();
+            options.cols = state.meta["cols"]
+                .as_u64()
+                .unwrap_or(u64::from(options.cols)) as u16;
+            options.rows = state.meta["rows"]
+                .as_u64()
+                .unwrap_or(u64::from(options.rows)) as u16;
+            if let Some(title) = state.meta["title"].as_str() {
+                options.title = title.to_string();
+            }
             state.meta["running"] = false.into();
             state.meta["status"] = "exited".into();
             let _ = self
@@ -477,15 +652,34 @@ impl PaneManager {
                 state.generation + 1,
                 state.meta["restarts"].as_u64().unwrap_or(0) + 1,
                 replay,
+                state.command_marks.next_id(),
             )
         };
         let _ = self
             .inner
             .events
             .send(json!({"type":"pane-reset","paneId":id}));
-        self.spawn_inner(options, Some((id.into(), generation, replay, restarts)))
+        let result = self.spawn_inner(
+            options,
+            Some((id.into(), generation, replay, restarts, mark_seq)),
+            None,
+        );
+        if result.is_err() {
+            previous.closed.store(false, Ordering::Release);
+            previous.publish_meta();
+        }
+        result
     }
     pub fn write(&self, id: &str, text: &str, generation: Option<u64>) -> Result<()> {
+        self.write_with_client(id, text, generation, None)
+    }
+    pub fn write_with_client(
+        &self,
+        id: &str,
+        text: &str,
+        generation: Option<u64>,
+        client_id: Option<&str>,
+    ) -> Result<()> {
         if text.is_empty() || text.len() > 1024 * 1024 {
             return Err(TerminalError::new(
                 "INVALID_ARGUMENTS",
@@ -510,17 +704,32 @@ impl PaneManager {
                 ));
             }
         }
-        let mut control = pane.control.lock().unwrap();
-        let control = control
-            .as_mut()
-            .ok_or_else(|| TerminalError::new("PANE_NOT_RUNNING", 409, "窗格未在运行"))?;
-        control
-            .writer
-            .write_all(text.as_bytes())
-            .map_err(TerminalError::io)?;
-        control.writer.flush().map_err(TerminalError::io)
+        {
+            let mut control = pane.control.lock().unwrap();
+            let control = control
+                .as_mut()
+                .ok_or_else(|| TerminalError::new("PANE_NOT_RUNNING", 409, "窗格未在运行"))?;
+            control
+                .writer
+                .write_all(text.as_bytes())
+                .map_err(TerminalError::io)?;
+            control.writer.flush().map_err(TerminalError::io)?;
+        }
+        if let Some(client) = client_id.filter(|value| !value.is_empty()) {
+            *pane.input_owner.lock().unwrap() = Some(client.to_string());
+        }
+        Ok(())
     }
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<()> {
+        self.resize_with_client(id, cols, rows, None)
+    }
+    pub fn resize_with_client(
+        &self,
+        id: &str,
+        cols: u16,
+        rows: u16,
+        client_id: Option<&str>,
+    ) -> Result<()> {
         if !(2..=500).contains(&cols) || !(1..=300).contains(&rows) {
             return Err(TerminalError::new(
                 "INVALID_ARGUMENTS",
@@ -529,6 +738,12 @@ impl PaneManager {
             ));
         }
         let pane = self.pane(id)?;
+        if let Some(client) = client_id.filter(|value| !value.is_empty()) {
+            let owner = pane.input_owner.lock().unwrap();
+            if owner.as_deref().is_some_and(|current| current != client) {
+                return Ok(());
+            }
+        }
         if let Some(control) = pane.control.lock().unwrap().as_ref() {
             control
                 .master
@@ -728,12 +943,20 @@ impl PaneManager {
     }
     pub fn screen(&self, id: &str, lines: usize) -> Result<Value> {
         let pane = self.pane(id)?;
-        let state = pane.state.lock().unwrap();
-        let contents = state.parser.screen().contents();
-        let all: Vec<_> = contents.lines().collect();
-        let skip = all.len().saturating_sub(lines.clamp(1, 2000));
+        let mut state = pane.state.lock().unwrap();
+        let (text, total, truncated) =
+            crate::snapshot::tail(state.parser.screen_mut(), lines.clamp(1, 2000));
         Ok(
-            json!({"paneId":id,"text":all[skip..].join("\n"),"totalLines":all.len(),"truncated":skip>0,"pane":state.meta}),
+            json!({"paneId":id,"text":text,"totalLines":total,"truncated":truncated,"pane":state.meta}),
+        )
+    }
+    pub fn history(&self, id: &str) -> Result<Value> {
+        let pane = self.pane(id)?;
+        let mut state = pane.state.lock().unwrap();
+        let snapshot = crate::snapshot::capture(state.parser.screen_mut(), true);
+        Ok(
+            json!({"version":1,"paneId":id,"cwd":state.meta["cwd"],"title":state.meta["title"],
+            "savedAt":now_millis(),"lineCount":snapshot.lines,"omitted":snapshot.start>0,"data":snapshot.data}),
         )
     }
     pub fn recording(&self, id: &str) -> Result<Value> {
@@ -747,11 +970,26 @@ impl PaneManager {
     }
     pub fn replay(&self, id: &str, after: Option<u64>) -> Result<Replay> {
         let pane = self.pane(id)?;
-        let state = pane.state.lock().unwrap();
-        Ok(state.replay.replay(after, || {
-            let mut bytes = b"\x1b[0m\x1b[2J\x1b[H".to_vec();
-            bytes.extend(state.parser.screen().contents_formatted());
-            String::from_utf8_lossy(&bytes).into_owned()
+        let mut state = pane.state.lock().unwrap();
+        let ScreenState {
+            replay,
+            parser,
+            command_marks,
+            ..
+        } = &mut *state;
+        Ok(replay.replay_with_marks(after, || {
+            let screen = parser.screen_mut();
+            let snapshot = crate::snapshot::capture(screen, false);
+            let marks = if screen.alternate_screen() {
+                command_marks.snapshot(0, 0, false)
+            } else {
+                command_marks.snapshot(
+                    snapshot.start as i64,
+                    snapshot.lines as i64,
+                    snapshot.start > 0,
+                )
+            };
+            (snapshot.data, marks)
         }))
     }
     pub fn remove(&self, id: &str) -> Result<()> {
@@ -769,6 +1007,19 @@ impl PaneManager {
             .send(json!({"type":"pane-removed","paneId":id}));
         self.inner.version.send_modify(|version| *version += 1);
         Ok(())
+    }
+    /// Clear resize ownership held by a disconnected client so another client can resize.
+    pub fn release_client_ownership(&self, client_id: &str) {
+        if client_id.is_empty() {
+            return;
+        }
+        let panes = self.inner.panes.lock().unwrap();
+        for pane in panes.values() {
+            let mut owner = pane.input_owner.lock().unwrap();
+            if owner.as_deref() == Some(client_id) {
+                *owner = None;
+            }
+        }
     }
     pub fn close_all(&self) {
         let ids: Vec<_> = self.inner.panes.lock().unwrap().keys().cloned().collect();
@@ -948,6 +1199,57 @@ pub fn display_path(path: &std::path::Path) -> String {
         .to_string()
 }
 
+fn same_terminal_directory(left: &str, right: &str) -> bool {
+    #[cfg(windows)]
+    {
+        left.eq_ignore_ascii_case(right)
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+fn apply_terminal_cwd(meta: &mut Value, raw: &str) -> bool {
+    if meta.get("remote").is_some_and(|value| !value.is_null()) {
+        return false;
+    }
+    let candidate = raw.trim();
+    if candidate.is_empty()
+        || candidate.len() > 1024
+        || candidate.chars().any(|ch| ch <= '\u{1f}' || ch == '\u{7f}')
+    {
+        return false;
+    }
+    let path = Path::new(candidate);
+    if !path.is_absolute() {
+        return false;
+    }
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_dir() {
+        return false;
+    }
+    let Ok(canonical) = fs::canonicalize(path) else {
+        return false;
+    };
+    let resolved = display_path(&canonical);
+    let current = meta.get("cwd").and_then(Value::as_str).unwrap_or("");
+    if same_terminal_directory(&resolved, current) {
+        return false;
+    }
+    let owns_project = meta
+        .get("projectPath")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.is_empty());
+    if !owns_project && let Some(previous) = meta.get("cwd").cloned() {
+        meta["projectPath"] = previous;
+    }
+    meta["cwd"] = json!(resolved);
+    true
+}
+
 fn apply_runtime_patch(meta: &mut Value, patch: &serde_json::Map<String, Value>) {
     for key in [
         "agent",
@@ -978,6 +1280,41 @@ fn apply_runtime_patch(meta: &mut Value, patch: &serde_json::Map<String, Value>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn osc7_cwd_updates_metadata_preserves_project_and_skips_remote_panes() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().join("parent");
+        let child = parent.join("child");
+        fs::create_dir_all(&child).unwrap();
+        let parent_text = display_path(&fs::canonicalize(&parent).unwrap());
+        let child_text = display_path(&fs::canonicalize(&child).unwrap());
+        let mut meta = json!({
+            "cwd": parent_text,
+            "projectPath": Value::Null,
+            "remote": Value::Null,
+        });
+        assert!(apply_terminal_cwd(&mut meta, &child_text));
+        assert_eq!(meta["cwd"], child_text);
+        assert_eq!(meta["projectPath"], parent_text);
+        assert!(!apply_terminal_cwd(&mut meta, &child_text));
+
+        let mut owned = json!({
+            "cwd": parent_text,
+            "projectPath": "D:/explicit-project",
+            "remote": Value::Null,
+        });
+        assert!(apply_terminal_cwd(&mut owned, &child_text));
+        assert_eq!(owned["projectPath"], "D:/explicit-project");
+
+        let mut remote = json!({
+            "cwd": parent_text,
+            "projectPath": parent_text,
+            "remote": {"id": "node-1"},
+        });
+        assert!(!apply_terminal_cwd(&mut remote, &child_text));
+        assert_eq!(remote["cwd"], parent_text);
+    }
 
     #[test]
     fn embit_baseline_metadata_resets_on_spawn_and_restart() {

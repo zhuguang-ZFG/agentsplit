@@ -2,6 +2,80 @@
 pub(crate) struct Callbacks {
     pub replies: Vec<Vec<u8>>,
     pub title: Option<String>,
+    pub cwd: Option<String>,
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
+                (hex_digit(bytes[index + 1]), hex_digit(bytes[index + 2]))
+        {
+            decoded.push((high << 4) | low);
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// Parse an OSC 7 working-directory payload (file URI or absolute path).
+pub(crate) fn parse_osc7_cwd(payload: &[u8]) -> Option<String> {
+    let mut text = String::from_utf8_lossy(payload).trim().to_string();
+    if text.is_empty() || text.len() > 2048 {
+        return None;
+    }
+    if text.len() >= 7 && text.as_bytes()[..7].eq_ignore_ascii_case(b"file://") {
+        let rest = &text[7..];
+        let bytes = rest.as_bytes();
+        let drive = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'/' || bytes[2] == b'\\');
+        if drive {
+            text = rest.to_string();
+        } else if let Some(slash) = rest.find('/') {
+            text = rest[slash..].to_string();
+        } else {
+            return None;
+        }
+    } else {
+        let bytes = text.as_bytes();
+        let drive = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'/' || bytes[2] == b'\\');
+        if !text.starts_with('/') && !drive {
+            return None;
+        }
+    }
+    if text.contains('%') {
+        text = percent_decode(&text);
+    }
+    text.retain(|ch| !(ch <= '\u{1f}' || ch == '\u{7f}'));
+    if text.is_empty() {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        text.remove(0);
+    }
+    (text.len() <= 1024).then_some(text)
 }
 impl vt100::Callbacks for Callbacks {
     fn unhandled_csi(
@@ -33,6 +107,21 @@ impl vt100::Callbacks for Callbacks {
                 .take(256)
                 .collect(),
         );
+    }
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        if params.first().copied() != Some(&b"7"[..]) || params.len() < 2 {
+            return;
+        }
+        let mut payload = Vec::new();
+        for (index, part) in params.iter().skip(1).enumerate() {
+            if index > 0 {
+                payload.push(b';');
+            }
+            payload.extend_from_slice(part);
+        }
+        if let Some(cwd) = parse_osc7_cwd(&payload) {
+            self.cwd = Some(cwd);
+        }
     }
 }
 
@@ -92,6 +181,40 @@ mod tests {
             assert_eq!(
                 filter.push(&input[..split]) + &filter.push(&input[split..]),
                 "hi\x1b[31mred\x1b[0m"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_osc7_paths_and_percent_escaped_unicode() {
+        assert_eq!(
+            parse_osc7_cwd(b"file:///D:/review").as_deref(),
+            Some("D:/review")
+        );
+        assert_eq!(
+            parse_osc7_cwd(b"file://host/home/user/project").as_deref(),
+            Some("/home/user/project")
+        );
+        assert_eq!(
+            parse_osc7_cwd(b"file:///D:/My%20Project/%E4%B8%AD%E6%96%87").as_deref(),
+            Some("D:/My Project/中文")
+        );
+        assert_eq!(parse_osc7_cwd(b"relative/path"), None);
+        assert_eq!(parse_osc7_cwd(b"file://host"), None);
+        assert!(parse_osc7_cwd(&[b'a'; 4096]).is_none());
+    }
+
+    #[test]
+    fn osc7_callbacks_collect_cwd_across_every_chunk_boundary() {
+        let input = "\x1b]7;file:///D:/review%20space\x07";
+        for split in 0..=input.len() {
+            let mut parser = vt100::Parser::new_with_callbacks(24, 80, 100, Callbacks::default());
+            parser.process(&input.as_bytes()[..split]);
+            parser.process(&input.as_bytes()[split..]);
+            assert_eq!(
+                parser.callbacks().cwd.as_deref(),
+                Some("D:/review space"),
+                "split at {split}"
             );
         }
     }

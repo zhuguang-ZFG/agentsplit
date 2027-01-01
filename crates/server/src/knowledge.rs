@@ -107,6 +107,39 @@ fn write_atomic(dir: &Dir, path: &str, bytes: &[u8]) -> ApiResult<()> {
 fn scalar(value: &str) -> String {
     value.trim().trim_matches(['\'', '"']).trim().into()
 }
+fn count_words(text: &str) -> usize {
+    let latin = {
+        let mut count = 0usize;
+        let mut in_word = false;
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            let is_word = ch.is_ascii_alphanumeric() || ch == '_';
+            if is_word {
+                if !in_word {
+                    count += 1;
+                    in_word = true;
+                }
+                continue;
+            }
+            if in_word
+                && matches!(ch, '\'' | '’' | '-')
+                && chars
+                    .peek()
+                    .is_some_and(|next| next.is_ascii_alphanumeric() || *next == '_')
+            {
+                continue;
+            }
+            in_word = false;
+        }
+        count
+    };
+    let cjk = text
+        .chars()
+        .filter(|c| ('\u{3400}'..='\u{9fff}').contains(c) || ('\u{f900}'..='\u{faff}').contains(c))
+        .count();
+    latin + cjk
+}
+
 fn document(dir: &Dir, root: &Path, path: &str, max: usize) -> ApiResult<Value> {
     let bytes = read_bytes(dir, path)?;
     let raw = std::str::from_utf8(&bytes).unwrap();
@@ -125,7 +158,10 @@ fn document(dir: &Dir, root: &Path, path: &str, max: usize) -> ApiResult<Value> 
         for line in header.lines() {
             if let Some(item) = line.trim().strip_prefix("- ") {
                 if ["tags", "keywords"].contains(&list.as_str()) {
-                    tags.push(scalar(item));
+                    let value = scalar(item);
+                    if !value.is_empty() {
+                        tags.push(value);
+                    }
                 }
                 continue;
             }
@@ -140,31 +176,54 @@ fn document(dir: &Dir, root: &Path, path: &str, max: usize) -> ApiResult<Value> 
         if let Some(raw) = meta.get(key) {
             tags.extend(
                 raw.trim_matches(['[', ']'])
-                    .split(',')
+                    .split([',', '\n'])
                     .map(scalar)
                     .filter(|s| !s.is_empty()),
             );
         }
     }
     let mut seen = std::collections::HashSet::new();
-    tags.retain(|s| seen.insert(s.to_lowercase()));
+    tags.retain(|s| {
+        let key = s.to_lowercase();
+        if key.is_empty() || !seen.insert(key) {
+            return false;
+        }
+        true
+    });
     tags.truncate(20);
     let mut headings = Vec::new();
     let mut prose = Vec::new();
-    let mut fence = false;
+    let mut fence: Option<String> = None;
     for line in body.lines() {
-        if line.trim_start().starts_with("~~~") || line.trim_start().starts_with("\x60\x60\x60") {
-            fence = !fence;
+        let trimmed_start = line.trim_start();
+        let marker = if trimmed_start.starts_with("```") {
+            Some("```")
+        } else if trimmed_start.starts_with("~~~") {
+            Some("~~~")
+        } else {
+            None
+        };
+        if let Some(marker) = marker {
+            match &fence {
+                Some(open) if trimmed_start.starts_with(open.as_str()) => fence = None,
+                Some(_) => {}
+                None => fence = Some(marker.to_string()),
+            }
             continue;
         }
-        if fence {
+        if fence.is_some() {
             continue;
         }
         let level = line.bytes().take_while(|b| *b == b'#').count();
         if (1..=6).contains(&level) && line.as_bytes().get(level) == Some(&b' ') {
-            headings.push(
-                json!({"level":level,"text":line[level+1..].trim().trim_end_matches('#').trim()}),
-            );
+            let text = line[level + 1..]
+                .trim()
+                .trim_end_matches('#')
+                .trim()
+                .to_string();
+            if !text.is_empty() {
+                headings.push(json!({"level":level,"text":text}));
+            }
         } else if !line.trim().is_empty() {
             prose.push(line.trim());
         }
@@ -199,10 +258,41 @@ fn document(dir: &Dir, root: &Path, path: &str, max: usize) -> ApiResult<Value> 
         .unwrap_or_else(chrono::Utc::now);
     let content = body.trim_end();
     let limit = max.clamp(500, 60000);
-    let truncated = content.chars().count() > limit || raw.chars().count() > limit;
-    Ok(
-        json!({"knowledgeDir":display_path(root),"path":path,"title":title,"tags":tags,"scope":meta.get("scope").map(|s|scalar(s)).filter(|s|!s.is_empty()).unwrap_or_else(||"personal".into()),"summary":explicit.clone().unwrap_or_else(||prose.first().unwrap_or(&"").chars().take(260).collect()),"summaryExplicit":explicit.is_some(),"updatedAt":meta.get("updatedat").or_else(||meta.get("updated")).or_else(||meta.get("date")).cloned().unwrap_or_else(||mtime.to_rfc3339_opts(chrono::SecondsFormat::Millis,true)),"mtimeMs":mtime.timestamp_millis(),"size":bytes.len(),"folder":path.rsplit_once('/').map(|(p,_)|p).unwrap_or(""),"headings":headings.into_iter().take(100).collect::<Vec<_>>(),"wordCount":content.split_whitespace().count()+content.chars().filter(|c|('\u{3400}'..='\u{9fff}').contains(c)).count(),"charCount":content.chars().count(),"hash":hash(&bytes),"truncated":truncated,"markdown":if raw.chars().count()>limit{Value::Null}else{json!(raw)},"content":content.chars().take(limit).collect::<String>()}),
-    )
+    let body_truncated = content.chars().count() > limit;
+    let raw_truncated = raw.chars().count() > limit;
+    let truncated = body_truncated || raw_truncated;
+    let folder = path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    let summary = explicit.clone().unwrap_or_else(|| {
+        prose
+            .first()
+            .map(|line| line.chars().take(260).collect())
+            .unwrap_or_default()
+    });
+    let content_out = if body_truncated {
+        format!("{}\n…", content.chars().take(limit).collect::<String>())
+    } else {
+        content.to_string()
+    };
+    Ok(json!({
+        "knowledgeDir": display_path(root),
+        "path": path,
+        "title": title,
+        "tags": tags,
+        "scope": meta.get("scope").map(|s|scalar(s)).filter(|s|!s.is_empty()).unwrap_or_else(||"personal".into()),
+        "summary": summary,
+        "summaryExplicit": explicit.is_some(),
+        "updatedAt": meta.get("updatedat").or_else(||meta.get("updated")).or_else(||meta.get("date")).cloned().unwrap_or_else(||mtime.to_rfc3339_opts(chrono::SecondsFormat::Millis,true)),
+        "mtimeMs": mtime.timestamp_millis(),
+        "size": bytes.len(),
+        "folder": folder,
+        "headings": headings.into_iter().take(100).collect::<Vec<_>>(),
+        "wordCount": count_words(content),
+        "charCount": content.chars().count(),
+        "hash": hash(&bytes),
+        "truncated": truncated,
+        "markdown": if raw_truncated { Value::Null } else { json!(raw) },
+        "content": content_out
+    }))
 }
 fn history_file(root: &Path, path: &str) -> String {
     format!(
@@ -295,23 +385,28 @@ fn search(dir: Option<&Dir>, root: &Path, query: &Query) -> ApiResult<Value> {
         let mut counts = BTreeMap::<String, usize>::new();
         for doc in &docs {
             if field == "tags" {
-                for tag in doc[field].as_array().unwrap() {
-                    if let Some(s) = tag.as_str() {
-                        *counts.entry(s.into()).or_default() += 1;
+                if let Some(tags) = doc[field].as_array() {
+                    for tag in tags {
+                        if let Some(s) = tag.as_str().filter(|s| !s.is_empty()) {
+                            *counts.entry(s.into()).or_default() += 1;
+                        }
                     }
                 }
-            } else if let Some(s) = doc[field].as_str()
-                && !s.is_empty()
-            {
+            } else if let Some(s) = doc[field].as_str().filter(|s| !s.is_empty()) {
                 *counts.entry(s.into()).or_default() += 1;
             }
         }
-        facets[key] = json!(
-            counts
-                .into_iter()
-                .map(|(value, count)| json!({"value":value,"count":count}))
-                .collect::<Vec<_>>()
-        );
+        let mut entries: Vec<_> = counts
+            .into_iter()
+            .map(|(value, count)| json!({"value":value,"count":count}))
+            .collect();
+        entries.sort_by(|a, b| {
+            b["count"]
+                .as_u64()
+                .cmp(&a["count"].as_u64())
+                .then_with(|| a["value"].as_str().cmp(&b["value"].as_str()))
+        });
+        facets[key] = json!(entries);
     }
     docs.retain(|doc| {
         (q("tag").is_empty()

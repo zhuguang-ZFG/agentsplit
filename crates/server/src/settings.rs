@@ -83,22 +83,114 @@ static EMBIT_MODEL_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
 static EMBIT_KEY_ENV_RE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"^[A-Z_][A-Z0-9_]{1,60}$").expect("embit key env pattern"));
 
-fn to_number(value: Option<&Value>) -> Option<f64> {
+pub(crate) fn to_number(value: Option<&Value>) -> Option<f64> {
     let value = value?;
-    let number = match value {
-        Value::Null => 0.0,
-        Value::Bool(flag) => f64::from(u8::from(*flag)),
-        Value::Number(number) => number.as_f64()?,
-        Value::String(text) => {
-            if text.trim().is_empty() {
-                0.0
-            } else {
-                text.trim().parse::<f64>().ok()?
-            }
-        }
-        Value::Array(_) | Value::Object(_) => return None,
+    match value {
+        Value::Null => Some(0.0),
+        Value::Bool(flag) => Some(f64::from(u8::from(*flag))),
+        Value::Number(number) => number.as_f64().filter(|number| number.is_finite()),
+        Value::String(text) => parse_number_text(text),
+        Value::Array(items) => parse_number_text(&array_to_js_string(items)),
+        Value::Object(_) => None,
+    }
+}
+
+pub(crate) fn parse_number_text(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let number = if text.is_empty() {
+        0.0
+    } else if let Some(number) = parse_radix_number(text) {
+        number
+    } else {
+        text.parse::<f64>().ok()?
     };
     number.is_finite().then_some(number)
+}
+
+fn array_to_js_string(items: &[Value]) -> String {
+    items
+        .iter()
+        .map(|item| match item {
+            Value::Null => String::new(),
+            Value::Bool(value) => value.to_string(),
+            Value::Number(value) => value.to_string(),
+            Value::String(value) => value.clone(),
+            Value::Array(values) => array_to_js_string(values),
+            Value::Object(_) => "[object Object]".into(),
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Parse a JavaScript-style `0x`/`0b`/`0o` integer string, returning `None` for
+/// non-radix or malformed inputs so decimal parsing can handle the former.
+fn parse_radix_number(text: &str) -> Option<f64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 3 || bytes[0] != b'0' {
+        return None;
+    }
+    let (radix, width) = match bytes[1] {
+        b'x' | b'X' => (16, 4),
+        b'b' | b'B' => (2, 1),
+        b'o' | b'O' => (8, 3),
+        _ => return None,
+    };
+    let mut started = false;
+    let mut length = 0usize;
+    let mut top = 0u64;
+    let mut round_bit = false;
+    let mut sticky = false;
+    for &byte in &bytes[2..] {
+        let digit = match byte {
+            b'0'..=b'9' => byte - b'0',
+            b'a'..=b'f' => byte - b'a' + 10,
+            b'A'..=b'F' => byte - b'A' + 10,
+            _ => return None,
+        };
+        if digit >= radix {
+            return None;
+        }
+        for shift in (0..width).rev() {
+            let bit = (digit >> shift) & 1 == 1;
+            if !started {
+                if !bit {
+                    continue;
+                }
+                started = true;
+            }
+            if length < 53 {
+                top = (top << 1) | bit as u64;
+            } else if length == 53 {
+                round_bit = bit;
+            } else if bit {
+                sticky = true;
+            }
+            length += 1;
+        }
+    }
+    if !started {
+        return Some(0.0);
+    }
+    if length <= 53 {
+        return Some(top as f64);
+    }
+    let mut exponent = (length - 1) as u64;
+    if exponent > 1023 {
+        return Some(f64::INFINITY);
+    }
+    let mut mantissa = top;
+    if round_bit && (sticky || mantissa & 1 == 1) {
+        mantissa += 1;
+        if mantissa == 1u64 << 53 {
+            mantissa >>= 1;
+            exponent += 1;
+        }
+    }
+    if exponent > 1023 {
+        return Some(f64::INFINITY);
+    }
+    let bits = ((exponent + 1023) << 52) | (mantissa & ((1u64 << 52) - 1));
+    Some(f64::from_bits(bits))
 }
 
 fn js_truthy(value: &Value) -> bool {

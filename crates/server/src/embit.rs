@@ -607,6 +607,96 @@ pub(crate) fn embit_project_model(
     config.model.filter(|model| !model.trim().is_empty())
 }
 
+pub(crate) fn needs_init(executable: &Path, cwd: &Path, env: &HashMap<String, String>) -> bool {
+    project_home(executable, cwd, env)
+        .join("config.toml")
+        .try_exists()
+        .is_ok_and(|exists| !exists)
+}
+
+pub(crate) async fn prepare_launch(
+    state: &AppState,
+    body: &Value,
+    options: &mut agentsplit_terminal::SpawnOptions,
+) -> ApiResult<()> {
+    let executable = adapter_embit_executable(state)
+        .ok_or_else(|| ApiError::new(400, "EMBIT_UNAVAILABLE", "未检测到 Embit 可执行文件"))?;
+    let cwd = &options.cwd;
+    let env = env_snapshot();
+    let lock = file_lock(&project_home(&executable, cwd, &env).join("config.toml"));
+    let _guard = lock.lock().await;
+    if let Some(model) = json_path_field(body, "magpieModel") {
+        let request = ConfigRequest {
+            model: Some(model),
+            base_url: None,
+            provider_type: Some("openai"),
+            api_key_env: Some("EMBIT_API_KEY"),
+        };
+        if needs_init(&executable, cwd, &env) {
+            let values = validate_embit_config_values(&env, &request)?;
+            options.env.insert("EMBIT_MODEL".into(), values.model);
+            options.env.insert("EMBIT_BASE_URL".into(), values.base_url);
+        } else {
+            configure_embit_project(&executable, cwd, &env, &request)?;
+        }
+        options.magpie_model = Some(model.to_owned());
+        options.env.insert(
+            "EMBIT_API_KEY".into(),
+            crate::magpie_manager::resolve_api_key_for(&env),
+        );
+    } else if needs_init(&executable, cwd, &env) {
+        let defaults = crate::settings::normalize_settings(
+            &state.read_store("settings.json", json!({})).await?,
+        );
+        let preset = &defaults["embitDefault"];
+        if let (Some(model), Some(url)) = (
+            json_path_field(preset, "model"),
+            json_path_field(preset, "baseUrl"),
+        ) {
+            let request = InitializeRequest {
+                model: Some(model),
+                base_url: Some(url),
+                provider_type: json_path_field(preset, "providerType"),
+                api_key_env: json_path_field(preset, "apiKeyEnv"),
+                api_key: "",
+                credential_source_project: json_path_field(preset, "sourceProject").unwrap_or(""),
+                credential_store: None,
+            };
+            if initialize_and_configure_embit_project(
+                &executable,
+                cwd,
+                &env,
+                &request,
+                InitRunner::Default,
+            )
+            .await
+            .is_err()
+            {
+                state.log("warn", "无法应用 Embit 默认配置，保留交互式初始化");
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn embit_magpie_runtime_env(
+    executable: &Path,
+    cwd: &Path,
+    env: &HashMap<String, String>,
+) -> Option<(String, String)> {
+    let config = read_embit_config(executable, cwd, env);
+    if !config.initialized || !config.uses_magpie {
+        return None;
+    }
+    let key_name = config
+        .api_key_env
+        .as_deref()
+        .filter(|name| API_KEY_ENV_RE.is_match(name))
+        .unwrap_or("EMBIT_API_KEY")
+        .to_string();
+    Some((key_name, crate::magpie_manager::resolve_api_key_for(env)))
+}
+
 fn read_embit_config(executable: &Path, cwd: &Path, env: &HashMap<String, String>) -> EmbitConfig {
     let project_path = resolve_path(cwd);
     let home = project_home(executable, &project_path, env);
@@ -3460,6 +3550,8 @@ async fn configure_route(state: &AppState, body: &Value) -> ApiResult<Value> {
             .unwrap_or(""),
         credential_store: body_credential_store(body),
     };
+    let lock = file_lock(&project_home(&executable, &target, &env).join("config.toml"));
+    let _guard = lock.lock().await;
     let mut data = initialize_and_configure_embit_project(
         &executable,
         &target,
@@ -3554,18 +3646,17 @@ pub(crate) async fn handle(
     query: &Query,
     body: &Value,
 ) -> Option<ApiResult<crate::routes::Output>> {
-    let route = path.trim_start_matches("/api");
+    let route = path.strip_prefix("/api")?;
     let result = match (method.as_str(), route) {
         ("GET", "/embit/status") => status_route(state, query).await,
         ("POST", "/embit/configure") => configure_route(state, body).await,
         ("POST", "/embit/credential") => credential_route(state, body).await,
         ("POST", "/embit/doctor") => doctor_route(state, body).await,
         ("POST", "/embit/test") => test_route(state, body).await,
-        (
-            "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
-            "/embit/status" | "/embit/configure" | "/embit/credential" | "/embit/doctor"
-            | "/embit/test",
-        ) => Err(ApiError::new(405, "METHOD_NOT_ALLOWED", "不支持的请求方法")),
+        (_, "/embit/status") => Err(ApiError::method_not_allowed("GET")),
+        (_, "/embit/configure" | "/embit/credential" | "/embit/doctor" | "/embit/test") => {
+            Err(ApiError::method_not_allowed("POST"))
+        }
         _ => return None,
     };
     Some(result.map(crate::routes::ok))
@@ -4211,7 +4302,10 @@ model = "old-model"
         assert_eq!(result["credentialSaved"], true);
         assert_eq!(result["credentialCopied"], false);
         let args = seen_args.lock().unwrap().clone();
-        assert_eq!(args[0], display(&entry));
+        assert_eq!(
+            fs::canonicalize(&args[0]).unwrap(),
+            fs::canonicalize(display(&entry)).unwrap()
+        );
         assert!(args.contains(&"init".to_string()));
         assert!(args.contains(&"--project".to_string()));
         assert_eq!(args[1], "init");
@@ -4676,6 +4770,66 @@ model = "old-model"
         assert_eq!(again["migrated"], false);
         assert_eq!(again["credentialStore"], "windows-dpapi");
         let _ = fixture.root;
+    }
+
+    #[test]
+    fn embit_magpie_runtime_env_uses_configured_key_name_and_env_key() {
+        let (_root, executable, work, mut env, project) = session_index_fixture();
+        write_file(
+            &project.join("config.toml"),
+            r#"default_model = "embit-default"
+
+[providers.embit]
+type = "openai"
+base_url = "http://127.0.0.1:3425/v1"
+api_key_env = "CUSTOM_EMBIT_KEY"
+
+[models.embit-default]
+provider = "embit"
+model = "m"
+"#,
+        );
+        env.insert(
+            "AGENTSPLIT_MAGPIE_KEY".to_string(),
+            "secret-key".to_string(),
+        );
+        assert_eq!(
+            embit_magpie_runtime_env(&executable, &work, &env),
+            Some(("CUSTOM_EMBIT_KEY".to_string(), "secret-key".to_string()))
+        );
+        write_file(
+            &project.join("config.toml"),
+            r#"default_model = "embit-default"
+
+[providers.embit]
+type = "openai"
+base_url = "https://other.example/v1"
+api_key_env = "invalid name"
+
+[models.embit-default]
+provider = "embit"
+model = "m"
+"#,
+        );
+        assert_eq!(embit_magpie_runtime_env(&executable, &work, &env), None);
+        write_file(
+            &project.join("config.toml"),
+            r#"default_model = "embit-default"
+
+[providers.embit]
+type = "openai"
+base_url = "http://127.0.0.1:3425/v1"
+api_key_env = "invalid name"
+
+[models.embit-default]
+provider = "embit"
+model = "m"
+"#,
+        );
+        assert_eq!(
+            embit_magpie_runtime_env(&executable, &work, &env),
+            Some(("EMBIT_API_KEY".to_string(), "secret-key".to_string()))
+        );
     }
 
     #[cfg(not(windows))]

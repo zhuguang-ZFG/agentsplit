@@ -4120,18 +4120,11 @@ fn invocation(action: &str, body: &Value, repository: &str) -> ApiResult<Invocat
             result["failedOnly"] = json!(failed);
         }
     } else {
-        let parts: Vec<_> = action.split('/').collect();
-        let [kind, operation] = parts.as_slice() else {
-            return Err(ApiError::new(
-                501,
-                "GITHUB_CAPABILITY_PENDING",
-                "此 GitHub 操作尚未迁移",
-            ));
-        };
-        if !["pr", "issue"].contains(kind) {
+        let (kind, operation) = action.split_once('/').ok_or_else(ApiError::not_found)?;
+        if !matches!(kind, "pr" | "issue") {
             return Err(ApiError::not_found());
         }
-        let id = if *operation == "create" {
+        let id = if operation == "create" {
             String::new()
         } else {
             number(body, "number", 10)?
@@ -4139,8 +4132,8 @@ fn invocation(action: &str, body: &Value, repository: &str) -> ApiResult<Invocat
         if !id.is_empty() {
             result["number"] = json!(id.parse::<u64>().unwrap());
         }
-        args.push((*kind).into());
-        match *operation {
+        args.push(kind.into());
+        match operation {
             "create" => {
                 args.extend([
                     "create".into(),
@@ -4149,7 +4142,7 @@ fn invocation(action: &str, body: &Value, repository: &str) -> ApiResult<Invocat
                     "--body".into(),
                     content(body, "body", false, 20000)?,
                 ]);
-                if *kind == "pr" {
+                if kind == "pr" {
                     let base = content(body, "base", false, 200)?;
                     if !base.is_empty() {
                         if base.starts_with('-')
@@ -4167,7 +4160,7 @@ fn invocation(action: &str, body: &Value, repository: &str) -> ApiResult<Invocat
                     }
                 }
             }
-            "comment" if *kind == "pr" => {
+            "comment" if kind == "pr" => {
                 let mut draft = body.clone();
                 draft["path"] = body["file"].clone();
                 let mut comment = review_comment(&draft)?;
@@ -4195,7 +4188,7 @@ fn invocation(action: &str, body: &Value, repository: &str) -> ApiResult<Invocat
                 ];
                 input = Some(comment);
             }
-            "comment" if *kind == "issue" => {
+            "comment" if kind == "issue" => {
                 args.extend([
                     "comment".into(),
                     id,
@@ -4215,7 +4208,7 @@ fn invocation(action: &str, body: &Value, repository: &str) -> ApiResult<Invocat
                     return Err(invalid("INVALID_DELETE_BRANCH", "重新打开时不能删除分支"));
                 }
                 args.extend([action.into(), id]);
-                if *kind == "pr" {
+                if kind == "pr" {
                     if delete {
                         args.push("--delete-branch".into());
                     }
@@ -4228,7 +4221,7 @@ fn invocation(action: &str, body: &Value, repository: &str) -> ApiResult<Invocat
                 }
                 result["state"] = json!(if action == "close" { "closed" } else { "open" });
             }
-            "draft" if *kind == "pr" => {
+            "draft" if kind == "pr" => {
                 if !body["draft"].is_boolean() {
                     return Err(invalid("INVALID_DRAFT", "draft 必须为布尔值"));
                 }
@@ -4239,10 +4232,10 @@ fn invocation(action: &str, body: &Value, repository: &str) -> ApiResult<Invocat
                 }
                 result["draft"] = json!(draft);
             }
-            "checkout" if *kind == "pr" => {
+            "checkout" if kind == "pr" => {
                 args.extend(["checkout".into(), id]);
             }
-            "merge" if *kind == "pr" => {
+            "merge" if kind == "pr" => {
                 let method = text(body, "method")?
                     .filter(|s| !s.is_empty())
                     .unwrap_or("merge");
@@ -4261,7 +4254,7 @@ fn invocation(action: &str, body: &Value, repository: &str) -> ApiResult<Invocat
                 args.extend(["edit".into(), id]);
                 let mut operations = json!({});
                 let mut changed = false;
-                if *kind == "issue" {
+                if kind == "issue" {
                     for (key, max) in [("title", 256), ("body", 20000)] {
                         if body.get(key).is_some() {
                             let value = content(body, key, key == "title", max)?;
@@ -4271,7 +4264,7 @@ fn invocation(action: &str, body: &Value, repository: &str) -> ApiResult<Invocat
                         }
                     }
                 }
-                let keys = if *kind == "issue" {
+                let keys = if kind == "issue" {
                     [
                         "addLabels",
                         "removeLabels",
@@ -4307,7 +4300,7 @@ fn invocation(action: &str, body: &Value, repository: &str) -> ApiResult<Invocat
                 }
                 result["operations"] = operations;
             }
-            "review" if *kind == "pr" => {
+            "review" if kind == "pr" => {
                 let action = text(body, "action")?.unwrap_or("");
                 let event = match action {
                     "comment" => "COMMENT",
@@ -4354,13 +4347,7 @@ fn invocation(action: &str, body: &Value, repository: &str) -> ApiResult<Invocat
                     input = Some(payload);
                 }
             }
-            _ => {
-                return Err(ApiError::new(
-                    501,
-                    "GITHUB_CAPABILITY_PENDING",
-                    "此 GitHub 操作尚未迁移",
-                ));
-            }
+            _ => return Err(ApiError::not_found()),
         }
     }
     if input.is_none() {
@@ -4796,7 +4783,7 @@ pub(crate) async fn clone_route(
     body: &Value,
 ) -> ApiResult<Output> {
     if *method != Method::POST {
-        return Err(ApiError::new(405, "METHOD_NOT_ALLOWED", "不支持的请求方法"));
+        return Err(ApiError::method_not_allowed("POST"));
     }
     clone_repo(state, body).await.map(created)
 }
@@ -4811,28 +4798,29 @@ pub(crate) async fn handle(
     let action = path
         .strip_prefix("/api/github/")
         .ok_or_else(ApiError::not_found)?;
-    if *method == Method::GET {
-        return match action {
-            "notifications" => notifications(state, query).await,
-            "repos" => repositories(state, query).await,
-            "issue" => issue_details(state, query).await,
-            "run" => run_details(state, query).await,
-            "list" => list_github_items(state, query).await,
-            "project" => project_github(state, query).await,
-            "pr" => pr_details(state, query).await,
-            _ => Err(ApiError::new(
-                501,
-                "GITHUB_CAPABILITY_PENDING",
-                "GitHub 列表和详情迁移尚未完成",
-            )),
-        };
-    }
-    if *method != Method::POST {
-        return Err(ApiError::new(
-            501,
-            "GITHUB_CAPABILITY_PENDING",
-            "GitHub 列表和详情迁移尚未完成",
-        ));
+    match (method.as_str(), action) {
+        ("GET", "notifications") => return notifications(state, query).await,
+        ("GET", "repos") => return repositories(state, query).await,
+        ("GET", "issue") => return issue_details(state, query).await,
+        ("GET", "run") => return run_details(state, query).await,
+        ("GET", "list") => return list_github_items(state, query).await,
+        ("GET", "project") => return project_github(state, query).await,
+        ("GET", "pr") => return pr_details(state, query).await,
+        (_, "notifications" | "repos" | "issue" | "run" | "list" | "project" | "pr") => {
+            return Err(ApiError::method_not_allowed("GET"));
+        }
+        (
+            _,
+            "notifications/read" | "run/cancel" | "run/rerun" | "pr/comment/reply"
+            | "pr/thread/resolve" | "pr/checkout" | "pr/comment" | "pr/create" | "pr/draft"
+            | "pr/edit" | "pr/merge" | "pr/review" | "pr/state" | "issue/create" | "issue/comment"
+            | "issue/edit" | "issue/state",
+        ) => {
+            if *method != Method::POST {
+                return Err(ApiError::method_not_allowed("POST"));
+            }
+        }
+        _ => return Err(ApiError::not_found()),
     }
     if action == "notifications/read" {
         let id = match body.get("id") {

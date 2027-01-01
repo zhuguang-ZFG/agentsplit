@@ -22,6 +22,41 @@ function run(command, args, cwd = root) {
 }
 const command = process.argv[2] || 'check';
 const additional = process.argv.slice(3);
+const targetIndex = additional.indexOf('--target');
+const triple = additional.find((argument) => argument.startsWith('--target='))?.slice('--target='.length)
+  || (targetIndex >= 0 ? additional[targetIndex + 1] : '') || env.CARGO_BUILD_TARGET || '';
+const output = path.join(root, 'target', triple, 'release');
+function prepareAssets(bundleGateway) {
+  run(process.execPath, ['scripts/build-native-assets.mjs']);
+  if (!bundleGateway) return;
+  const platform = !triple ? process.platform : triple.includes('windows') ? 'win32'
+    : triple.includes('apple-darwin') ? 'darwin' : triple.includes('linux') ? 'linux' : '';
+  const arch = !triple ? process.arch : { aarch64: 'arm64', x86_64: 'x64' }[triple.split('-')[0]];
+  if (!platform || !arch) throw new Error('Unsupported Magpie target: ' + triple);
+  run(process.execPath, ['scripts/fetch-magpie.mjs', '--platform', platform, '--arch', arch]);
+  const source = path.join(root, 'assets/magpie');
+  const dest = path.join(root, 'dist/native-assets/magpie');
+  const metadata = JSON.parse(fs.readFileSync(path.join(source, 'version.json'), 'utf8'));
+  const binary = metadata.binaries[platform + '-' + arch];
+  fs.mkdirSync(path.dirname(path.join(dest, binary)), { recursive: true });
+  for (const name of ['version.json', 'LICENSE', binary]) {
+    fs.copyFileSync(path.join(source, name), path.join(dest, name));
+  }
+}
+function copyReleaseAssets() {
+  const dest = path.join(output, 'native-assets');
+  fs.rmSync(path.join(dest, 'magpie'), { recursive: true, force: true });
+  fs.cpSync(path.join(root, 'dist/native-assets'), dest, { recursive: true });
+}
+function buildSidecars(binaryDir) {
+  if (triple === 'universal-apple-darwin') throw new Error('Universal macOS sidecars require a separate per-architecture packaging build.');
+  run(cargo, ['build', '-p', 'agentsplit-server', '--bins', '--release', '--locked', ...(triple ? ['--target', triple] : [])]);
+  fs.mkdirSync(binaryDir, { recursive: true });
+  for (const name of ['agentsplit-native', 'agentsplit-mcp-native']) {
+    const file = name + ((triple ? triple.includes('windows') : process.platform === 'win32') ? '.exe' : '');
+    fs.copyFileSync(path.join(output, file), path.join(binaryDir, file));
+  }
+}
 switch (command) {
   case 'check':
     run(process.execPath, ['scripts/export-native-data.mjs', '--check']);
@@ -30,24 +65,18 @@ switch (command) {
     run(cargo, ['test', '--workspace', '--locked']);
     break;
   case 'test': run(cargo, ['test', '--workspace', '--locked', ...additional]); break;
-  case 'build': run(cargo, ['build', '-p', 'agentsplit-server', '--release', '--locked', ...additional]); break;
+  case 'build':
+    prepareAssets(true);
+    run(cargo, ['build', '-p', 'agentsplit-server', '--release', '--locked', ...additional]);
+    copyReleaseAssets();
+    break;
   case 'serve': run(cargo, ['run', '-p', 'agentsplit-server', '--bin', 'agentsplit-native', '--locked', '--', ...additional]); break;
   case 'mcp': run(cargo, ['run', '-p', 'agentsplit-server', '--bin', 'agentsplit-mcp-native', '--locked', '--', ...additional]); break;
   case 'dist': {
     const cli = path.join(root, 'node_modules/@tauri-apps/cli/tauri.js');
     if (!fs.existsSync(cli)) throw new Error('Tauri CLI is missing. Run npm ci first.');
-    const targetIndex = additional.indexOf('--target');
-    const triple = additional.find((argument) => argument.startsWith('--target='))?.slice('--target='.length)
-      || (targetIndex >= 0 ? additional[targetIndex + 1] : '') || env.CARGO_BUILD_TARGET || '';
-    if (triple === 'universal-apple-darwin') throw new Error('Universal macOS sidecars require a separate per-architecture packaging build.');
-    run(cargo, ['build', '-p', 'agentsplit-server', '--bins', '--release', '--locked', ...(triple ? ['--target', triple] : [])]);
-    const binaryDir = path.join(root, 'dist/native-bin');
-    fs.mkdirSync(binaryDir, { recursive: true });
-    for (const name of ['agentsplit-native', 'agentsplit-mcp-native']) {
-      const file = name + ((triple ? triple.includes('windows') : process.platform === 'win32') ? '.exe' : '');
-      fs.copyFileSync(path.join(root, 'target', triple || '', 'release', file), path.join(binaryDir, file));
-    }
-    run(process.execPath, ['scripts/build-native-assets.mjs']);
+    prepareAssets(true);
+    buildSidecars(path.join(root, 'dist/native-bin'));
     const config = JSON.stringify({ build: { beforeBuildCommand: '' }, bundle: { resources: { '../../dist/native-bin/': 'bin/' } } });
     run(process.execPath, [cli, 'build', '--runner', cargo, '--features', 'desktop', '--ci', '--config', config, ...additional, '--', '--locked'], path.join(root, 'crates/desktop'));
     break;
@@ -55,14 +84,11 @@ switch (command) {
   case 'desktop':
   case 'desktop-check':
   case 'desktop-build':
-    run(process.execPath, ['scripts/build-native-assets.mjs']);
+    prepareAssets(command === 'desktop-build');
     run(cargo, [command === 'desktop' ? 'run' : command === 'desktop-build' ? 'build' : 'clippy', '-p', 'agentsplit-desktop', '--features', 'desktop', '--locked', ...(command === 'desktop-build' ? ['--release'] : []), ...additional, ...(command === 'desktop-check' ? ['--all-targets', '--', '-D', 'warnings'] : [])]);
     if (command === 'desktop-build') {
-      const targetIndex = additional.indexOf('--target');
-      const triple = additional.find((argument) => argument.startsWith('--target='))?.slice('--target='.length)
-        || (targetIndex >= 0 ? additional[targetIndex + 1] : '') || env.CARGO_BUILD_TARGET || '';
-      const output = path.join(root, 'target', triple || '', 'release');
-      fs.cpSync(path.join(root, 'dist/native-assets'), path.join(output, 'native-assets'), { recursive: true });
+      buildSidecars(path.join(output, 'bin'));
+      copyReleaseAssets();
       console.log('Native desktop executable and resources prepared in ' + output);
     }
     break;

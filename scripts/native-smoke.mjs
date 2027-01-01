@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,9 +12,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 const executable = path.resolve(process.argv[2] || 'target/release/agentsplit-native.exe');
 const desktop = process.argv.includes('--desktop');
 const home = await fs.mkdtemp(path.join(os.tmpdir(), 'agentsplit-native-smoke-'));
-const env = { ...process.env, AGENTSPLIT_HOME: home };
+const env = { ...process.env, AGENTSPLIT_HOME: home, AGENTSPLIT_NO_OPEN: '1', AGENTSPLIT_MAGPIE_AUTOSTART: '0' };
+delete env.AGENTSPLIT_NO_TOKEN;
 delete env.AGENTSPLIT_TOKEN;
 delete env.AGENTSPLIT_READ_TOKEN;
+delete env.AGENTSPLIT_MAGPIE;
+delete env.AGENTSPLIT_RESOURCES_PATH;
+env.AGENTSPLIT_MAGPIE_URL = 'http://127.0.0.1:1';
+if (desktop && process.platform === 'win32') env.WEBVIEW2_USER_DATA_FOLDER = path.join(home, 'webview');
 const child = spawn(executable, desktop ? [] : ['--port', '0'], {
   cwd: home, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -49,6 +56,23 @@ try {
     assert.equal(response.status, 200, route);
     assert.ok((await response.text()).length > 100, route);
   }
+  const appDir = path.dirname(executable);
+  const base = !desktop && path.basename(appDir) === 'bin' ? path.dirname(appDir) : appDir;
+  const magpie = path.join(base, 'native-assets', 'magpie');
+  const meta = JSON.parse(await fs.readFile(path.join(magpie, 'version.json'), 'utf8'));
+  const relative = meta.binaries[process.platform + '-' + process.arch];
+  assert.ok(relative, 'Missing Magpie target');
+  const bundled = path.join(magpie, relative);
+  assert.ok((await fs.stat(path.join(magpie, 'LICENSE'))).size > 0);
+  const hash = createHash('sha256');
+  for await (const bytes of createReadStream(bundled)) hash.update(bytes);
+  assert.equal(hash.digest('hex'), meta.sha256[relative]);
+  const gateway = await get('/api/magpie/status');
+  assert.equal(gateway.status, 200);
+  const status = await gateway.json();
+  assert.equal(status.bundled, true);
+  assert.equal(status.version, meta.version);
+  assert.equal(await fs.realpath(status.executable), await fs.realpath(bundled));
   const mcp = path.join(path.dirname(executable), ...(desktop ? ['bin'] : []), 'agentsplit-mcp-native' + (process.platform === 'win32' ? '.exe' : ''));
   const mcpEnv = { ...env, AGENTSPLIT_MCP_PROFILE: 'full' };
   delete mcpEnv.AGENTSPLIT_URL;
@@ -64,17 +88,19 @@ try {
     const info = await response.json();
     assert.equal(info.runtime, 'rust');
     assert.equal(info.isPackaged, true);
-    const stop = await fetch(session.baseUrl + '/api/desktop/stopDaemon', {
-      method: 'POST', headers: { Authorization: 'Bearer ' + session.token, 'Content-Type': 'application/json' },
-      body: '{}', signal: AbortSignal.timeout(10_000),
-    });
-    assert.equal(stop.status, 200);
-    const deadline = Date.now() + 10_000;
-    while (child.exitCode === null && Date.now() < deadline) await delay(100);
-    assert.equal(child.exitCode, 0, 'Desktop did not exit cleanly');
-    await assert.rejects(fs.access(path.join(home, 'native-session.json')), { code: 'ENOENT' });
+    assert.equal(info.isDesktop, true);
+    assert.equal(info.platform, process.platform);
   }
-  console.log(JSON.stringify({ executable, mode: desktop ? 'desktop' : 'server', startup: 'passed', authenticatedApi: 'passed', bundledAssets: 'passed', packagedMcp: 'passed', ...(desktop ? { gracefulExit: 'passed' } : {}), visualAcceptance: 'not-tested' }));
+  const stop = await fetch(session.baseUrl + (desktop ? '/api/desktop/stopDaemon' : '/api/daemon/shutdown'), {
+    method: 'POST', headers: { Authorization: 'Bearer ' + session.token, 'Content-Type': 'application/json' },
+    body: '{}', signal: AbortSignal.timeout(10_000),
+  });
+  assert.equal(stop.status, 200);
+  const exitDeadline = Date.now() + 10_000;
+  while (child.exitCode === null && Date.now() < exitDeadline) await delay(100);
+  assert.equal(child.exitCode, 0, 'Native process did not exit cleanly');
+  await assert.rejects(fs.access(path.join(home, 'native-session.json')), { code: 'ENOENT' });
+  console.log(JSON.stringify({ executable, mode: desktop ? 'desktop' : 'server', startup: 'passed', authenticatedApi: 'passed', bundledAssets: 'passed', bundledMagpie: 'passed', packagedMcp: 'passed', gracefulExit: 'passed', visualAcceptance: 'not-tested' }));
 } finally {
   if (child.pid && child.exitCode === null && !spawnError) {
     if (session) {
@@ -90,5 +116,6 @@ try {
     child.kill();
     await exited;
   }
-  await fs.rm(home, { recursive: true, force: true });
+  // WebView2 can release its profile handles just after the host exits.
+  await fs.rm(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
 }

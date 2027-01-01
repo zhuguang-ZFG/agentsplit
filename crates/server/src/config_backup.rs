@@ -237,13 +237,13 @@ fn write_imported_settings(file: &Path, patch: Value) -> ApiResult<Value> {
         let next = normalize_settings(&merged);
         next_value = next.clone();
         let mut disk = next;
-        // Webhook URLs are vault-backed in the legacy server. The vault write
-        // path is not migrated yet, so never persist the URL in plaintext.
-        if disk
-            .get("webhookUrl")
-            .and_then(Value::as_str)
-            .is_some_and(|url| !url.is_empty())
+        let reference = patch
+            .get("webhookUrlRef")
+            .or_else(|| current.get("webhookUrlRef"));
+        if let Some(reference) =
+            reference.filter(|r| r.as_str().is_some_and(crate::secret_store::is_secret_ref))
         {
+            disk["webhookUrlRef"] = reference.clone();
             disk["webhookUrl"] = json!("");
         }
         Ok(disk)
@@ -373,10 +373,8 @@ fn run_import(
 
 async fn export(state: &AppState) -> ApiResult<Value> {
     let defaults = settings_defaults();
-    let stored = state
-        .read_store(SETTINGS_FILE, defaults.clone())
-        .await
-        .unwrap_or(defaults.clone());
+    let mut stored = state.read_store(SETTINGS_FILE, defaults.clone()).await?;
+    crate::settings::resolve_settings_webhook(&state.config.home, &mut stored, true).await?;
     let mut merged = defaults;
     merge(&mut merged, &stored);
     let settings = normalize_settings(&merged);
@@ -406,6 +404,7 @@ async fn import(state: &AppState, body: Value) -> ApiResult<Value> {
     };
     let now = chrono::Utc::now().timestamp_millis();
     let parsed = parse_config_import(&payload, now)?;
+    let _guard = state.settings_lock.lock().await;
     let home = state.config.home.clone();
     let max_panes = state.config.max_panes;
     // Validate every affected store before the first write so a corrupt or
@@ -427,13 +426,45 @@ async fn import(state: &AppState, body: Value) -> ApiResult<Value> {
         Ok(())
     })
     .await??;
-    let mode_owned = mode.to_string();
-    let parsed_owned = parsed.clone();
-    let (settings_result, snippets_result, templates_result) =
-        tokio::task::spawn_blocking(move || {
-            run_import(&home, max_panes, &parsed_owned, &mode_owned, now)
-        })
-        .await??;
+    let mut parsed_owned = parsed.clone();
+    let previous = if let Some(patch) = parsed_owned.settings.as_mut()
+        && let Some(url) = patch["webhookUrl"].as_str().filter(|url| !url.is_empty())
+    {
+        let old = crate::secret_store::get_stored_secret(&home, "settings.webhookUrl").await?;
+        let reference =
+            crate::secret_store::store_secret(&home, "settings.webhookUrl", url).await?;
+        patch["webhookUrlRef"] = json!(reference);
+        Some(old)
+    } else {
+        None
+    };
+    let imported =
+        tokio::task::spawn_blocking(move || run_import(&home, max_panes, &parsed_owned, mode, now))
+            .await
+            .map_err(ApiError::from)
+            .and_then(|result| result);
+    let (settings_result, snippets_result, templates_result) = match imported {
+        Ok(result) => result,
+        Err(e) => {
+            if let Some(old) = previous {
+                if let Some(url) = old {
+                    crate::secret_store::store_secret(
+                        &state.config.home,
+                        "settings.webhookUrl",
+                        &url,
+                    )
+                    .await?;
+                } else {
+                    crate::secret_store::delete_secret(&state.config.home, "settings.webhookUrl")
+                        .await?;
+                }
+            }
+            return Err(e);
+        }
+    };
+    if let Some(next) = settings_result.as_ref() {
+        state.apply_pane_settings(next);
+    }
     Ok(json!({
         "ok": true,
         "mode": mode,

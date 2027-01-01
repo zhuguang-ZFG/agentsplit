@@ -1,4 +1,54 @@
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+fn generate_mcp_instructions(manifest_dir: &Path) -> String {
+    let path = manifest_dir
+        .parent()
+        .expect("crates directory")
+        .parent()
+        .expect("repository root")
+        .join("src")
+        .join("mcp-instructions.js");
+    println!("cargo:rerun-if-changed={}", path.display());
+    let source = fs::read_to_string(&path).expect("src/mcp-instructions.js");
+    let marker = "export const SERVER_INSTRUCTIONS = [";
+    let start = source.find(marker).expect("SERVER_INSTRUCTIONS array") + marker.len();
+    let rest = &source[start..];
+    let end = rest
+        .find("].join('\\n');")
+        .expect("SERVER_INSTRUCTIONS join");
+    let mut lines = Vec::new();
+    let mut chars = rest[..end].chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch.is_whitespace() || ch == ',' {
+            continue;
+        }
+        assert_eq!(ch, '\'', "unexpected MCP instruction token: {ch:?}");
+        let mut value = String::new();
+        let mut closed = false;
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                let escaped = chars.next().expect("escaped MCP instruction character");
+                match escaped {
+                    'n' => value.push('\n'),
+                    'r' => value.push('\r'),
+                    't' => value.push('\t'),
+                    other => value.push(other),
+                }
+            } else if ch == '\'' {
+                closed = true;
+                break;
+            } else {
+                value.push(ch);
+            }
+        }
+        assert!(closed, "unterminated MCP instruction literal");
+        lines.push(value);
+    }
+    lines.join("\n")
+}
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
@@ -30,6 +80,11 @@ fn main() {
         ));
     }
     generated.push_str("];\n");
-    let out = PathBuf::from(env::var("OUT_DIR").expect("out dir")).join("bundled_manifests.rs");
-    fs::write(out, generated).expect("write bundled manifests");
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("out dir"));
+    fs::write(out_dir.join("bundled_manifests.rs"), generated).expect("write bundled manifests");
+    fs::write(
+        out_dir.join("mcp-instructions.txt"),
+        generate_mcp_instructions(&manifest_dir),
+    )
+    .expect("write MCP instructions");
 }

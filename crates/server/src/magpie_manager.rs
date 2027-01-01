@@ -8,7 +8,7 @@ use axum::http::Method;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, LazyLock},
@@ -34,15 +34,6 @@ fn env_value(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|value| !value.is_empty())
 }
 
-fn home_dir() -> PathBuf {
-    for key in ["USERPROFILE", "HOME"] {
-        if let Some(value) = env_value(key) {
-            return PathBuf::from(value);
-        }
-    }
-    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
-}
-
 fn explicit_api_key() -> String {
     for key in ["AGENTSPLIT_MAGPIE_KEY", "MAGPIE_API_KEY", "MAGPIE_KEY"] {
         if let Some(value) = env_value(key) {
@@ -56,21 +47,36 @@ fn explicit_api_key() -> String {
 }
 
 fn resolve_api_key() -> String {
-    let explicit = explicit_api_key();
-    if !explicit.is_empty() {
-        return explicit;
+    let env: HashMap<String, String> = std::env::vars().collect();
+    resolve_api_key_for(&env)
+}
+
+pub(crate) fn resolve_api_key_for(env: &HashMap<String, String>) -> String {
+    for key in ["AGENTSPLIT_MAGPIE_KEY", "MAGPIE_API_KEY", "MAGPIE_KEY"] {
+        if let Some(value) = env.get(key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
     }
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(config) = env_value("MAGPIE_CONFIG_DIR") {
+    if let Some(config) = env.get("MAGPIE_CONFIG_DIR") {
         let raw = PathBuf::from(config.trim());
         let base = std::path::absolute(&raw).unwrap_or(raw);
         candidates.push(base.join("local-key"));
     }
-    if let Some(xdg) = env_value("XDG_CONFIG_HOME") {
+    if let Some(xdg) = env.get("XDG_CONFIG_HOME") {
         candidates.push(PathBuf::from(xdg).join("magpie").join("local-key"));
     }
-    candidates.push(home_dir().join(".config").join("magpie").join("local-key"));
-    if let Some(appdata) = env_value("APPDATA") {
+    let home = ["USERPROFILE", "HOME"]
+        .into_iter()
+        .find_map(|key| env.get(key).filter(|value| !value.is_empty()))
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    candidates.push(home.join(".config").join("magpie").join("local-key"));
+    if let Some(appdata) = env.get("APPDATA") {
         candidates.push(PathBuf::from(appdata).join("magpie").join("local-key"));
     }
     for file in candidates {
@@ -152,6 +158,7 @@ struct Inner {
     pid: Option<u32>,
     generation: u64,
     stopping: bool,
+    closed: bool,
     auto_start: bool,
     auto_restart: bool,
 }
@@ -194,6 +201,7 @@ impl MagpieManager {
                 pid: None,
                 generation: 0,
                 stopping: false,
+                closed: false,
                 auto_start,
                 auto_restart,
             })),
@@ -201,6 +209,11 @@ impl MagpieManager {
             log_file: Arc::new(home.join("magpie.log")),
             auto_start,
         }
+    }
+
+    pub(crate) async fn is_panel_url(&self, target: Option<&str>) -> bool {
+        let inner = self.inner.lock().await;
+        inner.pid.is_some() && target.is_some() && inner.web_url.as_deref() == target
     }
 
     pub(crate) fn auto_start_enabled(&self) -> bool {
@@ -413,7 +426,7 @@ impl MagpieManager {
         let (version, bundled) = match &executable {
             Some(executable) => (
                 if executable.bundled {
-                    read_bundled_version(state)
+                    read_bundled_version(executable)
                 } else {
                     None
                 },
@@ -458,25 +471,22 @@ impl MagpieManager {
     async fn watch_child(self, generation: u64, state: AppState) {
         loop {
             tokio::time::sleep(Duration::from_millis(150)).await;
-            let exited = {
+            let code = {
                 let mut slot = self.child_slot.lock().await;
+                if self.inner.lock().await.generation != generation {
+                    return;
+                }
                 let Some(child) = slot.as_mut() else {
                     return;
                 };
-                match child.try_wait() {
-                    Ok(Some(status)) => Some(status.code()),
-                    Ok(None) => None,
-                    Err(_) => Some(None),
-                }
+                let code = match child.try_wait() {
+                    Ok(Some(status)) => status.code(),
+                    Ok(None) => continue,
+                    Err(_) => None,
+                };
+                slot.take();
+                code
             };
-            let Some(code) = exited else {
-                continue;
-            };
-            let mut slot = self.child_slot.lock().await;
-            if slot.is_some() {
-                let _ = slot.take();
-            }
-            drop(slot);
             let mut should_restart = false;
             let label = match code {
                 Some(code) => format!("退出码 {code}"),
@@ -521,7 +531,8 @@ impl MagpieManager {
         Box::pin(async move {
             let schedule = {
                 let mut inner = self.inner.lock().await;
-                if !inner.auto_restart
+                if inner.closed
+                    || !inner.auto_restart
                     || inner.stopping
                     || inner.restart_pending
                     || inner.pid.is_some()
@@ -553,7 +564,8 @@ impl MagpieManager {
                 let allowed = {
                     let mut inner = manager.inner.lock().await;
                     inner.restart_pending = false;
-                    if inner.stopping
+                    if inner.closed
+                        || inner.stopping
                         || inner.generation != generation
                         || !inner.auto_restart
                         || inner.pid.is_some()
@@ -569,7 +581,7 @@ impl MagpieManager {
                 let Some(current_generation) = allowed else {
                     return;
                 };
-                let started = manager.start_with(&state, false).await;
+                let started = manager.start_with(&state, Some(current_generation)).await;
                 match started {
                     Ok(result) => {
                         let running = result
@@ -613,18 +625,22 @@ impl MagpieManager {
     }
 
     pub(crate) async fn start(&self, state: &AppState) -> ApiResult<Value> {
-        self.start_with(state, true).await
+        self.start_with(state, None).await
     }
 
-    async fn start_with(&self, state: &AppState, manual: bool) -> ApiResult<Value> {
-        {
+    async fn start_with(&self, state: &AppState, restart: Option<u64>) -> ApiResult<Value> {
+        let cancelled = || ApiError::new(409, "MAGPIE_STOPPED", "Magpie 启动已取消");
+        let before = {
             let mut inner = self.inner.lock().await;
+            if inner.closed || inner.stopping || restart.is_some_and(|id| id != inner.generation) {
+                return Err(cancelled());
+            }
             inner.last_error = None;
-            inner.stopping = false;
-            if manual {
+            if restart.is_none() {
                 inner.restart_attempts = 0;
             }
-        }
+            inner.generation
+        };
         let initial = self.probe_fresh().await;
         if initial.get("reachable") == Some(&json!(true)) {
             return self.finish_start(state).await;
@@ -647,8 +663,16 @@ impl MagpieManager {
         }
         let url_obj = url::Url::parse(&url).ok();
         let auto_web = env_value("AGENTSPLIT_MAGPIE_WEB").unwrap_or_else(|| "1".to_string()) != "0";
-        let has_child = self.inner.lock().await.pid.is_some();
-        if !has_child {
+        // Guard both spawn and publication. Stop may have completed during the probe.
+        let generation = {
+            let mut slot = self.child_slot.lock().await;
+            let mut inner = self.inner.lock().await;
+            if inner.closed || inner.stopping || inner.generation != before {
+                return Err(cancelled());
+            }
+            if slot.is_some() {
+                return Err(ApiError::new(409, "MAGPIE_STARTING", "Magpie 正在启动"));
+            }
             let mut args: Vec<String> = vec!["serve".into()];
             if auto_web {
                 let web_addr = env_value("AGENTSPLIT_MAGPIE_WEB_ADDR")
@@ -698,44 +722,42 @@ impl MagpieManager {
                 Ok(child) => child,
                 Err(error) => {
                     let message = format!("启动 Magpie 失败：{error}");
-                    self.inner.lock().await.last_error = Some(message.clone());
+                    inner.last_error = Some(message.clone());
                     return Err(ApiError::new(500, "MAGPIE_START_FAILED", message));
                 }
             };
             let pid = child.id();
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
-            *self.child_slot.lock().await = Some(child);
-            {
-                let mut inner = self.inner.lock().await;
-                inner.generation += 1;
-                let generation = inner.generation;
-                inner.pid = pid;
-                inner.web_url = None;
-                inner.last_exit = None;
-                inner.managed_healthy = false;
-                inner.started_at = 0;
-                inner.starting = true;
-                inner.last_error = None;
-                if let Some(stdout) = stdout {
-                    let manager = self.clone();
-                    tokio::spawn(async move {
-                        manager.read_stream(stdout).await;
-                    });
-                }
-                if let Some(stderr) = stderr {
-                    let manager = self.clone();
-                    tokio::spawn(async move {
-                        manager.read_stream(stderr).await;
-                    });
-                }
+            *slot = Some(child);
+            inner.generation += 1;
+            let generation = inner.generation;
+            inner.pid = pid;
+            inner.web_url = None;
+            inner.last_exit = None;
+            inner.managed_healthy = false;
+            inner.started_at = 0;
+            inner.starting = true;
+            inner.last_error = None;
+            if let Some(stdout) = stdout {
                 let manager = self.clone();
-                let watcher_state = state.clone();
                 tokio::spawn(async move {
-                    manager.watch_child(generation, watcher_state).await;
+                    manager.read_stream(stdout).await;
                 });
             }
-        }
+            if let Some(stderr) = stderr {
+                let manager = self.clone();
+                tokio::spawn(async move {
+                    manager.read_stream(stderr).await;
+                });
+            }
+            let manager = self.clone();
+            let watcher_state = state.clone();
+            tokio::spawn(async move {
+                manager.watch_child(generation, watcher_state).await;
+            });
+            generation
+        };
         let deadline = Instant::now() + Duration::from_millis(DEFAULT_TIMEOUT_MS);
         while Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -743,6 +765,9 @@ impl MagpieManager {
             if current.get("reachable") == Some(&json!(true)) {
                 {
                     let mut inner = self.inner.lock().await;
+                    if inner.generation != generation || inner.closed || inner.stopping {
+                        return Err(cancelled());
+                    }
                     if inner.pid.is_some() {
                         inner.managed_healthy = true;
                         inner.started_at = now_ms();
@@ -757,14 +782,22 @@ impl MagpieManager {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                 }
-                self.inner.lock().await.starting = false;
+                {
+                    let mut inner = self.inner.lock().await;
+                    if inner.generation != generation {
+                        return Err(cancelled());
+                    }
+                    inner.starting = false;
+                }
                 return self.finish_start(state).await;
             }
             if self.inner.lock().await.pid.is_none() {
                 break;
             }
         }
-        self.kill_child().await;
+        if !self.kill_child(Some(generation)).await {
+            return Err(cancelled());
+        }
         let message = {
             let mut inner = self.inner.lock().await;
             inner.starting = false;
@@ -791,8 +824,14 @@ impl MagpieManager {
         Ok(snapshot)
     }
 
-    async fn kill_child(&self) {
+    async fn kill_child(&self, expected: Option<u64>) -> bool {
         let mut slot = self.child_slot.lock().await;
+        if let Some(id) = expected
+            && self.inner.lock().await.generation != id
+        {
+            return false;
+        }
+        let owned = slot.is_some();
         if let Some(mut child) = slot.take() {
             let pid = child.id();
             if cfg!(windows)
@@ -812,14 +851,22 @@ impl MagpieManager {
             let mut inner = self.inner.lock().await;
             inner.generation += 1;
             inner.pid = None;
+            inner.starting = false;
+            inner.web_url = None;
+            inner.probe_cache = None;
             inner.managed_healthy = false;
         }
+        owned || expected.is_some()
+    }
+
+    async fn shutdown(&self) {
+        self.inner.lock().await.closed = true;
+        self.kill_child(None).await;
     }
 
     pub(crate) async fn stop(&self, state: &AppState) -> Value {
         self.inner.lock().await.stopping = true;
-        let had_child = self.inner.lock().await.pid.is_some();
-        if !had_child {
+        if !self.kill_child(None).await {
             self.inner.lock().await.stopping = false;
             let mut snapshot = self.status(state).await;
             if snapshot.get("running") == Some(&json!(true)) {
@@ -827,7 +874,6 @@ impl MagpieManager {
             }
             return snapshot;
         }
-        self.kill_child().await;
         for _ in 0..12 {
             let current = self.probe_fresh().await;
             if current.get("reachable") != Some(&json!(true)) {
@@ -864,6 +910,13 @@ impl MagpieManager {
         };
         let (lines, log_file) = Self::read_probe_tail(&self.log_file, count, fallback);
         json!({"lines": lines, "logFile": log_file.map(Value::String).unwrap_or(Value::Null)})
+    }
+}
+
+impl AppState {
+    /// Stop only the gateway owned by this instance, including when the desktop exits first.
+    pub async fn shutdown_magpie(&self) {
+        self.magpie.shutdown().await;
     }
 }
 

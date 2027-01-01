@@ -28,6 +28,8 @@ pub struct ErrorResponse {
     pub code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed: Option<String>,
 }
 
 impl ErrorResponse {
@@ -36,6 +38,7 @@ impl ErrorResponse {
             error: message.into(),
             code: Some(code.into()),
             details: None,
+            allowed: None,
         }
     }
 }

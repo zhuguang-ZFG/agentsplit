@@ -328,8 +328,7 @@ fn index_sessions(
         let previous = store
             .index()
             .and_then(|index| index.get("entries"))
-            .and_then(|entries| entries.get(&key))
-            .cloned();
+            .and_then(|entries| entries.get(&key));
         if let Some(previous) = previous {
             let same_tool = previous.get("tool").and_then(Value::as_str) == Some(session.tool);
             let same_size =
@@ -841,16 +840,12 @@ fn handle_metadata(
 
 fn validate_project_path(path: &str) -> ApiResult<PathBuf> {
     if !is_absolute_like_js(path) {
-        return Err(ApiError::new(
-            400,
-            "INVALID_PROJECT_PATH",
-            "必须指定当前工程绝对路径",
-        ));
+        return Err(ApiError::bad_request("必须指定当前工程绝对路径"));
     }
     let resolved = resolve_path(Path::new(path));
     match fs::metadata(&resolved) {
         Ok(metadata) if metadata.is_dir() => Ok(resolved),
-        _ => Err(ApiError::new(400, "INVALID_PROJECT_PATH", "工程目录不可用")),
+        _ => Err(ApiError::bad_request("工程目录不可用")),
     }
 }
 

@@ -22,6 +22,7 @@ async fn settings(
     body: &Value,
 ) -> ApiResult<Output> {
     let defaults: Value = serde_json::from_str(include_str!("../../data/settings.json")).unwrap();
+    let _guard = state.settings_lock.lock().await;
     let settings = match method.as_str() {
         "GET" => {
             let mut stored = state.read_store("settings.json", defaults.clone()).await?;
@@ -75,6 +76,7 @@ async fn settings(
             state
                 .update_store("settings.json", defaults, move |_| Ok(disk))
                 .await?;
+            state.apply_pane_settings(&next);
             next
         }
         _ => return Err(ApiError::new(405, "METHOD_NOT_ALLOWED", "不支持的请求方法")),
@@ -87,12 +89,19 @@ fn validate_settings(value: &Value) -> ApiResult<()> {
             "uiTheme" => field
                 .as_str()
                 .is_some_and(|value| ["light", "dark", "system"].contains(&value)),
-            "terminalFontSize" => field
-                .as_u64()
-                .is_some_and(|value| (8..=40).contains(&value)),
-            "terminalScrollback" => field
-                .as_u64()
-                .is_some_and(|value| (500..=100000).contains(&value)),
+            "webhookUrl" => field.is_string() || field.is_null(),
+            "webhookFormat" => field
+                .as_str()
+                .is_some_and(|v| v == crate::webhook::normalize_webhook_format(Some(field))),
+            "terminalTheme" => field.as_str().is_some_and(|value| {
+                matches!(
+                    value,
+                    "dark" | "midnight" | "solarized-dark" | "light" | "high-contrast" | "custom"
+                )
+            }),
+            "terminalCursorStyle" => field
+                .as_str()
+                .is_some_and(|value| matches!(value, "bar" | "block" | "underline")),
             _ => true,
         };
         if !valid {

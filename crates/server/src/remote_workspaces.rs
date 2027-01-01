@@ -81,38 +81,12 @@ fn strip_first_control(text: &str) -> String {
         .collect()
 }
 
-fn js_number(value: &Value) -> Option<f64> {
-    match value {
-        Value::Number(number) => number.as_f64(),
-        Value::String(text) => {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                Some(0.0)
-            } else {
-                trimmed.parse::<f64>().ok()
-            }
-        }
-        Value::Bool(value) => Some(if *value { 1.0 } else { 0.0 }),
-        Value::Null => Some(0.0),
-        Value::Array(items) => match items.as_slice() {
-            [] => Some(0.0),
-            [item] => js_number(item),
-            _ => None,
-        },
-        Value::Object(_) => None,
-    }
+fn concurrency_limit(number: f64) -> Option<u64> {
+    (number.fract() == 0.0 && (1.0..=MAX_CONCURRENT_LIMIT as f64).contains(&number))
+        .then_some(number as u64)
 }
 
-fn integer_number(value: &Value) -> Option<i64> {
-    let number = js_number(value)?;
-    if number.is_finite() && number.fract() == 0.0 && number.abs() <= 9_007_199_254_740_991.0 {
-        Some(number as i64)
-    } else {
-        None
-    }
-}
-
-fn default_remote_title(remote: &Value) -> String {
+pub(crate) fn default_remote_title(remote: &Value) -> String {
     match remote.get("kind").and_then(Value::as_str) {
         Some("ssh") => {
             let host = remote.get("host").and_then(Value::as_str).unwrap_or("");
@@ -199,9 +173,7 @@ fn clean_max_concurrent(value: Option<&Value>) -> ApiResult<OptionalValue> {
     if value.as_str() == Some("") {
         return Ok(OptionalValue::Clear);
     }
-    let valid =
-        integer_number(value).filter(|number| (1..=MAX_CONCURRENT_LIMIT as i64).contains(number));
-    match valid {
+    match crate::settings::to_number(Some(value)).and_then(concurrency_limit) {
         Some(number) => Ok(OptionalValue::Set(json!(number))),
         None => Err(api_error(
             400,
@@ -338,8 +310,11 @@ fn normalize_stored_workspace(raw: &Value, now: i64) -> StoreResult<Option<Value
             workspace.insert("role".into(), json!(role));
         }
     }
-    if let Some(limit) = raw.get("maxConcurrent").and_then(integer_number)
-        && (1..=MAX_CONCURRENT_LIMIT as i64).contains(&limit)
+    // Unlike save input (Number), persisted data requires Number.isInteger.
+    if let Some(limit) = raw
+        .get("maxConcurrent")
+        .and_then(Value::as_f64)
+        .and_then(concurrency_limit)
     {
         workspace.insert("maxConcurrent".into(), json!(limit));
     }

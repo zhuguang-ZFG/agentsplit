@@ -11,6 +11,7 @@ import { ProcessSampler, fillLinuxProcessCwds, parsePosixPs } from '../src/proce
 import { searchProjectFiles } from '../src/project-files.js';
 import { DEFAULT_SHORTCUTS as CLIENT_SHORTCUTS } from '../public/src/shortcuts.js';
 import { DEFAULT_SHORTCUTS as SERVER_SHORTCUTS } from '../src/settings.js';
+import { OscScanner } from '../src/osc.js';
 
 test('shell integration materializes Bash/Zsh bootstraps and Clink script', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentsplit-shell-auto-'));
@@ -32,6 +33,16 @@ test('shell integration materializes Bash/Zsh bootstraps and Clink script', () =
     const clink = fs.readFileSync(result.clinkScript, 'utf8');
     assert.match(clink, /clink\.promptfilter/);
     assert.match(clink, /\]133;/);
+    assert.match(clink, /local function osc7\(payload\) return esc \.\. '\]7;' \.\. payload \.\. bel end/);
+    assert.match(clink, /\(cwd and osc7\(cwd\) or ''\)/);
+    assert.doesNotMatch(clink, /osc\('7;/);
+    const scanner = new OscScanner();
+    const cwdEvent = scanner.push('\x1b]7;file:///D:/review\x07');
+    assert.equal(cwdEvent.cwd, 'D:/review');
+    assert.equal(scanner.cwd, 'D:/review');
+    // The Clink helper appends BEL directly after the OSC 7 payload without 133.
+    const generated = '\x1b' + ']7;' + 'file:///D:/review' + '\x07';
+    assert.equal(new OscScanner().push(generated).cwd, 'D:/review');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

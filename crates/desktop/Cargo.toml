@@ -12,12 +12,13 @@ required-features = ["desktop"]
 
 [features]
 default = []
-desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-clipboard-manager", "dep:tauri-plugin-notification", "dep:tauri-plugin-opener", "dep:image", "dep:base64"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-clipboard-manager", "dep:tauri-plugin-notification", "dep:tauri-plugin-opener", "dep:image", "dep:base64", "dep:tauri-plugin-global-shortcut", "dep:tauri-winrt-notification"]
 
 [dependencies]
+agentsplit-persistence = { path = "../persistence" }
+tauri-plugin-global-shortcut = { version = "2", optional = true }
 agentsplit-server = { path = "../server" }
 agentsplit-terminal = { path = "../terminal" }
-axum.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 url.workspace = true
@@ -29,6 +30,9 @@ tauri-plugin-dialog = { version = "2", optional = true }
 tauri-plugin-clipboard-manager = { version = "2", optional = true }
 tauri-plugin-notification = { version = "2", optional = true }
 tauri-plugin-opener = { version = "2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = { version = "0.8.1", optional = true }
 
 [build-dependencies]
 tauri-build = { version = "2", optional = true , features = [] }

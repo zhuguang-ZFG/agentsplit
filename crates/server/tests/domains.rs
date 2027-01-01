@@ -81,6 +81,108 @@ fn repository(temp: &tempfile::TempDir) {
 }
 
 #[tokio::test]
+async fn approval_and_escalation_cannot_be_bypassed() {
+    let temp = tempfile::tempdir().unwrap();
+    let router = app(&temp);
+    let project = temp.path().to_string_lossy();
+    let (status,err)=request(&router,"POST","/api/goals",json!({"title":"protected","projectPath":project,"policy":{"riskTier":"L3","integration":{"branch":"master","base":"main"}}}),"writer",false).await;
+    assert_eq!(status, 403, "{err}");
+    assert_eq!(err["code"], "PROTECTED_BRANCH");
+    let goal=call(&router,"POST","/api/goals",json!({"title":"Inspect this workspace","projectPath":project,"policy":{"riskTier":"L0","autoDispatch":false}})).await;
+    let base = format!("/api/goals/{}", goal["id"].as_str().unwrap());
+    let denied = request(
+        &router,
+        "POST",
+        &format!("{base}/runs"),
+        json!({}),
+        "writer",
+        false,
+    )
+    .await;
+    assert_eq!(denied.1["code"], "PLAN_NOT_APPROVED");
+    let invalid=request(&router,"POST",&format!("{base}/plan"),json!({"steps":[{"id":"a","title":"Read","deps":["b"]},{"id":"b","title":"Write","deps":["a"]}]}),"writer",false).await;
+    assert_eq!(invalid.0, 422, "{}", invalid.1);
+    let planned=call(&router,"POST",&format!("{base}/plan"),json!({"steps":[{"id":"read","title":"Read docs","spec":"Check the workspace","acceptance":{"manualGate":true}}]})).await;
+    assert_eq!(planned["goal"]["planRevision"], 1);
+    let approved = call(&router, "POST", &format!("{base}/plan/approve"), json!({})).await;
+    let task_id = approved["taskIds"]["read"].as_str().unwrap();
+    assert!(!task_id.is_empty());
+    let run = call(&router, "POST", &format!("{base}/runs"), json!({})).await;
+    assert_eq!(run["steps"]["read"]["taskId"], task_id);
+    let id = run["id"].as_str().unwrap();
+    let runs = format!("/api/runs/{id}");
+    let blocked = call(
+        &router,
+        "POST",
+        &format!("{runs}/escalate"),
+        json!({"question":"Proceed?"}),
+    )
+    .await;
+    assert_eq!(blocked["status"], "blocked");
+    let list = call(&router, "GET", "/api/decisions?status=open", json!({})).await;
+    let decision = list["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["title"] == "Proceed?")
+        .unwrap();
+    let answer = format!("/api/decisions/{}/answer", decision["id"].as_str().unwrap());
+    for (url, payload) in [
+        (&answer, json!({"optionId":"retry"})),
+        (&format!("{runs}/replan"), json!({"mode":"auto"})),
+    ] {
+        let forbidden = request(&router, "POST", url, payload, "writer", true).await;
+        assert_eq!(forbidden.0, 403, "{}", forbidden.1);
+        assert_eq!(forbidden.1["code"], "INSUFFICIENT_SCOPE");
+    }
+    let conflict = request(
+        &router,
+        "POST",
+        &format!("{runs}/resume"),
+        json!({}),
+        "writer",
+        false,
+    )
+    .await;
+    assert_eq!(conflict.0, 409, "{}", conflict.1);
+    let cancelled = call(&router, "POST", &format!("{runs}/cancel"), json!({})).await;
+    assert_eq!(cancelled["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn push_requires_unambiguous_remote_and_honours_configured_precedence() {
+    let temp = tempfile::tempdir().unwrap();
+    repository(&temp);
+    let router = app(&temp);
+    let remotes = tempfile::tempdir().unwrap();
+    for name in ["first", "second"] {
+        let path = remotes.path().join(name);
+        git(remotes.path(), &["init", "--bare", name]);
+        git(
+            temp.path(),
+            &["remote", "add", name, path.to_str().unwrap()],
+        );
+    }
+    let (status, error) =
+        request(&router, "POST", "/api/git/push", json!({}), "writer", false).await;
+    assert_eq!(status, 409, "{error}");
+    assert_eq!(error["code"], "AMBIGUOUS_PUSH_REMOTE");
+    git(temp.path(), &["config", "remote.pushDefault", "first"]);
+    git(temp.path(), &["config", "branch.main.pushRemote", "second"]);
+    call(&router, "POST", "/api/git/push", json!({})).await;
+    assert_eq!(
+        git(
+            &remotes.path().join("second"),
+            &["rev-parse", "refs/heads/main"]
+        ),
+        git(temp.path(), &["rev-parse", "HEAD"])
+    );
+    assert_eq!(
+        git(&remotes.path().join("first"), &["branch", "--list"]),
+        ""
+    );
+}
+#[tokio::test]
 async fn git_status_diff_hunks_commits_and_literal_paths() {
     let temp = tempfile::tempdir().unwrap();
     repository(&temp);

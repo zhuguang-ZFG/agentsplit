@@ -1,0 +1,3 @@
+__agentsplit_zdot="${AGENTSPLIT_ZDOTDIR_BASE:-$HOME}"
+if [ -r "$__agentsplit_zdot/.zprofile" ]; then . "$__agentsplit_zdot/.zprofile"; fi
+unset __agentsplit_zdot

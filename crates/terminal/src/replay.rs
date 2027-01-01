@@ -1,4 +1,5 @@
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::VecDeque;
 
 #[derive(Debug, Clone, Serialize)]
@@ -9,6 +10,8 @@ pub struct Replay {
     pub truncated: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub snapshot: bool,
+    #[serde(rename = "commandMarks", skip_serializing_if = "Vec::is_empty")]
+    pub command_marks: Vec<Value>,
 }
 
 struct Chunk {
@@ -68,6 +71,13 @@ impl ReplayBuffer {
         self.bytes = 0;
     }
     pub fn replay(&self, after: Option<u64>, snapshot: impl FnOnce() -> String) -> Replay {
+        self.replay_with_marks(after, || (snapshot(), Vec::new()))
+    }
+    pub fn replay_with_marks(
+        &self,
+        after: Option<u64>,
+        snapshot: impl FnOnce() -> (String, Vec<Value>),
+    ) -> Replay {
         let crossed_restart = after
             .zip(self.restart_seq)
             .is_some_and(|(after, restart)| after <= restart);
@@ -83,7 +93,11 @@ impl ReplayBuffer {
             }),
         };
         let reset = after.is_none_or(|after| after > self.seq) || crossed_restart || missing;
-        let snapshot_data = if missing { snapshot() } else { String::new() };
+        let (snapshot_data, command_marks) = if missing {
+            snapshot()
+        } else {
+            (String::new(), Vec::new())
+        };
         let is_snapshot = !snapshot_data.is_empty();
         let data = if is_snapshot {
             snapshot_data
@@ -100,6 +114,11 @@ impl ReplayBuffer {
             reset,
             truncated: missing,
             snapshot: is_snapshot,
+            command_marks: if is_snapshot {
+                command_marks
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -137,5 +156,23 @@ mod tests {
         let result = replay.replay(Some(1), String::new);
         assert_eq!(result.data, "new");
         assert!(result.reset);
+    }
+    #[test]
+    fn snapshot_carries_command_marks_and_serializes_camel_case() {
+        let mut replay = ReplayBuffer::new(4, 2);
+        replay.append("hello".into());
+        replay.append("world".into());
+        let result = replay.replay_with_marks(Some(0), || {
+            ("screen".into(), vec![serde_json::json!({"line": 0})])
+        });
+        assert!(result.snapshot);
+        assert_eq!(result.command_marks.len(), 1);
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["commandMarks"][0]["line"], 0);
+        let incremental = replay.replay_with_marks(Some(2), || ("unused".into(), vec![]));
+        assert!(!incremental.snapshot);
+        assert!(incremental.command_marks.is_empty());
+        let value = serde_json::to_value(&incremental).unwrap();
+        assert!(value.get("commandMarks").is_none());
     }
 }

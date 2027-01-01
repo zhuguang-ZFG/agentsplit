@@ -194,6 +194,42 @@ fn parse_probe_output(stdout: &str) -> Map<String, Value> {
     output
 }
 
+fn emit_node_unhealthy(
+    automation_hook: &crate::automation::EventSink,
+    workspace: &Value,
+    health: &Value,
+) {
+    let id = workspace.get("id").and_then(Value::as_str).unwrap_or("");
+    let mut event = Map::new();
+    event.insert("type".into(), json!("remote.node.unhealthy"));
+    event.insert(
+        "id".into(),
+        json!(format!("node:{id}:{}", now_ms() / 300_000)),
+    );
+    event.insert("workspaceId".into(), json!(id));
+    if let Some(role) = workspace
+        .get("role")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+    {
+        event.insert("role".into(), json!(role));
+    }
+    event.insert("status".into(), json!("unhealthy"));
+    event.insert(
+        "payload".into(),
+        json!({
+            "name": workspace.get("name").cloned().unwrap_or(Value::Null),
+            "error": health.get("error").cloned().unwrap_or(json!("")),
+            "failureKind": health.get("failureKind").cloned().unwrap_or(json!("ssh")),
+            "latencyMs": health.get("latencyMs").cloned().unwrap_or(Value::Null),
+        }),
+    );
+    automation_hook(Value::Object(event));
+}
+
+/// Probe one remote workspace and optionally emit a dedupe-keyed unhealthy event.
+///
+/// Legacy reference: `src/remote-probe.js` probeRemoteWorkspace().
 pub(crate) async fn probe_remote_workspace(
     workspace: &Value,
     env: &HashMap<String, String>,
@@ -201,6 +237,7 @@ pub(crate) async fn probe_remote_workspace(
     force: bool,
     record: bool,
     runner: &RemoteRunner<'_>,
+    automation_hook: Option<crate::automation::EventSink>,
 ) -> ApiResult<Value> {
     let Some(id) = workspace
         .get("id")
@@ -264,6 +301,9 @@ pub(crate) async fn probe_remote_workspace(
             "error": truncate_utf16(raw_error.trim(), 240),
             "failureKind": failure_kind,
         });
+        if record && let Some(hook) = &automation_hook {
+            emit_node_unhealthy(hook, workspace, &health);
+        }
         if record {
             Ok(set_remote_health(id, &health))
         } else {
@@ -305,7 +345,13 @@ pub(crate) async fn probe_remote_workspaces(
             let automation_hook = automation_hook.clone();
             async move {
                 let health = match probe_remote_workspace(
-                    &workspace, env, timeout_ms, force, record, runner,
+                    &workspace,
+                    env,
+                    timeout_ms,
+                    force,
+                    record,
+                    runner,
+                    automation_hook,
                 )
                 .await
                 {
@@ -340,37 +386,6 @@ pub(crate) async fn probe_remote_workspaces(
                         health
                     }
                 };
-                if record
-                    && health.get("status").and_then(Value::as_str) == Some("unhealthy")
-                    && let Some(automation_hook) = &automation_hook
-                {
-                    let id = workspace.get("id").and_then(Value::as_str).unwrap_or("");
-                    let mut event = Map::new();
-                    event.insert("type".into(), json!("remote.node.unhealthy"));
-                    event.insert(
-                        "id".into(),
-                        json!(format!("node:{id}:{}", now_ms() / 300_000)),
-                    );
-                    event.insert("workspaceId".into(), json!(id));
-                    if let Some(role) = workspace
-                        .get("role")
-                        .and_then(Value::as_str)
-                        .filter(|value| !value.is_empty())
-                    {
-                        event.insert("role".into(), json!(role));
-                    }
-                    event.insert("status".into(), json!("unhealthy"));
-                    event.insert(
-                    "payload".into(),
-                    json!({
-                        "name": workspace.get("name").cloned().unwrap_or(Value::Null),
-                        "error": health.get("error").cloned().unwrap_or(json!("")),
-                        "failureKind": health.get("failureKind").cloned().unwrap_or(json!("ssh")),
-                        "latencyMs": health.get("latencyMs").cloned().unwrap_or(Value::Null),
-                    }),
-                );
-                    automation_hook(Value::Object(event));
-                }
                 let mut entry = Map::new();
                 entry.insert(
                     "workspaceId".into(),
@@ -753,6 +768,8 @@ mod tests {
 
     #[tokio::test]
     async fn select_remote_workspace_prefers_healthy_nodes_and_fails_over() {
+        let home = tempfile::tempdir().unwrap();
+        let state = test_state(&home, json!([]));
         let _guard = lock_test_runtime().await;
         reset_remote_runtime();
         let workspaces = vec![
@@ -778,7 +795,7 @@ mod tests {
                 ..Default::default()
             },
             &env,
-            true,
+            Some(&state),
             8000,
             &RemoteRunner::Fake(&runner),
         )
@@ -799,7 +816,7 @@ mod tests {
                 ..Default::default()
             },
             env_placeholder(),
-            true,
+            Some(&state),
             8000,
             &RemoteRunner::Fake(&runner),
         )
@@ -820,7 +837,7 @@ mod tests {
                 ..Default::default()
             },
             env_placeholder(),
-            true,
+            Some(&state),
             8000,
             &RemoteRunner::Fake(&exact_runner),
         )

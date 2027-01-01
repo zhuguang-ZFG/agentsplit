@@ -1,11 +1,18 @@
 //! Project workspaces and remote-target normalization.
 use super::{Output, Query, ok};
-use crate::{ApiError, ApiResult, AppState};
+use crate::{ApiError, ApiResult, AppState, settings::to_number, task_execution::js_string};
 use agentsplit_persistence::{JsonStore, Result as StoreResult, StoreError, StoreSpec};
 use axum::http::Method;
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use std::sync::{Arc, LazyLock};
+use std::{
+    fs,
+    path::Path,
+    sync::{Arc, LazyLock},
+};
+
+const WORKSPACES: &str = "project-workspaces.json";
+const PREVIEW_WORKSPACES: &str = "workspaces.json";
 
 const MAX_WORKSPACES: usize = 40;
 const MAX_WORKSPACE_PANES: usize = 16;
@@ -39,25 +46,13 @@ pub(crate) fn workspace_key(project: &str) -> String {
         return String::new();
     }
     if cfg!(windows) {
-        let normalized = normalize_lexical(&text.replace('/', "\\"), '\\').to_lowercase();
-        let trimmed = normalized.trim_end_matches('\\').to_string();
-        if trimmed.is_empty() {
-            "\\".into()
-        } else {
-            trimmed
-        }
+        normalize_lexical(&text.replace('/', "\\"), '\\').to_lowercase()
     } else {
-        let normalized = normalize_lexical(text, '/');
-        let trimmed = normalized.trim_end_matches('/').to_string();
-        if trimmed.is_empty() {
-            "/".into()
-        } else {
-            trimmed
-        }
+        normalize_lexical(text, '/')
     }
 }
 
-fn is_absolute_path(value: &str) -> bool {
+pub(crate) fn is_absolute_path(value: &str) -> bool {
     if cfg!(windows) {
         let bytes = value.as_bytes();
         value.starts_with('/')
@@ -72,24 +67,29 @@ fn is_absolute_path(value: &str) -> bool {
 }
 
 fn normalize_lexical(text: &str, separator: char) -> String {
-    let (prefix, rooted, rest) = if cfg!(windows) {
+    // Match path.win32.normalize without resolving against the machine's cwd.
+    // Both the host and share belong to the root: `..` cannot remove either.
+    let mut prefix = String::new();
+    let mut rest = text;
+    let mut rooted = text.starts_with(separator);
+    if cfg!(windows) {
         let bytes = text.as_bytes();
         if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-            (
-                text[..2].to_string(),
-                text[2..].starts_with(separator),
-                &text[2..],
-            )
-        } else if text.starts_with(separator) {
-            (String::new(), true, text)
-        } else {
-            (String::new(), false, text)
+            prefix.push_str(&text[..2]);
+            rest = &text[2..];
+            rooted = rest.starts_with(separator);
+        } else if let Some(unc) = text.strip_prefix(r"\\")
+            && let Some((host, tail)) = unc.split_once(separator)
+            && !host.is_empty()
+        {
+            let tail = tail.trim_start_matches(separator);
+            if !tail.is_empty() {
+                let (share, path) = tail.split_once(separator).unwrap_or((tail, ""));
+                prefix = format!(r"\\{host}\{share}");
+                rest = path;
+            }
         }
-    } else if text.starts_with(separator) {
-        (String::new(), true, text)
-    } else {
-        (String::new(), false, text)
-    };
+    }
     let mut parts: Vec<&str> = Vec::new();
     for part in rest.split(separator) {
         match part {
@@ -104,26 +104,43 @@ fn normalize_lexical(text: &str, separator: char) -> String {
             value => parts.push(value),
         }
     }
-    let mut result = prefix;
-    if rooted {
-        result.push(separator);
+    if parts.is_empty() {
+        if !rooted {
+            prefix.push('.');
+        } else if prefix.is_empty() {
+            prefix.push(separator);
+        }
+        return prefix;
     }
-    result.push_str(&parts.join(&separator.to_string()));
-    if result.is_empty() {
-        separator.to_string()
-    } else {
-        result
+    for (index, part) in parts.into_iter().enumerate() {
+        if rooted || index > 0 {
+            prefix.push(separator);
+        }
+        prefix.push_str(part);
     }
+    prefix
 }
 
 fn clean_text(text: &str, max: usize) -> String {
-    text.chars()
-        .filter(|value| !matches!(*value as u32, 0x00..=0x08 | 0x0b | 0x0c | 0x0e..=0x1f))
-        .collect::<String>()
-        .trim()
-        .chars()
-        .take(max)
-        .collect()
+    let mut clean = String::new();
+    let mut remaining = max;
+    for ch in text.chars() {
+        if matches!(ch as u32, 0x00..=0x08 | 0x0b | 0x0c | 0x0e..=0x1f)
+            || (clean.is_empty() && ch.is_whitespace())
+        {
+            continue;
+        }
+        if ch.len_utf16() > remaining {
+            if !ch.is_whitespace() {
+                return clean;
+            }
+            continue;
+        }
+        remaining -= ch.len_utf16();
+        clean.push(ch);
+    }
+    clean.truncate(clean.trim_end().len());
+    clean
 }
 
 fn clean_string(value: Option<&Value>, max: usize) -> String {
@@ -133,25 +150,9 @@ fn clean_string(value: Option<&Value>, max: usize) -> String {
     clean_text(text, max)
 }
 
-fn js_number(value: &Value) -> Option<f64> {
-    match value {
-        Value::Number(number) => number.as_f64(),
-        Value::String(text) => {
-            if text.trim().is_empty() {
-                Some(0.0)
-            } else {
-                text.trim().parse::<f64>().ok()
-            }
-        }
-        Value::Bool(value) => Some(if *value { 1.0 } else { 0.0 }),
-        Value::Null => Some(0.0),
-        _ => None,
-    }
-}
-
 fn integer_port(value: &Value) -> Option<u16> {
-    let number = js_number(value)?;
-    if number.is_finite() && number.fract() == 0.0 && (1.0..=65535.0).contains(&number) {
+    let number = to_number(Some(value))?;
+    if number.fract() == 0.0 && (1.0..=65535.0).contains(&number) {
         Some(number as u16)
     } else {
         None
@@ -173,7 +174,7 @@ fn clean_optional(value: &Value, label: &str, max: usize) -> StoreResult<String>
     if text.is_empty() {
         return Ok(String::new());
     }
-    if text.chars().count() > max {
+    if text.encode_utf16().count() > max {
         return Err(store_error(
             400,
             "INVALID_REMOTE",
@@ -212,12 +213,9 @@ fn normalize_forwards(raw: Option<&Value>) -> StoreResult<Vec<Value>> {
                 "SSH 端口转发规则格式无效",
             ));
         }
-        let kind = match item.get("type") {
-            None | Some(Value::Null) => "local".to_string(),
-            Some(Value::String(value)) if value.is_empty() => "local".to_string(),
-            Some(Value::String(value)) => value.to_lowercase(),
-            Some(_) => String::new(),
-        };
+        let mut kind = js_string(item.get("type").filter(|value| js_truthy(value)))
+            .unwrap_or_else(|| "local".into());
+        kind.make_ascii_lowercase();
         if !["local", "remote", "dynamic"].contains(&kind.as_str()) {
             return Err(store_error(
                 400,
@@ -314,7 +312,10 @@ fn normalize_ssh(raw: &Value) -> StoreResult<Value> {
             "SSH 远程目录必须是绝对路径（以 / 开头）",
         ));
     }
-    let forwards_raw = raw.get("forwards").or_else(|| raw.get("forwarding"));
+    let forwards_raw = raw
+        .get("forwards")
+        .filter(|value| !value.is_null())
+        .or_else(|| raw.get("forwarding"));
     let forwards = normalize_forwards(forwards_raw)?;
     let mut target = Map::new();
     target.insert("kind".into(), json!("ssh"));
@@ -369,12 +370,8 @@ pub(crate) fn normalize_remote_target(raw: &Value) -> StoreResult<Value> {
     if !raw.is_object() {
         return Err(store_error(400, "INVALID_REMOTE", "远程终端参数不合法"));
     }
-    let kind = raw
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
+    let kind = js_string(raw.get("kind")).unwrap_or_default();
+    let kind = kind.trim().to_lowercase();
     match kind.as_str() {
         "ssh" => normalize_ssh(raw),
         "docker" => normalize_docker(raw),
@@ -404,10 +401,7 @@ fn sanitize_layout_node(node: &Value, depth: usize) -> Option<Value> {
             }
             let a = sanitize_layout_node(node.get("a").unwrap_or(&Value::Null), depth + 1)?;
             let b = sanitize_layout_node(node.get("b").unwrap_or(&Value::Null), depth + 1)?;
-            let ratio = node
-                .get("ratio")
-                .and_then(js_number)
-                .filter(|value| value.is_finite())
+            let ratio = to_number(node.get("ratio"))
                 .map(|value| (value.clamp(0.12, 0.88) * 1000.0).round() / 1000.0)
                 .unwrap_or(0.5);
             Some(json!({
@@ -423,12 +417,20 @@ fn sanitize_layout_node(node: &Value, depth: usize) -> Option<Value> {
 }
 
 fn basename(path: &str) -> String {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    if let Some(index) = trimmed.rfind(['/', '\\']) {
-        trimmed[index + 1..].to_string()
+    let path = if cfg!(windows)
+        && path.as_bytes().get(1) == Some(&b':')
+        && path.as_bytes()[0].is_ascii_alphabetic()
+    {
+        &path[2..]
     } else {
-        trimmed.to_string()
-    }
+        path
+    };
+    let separator = |ch: char| ch == '/' || (cfg!(windows) && ch == '\\');
+    path.trim_end_matches(separator)
+        .rsplit(separator)
+        .next()
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn sanitize_pane(raw: &Value, index: usize) -> Option<Value> {
@@ -571,10 +573,7 @@ fn sanitize_workspace(project: &str, raw: &Value, now_ms: i64) -> Value {
             cleaned
         }
     };
-    let updated_at = input
-        .and_then(|object| object.get("updatedAt"))
-        .and_then(js_number)
-        .filter(|value| value.is_finite())
+    let updated_at = to_number(raw.get("updatedAt"))
         .map(|value| {
             if value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64 {
                 json!(value as i64)
@@ -594,79 +593,128 @@ fn sanitize_workspace(project: &str, raw: &Value, now_ms: i64) -> Value {
     })
 }
 
-fn workspaces_store(state: &AppState, strict: bool) -> StoreResult<JsonStore> {
-    let mut spec = StoreSpec::new(
-        state.config.home.join("workspaces.json"),
-        json!({"workspaces": {}}),
-    );
+fn workspaces_store(file: &Path) -> StoreResult<JsonStore> {
+    let mut spec = StoreSpec::new(file, json!({"workspaces": {}}));
     spec.version = Some(2);
-    spec.quarantine = !strict;
-    spec.max_bytes = 8 * 1024 * 1024;
-    spec.migrations.insert(
-        1,
-        Arc::new(|data| {
-            Ok(json!({"workspaces": data.get("workspaces").cloned().unwrap_or(Value::Null)}))
-        }),
-    );
-    spec.validate = Some(Arc::new(|data| {
-        let object = data
-            .as_object()
+    spec.quarantine = false;
+    spec.migrations.insert(1, Arc::new(Ok));
+    spec.validate = Some(Arc::new(|mut data| {
+        let rows = data
+            .get_mut("workspaces")
+            .and_then(Value::as_object_mut)
             .ok_or_else(|| store_error(500, "STORE_CORRUPT", "工程工作区文件结构不合法"))?;
-        let raw = object
-            .get("workspaces")
-            .and_then(Value::as_object)
-            .ok_or_else(|| store_error(500, "STORE_CORRUPT", "工程工作区文件结构不合法"))?;
-        let mut workspaces = Map::new();
-        for (key, item) in raw {
-            let path = item
-                .get("path")
-                .and_then(Value::as_str)
-                .map(|value| clean_string(Some(&json!(value)), 1024))
-                .unwrap_or_default();
-            let clean = sanitize_workspace(&path, item, chrono::Utc::now().timestamp_millis());
-            if clean["key"].as_str() == Some(key.as_str()) {
-                workspaces.insert(key.clone(), clean);
+        let mut corrected = Map::new();
+        rows.retain(|key, item| {
+            let path = clean_string(item.get("path"), 1024);
+            if path.is_empty() {
+                return false;
             }
-        }
-        Ok(json!({"workspaces": workspaces}))
+            let canonical = workspace_key(&path);
+            if canonical != *key {
+                // The Rust preview collapsed UNC paths to a single leading slash.
+                // Only recover rows whose stored path proves their ownership.
+                if cfg!(windows) && canonical.starts_with(r"\\") && &canonical[1..] == key {
+                    corrected.insert(canonical, sanitize_workspace(&path, item, 0));
+                }
+                return false;
+            }
+            // Undated rows must not win conflicts just because they were read later.
+            *item = sanitize_workspace(&path, item, 0);
+            true
+        });
+        merge_workspaces(rows, Value::Object(corrected));
+        Ok(data)
     }));
     JsonStore::new(spec)
 }
 
-fn read_workspaces(state: &AppState, strict: bool) -> ApiResult<Map<String, Value>> {
-    let store = workspaces_store(state, strict)?;
-    match store.read() {
-        Ok(value) => Ok(value["workspaces"].as_object().cloned().unwrap_or_default()),
-        Err(_) if !strict => Ok(Map::new()),
-        Err(failure) if failure.code == "STORE_CORRUPT" || failure.code == "STORE_TOO_LARGE" => {
-            Err(error(
-                500,
-                "WORKSPACES_CORRUPT",
-                format!(
-                    "工程工作区文件已损坏，请修复或移走后重试：{}",
-                    state.config.home.join("workspaces.json").display()
-                ),
-            ))
+fn merge_workspaces(current: &mut Map<String, Value>, preview: Value) {
+    let Value::Object(rows) = preview else {
+        return;
+    };
+    for (key, row) in rows {
+        if current.get(&key).is_none_or(|saved| {
+            row["updatedAt"].as_f64().unwrap_or_default()
+                > saved["updatedAt"].as_f64().unwrap_or_default()
+        }) {
+            current.insert(key, row);
         }
-        Err(failure) => Err(error(
-            503,
-            "WORKSPACES_UNREADABLE",
-            format!("无法读取工程工作区文件，已停止写入以免覆盖：{failure}"),
-        )),
     }
 }
 
-fn map_write_error(state: &AppState, failure: StoreError) -> ApiError {
+fn read_workspaces(home: &Path) -> StoreResult<Map<String, Value>> {
+    let read = |file: &Path| -> StoreResult<Value> {
+        workspaces_store(file)?.with_snapshot(|mut data| Ok(data["workspaces"].take()))
+    };
+    let preview = home.join(PREVIEW_WORKSPACES);
+    // Read the retiring file first: it can disappear only after the merged file is published.
+    let extra = if preview.try_exists()? {
+        read(&preview).unwrap_or_default()
+    } else {
+        Value::Null
+    };
+    let mut rows = match read(&home.join(WORKSPACES)) {
+        Ok(Value::Object(rows)) => rows,
+        _ => Map::new(),
+    };
+    merge_workspaces(&mut rows, extra);
+    Ok(rows)
+}
+
+// Import the preview file once, before applying any mutation (especially DELETE).
+// A crash between publication and archival can safely repeat this idempotent merge.
+fn writable_store(home: &Path) -> ApiResult<JsonStore> {
+    let file = home.join(WORKSPACES);
+    let store = workspaces_store(&file)?;
+    let preview = home.join(PREVIEW_WORKSPACES);
+    if !preview.try_exists()? {
+        return Ok(store);
+    }
+    // Always lock preview before primary, including concurrent first saves.
+    let mut source = &preview;
+    workspaces_store(&preview)?
+        .with_snapshot(|mut snapshot| {
+            if !preview.try_exists()? {
+                return Ok(());
+            }
+            source = &file;
+            let suffix = uuid::Uuid::new_v4();
+            store.update(|mut current| {
+                if file.try_exists()? {
+                    let mut backup = tempfile::NamedTempFile::new_in(home)?;
+                    std::io::copy(&mut fs::File::open(&file)?, &mut backup)?;
+                    backup.as_file().sync_all()?;
+                    backup
+                        .persist_noclobber(home.join(format!("{WORKSPACES}.bak-{suffix}")))
+                        .map_err(|failure| failure.error)?;
+                }
+                merge_workspaces(
+                    current["workspaces"].as_object_mut().unwrap(),
+                    snapshot["workspaces"].take(),
+                );
+                Ok(current)
+            })?;
+            fs::rename(
+                &preview,
+                home.join(format!("{PREVIEW_WORKSPACES}.bak-{suffix}")),
+            )?;
+            Ok(())
+        })
+        .map_err(|failure| map_write_error(source, failure))?;
+    Ok(store)
+}
+
+fn map_write_error(file: &Path, failure: StoreError) -> ApiError {
     if matches!(failure.code, "WORKSPACES_CORRUPT" | "WORKSPACES_UNREADABLE") {
         return ApiError::from(failure);
     }
-    if failure.code == "STORE_CORRUPT" || failure.code == "STORE_TOO_LARGE" {
+    if failure.code == "STORE_CORRUPT" {
         return error(
             500,
             "WORKSPACES_CORRUPT",
             format!(
                 "工程工作区文件已损坏，请修复或移走后重试：{}",
-                state.config.home.join("workspaces.json").display()
+                file.display()
             ),
         );
     }
@@ -699,10 +747,16 @@ pub(super) async fn handle(
         if method != Method::GET {
             return Some(Err(error(405, "METHOD_NOT_ALLOWED", "不支持的请求方法")));
         }
-        return Some(read_workspaces(state, false).map(|workspaces| {
-            let list: Vec<Value> = workspaces.values().cloned().collect();
-            ok(json!({"workspaces": list}))
-        }));
+        let home = state.config.home.clone();
+        return Some(
+            tokio::task::spawn_blocking(move || -> ApiResult<Output> {
+                let rows = read_workspaces(&home)?;
+                let list: Vec<Value> = rows.into_iter().map(|(_, row)| row).collect();
+                Ok(ok(json!({"workspaces": list})))
+            })
+            .await
+            .unwrap_or_else(|error| Err(error.into())),
+        );
     }
     if path != "/api/project/workspace" {
         return None;
@@ -714,13 +768,23 @@ pub(super) async fn handle(
             if key.is_empty() {
                 Err(error(400, "INVALID_PROJECT_PATH", "工程路径不能为空"))
             } else {
-                read_workspaces(state, false).map(|workspaces| {
-                    ok(json!({"workspace": workspaces.get(&key).cloned().unwrap_or(Value::Null)}))
+                let home = state.config.home.clone();
+                tokio::task::spawn_blocking(move || -> ApiResult<Output> {
+                    let workspace = read_workspaces(&home)?.remove(&key);
+                    Ok(ok(json!({"workspace": workspace})))
                 })
+                .await
+                .unwrap_or_else(|error| Err(error.into()))
             }
         }
         "PUT" | "POST" => save_workspace(state, query, body).await,
-        "DELETE" => delete_workspace(state, query),
+        "DELETE" => {
+            let home = state.config.home.clone();
+            let key = workspace_key(query.get("path").map(String::as_str).unwrap_or(""));
+            tokio::task::spawn_blocking(move || delete_workspace(&home, key))
+                .await
+                .unwrap_or_else(|error| Err(error.into()))
+        }
         _ => Err(error(405, "METHOD_NOT_ALLOWED", "不支持的请求方法")),
     };
     Some(result)
@@ -732,23 +796,17 @@ async fn save_workspace(state: &AppState, query: &Query, body: &Value) -> ApiRes
         return Err(error(400, "INVALID_PROJECT_PATH", "工程路径不能为空"));
     }
     let now = chrono::Utc::now().timestamp_millis();
-    let workspace = sanitize_workspace(&project, body, now);
-    let home = state.clone();
-    let workspace_for_store = workspace.clone();
+    let mut workspace = sanitize_workspace(&project, body, now);
+    workspace["updatedAt"] = json!(now);
+    let home = state.config.home.clone();
+    let key = workspace_key(&project);
     let result = tokio::task::spawn_blocking(move || -> ApiResult<Value> {
-        let store =
-            workspaces_store(&home, true).map_err(|failure| map_write_error(&home, failure))?;
+        let store = writable_store(&home)?;
         store
-            .update(|current| {
-                let mut object = current["workspaces"]
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default();
-                object.insert(
-                    workspace_for_store["key"].as_str().unwrap_or("").into(),
-                    workspace_for_store.clone(),
-                );
-                let mut entries: Vec<(String, Value)> = object.into_iter().collect();
+            .update(|mut current| {
+                let object = current["workspaces"].as_object_mut().unwrap();
+                object.insert(key, workspace.clone());
+                let mut entries: Vec<_> = std::mem::take(object).into_iter().collect();
                 entries.sort_by(|left, right| {
                     let left_at = left.1["updatedAt"].as_f64().unwrap_or(0.0);
                     let right_at = right.1["updatedAt"].as_f64().unwrap_or(0.0);
@@ -756,40 +814,72 @@ async fn save_workspace(state: &AppState, query: &Query, body: &Value) -> ApiRes
                         .partial_cmp(&left_at)
                         .unwrap_or(std::cmp::Ordering::Equal)
                 });
-                entries.truncate(MAX_WORKSPACES);
-                let mut workspaces = Map::new();
-                for (key, value) in entries {
-                    workspaces.insert(key, value);
-                }
-                Ok(json!({"workspaces": workspaces}))
+                object.extend(entries.into_iter().take(MAX_WORKSPACES));
+                Ok(current)
             })
-            .map(|_| workspace)
-            .map_err(|failure| map_write_error(&home, failure))
+            .map_err(|failure| map_write_error(store.file(), failure))?;
+        Ok(workspace)
     })
     .await??;
     Ok(ok(json!({"workspace": result})))
 }
 
-fn delete_workspace(state: &AppState, query: &Query) -> ApiResult<Output> {
-    let project = query.get("path").cloned().unwrap_or_default();
-    let key = workspace_key(&project);
+fn delete_workspace(home: &Path, key: String) -> ApiResult<Output> {
     if key.is_empty() {
         return Err(error(400, "INVALID_PROJECT_PATH", "工程路径不能为空"));
     }
-    let store = workspaces_store(state, true).map_err(|failure| map_write_error(state, failure))?;
-    let deleted = store
-        .update(|current| {
-            let mut object = current["workspaces"]
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-            if !object.contains_key(&key) {
+    let store = writable_store(home)?;
+    store
+        .update(|mut current| {
+            let object = current["workspaces"].as_object_mut().unwrap();
+            if object.remove(&key).is_none() {
                 return Err(store_error(404, "WORKSPACE_NOT_FOUND", "工程工作区不存在"));
             }
-            object.remove(&key);
-            Ok(json!({"workspaces": object}))
+            Ok(current)
         })
-        .map_err(|failure| map_write_error(state, failure))?;
-    let _ = deleted;
+        .map_err(|failure| map_write_error(store.file(), failure))?;
     Ok(ok(json!({"deleted": key})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn preview_unc_workspace_does_not_replace_local_workspace() {
+        let home = tempfile::tempdir().unwrap();
+        let file = |name: &str, path: &str, title: &str| {
+            let data = json!({"version":2,"workspaces":{
+                "\\server\\share": {"path":path,"panes":[{"cwd":path,"title":title}]}
+            }});
+            fs::write(home.path().join(name), data.to_string()).unwrap();
+        };
+        file(WORKSPACES, "/server/share", "local");
+        file(PREVIEW_WORKSPACES, "//Server/Share", "network");
+
+        let rows = read_workspaces(home.path()).unwrap();
+        let unc = workspace_key(r"\\SERVER\Share\sub\..\..");
+        assert_eq!(unc, r"\\server\share");
+        assert_eq!(rows[&unc]["panes"][0]["title"], "network");
+        assert_eq!(rows[r"\server\share"]["panes"][0]["title"], "local");
+    }
+
+    #[test]
+    fn legacy_forwarding_keeps_focused_shell_but_rejects_out_of_range_ports() {
+        let saved = json!({"focusedPaneId":"remote","panes":[
+            {"id":"bad","cwd":"/project","remote":{"kind":"ssh","host":"host","port":65536}},
+            {"id":"remote","cwd":"/project","remote":{
+                "kind":"ssh","host":"host","port":"0x16","forwards":null,
+                "forwarding":[{"port":["0b10000000000"],"host":"localhost","targetPort":"0o120"}]
+            }}
+        ]});
+        let restored = sanitize_workspace("/project", &saved, 0);
+        assert_eq!(restored["focusedPaneId"], "remote");
+        assert_eq!(restored["panes"].as_array().unwrap().len(), 1);
+        let remote = &restored["panes"][0]["remote"];
+        assert_eq!(remote["port"], 22);
+        assert_eq!(remote["forwards"][0]["port"], 1024);
+        assert_eq!(remote["forwards"][0]["targetPort"], 80);
+    }
 }

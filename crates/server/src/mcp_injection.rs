@@ -358,18 +358,23 @@ fn parse_object(text: Option<&str>, file: &Path) -> ApiResult<Map<String, Value>
     }
 }
 
-fn write_atomic(path: &Path, text: &str, mode: u32) -> Result<(), std::io::Error> {
+pub(crate) fn write_atomic(path: &Path, text: &str, mode: u32) -> Result<(), std::io::Error> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
     let temp = parent.join(format!(".agentsplit-{}.tmp", uuid::Uuid::new_v4().simple()));
-    fs::write(&temp, text.as_bytes())?;
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(mode));
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(mode);
     }
+    #[cfg(not(unix))]
     let _ = mode;
-    match fs::rename(&temp, path) {
+    let mut file = options.open(&temp)?;
+    let result = std::io::Write::write_all(&mut file, text.as_bytes());
+    drop(file);
+    match result.and_then(|_| fs::rename(&temp, path)) {
         Ok(()) => Ok(()),
         Err(error) => {
             let _ = fs::remove_file(&temp);
@@ -813,7 +818,18 @@ fn mcp_launch_spec(state: &AppState) -> Value {
     };
     let command = current
         .parent()
-        .map(|parent| parent.join(sibling))
+        .map(|parent| {
+            let bundled = parent.join("bin").join(sibling);
+            if current
+                .file_stem()
+                .is_some_and(|name| name == "agentsplit-desktop")
+                && bundled.is_file()
+            {
+                bundled
+            } else {
+                parent.join(sibling)
+            }
+        })
         .unwrap_or_else(|| PathBuf::from(sibling));
     let mut env = Map::new();
     env.insert(
@@ -834,6 +850,171 @@ fn mcp_launch_spec(state: &AppState) -> Value {
         "args": [],
         "env": Value::Object(env),
     })
+}
+
+fn write_config(path: &Path, text: &str) -> ApiResult<()> {
+    if fs::read_to_string(path).as_deref().ok() != Some(text) {
+        write_atomic(path, text, 0o600)?;
+    }
+    Ok(())
+}
+
+fn opencode_config(existing: &str, spec: &Value) -> ApiResult<String> {
+    let mut base: Value = if existing.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(existing)
+            .map_err(|_| ApiError::invalid("OPENCODE_CONFIG_CONTENT 不是合法 JSON"))?
+    };
+    if !base.is_object() {
+        return Err(ApiError::invalid("OPENCODE_CONFIG_CONTENT 必须是对象"));
+    }
+    if base["mcp"].get("agentsplit").is_none() && base["mcp"]["servers"].get("agentsplit").is_none()
+    {
+        if !base["mcp"].is_object() {
+            base["mcp"] = json!({});
+        }
+        if !base["mcp"]["servers"].is_object() {
+            base["mcp"]["servers"] = json!({});
+        }
+        let command: Vec<_> = std::iter::once(&spec["command"])
+            .chain(spec["args"].as_array().into_iter().flatten())
+            .collect();
+        base["mcp"]["servers"]["agentsplit"] =
+            json!({"type":"local","command":command,"environment":spec["env"]});
+    }
+    Ok(base.to_string())
+}
+
+pub(crate) fn launch_args(
+    state: &AppState,
+    options: &mut agentsplit_terminal::SpawnOptions,
+) -> ApiResult<Vec<String>> {
+    if !matches!(
+        options.adapter_id.as_str(),
+        "claude" | "codex" | "opencode" | "omp"
+    ) {
+        return Ok(Vec::new());
+    }
+    let spec = mcp_launch_spec(state);
+    let binary = spec["command"].as_str().unwrap_or_default();
+    if !Path::new(binary).is_file() {
+        return Err(ApiError::internal("未找到原生 MCP 可执行文件，未注入工具"));
+    }
+    let root = state.config.home.join("agent-mcp");
+    match options.adapter_id.as_str() {
+        "claude" => {
+            let file = root.join("claude.json");
+            write_config(
+                &file,
+                &json!({"mcpServers":{"agentsplit":spec}}).to_string(),
+            )?;
+            Ok(vec![
+                "--mcp-config".into(),
+                crate::state::display_path(&file),
+            ])
+        }
+        "codex" => {
+            let home = std::env::var_os("CODEX_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))
+                .filter(|dir| dir.is_dir())
+                .ok_or_else(|| ApiError::internal("未找到 CODEX_HOME，未注入工具"))?;
+            let profile = toml::to_string(&json!({"mcp_servers":{"agentsplit":spec}}))
+                .map_err(|err| ApiError::internal(err.to_string()))?;
+            write_config(&home.join("agentsplit-mcp.config.toml"), &profile)?;
+            Ok(vec!["-p".into(), "agentsplit-mcp".into()])
+        }
+        "opencode" => {
+            let content = opencode_config(
+                &std::env::var("OPENCODE_CONFIG_CONTENT").unwrap_or_default(),
+                &spec,
+            )?;
+            options
+                .env
+                .insert("OPENCODE_CONFIG_CONTENT".into(), content);
+            Ok(vec!["--standalone".into()])
+        }
+        "omp" => {
+            let file = root.join("tools-hint-native.md");
+            let hint = format!(
+                "AgentSplit workspace tools: run \"{binary}\" list to inspect available tools and \"{binary}\" call <tool> - to pass JSON on stdin. Use knowledge_search and knowledge_read for read-only reference data. Confirm the target before writing to a pane or changing files.\n"
+            );
+            write_config(&file, &hint)?;
+            options.env.insert(
+                "AGENTSPLIT_HOME".into(),
+                crate::state::display_path(&state.config.home),
+            );
+            Ok(vec![
+                "--append-system-prompt".into(),
+                crate::state::display_path(&file),
+            ])
+        }
+        _ => unreachable!(),
+    }
+}
+
+// Bind each temporary merge to one living process generation, not just a pane id.
+pub(crate) struct Injection {
+    record: String,
+    home: String,
+}
+impl Injection {
+    pub(crate) fn start(
+        state: &AppState,
+        options: &mut agentsplit_terminal::SpawnOptions,
+    ) -> Option<Self> {
+        if !matches!(options.adapter_id.as_str(), "pi" | "embit") {
+            return None;
+        }
+        let spec = mcp_launch_spec(state);
+        if !Path::new(spec["command"].as_str().unwrap_or_default()).is_file() {
+            options.mcp_warning = Some("未找到原生 MCP 可执行文件，未注入工具".into());
+            return None;
+        }
+        let home = crate::state::display_path(&state.config.home);
+        let executable = adapter_executable(state, &options.adapter_id);
+        let result = apply_mcp_injection(ApplyInjection {
+            agent_id: &options.adapter_id,
+            adapter_executable: executable.as_deref(),
+            cwd: &crate::state::display_path(&options.cwd),
+            project_path: options.project_path.as_deref().unwrap_or_default(),
+            config_dir: &home,
+            env: &env_snapshot(),
+            server: spec,
+            now: now_ms(),
+        });
+        match result {
+            Ok(info) if info["active"] == true => Some(Self {
+                record: info["recordFile"].as_str()?.to_owned(),
+                home,
+            }),
+            Ok(info) => {
+                options.mcp_warning = Some(format!("MCP 注入未生效：{}", info["reason"]));
+                None
+            }
+            Err(err) => {
+                options.mcp_warning = Some(err.to_string());
+                None
+            }
+        }
+    }
+}
+impl Drop for Injection {
+    fn drop(&mut self) {
+        match restore_mcp_injection(Some(&self.record), &self.home, false) {
+            Ok(value)
+                if value["conflicts"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty()) =>
+            {
+                eprintln!("[agentsplit-native] MCP 配置已改变，保留外部更改")
+            }
+            Err(err) => eprintln!("[agentsplit-native] MCP 配置还原失败：{err}"),
+            _ => {}
+        }
+    }
 }
 
 fn adapter_executable(state: &AppState, agent_id: &str) -> Option<PathBuf> {
@@ -914,6 +1095,23 @@ pub(crate) fn handle(state: &AppState, method: &Method, body: &Value) -> ApiResu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opencode_preserves_existing_server_and_rejects_corrupt_input() {
+        let spec = json!({"command":"native","args":["--stdio"],"env":{"AGENTSPLIT_HOME":"home"}});
+        let existing = json!({"mcp":{"servers":{"agentsplit":{"command":["user"]}}},"other":1});
+        let parsed: Value =
+            serde_json::from_str(&opencode_config(&existing.to_string(), &spec).unwrap()).unwrap();
+        assert_eq!(parsed, existing);
+        let added: Value =
+            serde_json::from_str(&opencode_config(r#"{"other":1}"#, &spec).unwrap()).unwrap();
+        assert_eq!(
+            added["mcp"]["servers"]["agentsplit"]["command"],
+            json!(["native", "--stdio"])
+        );
+        assert_eq!(added["other"], 1);
+        assert!(opencode_config("[broken", &spec).is_err());
+    }
 
     fn env_with(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs

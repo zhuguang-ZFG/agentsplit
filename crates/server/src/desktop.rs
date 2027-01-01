@@ -13,6 +13,9 @@ pub(crate) async fn call(state: &AppState, action: &str, payload: Value) -> ApiR
             "This capability requires the native desktop host",
         )
     })?;
+    if action == "openMagpiePanel" && !state.magpie.is_panel_url(payload["url"].as_str()).await {
+        return Err(ApiError::invalid("只能打开当前托管的 Magpie 管理页面"));
+    }
     let action = action.to_string();
     tokio::task::spawn_blocking(move || desktop.call(&action, payload)).await?
 }

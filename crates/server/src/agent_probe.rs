@@ -20,7 +20,7 @@ use std::{
 };
 
 const EXTENSION_AGENTS: &[&str] = &["pi", "omp"];
-const RESUMABLE_AGENTS: &[&str] = &["pi", "omp", "embit", "claude", "codex", "opencode"];
+pub(crate) const RESUMABLE_AGENTS: &[&str] = &["pi", "omp", "embit", "claude", "codex", "opencode"];
 const SESSION_HISTORY_AGENTS: &[&str] = &["claude", "codex", "pi", "omp"];
 const USAGE_AGENTS: &[&str] = &["claude", "codex", "pi", "omp", "opencode"];
 const TAIL_BYTES: u64 = 256 * 1024;
@@ -777,7 +777,7 @@ fn adapter_status_source(adapter: &Value) -> String {
     }
 }
 
-fn resume_spec(adapter: &Value) -> Value {
+pub(crate) fn resume_spec(adapter: &Value) -> Value {
     if let Some(value) = adapter.get("resume").filter(|value| value.is_object()) {
         return value.clone();
     }
@@ -1231,7 +1231,10 @@ pub(crate) fn handle(
         let (project_path, pane_id) = probe_query_params(query)?;
         let adapters = state.adapters_value();
         let panes = state.panes.list();
-        let env: HashMap<String, String> = std::env::vars().collect();
+        let mut env: HashMap<String, String> = std::env::vars().collect();
+        if !state.process_scan_enabled() {
+            env.insert("AGENTSPLIT_PROCESS_SCAN".into(), "0".into());
+        }
         Ok(ok(probe_agents(
             &adapters,
             &panes,

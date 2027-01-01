@@ -72,10 +72,13 @@ fn file(root: &Path, raw: &str) -> ApiResult<String> {
     }
     let target = root.join(path);
     let mut ancestor = target.as_path();
-    while !ancestor.exists() {
+    while !target_exists(ancestor)? {
         ancestor = ancestor.parent().ok_or_else(ApiError::not_found)?;
     }
-    if !ancestor.canonicalize()?.starts_with(root) {
+    let real = ancestor
+        .canonicalize()
+        .map_err(|_| ApiError::new(400, "INVALID_FILE", "无法验证文件路径"))?;
+    if !real.starts_with(root) {
         return Err(ApiError::new(400, "INVALID_FILE", "文件路径超出仓库范围"));
     }
     Ok(raw.into())
@@ -700,8 +703,44 @@ pub(crate) async fn create_worktree_at(
         "worktrees": after["worktrees"],
     }))
 }
+async fn push_remote(root: &Path, branch: &str) -> ApiResult<String> {
+    for key in [
+        format!("branch.{branch}.pushRemote"),
+        "remote.pushDefault".to_owned(),
+        format!("branch.{branch}.remote"),
+    ] {
+        let result = run(root, &strings(&["config", "--get", &key]), None).await?;
+        if result.code == 0 && !result.stdout.trim().is_empty() {
+            return Ok(result.stdout.trim().to_owned());
+        }
+    }
+    let output = git(root, &["remote"]).await?;
+    let names: Vec<_> = output
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if names.contains(&"origin") {
+        return Ok("origin".into());
+    }
+    match names.as_slice() {
+        [] => Err(ApiError::new(409, "NO_REMOTE", "未配置 Git 远程仓库")),
+        [only] => Ok((*only).to_owned()),
+        _ => Err(ApiError::new(
+            409,
+            "AMBIGUOUS_PUSH_REMOTE",
+            format!(
+                "当前分支未配置上游，且仓库存在多个远程（{}）；请先设置上游或 pushRemote",
+                names.join("、")
+            ),
+        )),
+    }
+}
+
 async fn worktrees(project: &Path, root: &Path) -> ApiResult<Value> {
     let raw = git(root, &["worktree", "list", "--porcelain", "-z"]).await?;
+    let canonical_project = project.canonicalize().ok();
+    let project_path = display_path(project);
     let mut trees = Vec::new();
     let mut tree = json!({});
     for field in raw.split('\0') {
@@ -710,7 +749,14 @@ async fn worktrees(project: &Path, root: &Path) -> ApiResult<Value> {
             if tree["path"].is_string() {
                 trees.push(tree);
             }
-            tree = json!({"path":value,"head":null,"branch":null,"detached":false,"bare":false,"locked":false,"prunable":false,"exists":Path::new(value).exists(),"isMain":trees.is_empty(),"isCurrent":project.starts_with(value)});
+            let worktree_path = PathBuf::from(value);
+            let is_current = path_inside(value, &project_path)
+                || canonical_project.as_ref().is_some_and(|project| {
+                    worktree_path
+                        .canonicalize()
+                        .is_ok_and(|tree| project.starts_with(tree))
+                });
+            tree = json!({"path":value,"head":null,"branch":null,"detached":false,"bare":false,"locked":false,"prunable":false,"exists":Path::new(value).exists(),"isMain":trees.is_empty(),"isCurrent":is_current});
         } else {
             match key {
                 "HEAD" => {
@@ -731,6 +777,27 @@ async fn worktrees(project: &Path, root: &Path) -> ApiResult<Value> {
     Ok(
         json!({"projectPath":display_path(project),"gitRoot":display_path(root),"isGit":true,"worktrees":trees}),
     )
+}
+
+// Legacy Git and worktree handlers resolve a supplied path relative to the
+// process, and use the configured project only when no path was supplied.
+pub(crate) async fn project_directory(raw: &str, cwd: &Path, missing: &str) -> ApiResult<PathBuf> {
+    let target = if raw.is_empty() {
+        cwd.to_path_buf()
+    } else {
+        crate::session_usage::resolve_path(Path::new(raw))
+    };
+    match tokio::fs::metadata(&target).await {
+        Ok(meta) if meta.is_dir() => Ok(target),
+        Ok(_) => Err(ApiError::bad_request(format!(
+            "不是目录：{}",
+            display_path(&target)
+        ))),
+        Err(_) => Err(ApiError::bad_request(format!(
+            "{missing}：{}",
+            display_path(&target)
+        ))),
+    }
 }
 
 pub(crate) async fn handle(
@@ -787,7 +854,7 @@ pub(crate) async fn handle(
     } else {
         text(body, "path")?.unwrap_or(q("path"))
     };
-    let project = agentsplit_projects::resolve_directory(raw_path, &state.config.cwd)?;
+    let project = project_directory(raw_path, &state.config.cwd, "工作目录不存在").await?;
     let root = match root(&project).await {
         Ok(root) => root,
         Err(error)
@@ -934,26 +1001,7 @@ pub(crate) async fn handle(
             {
                 args = strings(&["push"]);
             } else {
-                let configured = run(
-                    &root,
-                    &strings(&["config", "--get", &format!("branch.{branch}.pushRemote")]),
-                    None,
-                )
-                .await?;
-                let remote = if configured.code == 0 {
-                    configured.stdout.trim().to_string()
-                } else {
-                    let remotes = git(&root, &["remote"]).await?;
-                    if remotes.lines().any(|r| r == "origin") {
-                        "origin".into()
-                    } else {
-                        remotes
-                            .lines()
-                            .next()
-                            .ok_or_else(|| ApiError::new(409, "NO_REMOTE", "未配置 Git 远程仓库"))?
-                            .to_string()
-                    }
-                };
+                let remote = push_remote(&root, &branch).await?;
                 args = strings(&[
                     "push",
                     "--set-upstream",
@@ -1146,20 +1194,21 @@ pub(crate) async fn handle(
         }
         "worktrees" if method == Method::DELETE => {
             let raw = text(body, "worktreePath")?.unwrap_or(q("worktreePath"));
-            let target = PathBuf::from(raw)
-                .canonicalize()
-                .map_err(|_| ApiError::invalid("Invalid worktree path"))?;
+            let expanded = expand_target_path(raw);
+            if expanded.is_empty() {
+                return Err(ApiError::invalid("缺少工作区路径"));
+            }
+            let target = normalize_absolute(&root.join(expanded));
+            let target_key = path_key(&display_path(&target));
             let trees = worktrees(&project, &root).await?;
             let tree = trees["worktrees"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .find(|t| {
-                    Path::new(t["path"].as_str().unwrap_or(""))
-                        .canonicalize()
-                        .ok()
-                        .as_ref()
-                        == Some(&target)
+                    t["path"]
+                        .as_str()
+                        .is_some_and(|path| path_key(path) == target_key)
                 })
                 .ok_or_else(ApiError::not_found)?;
             if tree["isMain"] == true || tree["isCurrent"] == true {
@@ -1173,7 +1222,7 @@ pub(crate) async fn handle(
             if body["force"] == true {
                 args.push("--force".into());
             }
-            args.push(display_path(&target));
+            args.push(tree["path"].as_str().unwrap().to_owned());
         }
         "worktrees" => {
             let target_path = b("targetPath")?;

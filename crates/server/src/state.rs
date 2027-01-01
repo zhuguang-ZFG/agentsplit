@@ -3,11 +3,10 @@ use agentsplit_persistence::{JsonStore, StoreSpec};
 use agentsplit_terminal::PaneManager;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
-    time::Instant,
 };
 
 #[derive(Clone)]
@@ -15,15 +14,22 @@ pub struct AppState {
     pub(crate) desktop: Option<Arc<dyn crate::desktop::DesktopApi>>,
     pub config: Arc<ServerConfig>,
     pub panes: PaneManager,
+    pub(crate) shell_profiles: Arc<Vec<crate::shell::Profile>>,
     pub(crate) session_usage: Arc<crate::SessionUsageEnv>,
     pub server_id: Arc<String>,
     pub catalog: Arc<RwLock<Value>>,
-    pub(crate) write_limits: Arc<Mutex<HashMap<String, (Instant, u32)>>>,
+    pub(crate) write_limits: Arc<Mutex<crate::security::McpWriteLimits>>,
     pub(crate) repository_locks: Arc<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>,
     pub(crate) resources: Arc<Mutex<crate::processes::ResourceStore>>,
     pub(crate) manifest_versions: Arc<Mutex<HashMap<String, Value>>>,
     pub(crate) magpie: Arc<crate::magpie_manager::MagpieManager>,
     pub(crate) automation: crate::automation::AutomationService,
+    pub(crate) autonomy: Arc<crate::autonomy::Orchestrator>,
+    pub(crate) pane_store: Arc<Mutex<crate::pane_store::PaneStore>>,
+    pub(crate) settings_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) logs: Arc<Mutex<std::collections::VecDeque<Value>>>,
+    pub(crate) client_errors: Arc<Mutex<VecDeque<Value>>>,
+    pub(crate) scan_health: Arc<Mutex<Value>>,
     pub(crate) shutdown_signal: Arc<tokio::sync::Notify>,
 }
 impl AppState {
@@ -53,22 +59,77 @@ impl AppState {
         Ok(Self {
             desktop: None,
             panes: PaneManager::new(config.max_panes),
+            shell_profiles: Arc::new(crate::shell::profiles()),
             session_usage: Arc::new(session_usage),
+            autonomy: Arc::new(
+                crate::autonomy::Orchestrator::new(&config.home).map_err(|e| e.to_string())?,
+            ),
             config: Arc::new(config),
             server_id: Arc::new(uuid::Uuid::new_v4().to_string()),
             catalog: Arc::new(RwLock::new(catalog)),
-            write_limits: Arc::new(Mutex::new(HashMap::new())),
+            write_limits: Arc::new(Mutex::new(crate::security::McpWriteLimits::new(&env))),
             repository_locks: Arc::new(Mutex::new(HashMap::new())),
             resources: Arc::new(Mutex::new(crate::processes::ResourceStore::default())),
             manifest_versions: Arc::new(Mutex::new(manifest_versions)),
             magpie,
             automation,
+
+            pane_store: Arc::default(),
+            settings_lock: Arc::default(),
+            logs: Arc::default(),
+            client_errors: Arc::default(),
+            scan_health: Arc::default(),
             shutdown_signal: Arc::new(tokio::sync::Notify::new()),
         })
     }
-    /// Start the scheduler and background watchers once for this server process.
-    pub fn spawn_background_services(&self) -> Option<tokio::task::JoinHandle<()>> {
-        self.automation.spawn_background(self.clone())
+    pub(crate) fn log(&self, level: &'static str, message: &str) {
+        let message = crate::audit::sanitize_audit_text(message, 2000);
+        let mut logs = self.logs.lock().unwrap();
+        if logs.len() == 500 {
+            logs.pop_front();
+        }
+        logs.push_back(
+            json!({"at":chrono::Utc::now().to_rfc3339(),"level":level,"message":message}),
+        );
+    }
+    pub(crate) fn record_client_error(&self, value: &Value) {
+        if !value.is_object() {
+            return;
+        }
+        let kind = value
+            .get("kind")
+            .and_then(Value::as_str)
+            .filter(|kind| !kind.is_empty())
+            .unwrap_or("error");
+        let message = value
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("未知错误");
+        let source = value.get("source").and_then(Value::as_str).unwrap_or("");
+        let at = value
+            .get("at")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| chrono::Utc::now().timestamp_millis().max(0) as u64);
+        let message = crate::audit::sanitize_audit_text(message, 500);
+        let message = if message.is_empty() {
+            "未知错误"
+        } else {
+            &message
+        };
+        let entry = json!({
+            "at": at,
+            "kind": crate::audit::sanitize_audit_text(kind, 40),
+            "message": message,
+            "source": crate::audit::sanitize_audit_text(source, 200),
+        });
+        let mut errors = self.client_errors.lock().unwrap();
+        if errors.len() == 20 {
+            errors.pop_front();
+        }
+        errors.push_back(entry);
+    }
+    pub(crate) fn client_errors(&self) -> Vec<Value> {
+        self.client_errors.lock().unwrap().iter().cloned().collect()
     }
     pub(crate) fn catalog(&self) -> std::sync::RwLockReadGuard<'_, Value> {
         self.catalog
@@ -102,6 +163,9 @@ impl AppState {
         }
         adapters
     }
+    pub(crate) fn process_scan_enabled(&self) -> bool {
+        self.config.process_scan
+    }
     pub fn snapshot(&self) -> Value {
         let adapters = self.adapters_value();
         let catalog = self.catalog();
@@ -109,8 +173,8 @@ impl AppState {
             "protocolVersion":agentsplit_protocol::PROTOCOL_VERSION,"wsProtocolVersion":agentsplit_protocol::WS_PROTOCOL_VERSION,
             "platform":if cfg!(windows) {"win32"} else if cfg!(target_os="macos") {"darwin"} else {"linux"},
             "defaultCwd":display_path(&self.config.cwd),"home":dirs::home_dir().map(|path|display_path(&path)),
-            "configDir":display_path(&self.config.home),"shell":{"label":"Shell","kind":if cfg!(windows){"powershell"}else{"posix"},"executable":if cfg!(windows){"powershell.exe"}else{"sh"}},
-            "shellProfiles":[],"maxPanes":self.config.max_panes,"processScan":false,"idleSettleMs":600,
+            "configDir":display_path(&self.config.home),"shell":{"label":self.shell_profiles[0].label,"kind":self.shell_profiles[0].kind,"executable":self.shell_profiles[0].program},
+            "shellProfiles":self.shell_profiles.iter().map(crate::shell::Profile::public).collect::<Vec<_>>(),"maxPanes":self.config.max_panes,"processScan":self.process_scan_enabled(),"idleSettleMs":600,
             "adapters":adapters,"shellAdapter":catalog["shellAdapter"],
             "panes":self.panes.list(),"issues":[],"stateVersion":self.panes.version(),"attentionVersion":self.panes.version(),
             "runtime":"rust"})

@@ -65,11 +65,11 @@ async fn connection(state: AppState, mut socket: WebSocket) {
                     },
                     ClientMessage::Ping{t}=>{let delivered=send(&mut socket,json!({"type":"pong","t":t})).await;if !delivered{break;}},
                     ClientMessage::Input{pane_id,data,process_generation} if attached=>{
-                        let manager=state.panes.clone();let id=pane_id.clone();
-                        if !matches!(tokio::task::spawn_blocking(move||manager.write(&id,&data,process_generation)).await, Ok(Ok(())))
+                        let manager=state.panes.clone();let id=pane_id.clone();let client=client_id.clone();
+                        if !matches!(tokio::task::spawn_blocking(move||manager.write_with_client(&id,&data,process_generation,Some(&client))).await, Ok(Ok(())))
                             && !send(&mut socket,json!({"type":"input-rejected","paneId":pane_id,"locked":state.panes.get(&pane_id).is_ok_and(|pane|pane["inputLocked"]==true)})).await{break;}
                     },
-                    ClientMessage::Resize{pane_id,cols,rows} if attached=>{let _=state.panes.resize(&pane_id,cols,rows);},
+                    ClientMessage::Resize{pane_id,cols,rows} if attached=>{let _=state.panes.resize_with_client(&pane_id,cols,rows,Some(&client_id));},
                     ClientMessage::Hello{ws_protocol_version,..} if ws_protocol_version!=agentsplit_protocol::WS_PROTOCOL_VERSION=>{let _=send(&mut socket,json!({"type":"error","code":"PROTOCOL_VERSION","error":"Unsupported WebSocket protocol version"})).await;},
                     _=>{},
                 }
@@ -92,4 +92,5 @@ async fn connection(state: AppState, mut socket: WebSocket) {
             }
         }
     }
+    state.panes.release_client_ownership(&client_id);
 }

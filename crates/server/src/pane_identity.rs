@@ -31,6 +31,7 @@ struct EmbitTrack {
 pub(crate) struct MonitorState {
     pending: HashMap<String, PendingIdle>,
     embit: HashMap<String, EmbitTrack>,
+    sessions: HashMap<String, SessionPoll>,
 }
 
 struct Identity {
@@ -334,15 +335,24 @@ pub(crate) async fn refresh_all_panes(state: &AppState, monitor: &mut MonitorSta
         .collect();
     if running.is_empty() {
         pending.clear();
+        monitor.embit.clear();
+        monitor.sessions.clear();
         return;
     }
-    let snapshot = processes::snapshot(&state.config.cwd)
-        .await
-        .unwrap_or_default();
+    let snapshot = if state.process_scan_enabled() {
+        let started = processes::now_ms();
+        let result = processes::snapshot(&state.config.cwd).await;
+        let finished = processes::now_ms();
+        let stats = json!({"enabled":true,"ok":result.is_ok(),"lastScanAt":finished,"durationMs":finished.saturating_sub(started),"snapshotProcesses":result.as_ref().map_or(0,|items|items.len())});
+        *state.scan_health.lock().unwrap() = stats;
+        result.unwrap_or_default()
+    } else {
+        ProcessMap::default()
+    };
     let index = build_catalog_index(&state.catalog());
     let manifests = manifest_map(state);
     let now = processes::now_ms();
-    let mut updates: Vec<(String, Value)> = Vec::new();
+    let mut updates = Vec::new();
     for pane in &running {
         let Some(id) = pane.get("id").and_then(Value::as_str) else {
             continue;
@@ -362,13 +372,156 @@ pub(crate) async fn refresh_all_panes(state: &AppState, monitor: &mut MonitorSta
             pane, &snapshot, &index, &manifests, &screen, pending, false, now,
         );
         if !patch.is_empty() {
-            updates.push((id.to_string(), Value::Object(patch)));
+            updates.push((
+                id.to_string(),
+                pane["processGeneration"].as_u64().unwrap_or(0),
+                pane["createdAt"].as_u64().unwrap_or(0),
+                Value::Object(patch),
+            ));
         }
     }
-    for (id, patch) in updates {
-        let _ = state.panes.update_runtime(&id, &patch);
+    for (id, generation, created, patch) in updates {
+        let _ = state
+            .panes
+            .update_runtime_if_process(&id, generation, created, &patch);
     }
     track_embit_sessions(state, &mut monitor.embit);
+    track_new_sessions(state, &running, &mut monitor.sessions, now).await;
+}
+
+#[derive(Default)]
+struct SessionPoll {
+    generation: u64,
+    attempts: u32,
+    checked: u64,
+}
+
+// One filesystem scan per agent/directory per polling round. Candidate assignment is
+// chronological and excludes sessions already owned by another pane or a fork parent.
+async fn track_new_sessions(
+    state: &AppState,
+    panes: &[Value],
+    tracks: &mut HashMap<String, SessionPoll>,
+    now: u64,
+) {
+    tracks.retain(|id, _| {
+        panes
+            .iter()
+            .any(|p| p["id"] == id.as_str() && needs_tracking(p))
+    });
+    let mut scan = HashSet::new();
+    for pane in panes.iter().filter(|p| needs_tracking(p)) {
+        let id = pane["id"].as_str().unwrap_or_default();
+        let generation = pane["processGeneration"].as_u64().unwrap_or_default();
+        let poll = tracks.entry(id.to_owned()).or_default();
+        if poll.generation != generation {
+            *poll = SessionPoll {
+                generation,
+                ..Default::default()
+            };
+        }
+        if poll.attempts >= 80
+            || now.saturating_sub(poll.checked) < session_track_delay(poll.attempts)
+        {
+            continue;
+        }
+        poll.attempts += 1;
+        poll.checked = now;
+        if let (Some(cwd), Some(adapter)) =
+            (pane["cwd"].as_str(), pane["requestedAdapterId"].as_str())
+        {
+            scan.insert((cwd.to_owned(), adapter.to_owned()));
+        }
+    }
+    let mut claimed: HashSet<String> = panes
+        .iter()
+        .flat_map(|p| [&p["agentSession"], &p["resumeSession"]])
+        .filter_map(|s| s["id"].as_str().map(str::to_owned))
+        .collect();
+    for (cwd, adapter) in scan {
+        let root = PathBuf::from(&cwd);
+        let env = state.session_usage.clone();
+        let codex = adapter == "codex";
+        let Ok(mut sessions) = tokio::task::spawn_blocking(move || {
+            if codex {
+                crate::session_usage::read_codex_history(&root, &env, 48)
+            } else {
+                crate::session_usage::read_claude_sessions(&root, &env, 48)
+            }
+        })
+        .await
+        else {
+            continue;
+        };
+        sessions.sort_by(|a, b| a.created_ms.total_cmp(&b.created_ms));
+        let mut pending: Vec<_> = panes
+            .iter()
+            .filter(|p| {
+                p["requestedAdapterId"] == adapter
+                    && needs_tracking(p)
+                    && p["cwd"]
+                        .as_str()
+                        .is_some_and(|v| crate::task_execution::same_path(v, &cwd))
+            })
+            .collect();
+        pending.sort_by_key(|p| {
+            (
+                p["createdAt"].as_u64(),
+                p["id"]
+                    .as_str()
+                    .and_then(|v| v.strip_prefix('p')?.parse::<u64>().ok()),
+            )
+        });
+        for (i, pane) in pending.iter().enumerate() {
+            let (Some(id), Some(generation), Some(started)) = (
+                pane["id"].as_str(),
+                pane["processGeneration"].as_u64(),
+                pane["createdAt"].as_u64(),
+            ) else {
+                continue;
+            };
+            let end = pending[i + 1..]
+                .iter()
+                .filter_map(|p| p["createdAt"].as_u64())
+                .find(|t| *t > started + 5000)
+                .unwrap_or(u64::MAX);
+            let Some(session) = sessions.iter().find(|s| {
+                s.created_ms >= started as f64
+                    && s.created_ms < end as f64
+                    && !claimed.contains(&s.id)
+            }) else {
+                continue;
+            };
+            if !state.panes.get(id).is_ok_and(|p| {
+                needs_tracking(&p)
+                    && p["processGeneration"] == generation
+                    && p["createdAt"] == started
+            }) {
+                continue;
+            }
+            let source = if codex {
+                "codex:rollout"
+            } else {
+                "claude:fork"
+            };
+            let patch = json!({"agentSession":{"agent":adapter,"id":session.id,"path":crate::state::display_path(&session.path),"source":source,"updatedAt":now},"resumeSession":null});
+            if state
+                .panes
+                .update_runtime_if_process(id, generation, started, &patch)
+                .is_ok()
+            {
+                claimed.insert(session.id.clone());
+            }
+        }
+    }
+}
+fn needs_tracking(pane: &Value) -> bool {
+    pane["running"] == true
+        && ((pane["requestedAdapterId"] == "codex"
+            && pane["agentSession"]["id"].is_null()
+            && pane["resumeSession"]["id"].is_null())
+            || (pane["requestedAdapterId"] == "claude"
+                && pane["agentSession"]["source"] == "claude:fork-pending"))
 }
 
 fn embit_executable(state: &AppState) -> Option<PathBuf> {
@@ -606,7 +759,12 @@ pub(crate) async fn refresh_after_override(
         now,
     );
     if !patch.is_empty() {
-        state.panes.update_runtime(id, &Value::Object(patch))?;
+        state.panes.update_runtime_if_process(
+            id,
+            pane["processGeneration"].as_u64().unwrap_or(0),
+            pane["createdAt"].as_u64().unwrap_or(0),
+            &Value::Object(patch),
+        )?;
     }
     Ok(())
 }

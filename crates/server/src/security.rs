@@ -5,10 +5,67 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use std::{fs::OpenOptions, io::Write, time::Instant};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::{Duration, Instant},
+};
 use subtle::ConstantTimeEq;
 
 const WS_TOKEN_PROTOCOL_PREFIX: &str = "agentsplit.token.";
+
+pub(crate) struct McpWriteLimits {
+    rate: usize,
+    windows: HashMap<String, VecDeque<Instant>>,
+}
+
+impl McpWriteLimits {
+    pub(crate) fn new(env: &HashMap<String, String>) -> Self {
+        let rate = env
+            .get("AGENTSPLIT_MCP_WRITE_RATE")
+            .filter(|s| !s.is_empty())
+            .and_then(|s| crate::settings::parse_number_text(s))
+            .filter(|rate| *rate >= 0.0)
+            .unwrap_or(120.0) as usize;
+        Self {
+            rate,
+            windows: HashMap::new(),
+        }
+    }
+
+    fn admit(&mut self, project: Option<&str>) -> Result<(), ApiError> {
+        const WINDOW: Duration = Duration::from_secs(60);
+        const MAX_BUCKETS: usize = 500;
+        if self.rate == 0 {
+            return Ok(());
+        }
+        let key = project.unwrap_or("global").to_lowercase();
+        let denied = || ApiError::new(429, "WRITE_RATE_LIMITED", "MCP 写操作过于频繁，请稍后再试");
+        let now = Instant::now();
+        if self.windows.len() >= MAX_BUCKETS && !self.windows.contains_key(&key) {
+            // Never evict a live window to make room for a new client-supplied key.
+            self.windows.retain(|_, times| {
+                times
+                    .back()
+                    .is_some_and(|last| now.duration_since(*last) < WINDOW)
+            });
+            if self.windows.len() >= MAX_BUCKETS {
+                return Err(denied());
+            }
+        }
+        let times = self.windows.entry(key).or_default();
+        while times
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= WINDOW)
+        {
+            times.pop_front();
+        }
+        if times.len() >= self.rate {
+            return Err(denied());
+        }
+        times.push_back(now);
+        Ok(())
+    }
+}
 
 fn ws_protocol_token(request: &Request) -> Option<String> {
     for value in request.headers().get_all("sec-websocket-protocol") {
@@ -27,7 +84,11 @@ fn ws_protocol_token(request: &Request) -> Option<String> {
     None
 }
 
-pub(crate) async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
+pub(crate) async fn guard(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let path = request.uri().path().to_string();
     let method = request.method().clone();
     let is_write = !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS);
@@ -41,12 +102,45 @@ pub(crate) async fn guard(State(state): State<AppState>, request: Request, next:
     } else {
         "ui"
     };
-    let req_id = uuid::Uuid::new_v4().simple().to_string();
+    let req_id = format!("r-{:08x}", uuid::Uuid::new_v4().as_fields().0);
     let started = Instant::now();
-    let validation = check(&state, &request, is_write, actor);
-    let mut response = match validation {
-        Ok(()) => next.run(request).await,
-        Err(error) => error.into_response(),
+    let audit = is_write && path.starts_with("/api/");
+    let mut project = None;
+    if path.starts_with("/api/")
+        && let Some(raw) = request.uri().query()
+    {
+        let mut query = crate::routes::Query::new();
+        for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
+            // URLSearchParams.get uses the first occurrence, even if it is empty.
+            query
+                .entry(key.into_owned())
+                .or_insert_with(|| value.into_owned());
+        }
+        if audit {
+            project = ["path", "projectPath"]
+                .into_iter()
+                .filter_map(|key| query.get(key))
+                .find(|path| !path.is_empty())
+                .cloned();
+        }
+        request.extensions_mut().insert(query);
+    }
+    let access = check(&state, &request, is_write).and_then(|()| {
+        if audit && actor == "mcp" {
+            state
+                .write_limits
+                .lock()
+                .unwrap()
+                .admit(project.as_deref())?;
+        }
+        Ok(())
+    });
+    let (mut response, actor) = match access {
+        Ok(()) => (next.run(request).await, actor),
+        Err(error) if error.body.code.as_deref() == Some("INSUFFICIENT_SCOPE") => {
+            (error.into_response(), "read")
+        }
+        Err(error) => (error.into_response(), actor),
     };
     let status = response.status().as_u16();
     let headers = response.headers_mut();
@@ -61,21 +155,16 @@ pub(crate) async fn guard(State(state): State<AppState>, request: Request, next:
     if path.starts_with("/api/") || path == "/healthz" {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
-    if is_write && path.starts_with("/api/") {
-        let home = state.config.home.clone();
-        let duration = started.elapsed().as_millis();
-        let _ = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            std::fs::create_dir_all(&home)?;
-            let mut options = OpenOptions::new();
-            options.create(true).read(true).append(true);
-            #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
-            let mut file = options.open(home.join("audit.jsonl"))?;
-            file.lock()?;
-            let entry = serde_json::json!({"at":chrono::Utc::now().to_rfc3339(),"reqId":req_id,"actor":actor,
-                "method":method.as_str(),"route":path,"status":status,"durationMs":duration});
-            writeln!(file, "{entry}")?;
-            Ok(())
-        }).await;
+    if audit {
+        crate::audit::append(
+            &state,
+            serde_json::json!({
+                "reqId": req_id, "actor": actor, "method": method.as_str(), "route": path,
+                "project": project, "target": path,
+                "status": status, "durationMs": started.elapsed().as_millis(),
+            }),
+        )
+        .await;
     }
     response
 }
@@ -83,7 +172,7 @@ pub(crate) async fn guard(State(state): State<AppState>, request: Request, next:
 fn equal(left: &str, right: &str) -> bool {
     bool::from(left.as_bytes().ct_eq(right.as_bytes()))
 }
-fn check(state: &AppState, request: &Request, write: bool, actor: &str) -> Result<(), ApiError> {
+fn check(state: &AppState, request: &Request, write: bool) -> Result<(), ApiError> {
     let host = request
         .headers()
         .get(header::HOST)
@@ -99,7 +188,9 @@ fn check(state: &AppState, request: &Request, write: bool, actor: &str) -> Resul
                 .parse::<std::net::IpAddr>()
                 .is_ok_and(|host| host.is_loopback())
     } else {
-        host_name == state.config.host.to_string()
+        host_name.parse::<std::net::IpAddr>().is_ok_and(|host| {
+            host == state.config.host || host == state.config.client_address().ip()
+        })
     };
     if !allowed_host || authority.port_u16().unwrap_or(80) != state.config.port {
         return Err(ApiError::new(
@@ -171,22 +262,6 @@ fn check(state: &AppState, request: &Request, write: bool, actor: &str) -> Resul
                 return Err(ApiError::new(401, "UNAUTHORIZED", "需要有效的访问令牌"));
             }
         }
-    }
-    if actor == "mcp" && write {
-        let mut limits = state.write_limits.lock().unwrap();
-        let (start, count) = limits.entry("mcp".into()).or_insert((Instant::now(), 0));
-        if start.elapsed().as_secs() >= 60 {
-            *start = Instant::now();
-            *count = 0;
-        }
-        if *count >= 120 {
-            return Err(ApiError::new(
-                429,
-                "WRITE_RATE_LIMITED",
-                "MCP 写请求过于频繁",
-            ));
-        }
-        *count += 1;
     }
     Ok(())
 }

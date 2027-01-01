@@ -74,8 +74,12 @@ async fn run(
         options.cols = integer(body, "cols", 100)?;
         options.rows = integer(body, "rows", 30)?;
         options.initial_command = resolved["command"].as_str().map(str::to_string);
-        let manager = state.panes.clone();
-        let pane = tokio::task::spawn_blocking(move || manager.spawn(options)).await??;
+        let backend = state.clone();
+        let pane = tokio::task::spawn_blocking(move || {
+            crate::shell::configure(&backend, &mut options)?;
+            backend.start_pane(options, |options| backend.panes.spawn(options))
+        })
+        .await??;
         return Ok(created(
             json!({"pane":pane,"packageManager":resolved["packageManager"],"runner":resolved["script"]["runner"],"script":resolved["script"]}),
         ));

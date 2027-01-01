@@ -18,6 +18,7 @@ use axum::http::Method;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 const MAX_FETCH_FILES: usize = 20_000;
@@ -316,19 +317,165 @@ fn validate_extracted_tree(root: &Path) -> ApiResult<(usize, u64)> {
     Ok((files, bytes))
 }
 
-fn copy_dir_all(source: &Path, target: &Path) -> std::io::Result<()> {
+fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT covers junctions as well as symlinks.
+        if metadata.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn target_link_error(path: &Path, action: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("拒绝{action}符号链接或重解析点：{}", path.display()),
+    )
+}
+
+fn ensure_safe_directory_chain(target: &Path) -> io::Result<()> {
+    for ancestor in target.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) => {
+                if is_link_or_reparse(&metadata) {
+                    return Err(target_link_error(ancestor, "写入"));
+                }
+                if !metadata.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("目标路径不是目录：{}", ancestor.display()),
+                    ));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+    }
     fs::create_dir_all(target)?;
+    let metadata = fs::symlink_metadata(target)?;
+    if is_link_or_reparse(&metadata) || !metadata.is_dir() {
+        return Err(target_link_error(target, "使用"));
+    }
+    Ok(())
+}
+
+fn ensure_target_directory(destination: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(destination) {
+        Ok(metadata) => {
+            if is_link_or_reparse(&metadata) {
+                return Err(target_link_error(destination, "写入"));
+            }
+            if !metadata.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("目标文件占用了目录路径：{}", destination.display()),
+                ));
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(destination),
+        Err(error) => Err(error),
+    }
+}
+
+fn copy_file_replacing(source: &Path, destination: &Path) -> io::Result<()> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "目标文件缺少父目录"))?;
+    let parent_meta = fs::symlink_metadata(parent)?;
+    if is_link_or_reparse(&parent_meta) || !parent_meta.is_dir() {
+        return Err(target_link_error(parent, "写入"));
+    }
+    match fs::symlink_metadata(destination) {
+        Ok(metadata) => {
+            if is_link_or_reparse(&metadata) {
+                return Err(target_link_error(destination, "覆盖"));
+            }
+            if !metadata.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("目标路径不是普通文件：{}", destination.display()),
+                ));
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    let temporary = parent.join(format!(".agentsplit-fetch-{}.tmp", uuid::Uuid::new_v4()));
+    let copied = (|| -> io::Result<()> {
+        let mut source_file = fs::File::open(source)?;
+        let mut target_file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        io::copy(&mut source_file, &mut target_file)?;
+        let _ = target_file.sync_all();
+        drop(target_file);
+
+        // Re-check the destination chain immediately before replacing the entry.
+        // Removing a hard-linked name and renaming a new inode over it never
+        // truncates the other hard link.
+        let parent_meta = fs::symlink_metadata(parent)?;
+        if is_link_or_reparse(&parent_meta) || !parent_meta.is_dir() {
+            return Err(target_link_error(parent, "写入"));
+        }
+        match fs::symlink_metadata(destination) {
+            Ok(metadata) => {
+                if is_link_or_reparse(&metadata) {
+                    return Err(target_link_error(destination, "覆盖"));
+                }
+                if !metadata.is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("目标路径不是普通文件：{}", destination.display()),
+                    ));
+                }
+                fs::remove_file(destination)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        fs::rename(&temporary, destination)
+    })();
+    if copied.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    copied
+}
+
+fn copy_dir_contents(source: &Path, target: &Path) -> io::Result<()> {
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
         let destination = target.join(entry.file_name());
         if file_type.is_dir() {
-            copy_dir_all(&entry.path(), &destination)?;
+            ensure_target_directory(&destination)?;
+            copy_dir_contents(&entry.path(), &destination)?;
         } else if file_type.is_file() {
-            fs::copy(entry.path(), &destination)?;
+            copy_file_replacing(&entry.path(), &destination)?;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("源目录包含不支持的条目类型：{}", entry.path().display()),
+            ));
         }
     }
     Ok(())
+}
+
+fn copy_dir_all(source: &Path, target: &Path) -> io::Result<()> {
+    ensure_safe_directory_chain(target)?;
+    copy_dir_contents(source, target)
 }
 
 fn update_health_failure(workspace: &Value, failure_kind: &str, message: &str, stderr: &str) {
@@ -585,7 +732,7 @@ async fn handle_fetch(
         .unwrap_or_default();
     let selector = normalize_selector(body.get("workspaceId"), body.get("role"), body.get("name"))?;
     let selection =
-        select_remote_workspace(&workspaces, &selector, env, true, 8000, runner).await?;
+        select_remote_workspace(&workspaces, &selector, env, Some(state), 8000, runner).await?;
     let workspace = selection.get("workspace").cloned().unwrap_or(Value::Null);
     let remote_path = select_fetch_path(body, "remotePath", &workspace, "remoteProjectPath");
     if !js_truthy(Some(&remote_path)) {
@@ -687,6 +834,111 @@ mod tests {
                     .as_deref(),
                 Some("REMOTE_ARCHIVE_UNSAFE")
             );
+        }
+    }
+
+    #[cfg(windows)]
+    fn create_directory_alias(link: &Path, target: &Path) -> bool {
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()
+            .is_ok_and(|status| status.success())
+            && fs::symlink_metadata(link).is_ok()
+    }
+
+    #[cfg(unix)]
+    fn create_directory_alias(link: &Path, target: &Path) -> bool {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+
+    fn create_file_alias(link: &Path, target: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(target, link).is_ok()
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            false
+        }
+    }
+
+    #[test]
+    fn copy_dir_all_rejects_linked_targets_and_replaces_hardlinks_safely() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let source = root.join("source");
+        fs::create_dir_all(source.join("nested")).unwrap();
+        fs::write(source.join("nested/file.txt"), "incoming").unwrap();
+        fs::write(source.join("plain.txt"), "fresh").unwrap();
+
+        let normal = root.join("normal");
+        fs::create_dir_all(normal.join("nested")).unwrap();
+        fs::write(normal.join("plain.txt"), "old").unwrap();
+        fs::write(normal.join("nested/file.txt"), "old nested").unwrap();
+        copy_dir_all(&source, &normal).unwrap();
+        assert_eq!(
+            fs::read_to_string(normal.join("plain.txt")).unwrap(),
+            "fresh"
+        );
+        assert_eq!(
+            fs::read_to_string(normal.join("nested/file.txt")).unwrap(),
+            "incoming"
+        );
+        assert!(fs::read_dir(&normal).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".agentsplit-fetch-")
+        }));
+
+        let outside = root.join("outside.txt");
+        fs::write(&outside, "original").unwrap();
+        let hard = root.join("hard");
+        fs::create_dir_all(&hard).unwrap();
+        fs::hard_link(&outside, hard.join("plain.txt")).unwrap();
+        copy_dir_all(&source, &hard).unwrap();
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "original");
+        assert_eq!(fs::read_to_string(hard.join("plain.txt")).unwrap(), "fresh");
+
+        let outside_dir = root.join("outside-dir");
+        fs::create_dir_all(&outside_dir).unwrap();
+        fs::write(outside_dir.join("nested-placeholder"), "keep").unwrap();
+        fs::create_dir_all(outside_dir.join("nested")).unwrap();
+        fs::write(outside_dir.join("nested/file.txt"), "original").unwrap();
+        let linked = root.join("linked");
+        fs::create_dir_all(&linked).unwrap();
+        assert!(create_directory_alias(
+            &linked.join("nested"),
+            &outside_dir.join("nested")
+        ));
+        assert!(copy_dir_all(&source, &linked).is_err());
+        assert_eq!(
+            fs::read_to_string(outside_dir.join("nested/file.txt")).unwrap(),
+            "original"
+        );
+
+        let root_link = root.join("root-link");
+        assert!(create_directory_alias(&root_link, &outside_dir));
+        assert!(copy_dir_all(&source, &root_link).is_err());
+        assert_eq!(
+            fs::read_to_string(outside_dir.join("nested/file.txt")).unwrap(),
+            "original"
+        );
+
+        let file_outside = root.join("file-outside.txt");
+        fs::write(&file_outside, "original").unwrap();
+        let file_link_dir = root.join("file-link");
+        fs::create_dir_all(&file_link_dir).unwrap();
+        if create_file_alias(&file_link_dir.join("plain.txt"), &file_outside) {
+            assert!(copy_dir_all(&source, &file_link_dir).is_err());
+            assert_eq!(fs::read_to_string(&file_outside).unwrap(), "original");
         }
     }
 

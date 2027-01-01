@@ -27,7 +27,7 @@ impl Registration {
             crate::ApiError::new(409, "INSTANCE_RUNNING", "此用户目录已有运行中的原生实例")
         })?;
         let file = state.config.home.join("native-session.json");
-        let address = std::net::SocketAddr::new(state.config.host, state.config.port);
+        let address = state.config.client_address();
         JsonStore::new(StoreSpec::new(&file,json!({})))?.write(json!({"baseUrl":format!("http://{address}"),"token":state.config.token(),"pid":std::process::id(),"startedAt":chrono::Utc::now().timestamp_millis(),"serverId":*state.server_id,"runtime":"rust"}))?;
         Ok(Self {
             _lock: lock,

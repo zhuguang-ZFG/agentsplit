@@ -1146,6 +1146,9 @@ impl AutomationService {
         let task_state = state.clone();
         let file_state = state.clone();
         let pr_state = state.clone();
+        let autonomy_state = state.clone();
+        let monitor_state = state.clone();
+        let pane_state = state.clone();
         Some(tokio::spawn(async move {
             let tick = async {
                 let _ = service.tick(&tick_state, None).await;
@@ -1361,7 +1364,25 @@ impl AutomationService {
                     snapshots.retain(|root, _| active_roots.contains(root));
                 }
             };
-            tokio::join!(tick, tasks, files, pull_requests);
+            let autonomy = async {
+                let mut interval = tokio::time::interval(Duration::from_millis(5_000));
+                interval.tick().await;
+                loop {
+                    interval.tick().await;
+                    crate::autonomy::tick(&autonomy_state).await;
+                }
+            };
+            let monitor = async {
+                let mut tracks = crate::pane_identity::MonitorState::default();
+                loop {
+                    tokio::time::sleep(Duration::from_millis(1_200)).await;
+                    crate::pane_identity::refresh_all_panes(&monitor_state, &mut tracks).await;
+                }
+            };
+            let panes = async {
+                pane_state.watch_panes().await;
+            };
+            tokio::join!(tick, tasks, files, pull_requests, autonomy, monitor, panes);
         }))
     }
 }
